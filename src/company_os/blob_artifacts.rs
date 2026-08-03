@@ -1,7 +1,7 @@
 //! Fil One blob index — Postgres pointers to S3-compatible cold storage.
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Extension, Path, Query, State},
     http::StatusCode,
     routing::{get, post},
     Json, Router,
@@ -50,8 +50,10 @@ pub struct BlobStoreRequest {
 
 pub async fn post_blob_store(
     State(st): State<ConsoleState>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<BlobStoreRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    admission.require_company(body.company_id)?;
     if !crate::object_storage::s3_enabled() {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,

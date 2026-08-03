@@ -1,8 +1,8 @@
 //! Goals HTTP handlers and ancestry helpers.
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Extension, Path, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, patch, post},
     Json, Router,
 };
@@ -72,6 +72,8 @@ struct SyncPaperclipGoalsBody {
 async fn sync_paperclip_goals_post(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<SyncPaperclipGoalsBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -100,6 +102,26 @@ async fn sync_paperclip_goals_post(
             )
         })?;
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let _ = sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, 'sync', 'paperclip_goals_synced', 'company', $2, $3, 'info')"#,
@@ -107,9 +129,15 @@ async fn sync_paperclip_goals_post(
     .bind(company_id)
     .bind(company_id.to_string())
     .bind(SqlxJson(report.clone()))
-    .execute(pool)
+    .execute(&mut *tx)
     .await;
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "ok": true, "report": report })))
 }
 
@@ -161,6 +189,8 @@ struct CreateGoalBody {
 async fn create_goal(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<CreateGoalBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -173,13 +203,33 @@ async fn create_goal(
             Json(json!({ "error": "title required" })),
         ));
     }
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     if let Some(pid) = body.parent_goal_id {
         let ok = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM goals WHERE id = $1 AND company_id = $2)",
         )
         .bind(pid)
         .bind(company_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| {
             (
@@ -203,9 +253,15 @@ async fn create_goal(
     .bind(body.parent_goal_id)
     .bind(&title)
     .bind(&body.description)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -319,16 +375,38 @@ fn parse_parent_goal_patch(
 async fn patch_goal(
     State(st): State<ConsoleState>,
     Path((company_id, goal_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PatchGoalBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM goals WHERE id = $1 AND company_id = $2)")
             .bind(goal_id)
             .bind(company_id)
-            .fetch_one(pool)
+            .fetch_one(&mut *tx)
             .await
             .map_err(|e| {
                 (
@@ -356,7 +434,7 @@ async fn patch_goal(
         )
         .bind(pid)
         .bind(company_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| {
             (
@@ -419,7 +497,7 @@ async fn patch_goal(
     .bind(parent_bind)
     .bind(body.sort_order)
     .bind(parent_mode)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -428,5 +506,11 @@ async fn patch_goal(
         )
     })?;
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "goal": row })))
 }

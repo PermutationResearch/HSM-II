@@ -1,8 +1,8 @@
 //! Context repository HTTP API: layout contract, publish into shared memory (hybrid / “supermemory”), rollback.
 
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -159,6 +159,8 @@ struct EnsureBody {
 async fn post_ensure(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<EnsureBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -210,6 +212,26 @@ async fn post_ensure(
             )
         })?;
     }
+    // All filesystem work above is complete before the transaction opens: holding a pool
+    // connection across std::fs calls is the starvation shape this bead removes.
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("context_repo.ensure", &e))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
     let _ = sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, 'context_repo', 'ensure_layout', 'company', $2, $3, 'info')"#,
@@ -220,8 +242,11 @@ async fn post_ensure(
         "session_key": sk,
         "repo_root": root.to_string_lossy(),
     })))
-    .execute(pool)
+    .execute(&mut *tx)
     .await;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("context_repo.ensure", &e))?;
     Ok(Json(json!({
         "ok": true,
         "repo_root": root.to_string_lossy(),
@@ -253,6 +278,8 @@ struct PublishBody {
 async fn post_publish(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PublishBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -387,6 +414,20 @@ async fn post_publish(
     };
     let (s0, s1) = derive_summary_l0_l1(&title, &canonical);
     let mut tx = pool.begin().await.map_err(|e| db_err("publish_tx", &e))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
     let mut mem_req = super::memory_arbitrator::MemoryWriteRequest::context_repo_snapshot(
         company_id,
         title.clone(),
@@ -493,6 +534,8 @@ struct RollbackBody {
 async fn post_rollback(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<RollbackBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -535,6 +578,20 @@ async fn post_rollback(
         ));
     };
     let mut tx = pool.begin().await.map_err(|e| db_err("rollback_tx", &e))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
     sqlx::query(
         "UPDATE company_memory_entries SET is_latest = false WHERE id = $1 AND company_id = $2",
     )

@@ -33,8 +33,8 @@
 //!    `do_not_revert` audit entry is blocked and surfaced separately.
 
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -43,6 +43,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::FromRow;
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::no_db;
@@ -265,6 +266,8 @@ struct GlobalSigRow {
 async fn post_sentinel_event(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -279,13 +282,28 @@ async fn post_sentinel_event(
         )
     })?;
 
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     match event {
         SentinelEventBody::PatternDetected(p) => {
             let fp = p.fingerprint.clone();
             let pt = p.pattern_type.clone();
-            handle_pattern_detected(pool, company_id, p).await?;
-            emit_governance(
-                pool,
+            handle_pattern_detected_tx(&mut tx, company_id, p).await?;
+            emit_governance_tx(
+                &mut tx,
                 company_id,
                 "sentinel",
                 "pattern_detected",
@@ -295,15 +313,16 @@ async fn post_sentinel_event(
                 "info",
             )
             .await;
+            tx.commit().await.map_err(db_err)?;
             Ok(Json(json!({ "ok": true, "event": "pattern_detected" })))
         }
         SentinelEventBody::PatternResolved(p) => {
             let fp = p.fingerprint.clone();
             let pt = p.pattern_type.clone();
             let dnr = p.do_not_revert;
-            let pattern_id = handle_pattern_resolved(pool, company_id, p).await?;
-            emit_governance(
-                pool,
+            let pattern_id = handle_pattern_resolved_tx(&mut tx, company_id, p).await?;
+            emit_governance_tx(
+                &mut tx,
                 company_id,
                 "sentinel",
                 "pattern_resolved",
@@ -314,7 +333,8 @@ async fn post_sentinel_event(
             )
             .await;
             // After resolving, attempt cross-tenant signature promotion.
-            let _ = promote_cross_tenant_signatures(pool, company_id).await;
+            let _ = promote_cross_tenant_signatures_tx(&mut tx, company_id).await;
+            tx.commit().await.map_err(db_err)?;
             Ok(Json(
                 json!({ "ok": true, "event": "pattern_resolved", "pattern_id": pattern_id }),
             ))
@@ -322,9 +342,9 @@ async fn post_sentinel_event(
         SentinelEventBody::PolicyChanged(p) => {
             let changed_by = p.changed_by.clone();
             let dnr = p.do_not_revert;
-            let audit_id = handle_policy_changed(pool, company_id, p).await?;
-            emit_governance(
-                pool,
+            let audit_id = handle_policy_changed_tx(&mut tx, company_id, p).await?;
+            emit_governance_tx(
+                &mut tx,
                 company_id,
                 &changed_by,
                 "sentinel_policy_changed",
@@ -334,13 +354,14 @@ async fn post_sentinel_event(
                 if dnr { "warning" } else { "info" },
             )
             .await;
+            tx.commit().await.map_err(db_err)?;
             Ok(Json(
                 json!({ "ok": true, "event": "policy_changed", "audit_id": audit_id }),
             ))
         }
         SentinelEventBody::BanditStatus(p) => {
             let oscillating = p.oscillating;
-            handle_bandit_status(pool, company_id, p).await?;
+            handle_bandit_status_tx(&mut tx, company_id, p).await?;
             if oscillating {
                 emit_governance(
                     pool,
@@ -354,6 +375,7 @@ async fn post_sentinel_event(
                 )
                 .await;
             }
+            tx.commit().await.map_err(db_err)?;
             Ok(Json(json!({ "ok": true, "event": "bandit_status" })))
         }
     }
@@ -362,12 +384,34 @@ async fn post_sentinel_event(
 async fn post_baseline_snapshot(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<BaselineSnapshot>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     sqlx::query(
         r#"INSERT INTO sentinel_tenant_baseline
            (company_id, updated_at, p50_req_per_min, p95_req_per_min,
@@ -387,10 +431,16 @@ async fn post_baseline_snapshot(
     .bind(SqlxJson(&body.domain_fingerprint))
     .bind(&body.trusted_agent_ids)
     .bind(body.baseline_window_days.unwrap_or(14))
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(db_err)?;
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -547,8 +597,11 @@ async fn list_policy_audit(
 
 // ── Event handlers (internal) ─────────────────────────────────────────────────
 
-async fn handle_pattern_detected(
-    pool: &sqlx::PgPool,
+/// Transaction-bound core of `handle_pattern_detected`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `handle_pattern_detected` remains a pool
+/// wrapper so every existing caller is unchanged.
+async fn handle_pattern_detected_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     p: PatternDetectedPayload,
 ) -> Result<(), (StatusCode, Json<Value>)> {
@@ -573,15 +626,18 @@ async fn handle_pattern_detected(
     .bind(&p.fingerprint)
     .bind(p.confidence)
     .bind(SqlxJson(&p.raw))
-    .execute(pool)
+    .execute(&mut **tx)
     .await
     .map_err(db_err)?;
 
     Ok(())
 }
 
-async fn handle_pattern_resolved(
-    pool: &sqlx::PgPool,
+/// Transaction-bound core of `handle_pattern_resolved`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `handle_pattern_resolved` remains a pool
+/// wrapper so every existing caller is unchanged.
+async fn handle_pattern_resolved_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     p: PatternResolvedPayload,
 ) -> Result<Uuid, (StatusCode, Json<Value>)> {
@@ -604,15 +660,18 @@ async fn handle_pattern_resolved(
     .bind(SqlxJson(&p.resolved_by))
     .bind(p.do_not_revert)
     .bind(SqlxJson(&p.raw))
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await
     .map_err(db_err)?;
 
     Ok(pattern_id)
 }
 
-async fn handle_policy_changed(
-    pool: &sqlx::PgPool,
+/// Transaction-bound core of `handle_policy_changed`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `handle_policy_changed` remains a pool
+/// wrapper so every existing caller is unchanged.
+async fn handle_policy_changed_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     p: PolicyChangedPayload,
 ) -> Result<Uuid, (StatusCode, Json<Value>)> {
@@ -631,15 +690,18 @@ async fn handle_policy_changed(
     .bind(p.rationale.as_deref())
     .bind(&p.pattern_ids)
     .bind(p.do_not_revert)
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await
     .map_err(db_err)?;
 
     Ok(audit_id)
 }
 
-async fn handle_bandit_status(
-    pool: &sqlx::PgPool,
+/// Transaction-bound core of `handle_bandit_status`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `handle_bandit_status` remains a pool
+/// wrapper so every existing caller is unchanged.
+async fn handle_bandit_status_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     p: BanditStatusPayload,
 ) -> Result<(), (StatusCode, Json<Value>)> {
@@ -655,7 +717,7 @@ async fn handle_bandit_status(
     .bind(company_id)
     .bind(p.arm_variance)
     .bind(p.oscillating)
-    .execute(pool)
+    .execute(&mut **tx)
     .await
     .map_err(db_err)?;
 
@@ -946,8 +1008,11 @@ async fn check_do_not_revert(
 ///
 /// Scoped to only fingerprints belonging to `triggering_company_id` — avoids
 /// a full table scan that would be expensive at scale.
-pub async fn promote_cross_tenant_signatures(
-    pool: &sqlx::PgPool,
+/// Transaction-bound core of `promote_cross_tenant_signatures`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `promote_cross_tenant_signatures` remains a pool
+/// wrapper so every existing caller is unchanged.
+pub async fn promote_cross_tenant_signatures_tx(
+    tx: &mut Transaction<'_, Postgres>,
     triggering_company_id: Uuid,
 ) -> Result<usize, sqlx::Error> {
     // Only check fingerprints that the triggering company has resolved —
@@ -975,7 +1040,7 @@ pub async fn promote_cross_tenant_signatures(
            HAVING COUNT(DISTINCT pm.company_id) >= 2"#,
     )
     .bind(triggering_company_id)
-    .fetch_all(pool)
+    .fetch_all(&mut **tx)
     .await?;
 
     let count = candidates.len();
@@ -997,7 +1062,7 @@ pub async fn promote_cross_tenant_signatures(
         .bind(&fingerprint)
         .bind(tenant_count as i32)
         .bind(resolved_by.as_ref().map(|j| SqlxJson(&j.0)))
-        .execute(pool)
+        .execute(&mut **tx)
         .await?;
     }
 
@@ -1060,8 +1125,11 @@ async fn fetch_protected_fields(
 
 /// Best-effort governance event write. Failures are swallowed — sentinel operations must
 /// not fail because the governance log is temporarily unavailable.
-async fn emit_governance(
-    pool: &sqlx::PgPool,
+/// Transaction-bound core of `emit_governance`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `emit_governance` remains a pool
+/// wrapper so every existing caller is unchanged.
+async fn emit_governance_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     actor: &str,
     action: &str,
@@ -1082,8 +1150,37 @@ async fn emit_governance(
     .bind(subject_id)
     .bind(SqlxJson(payload))
     .bind(severity)
-    .execute(pool)
+    .execute(&mut **tx)
     .await;
+}
+
+async fn emit_governance(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    actor: &str,
+    action: &str,
+    subject_type: &str,
+    subject_id: &str,
+    payload: Value,
+    severity: &str,
+) {
+    // Mirrors the original fire-and-forget contract: this returns `()`, so a failure to
+    // begin or commit is swallowed exactly as the pool version always swallowed its insert.
+    let Ok(mut tx) = pool.begin().await else {
+        return;
+    };
+    emit_governance_tx(
+        &mut tx,
+        company_id,
+        actor,
+        action,
+        subject_type,
+        subject_id,
+        payload,
+        severity,
+    )
+    .await;
+    let _ = tx.commit().await;
 }
 
 /// Truncate a string to at most `max_chars` characters without panicking on byte boundaries.

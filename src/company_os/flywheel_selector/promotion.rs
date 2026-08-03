@@ -10,7 +10,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::get,
-    Json, Router,
+    Extension, Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -239,6 +239,7 @@ async fn record_assessment(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<crate::company_os::http_api::VerifiedMutationAdmission>,
     Json(body): Json<AssessmentBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Some(pool) = st.company_db.as_ref() else {
@@ -249,6 +250,20 @@ async fn record_assessment(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| db_err("begin flywheel promotion assessment", error))?;
+    admission.require_company(company_id)?;
+    crate::company_os::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        crate::company_os::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    crate::company_os::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        crate::company_os::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let row: Value = sqlx::query_scalar(
         r#"SELECT to_jsonb(result) FROM public.company_record_flywheel_promotion_assessment(
                $1,$2,$3,$4,$5,$6,$7
@@ -287,6 +302,7 @@ async fn mutate_promotion_control(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<crate::company_os::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PromotionControlBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Some(pool) = st.company_db.as_ref() else {
@@ -297,6 +313,20 @@ async fn mutate_promotion_control(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| db_err("begin flywheel promotion control", error))?;
+    admission.require_company(company_id)?;
+    crate::company_os::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        crate::company_os::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    crate::company_os::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        crate::company_os::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let row: Value = sqlx::query_scalar(
         r#"SELECT to_jsonb(result) FROM public.company_apply_flywheel_promotion_control(
                $1,$2,$3,$4,$5,$6,$7
@@ -331,6 +361,7 @@ async fn revoke_exploration(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<crate::company_os::http_api::VerifiedMutationAdmission>,
     Json(body): Json<KillBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Some(pool) = st.company_db.as_ref() else {
@@ -341,6 +372,20 @@ async fn revoke_exploration(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| db_err("begin flywheel exploration revoke", error))?;
+    admission.require_company(company_id)?;
+    crate::company_os::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        crate::company_os::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    crate::company_os::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        crate::company_os::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let row: Value = sqlx::query_scalar(
         r#"SELECT to_jsonb(result) FROM public.company_revoke_flywheel_exploration(
                $1,$2,$3,$4,$5

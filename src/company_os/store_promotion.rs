@@ -9,8 +9,8 @@
 //! Both paths write to `store_promotions` for audit / rollback inside a single transaction.
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Extension, Path, State},
+    http::{HeaderMap, StatusCode},
     routing::post,
     Json, Router,
 };
@@ -133,6 +133,8 @@ struct LadybugBeliefInput {
 async fn promote_roodb_skills(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<RooDbPromoteBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = st.company_db.as_ref().ok_or_else(no_db)?;
@@ -160,6 +162,20 @@ async fn promote_roodb_skills(
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
 
     let mut promoted = 0u32;
     let mut skipped = 0u32;
@@ -262,6 +278,8 @@ async fn promote_roodb_skills(
 async fn import_ladybug_bundle(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<LadybugBundleBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = st.company_db.as_ref().ok_or_else(no_db)?;
@@ -284,6 +302,20 @@ async fn import_ladybug_bundle(
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
 
     let mut imported = 0u32;
     let mut skipped = 0u32;
@@ -393,10 +425,26 @@ async fn import_ladybug_bundle(
 async fn rollback_promotion(
     State(st): State<ConsoleState>,
     Path((company_id, promotion_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = st.company_db.as_ref().ok_or_else(no_db)?;
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
 
     let row = sqlx::query_as::<_, (Uuid, Option<Uuid>, String, String)>(
         "SELECT id, target_id, target_table, status FROM store_promotions WHERE id = $1 AND company_id = $2 FOR UPDATE",

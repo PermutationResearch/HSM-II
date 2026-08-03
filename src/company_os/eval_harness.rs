@@ -7,7 +7,7 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
@@ -201,8 +201,11 @@ fn json_path_exists(val: &Value, path: &str) -> bool {
 
 /// Run all check functions from `failure_class` against all target traces in `pack_id`.
 /// Returns an aggregate `EvalResult`.
-pub async fn run_eval(
-    pool: &PgPool,
+/// Transaction-bound core of `run_eval`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `run_eval` remains a pool
+/// wrapper so every existing caller is unchanged.
+pub async fn run_eval_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     pack_id: Uuid,
     failure_class: &str,
@@ -216,7 +219,7 @@ pub async fn run_eval(
     )
     .bind(company_id)
     .bind(failure_class)
-    .fetch_all(pool)
+    .fetch_all(&mut **tx)
     .await?;
 
     // 2. Load target trace IDs from the benchmark pack.
@@ -226,7 +229,7 @@ pub async fn run_eval(
            WHERE bt.pack_id = $1 AND bt.role = 'target'"#,
     )
     .bind(pack_id)
-    .fetch_all(pool)
+    .fetch_all(&mut **tx)
     .await?;
 
     if trace_ids.is_empty() {
@@ -247,7 +250,8 @@ pub async fn run_eval(
     let mut all_results: Vec<CheckResult> = Vec::new();
 
     for trace_id in &trace_ids {
-        let steps = crate::company_os::trace_store::load_trace_steps(pool, *trace_id).await?;
+        let steps =
+            crate::company_os::trace_store::load_trace_steps_tx(&mut *tx, *trace_id).await?;
         if steps.is_empty() {
             all_results.push(CheckResult {
                 invariant_name: "trace_evidence_present".to_string(),
@@ -282,6 +286,18 @@ pub async fn run_eval(
         warn_checks,
         check_results: all_results,
     })
+}
+
+pub async fn run_eval(
+    pool: &PgPool,
+    company_id: Uuid,
+    pack_id: Uuid,
+    failure_class: &str,
+) -> Result<EvalResult, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let result = run_eval_tx(&mut tx, company_id, pack_id, failure_class).await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------

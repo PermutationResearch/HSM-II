@@ -1,8 +1,8 @@
 //! Schema catalog for agents: tables/columns/types, semantic metadata, search, safe SQL, evolution.
 
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
-use sqlx::{postgres::PgPoolOptions, Column, PgPool, Row};
+use sqlx::{postgres::PgPoolOptions, Column, PgPool, Postgres, Row, Transaction};
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -203,8 +203,11 @@ fn fingerprint_tables(tables: &[TableBrief]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-pub async fn ensure_company_os_source(
-    pool: &PgPool,
+/// Transaction-bound core of `ensure_company_os_source`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `ensure_company_os_source` remains a pool
+/// wrapper so every existing caller is unchanged.
+pub async fn ensure_company_os_source_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
 ) -> Result<Uuid, sqlx::Error> {
     let existing: Option<Uuid> = sqlx::query_scalar(
@@ -212,7 +215,7 @@ pub async fn ensure_company_os_source(
            WHERE company_id = $1 AND kind = 'company_os' LIMIT 1"#,
     )
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await?;
     if let Some(id) = existing {
         return Ok(id);
@@ -223,22 +226,34 @@ pub async fn ensure_company_os_source(
            RETURNING id"#,
     )
     .bind(company_id)
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await
 }
 
-pub async fn sync_source(
+pub async fn ensure_company_os_source(
     pool: &PgPool,
     company_id: Uuid,
+) -> Result<Uuid, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let source_id = ensure_company_os_source_tx(&mut tx, company_id).await?;
+    tx.commit().await?;
+    Ok(source_id)
+}
+
+/// Transaction-bound persistence half of `sync_source`. Introspection is deliberately excluded:
+/// it reads an operator-supplied database over the network, and running it inside the caller's
+/// transaction would hold the company authority lock for as long as that remote database takes
+/// to answer.
+async fn persist_source_tables_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
     source_id: Uuid,
-    target: &PgPool,
-    schemas: &[String],
+    tables: &[TableBrief],
 ) -> Result<Value, sqlx::Error> {
-    let tables = introspect_pool(target, schemas, DEFAULT_MAX_TABLES).await?;
-    let fp = fingerprint_tables(&tables);
+    let fp = fingerprint_tables(tables);
     let col_count: i32 = tables.iter().map(|t| t.columns.len() as i32).sum();
 
-    for table in &tables {
+    for table in tables {
         let business = infer_entity_name(&table.name);
         let role = infer_domain_role(&table.name);
         let desc = format!(
@@ -266,12 +281,12 @@ pub async fn sync_source(
         .bind(&business)
         .bind(&desc)
         .bind(role)
-        .fetch_one(pool)
+        .fetch_one(&mut **tx)
         .await?;
 
         sqlx::query("DELETE FROM schema_catalog_columns WHERE table_id = $1")
             .bind(table_id)
-            .execute(pool)
+            .execute(&mut **tx)
             .await?;
 
         for col in &table.columns {
@@ -289,7 +304,7 @@ pub async fn sync_source(
             .bind(&biz)
             .bind(SqlxJson(json!(tags)))
             .bind(pii)
-            .execute(pool)
+            .execute(&mut **tx)
             .await?;
         }
     }
@@ -299,7 +314,7 @@ pub async fn sync_source(
            WHERE source_id = $1 ORDER BY created_at DESC LIMIT 1"#,
     )
     .bind(source_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await?;
 
     let change_summary = match prev_fp.as_deref() {
@@ -320,7 +335,7 @@ pub async fn sync_source(
         .bind(tables.len() as i32)
         .bind(col_count)
         .bind(&change_summary)
-        .execute(pool)
+        .execute(&mut **tx)
         .await?;
     }
 
@@ -328,7 +343,7 @@ pub async fn sync_source(
         "UPDATE schema_catalog_sources SET last_synced_at = now(), updated_at = now() WHERE id = $1",
     )
     .bind(source_id)
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
 
     Ok(json!({
@@ -340,8 +355,27 @@ pub async fn sync_source(
     }))
 }
 
-pub async fn ingest_migration_changelog(
+/// Pool wrapper preserving the pre-split contract: introspect outside a transaction, then persist
+/// the whole snapshot atomically.
+pub async fn sync_source(
     pool: &PgPool,
+    company_id: Uuid,
+    source_id: Uuid,
+    target: &PgPool,
+    schemas: &[String],
+) -> Result<Value, sqlx::Error> {
+    let tables = introspect_pool(target, schemas, DEFAULT_MAX_TABLES).await?;
+    let mut tx = pool.begin().await?;
+    let summary = persist_source_tables_tx(&mut tx, company_id, source_id, &tables).await?;
+    tx.commit().await?;
+    Ok(summary)
+}
+
+/// Transaction-bound core of `ingest_migration_changelog`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `ingest_migration_changelog` remains a pool
+/// wrapper so every existing caller is unchanged.
+pub async fn ingest_migration_changelog_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
 ) -> Result<i32, sqlx::Error> {
     let home = std::env::var("HSMII_HOME")
@@ -399,13 +433,23 @@ pub async fn ingest_migration_changelog(
         .bind(&title)
         .bind(&summary)
         .bind(&fname)
-        .execute(pool)
+        .execute(&mut **tx)
         .await?;
         if n.rows_affected() > 0 {
             count += 1;
         }
     }
     Ok(count)
+}
+
+pub async fn ingest_migration_changelog(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<i32, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let inserted = ingest_migration_changelog_tx(&mut tx, company_id).await?;
+    tx.commit().await?;
+    Ok(inserted)
 }
 
 pub fn validate_readonly_sql(sql: &str) -> Result<(), String> {
@@ -458,51 +502,86 @@ struct SyncBody {
     include_schemas: Option<Vec<String>>,
 }
 
+/// Catalog sync runs in two phases. Every read of a remote, operator-supplied database happens
+/// first, outside any transaction; only then does the route open the transaction that takes the
+/// company authority lock, revalidates its admission, and applies every catalog write atomically.
+/// Introspecting inside that transaction would let a slow or hostile operator database hold the
+/// company's mutation lock for the duration of its own response.
 async fn sync_catalog(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<SyncBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    admission.require_company(company_id)?;
 
     let schemas = body
         .include_schemas
         .unwrap_or_else(|| vec!["public".to_string()]);
 
-    let mut results = Vec::new();
-
-    let os_source = ensure_company_os_source(pool, company_id)
+    let os_tables = introspect_pool(pool, &schemas, DEFAULT_MAX_TABLES)
         .await
         .map_err(db_err)?;
-    let os_sync = sync_source(pool, company_id, os_source, pool, &schemas)
-        .await
-        .map_err(db_err)?;
-    results.push(json!({ "source": "company_os", "sync": os_sync }));
-
-    if let Some(url) = body
+    let external = match body
         .database_url
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let name = body
-            .source_name
-            .as_deref()
-            .unwrap_or("external")
-            .to_string();
-        let ext_pool = PgPoolOptions::new()
-            .max_connections(1)
-            .connect(url)
-            .await
-            .map_err(|_| {
-                (
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({ "error": "could not connect to external database" })),
-                )
-            })?;
+        None => None,
+        Some(url) => {
+            let name = body
+                .source_name
+                .as_deref()
+                .unwrap_or("external")
+                .to_string();
+            let ext_pool = PgPoolOptions::new()
+                .max_connections(1)
+                .connect(url)
+                .await
+                .map_err(|_| {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({ "error": "could not connect to external database" })),
+                    )
+                })?;
+            let tables = introspect_pool(&ext_pool, &schemas, DEFAULT_MAX_TABLES)
+                .await
+                .map_err(db_err)?;
+            Some((name, tables))
+        }
+    };
+
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+
+    let mut results = Vec::new();
+    let os_source = ensure_company_os_source_tx(&mut tx, company_id)
+        .await
+        .map_err(db_err)?;
+    let os_sync = persist_source_tables_tx(&mut tx, company_id, os_source, &os_tables)
+        .await
+        .map_err(db_err)?;
+    results.push(json!({ "source": "company_os", "sync": os_sync }));
+
+    if let Some((name, tables)) = external {
         let source_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO schema_catalog_sources (company_id, name, kind, description, connection_hint)
                VALUES ($1, $2, 'external', 'Operator-provided Postgres (read-only agent queries).', 'ephemeral')
@@ -511,18 +590,19 @@ async fn sync_catalog(
         )
         .bind(company_id)
         .bind(&name)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(db_err)?;
-        let ext_sync = sync_source(pool, company_id, source_id, &ext_pool, &schemas)
+        let ext_sync = persist_source_tables_tx(&mut tx, company_id, source_id, &tables)
             .await
             .map_err(db_err)?;
         results.push(json!({ "source": name, "sync": ext_sync }));
     }
 
-    let migrations = ingest_migration_changelog(pool, company_id)
+    let migrations = ingest_migration_changelog_tx(&mut tx, company_id)
         .await
         .map_err(db_err)?;
+    tx.commit().await.map_err(db_err)?;
 
     Ok(Json(json!({
         "ok": true,
@@ -768,6 +848,8 @@ struct QueryBody {
 async fn safe_sql_query(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<QueryBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -784,13 +866,33 @@ async fn safe_sql_query(
         .clamp(1, MAX_QUERY_LIMIT);
     let sql = ensure_limit(body.sql.trim(), limit);
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
     let (target_pool, source_label) = if let Some(sid) = body.source_id {
         let kind: String = sqlx::query_scalar(
             "SELECT kind FROM schema_catalog_sources WHERE id = $1 AND company_id = $2",
         )
         .bind(sid)
         .bind(company_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(db_err)?
         .ok_or_else(|| {
@@ -845,6 +947,12 @@ async fn safe_sql_query(
         out_rows.push(Value::Object(obj));
     }
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({
         "source": source_label,
         "row_count": out_rows.len(),
@@ -944,6 +1052,157 @@ fn db_err(e: sqlx::Error) -> (StatusCode, Json<Value>) {
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": e.to_string() })),
     )
+}
+
+#[cfg(test)]
+mod sync_catalog_admission_tests {
+    use super::*;
+    use axum::extract::{Extension, Path, State};
+
+    async fn seed_company(pool: &PgPool, slug: &str) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ($1, $1) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .expect("seed company")
+    }
+
+    async fn mutation_auth(
+        pool: &PgPool,
+        company_id: Uuid,
+    ) -> (
+        HeaderMap,
+        Extension<super::super::http_api::VerifiedMutationAdmission>,
+    ) {
+        let bootstrap =
+            super::super::work_package_api::bootstrap_owner_principal(pool, company_id, true)
+                .await
+                .expect("bootstrap catalog owner");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            bootstrap["principal_token"]
+                .as_str()
+                .expect("bootstrap token")
+                .parse()
+                .expect("principal header"),
+        );
+        (
+            headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "owner".to_string(),
+                platform_authority: false,
+            }),
+        )
+    }
+
+    fn state(pool: &PgPool) -> ConsoleState {
+        ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-schema-catalog-admission-test"),
+            Some(pool.clone()),
+        )
+    }
+
+    fn probe_body() -> SyncBody {
+        SyncBody {
+            database_url: None,
+            source_name: None,
+            include_schemas: Some(vec!["catalog_probe".to_string()]),
+        }
+    }
+
+    async fn seed_probe_schema(pool: &PgPool) {
+        sqlx::query("CREATE SCHEMA catalog_probe")
+            .execute(pool)
+            .await
+            .expect("probe schema");
+        sqlx::query(
+            "CREATE TABLE catalog_probe.invoices (id uuid PRIMARY KEY, amount numeric, customer_email text)",
+        )
+        .execute(pool)
+        .await
+        .expect("probe table");
+    }
+
+    async fn catalog_table_count(pool: &PgPool, company_id: Uuid) -> i64 {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM schema_catalog_tables WHERE company_id = $1 AND table_schema = 'catalog_probe'",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("count catalog tables")
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn sync_persists_catalog_under_admitted_authority(pool: PgPool) {
+        seed_probe_schema(&pool).await;
+        let company_id = seed_company(&pool, "catalog-admitted").await;
+        let (headers, admission) = mutation_auth(&pool, company_id).await;
+
+        let Json(response) = sync_catalog(
+            State(state(&pool)),
+            Path(company_id),
+            headers,
+            admission,
+            Json(probe_body()),
+        )
+        .await
+        .expect("admitted sync accepted");
+
+        assert_eq!(response["ok"], json!(true));
+        assert_eq!(
+            response["synced"][0]["sync"]["tables_synced"],
+            json!(1),
+            "probe schema should contribute exactly one catalog table: {response}"
+        );
+        assert_eq!(catalog_table_count(&pool, company_id).await, 1);
+        let columns: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM schema_catalog_columns c
+               JOIN schema_catalog_tables t ON t.id = c.table_id
+               WHERE t.company_id = $1 AND t.table_schema = 'catalog_probe'"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count catalog columns");
+        assert_eq!(columns, 3, "every probe column should be persisted");
+    }
+
+    /// The route settles its own authority now that the central guard no longer holds a
+    /// connection across it, so a token admitted for one company must not sync another's catalog.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn sync_rejects_admission_bound_to_another_company(pool: PgPool) {
+        seed_probe_schema(&pool).await;
+        let target = seed_company(&pool, "catalog-target").await;
+        let intruder = seed_company(&pool, "catalog-intruder").await;
+        let (headers, admission) = mutation_auth(&pool, intruder).await;
+
+        let (status, Json(error)) = sync_catalog(
+            State(state(&pool)),
+            Path(target),
+            headers,
+            admission,
+            Json(probe_body()),
+        )
+        .await
+        .expect_err("cross-company sync must be refused");
+
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            error["error"],
+            json!("mutation target belongs to a different company")
+        );
+        assert_eq!(
+            catalog_table_count(&pool, target).await,
+            0,
+            "a refused sync must not persist catalog rows for the target company"
+        );
+        assert_eq!(catalog_table_count(&pool, intruder).await, 0);
+    }
 }
 
 #[cfg(test)]

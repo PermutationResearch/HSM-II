@@ -4,8 +4,8 @@
 //! promotion decisions, and rollback evidence.
 
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -75,6 +75,8 @@ pub struct DecideBody {
 async fn create_experiment(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<CreateExperimentBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -87,6 +89,26 @@ async fn create_experiment(
             Json(json!({ "error": "candidate_slug and candidate_version are required" })),
         ));
     }
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let row = sqlx::query_scalar::<_, SqlxJson<Value>>(
         r#"INSERT INTO company_promotion_experiments
            (company_id, candidate_slug, candidate_version, baseline_version,
@@ -102,9 +124,30 @@ async fn create_experiment(
     .bind(SqlxJson(&body.metrics))
     .bind(SqlxJson(&body.decision))
     .bind(SqlxJson(&body.rollback))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(internal)?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "promotion_experiment_created",
+        "promotion_experiment",
+        row.0.get("id").and_then(Value::as_str).unwrap_or_default(),
+        json!({
+            "candidate_slug": body.candidate_slug.trim(),
+            "candidate_version": body.candidate_version.trim(),
+            "baseline_version": body.baseline_version.as_deref(),
+        }),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({
         "schema": "hsm.company_os.promotion_experiment.create.v1",
         "experiment": row.0,
@@ -150,21 +193,45 @@ async fn list_experiments(
 async fn promote_experiment(
     State(st): State<ConsoleState>,
     Path((company_id, experiment_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<DecideBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    decide_experiment(&st, company_id, experiment_id, "promoted", body).await
+    decide_experiment(
+        &st,
+        &headers,
+        &admission,
+        company_id,
+        experiment_id,
+        "promoted",
+        body,
+    )
+    .await
 }
 
 async fn rollback_experiment(
     State(st): State<ConsoleState>,
     Path((company_id, experiment_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<DecideBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    decide_experiment(&st, company_id, experiment_id, "rolled_back", body).await
+    decide_experiment(
+        &st,
+        &headers,
+        &admission,
+        company_id,
+        experiment_id,
+        "rolled_back",
+        body,
+    )
+    .await
 }
 
 async fn decide_experiment(
     st: &ConsoleState,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
     company_id: Uuid,
     experiment_id: Uuid,
     status: &str,
@@ -173,7 +240,23 @@ async fn decide_experiment(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    // Read-only precheck before the transaction opens, so it never needs a second connection.
     verify_company(pool, company_id).await?;
+    let mut tx = pool.begin().await.map_err(internal)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        headers,
+        admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let decision = json!({
         "actor": body.actor.unwrap_or_else(|| "operator".to_string()),
         "reason": body.reason,
@@ -197,14 +280,37 @@ async fn decide_experiment(
     .bind(SqlxJson(&body.metrics))
     .bind(SqlxJson(&decision))
     .bind(SqlxJson(&body.rollback))
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(internal)?;
     match row {
-        Some(r) => Ok(Json(json!({
-            "schema": "hsm.company_os.promotion_experiment.decide.v1",
-            "experiment": r.0,
-        }))),
+        Some(r) => {
+            // The `decision` blob above records body.actor, which is caller-supplied.
+            // The receipt binds the identity the transaction actually revalidated, so
+            // the authenticated trace cannot be rewritten by the request body.
+            super::tool_catalog::record_governed_receipt_tx(
+                &mut tx,
+                company_id,
+                &actor,
+                match status {
+                    "promoted" => "promotion_experiment_promoted",
+                    "rolled_back" => "promotion_experiment_rolled_back",
+                    _ => "promotion_experiment_decided",
+                },
+                "promotion_experiment",
+                &experiment_id.to_string(),
+                json!({ "status": status, "claimed_actor": decision.get("actor") }),
+                &governance,
+            )
+            .await?;
+            tx.commit().await.map_err(internal)?;
+            Ok(Json(json!({
+                "schema": "hsm.company_os.promotion_experiment.decide.v1",
+                "experiment": r.0,
+            })))
+        }
+        // No row matched, so nothing was mutated: roll back rather than commit an
+        // empty transaction, and leave no receipt for a mutation that did not happen.
         None => Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "promotion experiment not found" })),

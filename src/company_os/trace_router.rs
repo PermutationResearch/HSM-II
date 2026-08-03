@@ -3,15 +3,15 @@
 //! Unified export → offline train → delta/activate → serve `{decision, confidence}` → gate frontier model band.
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Extension, Path, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -506,7 +506,7 @@ async fn load_prior_router_decision(
     )
 }
 
-pub async fn export_traces_jsonl(
+async fn write_trace_export_file(
     pool: &PgPool,
     company_id: Uuid,
     window_days: i32,
@@ -625,6 +625,19 @@ pub async fn export_traces_jsonl(
     }
     let _ = w.flush();
 
+    Ok((path, count))
+}
+
+/// Records the export run. Split out so the caller can commit it in the same transaction
+/// that revalidated its authority, while the file writing above stays outside any
+/// transaction — a connection must never be held across std::fs work.
+async fn record_trace_export_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    path: &std::path::Path,
+    count: i64,
+    window_days: i32,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"INSERT INTO trace_router_export_runs (company_id, export_path, row_count, window_days, metadata)
            VALUES ($1,$2,$3,$4,$5)"#,
@@ -638,9 +651,20 @@ pub async fn export_traces_jsonl(
         "schema_version": EXPORT_SCHEMA_VERSION,
         "head": "worker_path",
     })))
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
+    Ok(())
+}
 
+pub async fn export_traces_jsonl(
+    pool: &PgPool,
+    company_id: Uuid,
+    window_days: i32,
+) -> Result<(PathBuf, i64), sqlx::Error> {
+    let (path, count) = write_trace_export_file(pool, company_id, window_days).await?;
+    let mut tx = pool.begin().await?;
+    record_trace_export_tx(&mut tx, company_id, &path, count, window_days).await?;
+    tx.commit().await?;
     Ok((path, count))
 }
 
@@ -805,6 +829,47 @@ fn trace_router_train_timeout() -> Duration {
     Duration::from_secs(secs)
 }
 
+/// Transaction-bound activation: deactivating the previous version and inserting the new one
+/// must commit atomically with the authority revalidation that admitted the request.
+pub async fn activate_policy_version_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    policy: &Value,
+    title: &str,
+    activated_by: &str,
+    evidence: &Value,
+    source_delta_id: Option<Uuid>,
+) -> Result<Uuid, sqlx::Error> {
+    let version = format!("router-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
+    sqlx::query(
+        "UPDATE trace_router_versions SET is_active = false WHERE company_id = $1 AND is_active",
+    )
+    .bind(company_id)
+    .execute(&mut **tx)
+    .await?;
+    let mut evidence_with_delta = evidence.clone();
+    if let Some(did) = source_delta_id {
+        if let Some(obj) = evidence_with_delta.as_object_mut() {
+            obj.insert("source_delta_id".into(), json!(did));
+        }
+    }
+    let id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO trace_router_versions
+           (company_id, version, title, policy, evidence, activated_by)
+           VALUES ($1,$2,$3,$4,$5,$6)
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(&version)
+    .bind(title)
+    .bind(SqlxJson(policy))
+    .bind(SqlxJson(&evidence_with_delta))
+    .bind(activated_by)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(id)
+}
+
 pub async fn activate_policy_version(
     pool: &PgPool,
     company_id: Uuid,
@@ -844,8 +909,11 @@ pub async fn activate_policy_version(
     Ok(id)
 }
 
-pub async fn activate_trace_router_delta(
-    pool: &PgPool,
+/// Transaction-bound core of `activate_trace_router_delta`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `activate_trace_router_delta` remains a pool
+/// wrapper so every existing caller is unchanged.
+pub async fn activate_trace_router_delta_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     delta_id: Uuid,
     activated_by: &str,
@@ -863,7 +931,7 @@ pub async fn activate_trace_router_delta(
     )
     .bind(delta_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|e| e.to_string())?
     .ok_or_else(|| "delta not found".to_string())?;
@@ -873,8 +941,8 @@ pub async fn activate_trace_router_delta(
             row.status
         ));
     }
-    activate_policy_version(
-        pool,
+    activate_policy_version_tx(
+        &mut *tx,
         company_id,
         &row.policy.0,
         &row.title,
@@ -884,6 +952,19 @@ pub async fn activate_trace_router_delta(
     )
     .await
     .map_err(|e| e.to_string())
+}
+
+pub async fn activate_trace_router_delta(
+    pool: &PgPool,
+    company_id: Uuid,
+    delta_id: Uuid,
+    activated_by: &str,
+) -> Result<Uuid, String> {
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let version_id =
+        activate_trace_router_delta_tx(&mut tx, company_id, delta_id, activated_by).await?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(version_id)
 }
 
 #[derive(Deserialize)]
@@ -900,6 +981,8 @@ struct ActivateBody {
 async fn activate_trace_router(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ActivateBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -912,8 +995,28 @@ async fn activate_trace_router(
         ));
     }
     let actor = body.activated_by.as_deref().unwrap_or("trace_router_train");
-    let id = activate_policy_version(
-        pool,
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TRACE_PROMOTION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TRACE_PROMOTION,
+    )
+    .await?;
+    let id = activate_policy_version_tx(
+        &mut tx,
         company_id,
         &body.policy,
         body.title.as_deref().unwrap_or("Trace router activation"),
@@ -926,6 +1029,12 @@ async fn activate_trace_router(
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
         )
     })?;
     Ok(Json(json!({
@@ -955,6 +1064,8 @@ struct CreateDeltaBody {
 async fn create_trace_router_delta(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<CreateDeltaBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -967,6 +1078,26 @@ async fn create_trace_router_delta(
         "pending_review"
     };
     let review_decision = if auto { Some("approve") } else { None };
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TRACE_PROMOTION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TRACE_PROMOTION,
+    )
+    .await?;
     let id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO trace_router_deltas
            (company_id, source, source_ref, title, rationale, policy, evidence, proposed_by, status, review_decision, reviewed_by, reviewed_at)
@@ -984,12 +1115,18 @@ async fn create_trace_router_delta(
     .bind(status)
     .bind(review_decision)
     .bind(if auto { Some("auto") } else { None::<&str> })
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
         )
     })?;
     Ok(Json(
@@ -1027,13 +1164,41 @@ async fn list_trace_router_deltas(
 async fn activate_trace_router_delta_route(
     State(st): State<ConsoleState>,
     Path((company_id, delta_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let id = activate_trace_router_delta(pool, company_id, delta_id, "operator")
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TRACE_PROMOTION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TRACE_PROMOTION,
+    )
+    .await?;
+    let id = activate_trace_router_delta_tx(&mut tx, company_id, delta_id, "operator")
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "ok": true, "router_version_id": id })))
 }
 
@@ -1079,20 +1244,44 @@ struct ExportBody {
 async fn post_export_traces(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ExportBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     let days = body.window_days.unwrap_or(7).clamp(1, 90);
-    let (path, count) = export_traces_jsonl(pool, company_id, days)
+    let err500 = |e: sqlx::Error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    };
+    // File writing happens first and outside any transaction; only the audit record is committed
+    // with the authority revalidation.
+    let (path, count) = write_trace_export_file(pool, company_id, days)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
+        .map_err(err500)?;
+    let mut tx = pool.begin().await.map_err(err500)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TRACE_PROMOTION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TRACE_PROMOTION,
+    )
+    .await?;
+    record_trace_export_tx(&mut tx, company_id, &path, count, days)
+        .await
+        .map_err(err500)?;
+    tx.commit().await.map_err(err500)?;
     Ok(Json(json!({
         "ok": true,
         "export_path": path.to_string_lossy(),

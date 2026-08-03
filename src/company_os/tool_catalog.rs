@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -89,11 +89,35 @@ pub(crate) async fn record_governed_receipt_tx(
     payload: Value,
     governance: &Value,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,$3,$4,$5,$6,'system')")
+    record_governed_receipt_returning_id_tx(
+        tx,
+        company_id,
+        actor,
+        action,
+        subject_type,
+        subject_id,
+        payload,
+        governance,
+    )
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn record_governed_receipt_returning_id_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    action: &str,
+    subject_type: &str,
+    subject_id: &str,
+    payload: Value,
+    governance: &Value,
+) -> Result<Uuid, (StatusCode, Json<Value>)> {
+    let receipt_id = sqlx::query_scalar("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,$3,$4,$5,$6,'system') RETURNING id")
         .bind(company_id).bind(actor).bind(action).bind(subject_type).bind(subject_id)
         .bind(SqlxJson(super::work_package_governance::with_governance(payload, governance)))
-        .execute(&mut **tx).await.map_err(|e| db_err("tool governance receipt", e))?;
-    Ok(())
+        .fetch_one(&mut **tx).await.map_err(|e| db_err("tool governance receipt", e))?;
+    Ok(receipt_id)
 }
 
 pub fn router() -> Router<ConsoleState> {
@@ -699,6 +723,8 @@ struct DiscoverBody {
 async fn discover_tools(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<DiscoverBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -708,6 +734,26 @@ async fn discover_tools(
     let q = body.query.trim().to_ascii_lowercase();
     let limit = body.limit.unwrap_or(8).clamp(1, 40) as usize;
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
     let rows = sqlx::query_as::<_, ToolCatalogRow>(
         r#"SELECT id, company_id, source_id, tool_key, display_name, description, schema, meta, active,
                   created_at::text, updated_at::text
@@ -715,7 +761,7 @@ async fn discover_tools(
            WHERE company_id = $1 AND active = TRUE"#,
     )
     .bind(company_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -761,6 +807,12 @@ async fn discover_tools(
             })
         })
         .collect();
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "query": body.query, "matches": matches })))
 }
 
@@ -1126,6 +1178,7 @@ async fn resume_execution(
     State(st): State<ConsoleState>,
     Path((company_id, execution_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ResumeBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -1138,6 +1191,20 @@ async fn resume_execution(
             Json(json!({"error": e.to_string()})),
         )
     })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
     let row = sqlx::query_as::<_, ToolExecRow>(
         r#"SELECT id, company_id, tool_key, status, args, flow, result, error, resume_token, resumed_from,
                   created_at::text, updated_at::text
@@ -1890,6 +1957,11 @@ mod tests {
             State(state.clone()),
             Path((company_id, execution_id)),
             headers.clone(),
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "tool-owner".to_string(),
+                platform_authority: false,
+            }),
             Json(ResumeBody {
                 actor: Some("tool-owner".into()),
                 resume_token: capability.clone(),
@@ -1901,6 +1973,11 @@ mod tests {
             State(state),
             Path((company_id, execution_id)),
             headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "tool-owner".to_string(),
+                platform_authority: false,
+            }),
             Json(ResumeBody {
                 actor: Some("tool-owner".into()),
                 resume_token: capability,

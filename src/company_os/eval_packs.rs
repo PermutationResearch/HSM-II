@@ -10,7 +10,7 @@
 //! before any data-entry UI is built.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Extension, Path, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -541,6 +541,8 @@ async fn list_tasks(
 async fn create_task(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<CreateTaskBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -556,6 +558,26 @@ async fn create_task(
         body.kpis
     };
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let id: Uuid = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO company_eval_packs
                (company_id, label, persona, prompt, scorer, kpis, threshold, weight)
@@ -571,10 +593,16 @@ async fn create_task(
     .bind(sqlx::types::Json(kpis))
     .bind(body.threshold)
     .bind(body.weight)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(map_db_err)?;
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok((
         StatusCode::CREATED,
         Json(json!({ "id": id, "label": body.label.trim() })),
@@ -584,6 +612,8 @@ async fn create_task(
 async fn update_task(
     State(st): State<ConsoleState>,
     Path((company_id, label)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<UpdateTaskBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -598,6 +628,26 @@ async fn update_task(
         body.kpis
     };
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let affected = sqlx::query(
         r#"UPDATE company_eval_packs
            SET persona = $3,
@@ -619,7 +669,7 @@ async fn update_task(
     .bind(body.threshold)
     .bind(body.weight)
     .bind(body.enabled)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(map_db_err)?
     .rows_affected();
@@ -630,6 +680,12 @@ async fn update_task(
             Json(json!({ "error": "no task with that label for this company" })),
         ));
     }
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "updated": true, "label": label.trim() })))
 }
 
@@ -638,10 +694,32 @@ async fn update_task(
 async fn delete_task(
     State(st): State<ConsoleState>,
     Path((company_id, label)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let affected = sqlx::query(
         r#"UPDATE company_eval_packs
            SET enabled = FALSE, updated_at = now()
@@ -649,7 +727,7 @@ async fn delete_task(
     )
     .bind(company_id)
     .bind(label.trim())
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(map_db_err)?
     .rows_affected();
@@ -660,6 +738,12 @@ async fn delete_task(
             Json(json!({ "error": "no enabled task with that label for this company" })),
         ));
     }
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "disabled": true, "label": label.trim() })))
 }
 
@@ -755,6 +839,8 @@ async fn list_kill_criteria(
 async fn create_kill_criterion(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<KillBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -764,6 +850,26 @@ async fn create_kill_criterion(
     require_nonempty("metric", &body.metric)?;
     require_nonempty("comparator", &body.comparator)?;
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let id: Uuid = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO company_eval_kill_criteria
                (company_id, label, description, metric, comparator,
@@ -785,10 +891,16 @@ async fn create_kill_criterion(
             .filter(|s| !s.is_empty()),
     )
     .bind(body.action.as_deref().map(str::trim))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(map_db_err)?;
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok((
         StatusCode::CREATED,
         Json(json!({ "id": id, "label": body.label.trim() })),
@@ -799,10 +911,32 @@ async fn create_kill_criterion(
 async fn delete_kill_criterion(
     State(st): State<ConsoleState>,
     Path((company_id, label)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let affected = sqlx::query(
         r#"UPDATE company_eval_kill_criteria
            SET enabled = FALSE, firing = FALSE, updated_at = now()
@@ -810,7 +944,7 @@ async fn delete_kill_criterion(
     )
     .bind(company_id)
     .bind(label.trim())
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(map_db_err)?
     .rows_affected();
@@ -821,6 +955,12 @@ async fn delete_kill_criterion(
             Json(json!({ "error": "no enabled kill-criterion with that label" })),
         ));
     }
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "disabled": true, "label": label.trim() })))
 }
 
@@ -828,15 +968,43 @@ async fn delete_kill_criterion(
 async fn evaluate_kill_criteria(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let fired: i32 = sqlx::query_scalar::<_, i32>("SELECT eval_company_kill_criteria($1)")
         .bind(company_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(map_db_err)?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "firing_count": fired })))
 }
 
@@ -1251,6 +1419,8 @@ mod verifier_tests {
 async fn preload_fixtures(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
@@ -1272,13 +1442,33 @@ async fn preload_fixtures(
         recorded_fixtures: SqlxJson<Value>,
     }
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let rows: Vec<PackFixtureRow> = sqlx::query_as::<_, PackFixtureRow>(
         r#"SELECT label, recorded_fixtures
            FROM company_eval_packs
            WHERE company_id = $1 AND enabled = true"#,
     )
     .bind(company_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -1330,6 +1520,12 @@ async fn preload_fixtures(
         total_invalid += invalid_here;
     }
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({
         "ok": true,
         "company_id": company_id,

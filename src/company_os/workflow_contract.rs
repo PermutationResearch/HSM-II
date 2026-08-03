@@ -26,8 +26,8 @@
 //! - On violation: pause/abort + immutable violation record
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Extension, Path, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -221,11 +221,33 @@ pub struct ResolveBody {
 async fn evaluate_contract(
     State(st): State<ConsoleState>,
     Path((company_id, workflow_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<EvaluateContractBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = require_pool(&st)?;
 
     // Load workflow + contract
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_WORKFLOW,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_WORKFLOW,
+    )
+    .await?;
     let wf = sqlx::query_as::<_, WorkflowRow>(
         r#"SELECT company_id, phase, contract, created_at,
                   (SELECT COUNT(*) FROM company_tool_executions WHERE company_id = w.company_id
@@ -234,7 +256,7 @@ async fn evaluate_contract(
     )
     .bind(workflow_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?
     .ok_or_else(|| not_found("workflow not found"))?;
@@ -397,7 +419,7 @@ async fn evaluate_contract(
                 "elapsed_minutes": elapsed_minutes,
                 "tool_call_count": wf.tool_call_count,
             }))
-            .execute(pool)
+            .execute(&mut *tx)
             .await;
         }
     }
@@ -422,6 +444,12 @@ async fn evaluate_contract(
         },
     };
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!(eval)))
 }
 
@@ -480,12 +508,34 @@ async fn list_violations(
 async fn record_violation(
     State(st): State<ConsoleState>,
     Path((company_id, workflow_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<RecordViolationBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let pool = require_pool(&st)?;
 
     ensure_workflow_company(pool, workflow_id, company_id).await?;
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_WORKFLOW,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_WORKFLOW,
+    )
+    .await?;
     sqlx::query(
         r#"INSERT INTO company_workflow_contract_violations
            (workflow_id, company_id, violation_kind, violation_ref, description, severity, action_taken, context)
@@ -499,7 +549,7 @@ async fn record_violation(
     .bind(&body.severity)
     .bind(&body.action_taken)
     .bind(sqlx::types::Json(&body.context))
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(db_err)?;
 
@@ -515,10 +565,16 @@ async fn record_violation(
         .bind(workflow_id)
         .bind(format!("Contract violation: {}", body.description))
         .bind(company_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await;
     }
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok((
         StatusCode::CREATED,
         Json(json!({ "recorded": true, "workflow_id": workflow_id })),
@@ -528,12 +584,34 @@ async fn record_violation(
 async fn resolve_violation(
     State(st): State<ConsoleState>,
     Path((company_id, workflow_id, violation_id)): Path<(Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ResolveBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = require_pool(&st)?;
 
     ensure_workflow_company(pool, workflow_id, company_id).await?;
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_WORKFLOW,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_WORKFLOW,
+    )
+    .await?;
     let affected = sqlx::query(
         r#"UPDATE company_workflow_contract_violations SET
             resolved = TRUE,
@@ -545,7 +623,7 @@ async fn resolve_violation(
     .bind(&body.resolved_by)
     .bind(workflow_id)
     .bind(company_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(db_err)?
     .rows_affected();
@@ -554,6 +632,12 @@ async fn resolve_violation(
         return Err(not_found("violation not found or already resolved"));
     }
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({
         "resolved": true,
         "violation_id": violation_id,

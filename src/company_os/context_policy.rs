@@ -15,7 +15,7 @@
 //!   - discard_tags     → score = 0 (never included)
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Extension, Path, Query, State},
     http::StatusCode,
     routing::{get, post},
     Json, Router,
@@ -168,8 +168,10 @@ pub fn router() -> Router<ConsoleState> {
 
 async fn create_policy(
     State(st): State<ConsoleState>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<CreatePolicyBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    admission.require_company(body.company_id)?;
     let pool = require_pool(&st)?;
 
     let row = sqlx::query_as::<_, PolicyRow>(
@@ -290,6 +292,7 @@ pub struct UpdatePolicyBody {
 async fn update_policy(
     State(st): State<ConsoleState>,
     Path(id): Path<Uuid>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<UpdatePolicyBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = require_pool(&st)?;
@@ -309,6 +312,7 @@ async fn update_policy(
     .await
     .map_err(db_err)?
     .ok_or_else(|| not_found("policy not found"))?;
+    admission.require_company(row.company_id)?;
 
     if let Some(v) = body.policy_name {
         row.policy_name = v;
@@ -389,11 +393,21 @@ async fn update_policy(
 async fn delete_policy(
     State(st): State<ConsoleState>,
     Path(id): Path<Uuid>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = require_pool(&st)?;
 
-    let affected = sqlx::query("DELETE FROM context_policies WHERE id = $1")
+    let company_id: Uuid =
+        sqlx::query_scalar("SELECT company_id FROM context_policies WHERE id=$1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| not_found("policy not found"))?;
+    admission.require_company(company_id)?;
+    let affected = sqlx::query("DELETE FROM context_policies WHERE id = $1 AND company_id=$2")
         .bind(id)
+        .bind(company_id)
         .execute(pool)
         .await
         .map_err(db_err)?
@@ -428,8 +442,10 @@ async fn resolve_policy(
 
 async fn evaluate_policy(
     State(st): State<ConsoleState>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<EvaluateBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    admission.require_company(body.company_id)?;
     let pool = require_pool(&st)?;
 
     let policy = resolve_effective_policy(pool, body.company_id, &body.role, &body.phase).await?;

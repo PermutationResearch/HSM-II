@@ -26,8 +26,8 @@
 //! | POST | `…/workflows/:wf_id/child` | Spawn a child workflow |
 
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -157,6 +157,8 @@ struct CreateWorkflowBody {
 async fn create_workflow(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<CreateWorkflowBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -185,6 +187,26 @@ async fn create_workflow(
 
     let transitions = allowed_transitions("created");
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_WORKFLOW,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_WORKFLOW,
+    )
+    .await?;
     let row = sqlx::query_as::<_, WorkflowRow>(
         r#"INSERT INTO company_workflow_states
                (company_id, workflow_key, title, phase, step_kind, step_data, held_by,
@@ -204,7 +226,7 @@ async fn create_workflow(
     .bind(&transitions)
     .bind(body.parent_workflow_id)
     .bind(SqlxJson(body.meta.unwrap_or_else(|| json!({}))))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         let msg = e.to_string();
@@ -221,6 +243,12 @@ async fn create_workflow(
         }
     })?;
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok((StatusCode::CREATED, Json(json!({ "workflow": row }))))
 }
 
@@ -404,6 +432,8 @@ struct TransitionBody {
 async fn transition_workflow(
     State(st): State<ConsoleState>,
     Path((company_id, workflow_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<TransitionBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -411,12 +441,32 @@ async fn transition_workflow(
     };
 
     let to_phase = body.to_phase.trim().to_ascii_lowercase();
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_WORKFLOW,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_WORKFLOW,
+    )
+    .await?;
     let current_phase: Option<String> = sqlx::query_scalar(
         "SELECT phase FROM company_workflow_states WHERE id = $1 AND company_id = $2",
     )
     .bind(workflow_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -475,7 +525,7 @@ async fn transition_workflow(
     .bind(&new_transitions)
     .bind(completed_at)
     .bind(body.notes.as_deref())
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -499,9 +549,15 @@ async fn transition_workflow(
     .bind(SqlxJson(
         json!({ "step_kind": body.step_kind, "awaiting": body.awaiting }),
     ))
-    .execute(pool)
+    .execute(&mut *tx)
     .await;
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(
         json!({ "workflow": row, "transitioned": { "from": from_phase, "to": to_phase } }),
     ))
@@ -521,12 +577,34 @@ struct AssignBody {
 async fn assign_workflow(
     State(st): State<ConsoleState>,
     Path((company_id, workflow_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<AssignBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
 
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_WORKFLOW,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_WORKFLOW,
+    )
+    .await?;
     let row = sqlx::query_as::<_, WorkflowRow>(
         r#"UPDATE company_workflow_states
            SET held_by    = $3,
@@ -541,9 +619,17 @@ async fn assign_workflow(
     .bind(company_id)
     .bind(body.held_by.as_deref())
     .bind(body.awaiting.as_deref())
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    // Commit before the match: the handler ends in a match rather than a trailing `Ok(..)`, which
+    // is why this one could not be migrated mechanically.
+    tx.commit().await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -564,8 +650,17 @@ async fn assign_workflow(
 async fn create_child_workflow(
     State(st): State<ConsoleState>,
     Path((company_id, parent_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(mut body): Json<CreateWorkflowBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     body.parent_workflow_id = Some(parent_id);
-    create_workflow(State(st), Path(company_id), Json(body)).await
+    create_workflow(
+        State(st),
+        Path(company_id),
+        headers,
+        Extension(admission),
+        Json(body),
+    )
+    .await
 }

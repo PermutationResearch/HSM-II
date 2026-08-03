@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post, put},
     Json, Router,
@@ -1379,6 +1379,8 @@ async fn create_trigger_subscription(
 async fn discover_connectors(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<DiscoverConnectorsBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -1386,6 +1388,26 @@ async fn discover_connectors(
     };
     verify_company(pool, company_id).await?;
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let configured = sqlx::query_as::<_, ConnectorSummaryRow>(
         r#"SELECT provider_key, COUNT(*)::bigint AS connector_count
            FROM company_connectors
@@ -1393,7 +1415,7 @@ async fn discover_connectors(
            GROUP BY provider_key"#,
     )
     .bind(company_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| db_err("connectors", e))?;
     let configured_map = configured
@@ -1419,7 +1441,7 @@ async fn discover_connectors(
         )
         .bind(company_id)
         .bind(user_ref)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| db_err("connectors", e))?
     } else {
@@ -1434,7 +1456,7 @@ async fn discover_connectors(
                ORDER BY lower(provider), lower(account_ref)"#,
         )
         .bind(company_id)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| db_err("connectors", e))?
     };
@@ -1452,7 +1474,7 @@ async fn discover_connectors(
         )
         .bind(company_id)
         .bind(session_key)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| db_err("connectors", e))?
     } else {
@@ -1525,7 +1547,7 @@ async fn discover_connectors(
     )
     .bind(company_id)
     .bind(&q)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| db_err("connectors", e))?;
 
@@ -1646,6 +1668,12 @@ async fn discover_connectors(
     });
     matches.truncate(limit);
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({
         "query": body.query,
         "session_key": body.session_key,

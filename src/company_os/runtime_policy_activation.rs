@@ -6,8 +6,8 @@
 //! behavior changes.
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Extension, Path, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -54,7 +54,8 @@ struct ImportBestConfigBody {
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
-    activated_by: Option<String>,
+    #[serde(rename = "activated_by")]
+    _activated_by: Option<String>,
     #[serde(default)]
     source_ref: Option<String>,
 }
@@ -80,6 +81,8 @@ fn policy_from_best_config(best: &Value, source_ref: &str) -> Value {
 async fn import_best_config_runtime_policy(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ImportBestConfigBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -94,13 +97,6 @@ async fn import_best_config_runtime_policy(
         ));
     }
 
-    let actor = body
-        .activated_by
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("operator")
-        .to_string();
     let title = body
         .title
         .as_deref()
@@ -124,6 +120,20 @@ async fn import_best_config_runtime_policy(
     let version = format!("eval-best-{}", chrono::Utc::now().format("%Y%m%d%H%M%S"));
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
     sqlx::query(
         "UPDATE runtime_policy_versions SET is_active = false WHERE company_id = $1 AND is_active = true",
     )
@@ -156,11 +166,14 @@ async fn import_best_config_runtime_policy(
     .bind(company_id)
     .bind(&actor)
     .bind(version_id.to_string())
-    .bind(SqlxJson(json!({
-        "version": version,
-        "title": title,
-        "source_ref": source_ref,
-    })))
+    .bind(SqlxJson(super::work_package_governance::with_governance(
+        json!({
+            "version": version,
+            "title": title,
+            "source_ref": source_ref,
+        }),
+        &governance,
+    )))
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
@@ -179,15 +192,16 @@ async fn import_best_config_runtime_policy(
 #[derive(Deserialize)]
 struct ActivatePolicyBody {
     #[serde(default)]
-    activated_by: Option<String>,
+    #[serde(rename = "activated_by")]
+    _activated_by: Option<String>,
     #[serde(default)]
     version: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct RollbackPolicyBody {
-    #[serde(default)]
-    actor: Option<String>,
+    #[serde(default, rename = "actor")]
+    _actor: Option<String>,
     #[serde(default)]
     reason: Option<String>,
 }
@@ -278,13 +292,14 @@ async fn get_active_runtime_policy(
 async fn activate_runtime_policy_delta(
     State(st): State<ConsoleState>,
     Path((company_id, delta_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ActivatePolicyBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
 
-    let actor = clean_actor(body.activated_by.as_deref(), "operator");
     let delta = sqlx::query_as::<_, (String, String, SqlxJson<Value>, SqlxJson<Value>, String)>(
         r#"SELECT title, rationale, delta, evidence, status
            FROM runtime_policy_deltas
@@ -339,6 +354,20 @@ async fn activate_runtime_policy_delta(
         .unwrap_or_else(|| format!("runtime-policy-{delta_id}"));
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
     sqlx::query(
         "UPDATE runtime_policy_versions SET is_active = false WHERE company_id = $1 AND is_active = true",
     )
@@ -372,11 +401,14 @@ async fn activate_runtime_policy_delta(
     .bind(company_id)
     .bind(&actor)
     .bind(version_id.to_string())
-    .bind(SqlxJson(json!({
-        "source_delta_id": delta_id,
-        "version": version,
-        "title": title
-    })))
+    .bind(SqlxJson(super::work_package_governance::with_governance(
+        json!({
+            "source_delta_id": delta_id,
+            "version": version,
+            "title": title
+        }),
+        &governance,
+    )))
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
@@ -393,14 +425,15 @@ async fn activate_runtime_policy_delta(
 
 async fn rollback_runtime_policy_version(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Path((company_id, version_id)): Path<(Uuid, Uuid)>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<RollbackPolicyBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
 
-    let actor = clean_actor(body.actor.as_deref(), "operator");
     let reason = body
         .reason
         .as_deref()
@@ -409,6 +442,20 @@ async fn rollback_runtime_policy_version(
         .unwrap_or("operator rollback");
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
     let affected = sqlx::query(
         r#"UPDATE runtime_policy_versions
            SET is_active = false, rolled_back_at = now(), rollback_reason = $1
@@ -437,7 +484,10 @@ async fn rollback_runtime_policy_version(
     .bind(company_id)
     .bind(&actor)
     .bind(version_id.to_string())
-    .bind(SqlxJson(json!({ "reason": reason })))
+    .bind(SqlxJson(super::work_package_governance::with_governance(
+        json!({ "reason": reason }),
+        &governance,
+    )))
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
@@ -449,13 +499,6 @@ async fn rollback_runtime_policy_version(
         "active": false,
         "rolled_back": true
     })))
-}
-
-fn clean_actor(raw: Option<&str>, fallback: &str) -> String {
-    raw.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(fallback)
-        .to_string()
 }
 
 fn db_err(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {

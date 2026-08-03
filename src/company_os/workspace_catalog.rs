@@ -5,7 +5,7 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
 };
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::get,
     Json, Router,
@@ -264,14 +264,15 @@ struct IngestEmailOperatorBody {
 #[derive(Debug, Deserialize)]
 struct ProposeEmailReplyBody {
     suggested_reply: String,
-    #[serde(default)]
-    agent_name: Option<String>,
+    #[serde(default, rename = "agent_name")]
+    _agent_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct DecideEmailReplyBody {
     decision: String,
-    actor: String,
+    #[serde(rename = "actor")]
+    _actor: String,
     #[serde(default)]
     reason: Option<String>,
 }
@@ -1278,8 +1279,8 @@ struct PutThreadSessionBody {
     state: Option<Value>,
     #[serde(default)]
     is_active: Option<bool>,
-    #[serde(default)]
-    created_by: Option<String>,
+    #[serde(default, rename = "created_by")]
+    _created_by: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2878,6 +2879,8 @@ async fn get_company_profile(
 async fn put_company_profile(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PutCompanyProfileBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -2886,6 +2889,26 @@ async fn put_company_profile(
     verify_company(pool, company_id).await?;
     let infer_defaults = body.infer_defaults.unwrap_or(false);
     let inferred = inferred_profile_row(pool, company_id).await?;
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
     let row = sqlx::query_as::<_, CompanyProfileRow>(
         r#"INSERT INTO company_profiles
               (company_id, industry, business_model, channel_mix, compliance_level, size_tier, inferred, profile_source, metadata)
@@ -2957,9 +2980,15 @@ async fn put_company_profile(
             .filter(|_| !infer_defaults)
             .unwrap_or_else(|| inferred.metadata.0.clone()),
     ))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("put_company_profile", &e))?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "profile": row })))
 }
 
@@ -3103,6 +3132,8 @@ async fn list_connectors(
 async fn upsert_connector(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<UpsertConnectorBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -3123,6 +3154,26 @@ async fn upsert_connector(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("api_key");
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let row = sqlx::query_as::<_, CompanyConnectorRow>(
         r#"INSERT INTO company_connectors
               (company_id, connector_key, label, provider_key, base_url, auth_mode, credential_provider_key, policy, metadata, status)
@@ -3150,9 +3201,15 @@ async fn upsert_connector(
     .bind(body.credential_provider_key.as_deref().map(|s| s.trim().to_ascii_lowercase()))
     .bind(SqlxJson(body.policy.unwrap_or_else(|| json!({}))))
     .bind(SqlxJson(body.metadata.unwrap_or_else(|| json!({}))))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("upsert_connector", &e))?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok((StatusCode::CREATED, Json(json!({ "connector": row }))))
 }
 
@@ -3448,12 +3505,12 @@ async fn list_email_operator_queue(
 async fn ingest_email_operator_item(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<IngestEmailOperatorBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    verify_company(pool, company_id).await?;
     if body.mailbox.trim().is_empty()
         || body.from_address.trim().is_empty()
         || body.subject.trim().is_empty()
@@ -3464,6 +3521,17 @@ async fn ingest_email_operator_item(
             Json(json!({"error":"mailbox, from_address, subject, and body_text are required"})),
         ));
     }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("ingest_email_operator_item.begin", &e))?;
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let row = sqlx::query_as::<_, EmailOperatorQueueRow>(
         r#"INSERT INTO company_email_operator_queue
               (company_id, connector_key, mailbox, thread_id, message_id, from_address, subject, body_text, metadata, status)
@@ -3482,15 +3550,30 @@ async fn ingest_email_operator_item(
     .bind(body.subject.trim())
     .bind(body.body_text.trim())
     .bind(SqlxJson(body.metadata.unwrap_or_else(|| json!({}))))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("ingest_email_operator_item", &e))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "email_operator_item_ingested",
+        "email_operator_item",
+        &row.id.to_string(),
+        json!({"mailbox": row.mailbox, "status": row.status}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("ingest_email_operator_item.commit", &e))?;
     Ok((StatusCode::CREATED, Json(json!({ "item": row }))))
 }
 
 async fn propose_email_reply(
     State(st): State<ConsoleState>,
     Path(item_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<ProposeEmailReplyBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -3502,27 +3585,46 @@ async fn propose_email_reply(
             Json(json!({"error":"suggested_reply required"})),
         ));
     }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("propose_email_reply.begin", &e))?;
+    let company_id: Uuid = sqlx::query_scalar(
+        "SELECT company_id FROM company_email_operator_queue WHERE id=$1 FOR UPDATE",
+    )
+    .bind(item_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| db_err("propose_email_reply.company", &e))?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"email queue item not found"})),
+        )
+    })?;
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let row = sqlx::query_as::<_, EmailOperatorQueueRow>(
         r#"UPDATE company_email_operator_queue
            SET suggested_reply = $2,
                suggested_by_agent = $3,
                status = 'pending_approval',
                updated_at = NOW()
-           WHERE id = $1
+           WHERE id = $1 AND company_id = $4
            RETURNING id, company_id, connector_key, mailbox, thread_id, message_id, from_address, subject, body_text,
                      suggested_reply, suggested_by_agent, status, owner_decision, decided_by, decided_at, sent_at, metadata,
                      created_at::text, updated_at::text"#,
     )
     .bind(item_id)
     .bind(body.suggested_reply.trim())
-    .bind(
-        body.agent_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("company_agent"),
-    )
-    .fetch_optional(pool)
+    .bind(&actor)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| db_err("propose_email_reply", &e))?;
     let Some(item) = row else {
@@ -3531,12 +3633,27 @@ async fn propose_email_reply(
             Json(json!({"error":"email queue item not found"})),
         ));
     };
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "email_reply_proposed",
+        "email_operator_item",
+        &item_id.to_string(),
+        json!({"status": item.status}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("propose_email_reply.commit", &e))?;
     Ok(Json(json!({ "item": item })))
 }
 
 async fn decide_email_reply(
     State(st): State<ConsoleState>,
     Path(item_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<DecideEmailReplyBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -3554,26 +3671,38 @@ async fn decide_email_reply(
         }
     };
 
-    if matches!(next_status, "sent") {
-        let existing = sqlx::query_as::<_, EmailOperatorQueueRow>(
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("decide_email_reply.begin", &e))?;
+    let existing = sqlx::query_as::<_, EmailOperatorQueueRow>(
             r#"SELECT id, company_id, connector_key, mailbox, thread_id, message_id, from_address, subject, body_text,
                       suggested_reply, suggested_by_agent, status, owner_decision, decided_by, decided_at, sent_at, metadata,
                       created_at::text, updated_at::text
-               FROM company_email_operator_queue WHERE id = $1"#,
+               FROM company_email_operator_queue WHERE id = $1 FOR UPDATE"#,
         )
         .bind(item_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| db_err("decide_email_reply_prefetch", &e))?;
-        let Some(item) = existing else {
-            return Err((
-                StatusCode::NOT_FOUND,
-                Json(json!({"error":"email queue item not found"})),
-            ));
-        };
-        if let Some(agent) = item.suggested_by_agent.as_deref() {
+    let Some(existing) = existing else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"email queue item not found"})),
+        ));
+    };
+    let company_id = existing.company_id;
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    if matches!(next_status, "sent") {
+        if let Some(agent) = existing.suggested_by_agent.as_deref() {
             super::separate_verifier::require_distinct_verifier(
-                body.actor.trim(),
+                &actor,
                 agent,
                 "email_operator_approve",
             )?;
@@ -3589,17 +3718,18 @@ async fn decide_email_reply(
                status = $4,
                metadata = metadata || jsonb_build_object('decision_reason', COALESCE($5, '')),
                updated_at = NOW()
-           WHERE id = $1
+           WHERE id = $1 AND company_id = $6
            RETURNING id, company_id, connector_key, mailbox, thread_id, message_id, from_address, subject, body_text,
                      suggested_reply, suggested_by_agent, status, owner_decision, decided_by, decided_at, sent_at, metadata,
                      created_at::text, updated_at::text"#,
     )
     .bind(item_id)
-    .bind(decision)
-    .bind(body.actor.trim())
+    .bind(&decision)
+    .bind(&actor)
     .bind(next_status)
     .bind(body.reason.as_deref())
-    .fetch_optional(pool)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| db_err("decide_email_reply", &e))?;
     let Some(item) = row else {
@@ -3608,6 +3738,20 @@ async fn decide_email_reply(
             Json(json!({"error":"email queue item not found"})),
         ));
     };
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "email_reply_decided",
+        "email_operator_item",
+        &item_id.to_string(),
+        json!({"decision": decision, "status": next_status}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("decide_email_reply.commit", &e))?;
     Ok(Json(json!({ "item": item })))
 }
 
@@ -3767,7 +3911,9 @@ async fn list_thread_sessions(
 
 async fn put_thread_session(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Path(company_id): Path<Uuid>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PutThreadSessionBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -3783,6 +3929,24 @@ async fn put_thread_session(
     }
     let participants = body.participants.unwrap_or_else(|| json!([]));
     let state = body.state.unwrap_or_else(|| json!({}));
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("put_thread_session_begin", &e))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
+    let (actor, _) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
     let row = sqlx::query_as::<_, SharedThreadSessionRow>(
         r#"INSERT INTO shared_thread_sessions
               (company_id, session_key, title, participants, state, is_active, created_by)
@@ -3803,10 +3967,13 @@ async fn put_thread_session(
     .bind(SqlxJson(participants))
     .bind(SqlxJson(state))
     .bind(body.is_active.unwrap_or(true))
-    .bind(body.created_by.as_deref())
-    .fetch_one(pool)
+    .bind(&actor)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("put_thread_session", &e))?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("put_thread_session_commit", &e))?;
     Ok(Json(json!({ "session": row })))
 }
 
@@ -3881,4 +4048,215 @@ async fn post_join_thread_session(
         .await
         .map_err(|e| db_err("join_thread_session_commit", &e))?;
     Ok(Json(json!({ "session": row })))
+}
+
+#[cfg(test)]
+mod email_mutation_authorization_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Method, Request};
+    use sqlx::PgPool;
+    use tower::ServiceExt;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn email_mutations_require_verified_principal(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO companies (slug,display_name,metadata)
+               VALUES ('email-auth-routes','email-auth-routes',
+                 jsonb_build_object('work_package_policy',jsonb_build_object(
+                   'require_principal_token',true,'enforce_delegation',true)))
+               RETURNING id"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let item_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_email_operator_queue
+               (company_id,mailbox,from_address,subject,body_text,status)
+               VALUES($1,'ops@example.com','sender@example.com','subject','body','pending_draft')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-email-auth-routes"),
+            Some(pool),
+        );
+        let cases = [
+            (
+                format!("/api/company/companies/{company_id}/email/operator-queue"),
+                json!({
+                    "mailbox":"ops@example.com","from_address":"sender@example.com",
+                    "subject":"unauthorized","body_text":"body"
+                }),
+            ),
+            (
+                format!("/api/company/email/operator-queue/{item_id}/propose-reply"),
+                json!({"suggested_reply":"unauthorized","agent_name":"forged-agent"}),
+            ),
+            (
+                format!("/api/company/email/operator-queue/{item_id}/decision"),
+                json!({"decision":"reject","actor":"forged-owner"}),
+            ),
+        ];
+        for (uri, body) in cases {
+            let response = router()
+                .with_state(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(&uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        }
+
+        let pool = state.company_db.as_ref().unwrap();
+        let owner_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'owner','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let worker_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'email-worker','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let token = "hsmp_email_route_scope_test_token";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,'email-worker',$2,'owner','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            token,
+        ))
+        .bind(worker_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let delegation_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,'owner','email-worker','company_os:memory',now()+interval '1 hour',
+                      'company_agent',$2,'company_agent',$3) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(owner_id)
+        .bind(worker_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        async fn post(state: ConsoleState, uri: String, token: &str, body: Value) -> StatusCode {
+            router()
+                .with_state(state)
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(uri)
+                        .header("content-type", "application/json")
+                        .header(
+                            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                            token,
+                        )
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+        }
+
+        let propose_uri = format!("/api/company/email/operator-queue/{item_id}/propose-reply");
+        assert_eq!(
+            post(
+                state.clone(),
+                propose_uri.clone(),
+                token,
+                json!({"suggested_reply":"wrong scope","agent_name":"forged-agent"}),
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        sqlx::query("UPDATE company_delegations SET action_scope=$2 WHERE id=$1")
+            .bind(delegation_id)
+            .bind(super::super::work_package_governance::SCOPE_CONNECTORS)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            post(
+                state.clone(),
+                propose_uri,
+                token,
+                json!({"suggested_reply":"scoped reply","agent_name":"forged-agent"}),
+            )
+            .await,
+            StatusCode::OK
+        );
+        let proposed_by: String = sqlx::query_scalar(
+            "SELECT suggested_by_agent FROM company_email_operator_queue WHERE id=$1",
+        )
+        .bind(item_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(proposed_by, "email-worker");
+        assert_eq!(
+            post(
+                state.clone(),
+                format!("/api/company/email/operator-queue/{item_id}/decision"),
+                token,
+                json!({"decision":"reject","actor":"forged-owner"}),
+            )
+            .await,
+            StatusCode::OK
+        );
+        let decided_by: String =
+            sqlx::query_scalar("SELECT decided_by FROM company_email_operator_queue WHERE id=$1")
+                .bind(item_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(decided_by, "email-worker");
+
+        let foreign_company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('email-auth-foreign','foreign') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let foreign_item_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_email_operator_queue
+               (company_id,mailbox,from_address,subject,body_text,status)
+               VALUES($1,'ops@example.com','sender@example.com','foreign','body','pending_draft')
+               RETURNING id"#,
+        )
+        .bind(foreign_company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            post(
+                state,
+                format!("/api/company/email/operator-queue/{foreign_item_id}/propose-reply"),
+                token,
+                json!({"suggested_reply":"cross tenant"}),
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
 }

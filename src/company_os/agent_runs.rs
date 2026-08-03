@@ -1,8 +1,8 @@
 //! Agent execution runs (`agent_runs`) and inline feedback (`run_feedback_events`), with optional promotion to `tasks`.
 
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -170,7 +170,8 @@ struct PatchRunBody {
 
 #[derive(Deserialize)]
 struct FeedbackBody {
-    actor: String,
+    #[serde(default, rename = "actor")]
+    _actor: String,
     body: String,
     #[serde(default)]
     kind: Option<String>,
@@ -469,6 +470,8 @@ async fn list_agent_runs(
 async fn post_agent_run(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<CreateRunBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -589,6 +592,30 @@ async fn post_agent_run(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
+    // The transaction opens here, below the read-only idempotency short-circuit above, so that
+    // early `return Ok` never has to decide whether to commit.
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let row = sqlx::query_as::<_, AgentRunRow>(
         r#"INSERT INTO agent_runs
            (company_id, task_id, company_agent_id, external_run_id, external_system, status, summary, meta)
@@ -603,9 +630,15 @@ async fn post_agent_run(
     .bind(&ext_sys)
     .bind(summary)
     .bind(meta)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -685,6 +718,8 @@ async fn get_agent_run(
 async fn patch_agent_run(
     State(st): State<ConsoleState>,
     Path((company_id, run_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PatchRunBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -734,6 +769,20 @@ async fn patch_agent_run(
                 Json(json!({ "error": e.to_string() })),
             )
         })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let current: Option<(Option<Uuid>, String, SqlxJson<Value>)> = sqlx::query_as(
         "SELECT task_id,status,meta FROM agent_runs WHERE id=$1 AND company_id=$2 FOR UPDATE",
     )
@@ -869,19 +918,14 @@ async fn patch_agent_run(
 
 async fn post_run_feedback(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Path((company_id, run_id)): Path<(Uuid, Uuid)>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<FeedbackBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let actor = body.actor.trim();
-    if actor.is_empty() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "actor required" })),
-        ));
-    }
     let text = body.body.trim();
     if text.is_empty() {
         return Err((
@@ -906,6 +950,20 @@ async fn post_run_feedback(
                 Json(json!({ "error": error.to_string() })),
             )
         })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let (actor, _) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let feedback_id: Option<Uuid> =
         sqlx::query_scalar("SELECT company_runtime_append_run_feedback($1,$2,$3,$4,$5,$6,$7)")
             .bind(company_id)
@@ -917,7 +975,7 @@ async fn post_run_feedback(
                     .map(|value| value.trim())
                     .filter(|value| !value.is_empty()),
             )
-            .bind(actor)
+            .bind(&actor)
             .bind(&kind)
             .bind(text)
             .fetch_one(&mut *tx)
@@ -975,6 +1033,8 @@ async fn post_run_feedback(
 async fn post_promote_feedback_to_task(
     State(st): State<ConsoleState>,
     Path((company_id, run_id, event_id)): Path<(Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PromoteBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -996,6 +1056,20 @@ async fn post_promote_feedback_to_task(
                 Json(json!({ "error": e.to_string() })),
             )
         })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
 
     let event_ok: Option<(Uuid,)> = sqlx::query_as(
         r#"SELECT id FROM run_feedback_events
@@ -1130,6 +1204,47 @@ async fn post_promote_feedback_to_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Seed an owner principal plus the admission the central middleware would have inserted, so a
+    /// handler that now revalidates inside its own transaction runs against a real identity.
+    async fn seed_admission(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        name: &str,
+    ) -> (HeaderMap, super::super::http_api::VerifiedMutationAdmission) {
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let raw = format!("hsmp_admission_{name}_{company_id}");
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4) ON CONFLICT (token_hash) DO NOTHING",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(super::super::work_package_governance::hash_principal_token(&raw))
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            raw.parse().unwrap(),
+        );
+        (
+            headers,
+            super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: name.to_string(),
+                platform_authority: false,
+            },
+        )
+    }
 
     mod canonical_running_reconciliation_tests;
     mod pending_feedback_tests;
@@ -1292,9 +1407,13 @@ mod tests {
             std::path::PathBuf::from("/tmp/hsm-generic-run-terminal"),
             Some(pool.clone()),
         );
+        let (refused_headers, refused_admission) =
+            seed_admission(&pool, company_id, "run-probe").await;
         let refused = patch_agent_run(
             State(state),
             Path((company_id, run_id)),
+            refused_headers,
+            Extension(refused_admission),
             Json(PatchRunBody {
                 status: Some("success".into()),
                 expected_status: Some("running".into()),
@@ -1328,9 +1447,13 @@ mod tests {
             std::path::PathBuf::from("/tmp/hsm-generic-run-content"),
             Some(pool.clone()),
         );
+        let (content_refused_headers, content_refused_admission) =
+            seed_admission(&pool, company_id, "run-probe").await;
         let content_refused = patch_agent_run(
             State(state),
             Path((company_id, run_id)),
+            content_refused_headers,
+            Extension(content_refused_admission),
             Json(PatchRunBody {
                 status: None,
                 expected_status: None,
@@ -1364,9 +1487,13 @@ mod tests {
             std::path::PathBuf::from("/tmp/hsm-generic-run-terminal-rewind"),
             Some(pool.clone()),
         );
+        let (rewind_headers, rewind_admission) =
+            seed_admission(&pool, company_id, "run-probe").await;
         let rewind = patch_agent_run(
             State(state),
             Path((company_id, run_id)),
+            rewind_headers,
+            Extension(rewind_admission),
             Json(PatchRunBody {
                 status: Some("running".into()),
                 expected_status: Some("success".into()),
@@ -1414,9 +1541,13 @@ mod tests {
             std::path::PathBuf::from("/tmp/hsm-observational-run-finalize"),
             Some(pool.clone()),
         );
+        let (created_headers, created_admission) =
+            seed_admission(&pool, company_id, "run-probe").await;
         let created = post_agent_run(
             State(state.clone()),
             Path(company_id),
+            created_headers,
+            Extension(created_admission),
             Json(CreateRunBody {
                 task_id: Some(task_id),
                 company_agent_id: None,
@@ -1444,9 +1575,13 @@ mod tests {
         );
         assert_eq!(created.1 .0["run"]["meta"]["caller_note"], "preserved");
 
+        let (finalized_headers, finalized_admission) =
+            seed_admission(&pool, company_id, "run-probe").await;
         let finalized = patch_agent_run(
             State(state.clone()),
             Path((company_id, run_id)),
+            finalized_headers,
+            Extension(finalized_admission),
             Json(PatchRunBody {
                 status: Some("success".into()),
                 expected_status: Some("running".into()),
@@ -1498,9 +1633,13 @@ mod tests {
         assert_eq!(public.0["run"]["meta"]["caller_note"], "preserved");
         assert_eq!(public.0["run"]["meta"]["caller_result"], "kept");
 
+        let (replay_headers, replay_admission) =
+            seed_admission(&pool, company_id, "run-probe").await;
         let replay = patch_agent_run(
             State(state),
             Path((company_id, run_id)),
+            replay_headers,
+            Extension(replay_admission),
             Json(PatchRunBody {
                 status: Some("success".into()),
                 expected_status: Some("running".into()),
@@ -1638,9 +1777,13 @@ mod tests {
             .expect("pending run is listed");
         assert_pending_run_is_masked(listed);
 
+        let (patch_refused_headers, patch_refused_admission) =
+            seed_admission(&pool, company_id, "run-probe").await;
         let patch_refused = patch_agent_run(
             State(state.clone()),
             Path((company_id, run_id)),
+            patch_refused_headers,
+            Extension(patch_refused_admission),
             Json(PatchRunBody {
                 status: None,
                 expected_status: None,
@@ -1662,9 +1805,13 @@ mod tests {
             "task_bound_run_lifecycle_writer_forbidden"
         );
 
+        let (idempotent_headers, idempotent_admission) =
+            seed_admission(&pool, company_id, "run-probe").await;
         let idempotent = post_agent_run(
             State(state),
             Path(company_id),
+            idempotent_headers,
+            Extension(idempotent_admission),
             Json(CreateRunBody {
                 task_id: Some(task_id),
                 company_agent_id: None,

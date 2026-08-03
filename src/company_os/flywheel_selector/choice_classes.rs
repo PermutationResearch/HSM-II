@@ -10,7 +10,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::get,
-    Json, Router,
+    Extension, Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -225,6 +225,7 @@ async fn record_policy(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<crate::company_os::http_api::VerifiedMutationAdmission>,
     Json(body): Json<RecordPolicyBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Some(pool) = st.company_db.as_ref() else {
@@ -235,6 +236,20 @@ async fn record_policy(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(db_error)?;
+    admission.require_company(company_id)?;
+    crate::company_os::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        crate::company_os::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    crate::company_os::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        crate::company_os::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let row: Value = sqlx::query_scalar(
         r#"SELECT to_jsonb(result) FROM public.company_record_flywheel_choice_class_policy(
                $1,$2,$3,$4,$5,$6,$7,$8
@@ -270,6 +285,7 @@ async fn mutate_control(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<crate::company_os::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ControlBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Some(pool) = st.company_db.as_ref() else {
@@ -280,6 +296,20 @@ async fn mutate_control(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(db_error)?;
+    admission.require_company(company_id)?;
+    crate::company_os::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        crate::company_os::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    crate::company_os::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        crate::company_os::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let row: Value = sqlx::query_scalar(
         r#"SELECT to_jsonb(result) FROM public.company_apply_flywheel_choice_class_control(
                $1,$2,$3,$4,$5,$6,$7
@@ -358,6 +388,32 @@ mod tests {
             .fetch_one(pool)
             .await
             .unwrap()
+    }
+
+    /// Build the admission axum would have inserted, deriving the actor from the principal token
+    /// in `headers` so a test can never assert against a mismatched identity.
+    async fn admission_for(
+        pool: &PgPool,
+        company_id: Uuid,
+        headers: &HeaderMap,
+    ) -> Extension<crate::company_os::http_api::VerifiedMutationAdmission> {
+        let token = headers
+            .get(PRINCIPAL_TOKEN_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .expect("principal token header");
+        let actor: String = sqlx::query_scalar(
+            "SELECT principal FROM company_principal_tokens WHERE company_id=$1 AND token_hash=$2",
+        )
+        .bind(company_id)
+        .bind(hash_principal_token(token))
+        .fetch_one(pool)
+        .await
+        .expect("principal for token");
+        Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor,
+            platform_authority: false,
+        })
     }
 
     async fn admin(pool: &PgPool, company_id: Uuid, name: &str) -> (Uuid, String, HeaderMap) {
@@ -726,6 +782,7 @@ mod tests {
             State(app.clone()),
             Path(company_id),
             proposer_headers.clone(),
+            admission_for(&pool, company_id, &proposer_headers).await,
             Json(RecordPolicyBody {
                 choice_class: "memory_retrieval".into(),
                 policy_version: "memory-policy-v1".into(),
@@ -743,7 +800,8 @@ mod tests {
         let self_approval = mutate_control(
             State(app.clone()),
             Path(company_id),
-            proposer_headers,
+            proposer_headers.clone(),
+            admission_for(&pool, company_id, &proposer_headers).await,
             Json(ControlBody {
                 action: "approve".into(),
                 choice_class: "memory_retrieval".into(),
@@ -760,6 +818,7 @@ mod tests {
             State(app.clone()),
             Path(company_id),
             approver_headers.clone(),
+            admission_for(&pool, company_id, &approver_headers).await,
             Json(ControlBody {
                 action: "approve".into(),
                 choice_class: "memory_retrieval".into(),
@@ -775,6 +834,7 @@ mod tests {
             State(app.clone()),
             Path(company_id),
             approver_headers.clone(),
+            admission_for(&pool, company_id, &approver_headers).await,
             Json(RecordPolicyBody {
                 choice_class: "model_choice".into(),
                 policy_version: "model-policy-v1".into(),
@@ -793,7 +853,8 @@ mod tests {
         let _ = mutate_control(
             State(app.clone()),
             Path(company_id),
-            memory_approver_headers,
+            memory_approver_headers.clone(),
+            admission_for(&pool, company_id, &memory_approver_headers).await,
             Json(ControlBody {
                 action: "approve".into(),
                 choice_class: "model_choice".into(),
@@ -860,6 +921,7 @@ mod tests {
             State(app.clone()),
             Path(company_id),
             proposer_headers.clone(),
+            admission_for(&pool, company_id, &proposer_headers).await,
             Json(RecordPolicyBody {
                 choice_class: "decomposition".into(),
                 policy_version: "decomposition-v1".into(),
@@ -916,6 +978,7 @@ mod tests {
             State(app.clone()),
             Path(company_id),
             proposer_headers.clone(),
+            admission_for(&pool, company_id, &proposer_headers).await,
             Json(RecordPolicyBody {
                 choice_class: "decomposition".into(),
                 policy_version: "decomposition-v1".into(),
@@ -1034,7 +1097,8 @@ mod tests {
         let decomposition = record_policy(
             State(app.clone()),
             Path(company_id),
-            proposer_headers,
+            proposer_headers.clone(),
+            admission_for(&pool, company_id, &proposer_headers).await,
             Json(RecordPolicyBody {
                 choice_class: "decomposition".into(),
                 policy_version: "decomposition-v1".into(),
@@ -1052,7 +1116,8 @@ mod tests {
         let _ = mutate_control(
             State(app),
             Path(company_id),
-            approver_headers,
+            approver_headers.clone(),
+            admission_for(&pool, company_id, &approver_headers).await,
             Json(ControlBody {
                 action: "approve".into(),
                 choice_class: "decomposition".into(),
@@ -1088,7 +1153,8 @@ mod tests {
         let proposed = record_policy(
             State(app.clone()),
             Path(company_a),
-            proposer_a,
+            proposer_a.clone(),
+            admission_for(&pool, company_a, &proposer_a).await,
             Json(RecordPolicyBody {
                 choice_class: "tool_choice".into(),
                 policy_version: "tool-v1".into(),
@@ -1106,7 +1172,8 @@ mod tests {
         let foreign = mutate_control(
             State(app.clone()),
             Path(company_b),
-            approver_b,
+            approver_b.clone(),
+            admission_for(&pool, company_b, &approver_b).await,
             Json(ControlBody {
                 action: "approve".into(),
                 choice_class: "tool_choice".into(),
@@ -1123,6 +1190,7 @@ mod tests {
             State(app.clone()),
             Path(company_a),
             approver_a.clone(),
+            admission_for(&pool, company_a, &approver_a).await,
             Json(ControlBody {
                 action: "approve".into(),
                 choice_class: "tool_choice".into(),
@@ -1136,7 +1204,8 @@ mod tests {
         let _ = mutate_control(
             State(app.clone()),
             Path(company_a),
-            approver_a,
+            approver_a.clone(),
+            admission_for(&pool, company_a, &approver_a).await,
             Json(ControlBody {
                 action: "revoke".into(),
                 choice_class: "tool_choice".into(),
@@ -1186,6 +1255,7 @@ mod tests {
                 State(app.clone()),
                 Path(company_id),
                 proposer.clone(),
+                admission_for(&pool, company_id, &proposer).await,
                 Json(RecordPolicyBody {
                     choice_class: class.slug().into(),
                     policy_version: format!("{}-policy-v1", class.slug()),
@@ -1203,6 +1273,7 @@ mod tests {
                 State(app.clone()),
                 Path(company_id),
                 approver.clone(),
+                admission_for(&pool, company_id, &approver).await,
                 Json(ControlBody {
                     action: "approve".into(),
                     choice_class: class.slug().into(),
@@ -1217,7 +1288,8 @@ mod tests {
         let other = record_policy(
             State(app.clone()),
             Path(other_company_id),
-            other_proposer,
+            other_proposer.clone(),
+            admission_for(&pool, other_company_id, &other_proposer).await,
             Json(RecordPolicyBody {
                 choice_class: "memory_retrieval".into(),
                 policy_version: "other-memory-v1".into(),

@@ -24,7 +24,7 @@ use super::work_package_governance::{
     delegation_enforced_tx, governance_context_tx, hash_principal_token, known_scopes,
     mint_principal_token, model_id_hint, policy_setting_named_tx, principal_identity_ref_tx,
     principal_is_active_tx, redact_text, redact_value, resolve_admin_principal_tx,
-    resolve_principal_tx, usable_admin_token_count_tx, with_governance, SCOPE_CONTEXT,
+    resolve_principal_tx, usable_admin_token_count_tx, with_governance, SCOPE_ANY, SCOPE_CONTEXT,
     SCOPE_DAEMON, SCOPE_HALO, SCOPE_POLICY, SCOPE_WORKFLOW,
 };
 use super::work_packages::{
@@ -182,6 +182,46 @@ const RECEIPT_PRINCIPAL_TOKEN: &str =
 /// contradicts the claimed actor is a 403 (impersonation attempt), and a valid
 /// token binds the effective actor to the token's principal. Without a token,
 /// the claimed actor is used and the transport-level auth mode is recorded.
+/// Handler-owned admission for the work-package work-action lane.
+///
+/// Every route reaching this helper is registered in
+/// `HANDLER_OWNED_ADMISSION_ROUTES`, so the central guard has already released
+/// its connection and the serialization it used to provide now lives here — in
+/// the same transaction that performs the mutation. Registration and the lock
+/// have to move together: taking the authority lock here while the central
+/// guard still held it across `next.run` would be a self-deadlock, not a fix.
+///
+/// Same order and the same four properties as
+/// [`super::http_tasks`]'s `task_mutation_guard_tx`, which the inventory gate
+/// verifies against this body rather than against its name: take the company
+/// authority lock first (matching the order the central guard used), resolve
+/// the principal inside the caller's transaction, build the governance context,
+/// and refuse an unscoped bearer where the company enforces delegation.
+///
+/// That last check is the substantive one. `resolve_principal_tx` alone admits
+/// an unscoped bearer whenever the company has not opted into delegation
+/// enforcement, so without it this lane would keep the shape of an
+/// authorization check while granting mutation authority to a shared token.
+///
+/// The guard resolves identity and builds the governance context; it does NOT
+/// decide the delegation refusal. That stays with the handler, which owns the
+/// transaction: [`enforce_delegation_or_deny`] takes the transaction by value
+/// because a denial must WRITE its `work_package_denied` receipt and commit it
+/// before the 403 returns. A borrow-based check here would refuse the request
+/// correctly and lose the audit record — caught by
+/// `enforcement_denies_unscoped_and_admits_delegated`, which asserts the denial
+/// lands in the ledger.
+///
+/// The governance context and the delegation-enforcement flag are returned
+/// rather than recomputed, so this is one read of each feeding both the
+/// handler's refusal decision and its receipt.
+///
+/// The `delegation_enforced_tx` call has to happen in THIS body, not merely
+/// somewhere down the call chain: the inventory resolves "reach" as this
+/// function plus its same-file transaction-taking siblings, and
+/// `resolve_principal_tx` lives in `work_package_governance`. Relying on that
+/// indirect call left the gate reporting "handler-owned admission route does
+/// not revalidate in its own transaction" for all five routes — correctly.
 async fn work_package_mutation_guard_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -203,7 +243,7 @@ async fn work_package_mutation_guard_tx(
     Ok((actor, auth.unwrap_or(Value::Null), governance, enforced))
 }
 
-/// Lifecycle-administration variant of [`resolve_principal`]: the anonymous
+/// Lifecycle-administration variant of [`work_package_mutation_guard_tx`]: the anonymous
 /// fallback is available only while the company has no active principal token.
 /// Every operation that administers authority (tokens, delegations, policy)
 /// must resolve through this — never through the work-action resolver, whose
@@ -1670,6 +1710,14 @@ async fn create_delegation(
             known_scopes().join(", ")
         )));
     }
+    if scope == SCOPE_ANY {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error":"global platform authority cannot be issued through a tenant delegation API"
+            })),
+        ));
+    }
     let expires_hours = body
         .expires_in_hours
         .map(|h| h.clamp(1, 24 * 90))
@@ -2088,16 +2136,30 @@ async fn issue_principal_token(
 /// company-creation response. Skips (returning `seeded: false`) when the
 /// company already has an owner/admin or an active token, so re-imports and
 /// onboarding replays cannot mint surprise authority.
+#[cfg(test)]
 pub(crate) async fn bootstrap_owner_principal(
     pool: &sqlx::PgPool,
     company_id: Uuid,
     mint_token: bool,
 ) -> Result<Value, sqlx::Error> {
-    const OWNER: &str = "owner";
     let mut tx = pool.begin().await?;
+    let result = bootstrap_owner_principal_in_tx(&mut tx, company_id, mint_token).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+/// Transaction-scoped form used by company-creation lanes. Keeping the company
+/// row and its first verifiable identity in one transaction prevents a failed
+/// authority bootstrap from committing an identity-less tenant.
+pub(crate) async fn bootstrap_owner_principal_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    mint_token: bool,
+) -> Result<Value, sqlx::Error> {
+    const OWNER: &str = "owner";
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1::text))")
         .bind(company_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
 
     let has_owner: bool = sqlx::query_scalar(
@@ -2105,13 +2167,13 @@ pub(crate) async fn bootstrap_owner_principal(
     )
     .bind(company_id)
     .bind(OWNER)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     let active_tokens: i64 = sqlx::query_scalar(
         r#"SELECT count(*) FROM company_principal_tokens t WHERE t.company_id=$1 AND t.status='active' AND (t.expires_at IS NULL OR t.expires_at>now()) AND ((t.principal_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents a WHERE a.company_id=$1 AND a.id=t.principal_id AND a.status='active')) OR (t.principal_kind='agent_binding' AND EXISTS (SELECT 1 FROM agent_bindings b WHERE b.company_id=$1 AND b.id=t.principal_id AND b.status='active')))"#,
     )
     .bind(company_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     if active_tokens > 0 {
         return Ok(
@@ -2126,18 +2188,17 @@ pub(crate) async fn bootstrap_owner_principal(
         )
         .bind(company_id)
         .bind(OWNER)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     }
     let owner_id: Uuid = sqlx::query_scalar(
         "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND role='owner'",
-    ).bind(company_id).bind(OWNER).fetch_one(&mut *tx).await?;
+    ).bind(company_id).bind(OWNER).fetch_one(&mut **tx).await?;
 
     // Callers that cannot surface a show-once token (batch imports) seed only
     // the owner agent: minting a token nobody can read would block the manual
     // self-issue bootstrap (it refuses while an active token exists).
     if !mint_token {
-        tx.commit().await?;
         return Ok(json!({
             "seeded": !has_owner,
             "owner_principal": OWNER,
@@ -2146,9 +2207,65 @@ pub(crate) async fn bootstrap_owner_principal(
         }));
     }
 
+    // A newly issued owner credential must be usable under the normal
+    // fail-closed local policy without acquiring authority over global
+    // control-plane objects. Seed every explicit tenant scope; `*` is reserved
+    // for the separately configured platform principal and is never
+    // self-grantable through company bootstrap or tenant delegation APIs.
+    sqlx::query(
+        r#"UPDATE companies
+           SET metadata = jsonb_set(
+             COALESCE(metadata, '{}'::jsonb),
+             '{work_package_policy}',
+             COALESCE(metadata->'work_package_policy', '{}'::jsonb)
+               || jsonb_build_object('require_principal_token', true, 'enforce_delegation', true),
+             true)
+           WHERE id=$1"#,
+    )
+    .bind(company_id)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        r#"UPDATE company_delegations
+           SET status='expired'
+           WHERE company_id=$1 AND status='active' AND expires_at<=clock_timestamp()"#,
+    )
+    .bind(company_id)
+    .execute(&mut **tx)
+    .await?;
+    let tenant_scopes = known_scopes()
+        .iter()
+        .copied()
+        .filter(|scope| *scope != SCOPE_ANY)
+        .collect::<Vec<_>>();
+    sqlx::query(
+        r#"INSERT INTO company_delegations
+           (company_id, grantor, grantee, action_scope, expires_at, metadata,
+            grantor_kind, grantor_id, grantee_kind, grantee_id)
+           SELECT $1, $2, $2, tenant_scope, now() + interval '720 hours',
+                  $3, 'company_agent', $4, 'company_agent', $4
+           FROM unnest($5::text[]) AS tenant_scope
+           WHERE NOT EXISTS (
+             SELECT 1 FROM company_delegations
+             WHERE company_id=$1 AND grantee_kind='company_agent' AND grantee_id=$4
+               AND action_scope=tenant_scope AND status='active'
+               AND expires_at>clock_timestamp()
+           )"#,
+    )
+    .bind(company_id)
+    .bind(OWNER)
+    .bind(SqlxJson(
+        json!({ "created_by": "company_creation_bootstrap" }),
+    ))
+    .bind(owner_id)
+    .bind(&tenant_scopes)
+    .execute(&mut **tx)
+    .await?;
+
     let token = mint_principal_token();
     let auth = json!({ "auth_mode": "root_transport_bootstrap" });
-    let governance = governance_context_tx(&mut tx, company_id, OWNER, "*", Some(&auth)).await?;
+    let governance =
+        governance_context_tx(tx, company_id, OWNER, SCOPE_POLICY, Some(&auth)).await?;
     let row = sqlx::query(
         r#"INSERT INTO company_principal_tokens
            (company_id, principal, token_hash, expires_at, created_by, principal_kind, principal_id)
@@ -2159,7 +2276,7 @@ pub(crate) async fn bootstrap_owner_principal(
     .bind(OWNER)
     .bind(hash_principal_token(&token))
     .bind(owner_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     let token_id = row.get::<Uuid, _>("id");
     let expires_at = row.get::<Option<String>, _>("expires_at");
@@ -2182,9 +2299,8 @@ pub(crate) async fn bootstrap_owner_principal(
         }),
         &governance,
     )))
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    tx.commit().await?;
 
     Ok(json!({
         "seeded": true,
@@ -2750,6 +2866,22 @@ deny:
         let token = issued["token"].as_str().unwrap();
         let mut auth = HeaderMap::new();
         auth.insert(PRINCIPAL_TOKEN_HEADER, token.parse().unwrap());
+
+        let wildcard = create_delegation(
+            State(state.clone()),
+            Path(company_id),
+            auth.clone(),
+            Json(DelegationBody {
+                grantor: "owner-a".into(),
+                grantee: "owner-a".into(),
+                action_scope: SCOPE_ANY.into(),
+                expires_in_hours: Some(1),
+                actor: None,
+            }),
+        )
+        .await
+        .expect_err("tenant owners cannot self-issue global platform authority");
+        assert_eq!(wildcard.0, StatusCode::FORBIDDEN);
 
         let disable_without_principal = patch_work_package_policy(
             State(state.clone()),
@@ -3964,6 +4096,24 @@ mod governance_bootstrap_tests {
         .await
         .expect("token count");
         assert_eq!(active_tokens, 1);
+        let (stored_hash, receipt_payload): (String, String) = sqlx::query_as(
+            r#"SELECT t.token_hash, g.payload::text
+               FROM company_principal_tokens t
+               JOIN governance_events g ON g.company_id=t.company_id
+                 AND g.action=$2 AND g.subject_id=t.id::text
+               WHERE t.company_id=$1"#,
+        )
+        .bind(company_id)
+        .bind(RECEIPT_PRINCIPAL_TOKEN)
+        .fetch_one(&pool)
+        .await
+        .expect("hash-only credential storage");
+        assert_eq!(stored_hash, hash_principal_token(token));
+        assert_ne!(stored_hash, token);
+        assert!(
+            !receipt_payload.contains(token),
+            "receipt leaked plaintext token"
+        );
         let receipts: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action=$2",
         )
@@ -3975,6 +4125,28 @@ mod governance_bootstrap_tests {
         assert_eq!(
             receipts, 1,
             "issuance must leave the same receipt as the manual path"
+        );
+        let policy_and_delegation: (bool, bool, bool, i64) = sqlx::query_as(
+            r#"SELECT
+                 COALESCE((metadata->'work_package_policy'->>'require_principal_token')::boolean, false),
+                 COALESCE((metadata->'work_package_policy'->>'enforce_delegation')::boolean, false),
+                 NOT EXISTS(SELECT 1 FROM company_delegations d
+                        WHERE d.company_id=companies.id AND d.grantee='owner'
+                          AND d.action_scope='*' AND d.status='active'
+                          AND d.expires_at>clock_timestamp()),
+                 (SELECT count(*) FROM company_delegations d
+                        WHERE d.company_id=companies.id AND d.grantee='owner'
+                          AND d.action_scope<>'*' AND d.status='active'
+                          AND d.expires_at>clock_timestamp())
+               FROM companies WHERE id=$1"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("bootstrap policy and delegation");
+        assert_eq!(
+            policy_and_delegation,
+            (true, true, true, (known_scopes().len() - 1) as i64)
         );
 
         // The minted token must authenticate through the real verify path.
@@ -3999,6 +4171,75 @@ mod governance_bootstrap_tests {
         .await
         .expect("token count");
         assert_eq!(still_one, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn failed_identity_bootstrap_rolls_back_the_new_company(pool: sqlx::PgPool) {
+        let slug = "bootstrap-atomic-failure";
+        let mut tx = pool.begin().await.expect("creation transaction");
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies (slug, display_name) VALUES ($1, 'Atomic Failure') RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("provisional company");
+
+        // Occupy the unique owner name with an inactive row. The bootstrap
+        // must try to create the required active owner and fail, exactly as a
+        // malformed legacy/imported roster would during company creation.
+        sqlx::query(
+            "INSERT INTO company_agents (company_id,name,role,title,status) VALUES ($1,'owner','owner','broken owner','terminated')",
+        )
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .expect("conflicting inactive owner");
+        bootstrap_owner_principal_in_tx(&mut tx, company_id, true)
+            .await
+            .expect_err("identity bootstrap must fail on the conflicting owner");
+        tx.rollback().await.expect("rollback aborted creation");
+
+        let company_exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companies WHERE slug=$1)")
+                .bind(slug)
+                .fetch_one(&pool)
+                .await
+                .expect("company rollback check");
+        assert!(!company_exists, "no identity-less company may survive");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_bootstrap_mints_exactly_one_owner_credential(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('bootstrap-concurrent', 'Bootstrap Concurrent') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        let (left, right) = tokio::join!(
+            bootstrap_owner_principal(&pool, company_id, true),
+            bootstrap_owner_principal(&pool, company_id, true),
+        );
+        let left = left.expect("left bootstrap");
+        let right = right.expect("right bootstrap");
+        let seeded = [left["seeded"].as_bool(), right["seeded"].as_bool()]
+            .into_iter()
+            .filter(|value| *value == Some(true))
+            .count();
+        assert_eq!(seeded, 1, "exactly one concurrent caller mints authority");
+        let counts: (i64, i64, i64, i64) = sqlx::query_as(
+            r#"SELECT
+                 (SELECT count(*) FROM company_agents WHERE company_id=$1 AND name='owner' AND status='active'),
+                 (SELECT count(*) FROM company_principal_tokens WHERE company_id=$1 AND status='active'),
+                 (SELECT count(*) FROM company_delegations WHERE company_id=$1 AND action_scope='*' AND status='active'),
+                 (SELECT count(*) FROM company_delegations WHERE company_id=$1 AND action_scope<>'*' AND status='active')"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("authority counts");
+        assert_eq!(counts, (1, 1, 0, (known_scopes().len() - 1) as i64));
     }
 
     #[sqlx::test(migrations = "./migrations")]

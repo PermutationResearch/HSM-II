@@ -5,7 +5,7 @@
 
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -19,6 +19,8 @@ use crate::console::ConsoleState;
 use super::flat_intake::{
     append_flat_bead_capability_refs, flat_intake_artifacts, TaskEnvelopeInput,
 };
+use super::tool_catalog::{record_governed_receipt_tx, require_governed_principal_tx};
+use super::work_package_governance::{redact_value, SCOPE_CUSTOMERS, SCOPE_TASKS};
 use super::{bad_request, db_err, next_task_display_number_tx, no_db, not_found, verify_company};
 
 pub fn router() -> Router<ConsoleState> {
@@ -91,8 +93,8 @@ struct CreateCustomerRequestBody {
     evidence: Option<Value>,
     #[serde(default)]
     intake_meta: Option<Value>,
-    #[serde(default)]
-    created_by: Option<String>,
+    #[serde(default, rename = "created_by")]
+    _created_by: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -101,8 +103,8 @@ struct PromoteRequestBody {
     owner_persona: Option<String>,
     #[serde(default)]
     priority: Option<i32>,
-    #[serde(default)]
-    created_by: Option<String>,
+    #[serde(default, rename = "created_by")]
+    _created_by: Option<String>,
 }
 
 fn trim_optional(value: Option<String>) -> Option<String> {
@@ -183,17 +185,23 @@ async fn list_customers(
 async fn create_customer(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<CreateCustomerBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    verify_company(pool, company_id).await?;
     let name = body.name.trim();
     if name.is_empty() {
         return Err(bad_request("name is required"));
     }
     let status = normalize_customer_status(body.status)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("create_customer.begin", e))?;
+    let (actor, governance) =
+        require_governed_principal_tx(&mut tx, company_id, &headers, SCOPE_CUSTOMERS).await?;
     let row = sqlx::query_scalar::<_, SqlxJson<Value>>(
         r#"INSERT INTO company_customers
            (company_id, external_ref, name, email, organization, segment, status, properties)
@@ -216,9 +224,26 @@ async fn create_customer(
     .bind(trim_optional(body.segment))
     .bind(status)
     .bind(SqlxJson(body.properties.unwrap_or_else(|| json!({}))))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("create_customer", e))?;
+    let subject_id = row.0.get("id").and_then(Value::as_str).unwrap_or("unknown");
+    record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "customer_upserted",
+        "customer",
+        subject_id,
+        redact_value(
+            &json!({"status": row.0.get("status"), "external_ref": row.0.get("external_ref")}),
+        ),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("create_customer.commit", e))?;
     Ok(Json(json!({ "customer": row.0 })))
 }
 
@@ -262,18 +287,24 @@ async fn list_customer_requests(
 async fn create_customer_request(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<CreateCustomerRequestBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    verify_company(pool, company_id).await?;
     let title = body.title.trim();
     if title.is_empty() {
         return Err(bad_request("title is required"));
     }
     let request_type = normalize_request_type(body.request_type)?;
     let source = trim_optional(body.source).unwrap_or_else(|| "manual".to_string());
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("create_customer_request.begin", e))?;
+    let (actor, governance) =
+        require_governed_principal_tx(&mut tx, company_id, &headers, SCOPE_CUSTOMERS).await?;
     let row = sqlx::query_scalar::<_, SqlxJson<Value>>(
         r#"INSERT INTO customer_requests
            (company_id, customer_id, source, source_ref, title, body, request_type, priority, evidence, intake_meta, created_by)
@@ -291,34 +322,51 @@ async fn create_customer_request(
     )
     .bind(company_id)
     .bind(body.customer_id)
-    .bind(source)
+    .bind(&source)
     .bind(trim_optional(body.source_ref))
     .bind(title)
     .bind(trim_optional(body.body))
-    .bind(request_type)
+    .bind(&request_type)
     .bind(body.priority.unwrap_or(0))
     .bind(SqlxJson(body.evidence.unwrap_or_else(|| json!({}))))
     .bind(SqlxJson(body.intake_meta.unwrap_or_else(|| json!({}))))
-    .bind(trim_optional(body.created_by))
-    .fetch_one(pool)
+    .bind(&actor)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("create_customer_request", e))?;
+    let subject_id = row.0.get("id").and_then(Value::as_str).unwrap_or("unknown");
+    record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "customer_request_upserted",
+        "customer_request",
+        subject_id,
+        redact_value(&json!({"source": source, "request_type": request_type})),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("create_customer_request.commit", e))?;
     Ok(Json(json!({ "customer_request": row.0 })))
 }
 
 async fn promote_customer_request_to_task(
     State(st): State<ConsoleState>,
     Path((company_id, request_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
     Json(body): Json<PromoteRequestBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    verify_company(pool, company_id).await?;
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| db_err("promote_customer_request_to_task.begin", e))?;
+    let (actor, governance) =
+        require_governed_principal_tx(&mut tx, company_id, &headers, SCOPE_TASKS).await?;
     let row = sqlx::query_as::<
         _,
         (
@@ -339,7 +387,7 @@ async fn promote_customer_request_to_task(
            FROM customer_requests r
            LEFT JOIN company_customers c ON c.id = r.customer_id
            WHERE r.company_id = $1 AND r.id = $2
-           FOR UPDATE"#,
+           FOR UPDATE OF r"#,
     )
     .bind(company_id)
     .bind(request_id)
@@ -446,17 +494,17 @@ async fn promote_customer_request_to_task(
     .await
     .map_err(|e| db_err("promote_customer_request_to_task.update_request", e))?;
 
-    sqlx::query(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload)
-           VALUES ($1,$2,'customer_request_promoted','customer_request',$3,$4)"#,
+    record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "customer_request_promoted",
+        "customer_request",
+        &request_id.to_string(),
+        redact_value(&json!({ "task_id": task_id, "priority": priority, "flat_intake": flat_intake.clone() })),
+        &governance,
     )
-    .bind(company_id)
-    .bind(trim_optional(body.created_by).unwrap_or_else(|| "operator".to_string()))
-    .bind(request_id.to_string())
-    .bind(SqlxJson(json!({ "task_id": task_id, "priority": priority, "flat_intake": flat_intake.clone() })))
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| db_err("promote_customer_request_to_task.governance", e))?;
+    .await?;
 
     tx.commit()
         .await
@@ -469,6 +517,10 @@ async fn promote_customer_request_to_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Body;
+    use axum::http::{Method, Request};
+    use sqlx::PgPool;
+    use tower::ServiceExt;
 
     #[test]
     fn task_spec_preserves_customer_request_context() {
@@ -485,5 +537,244 @@ mod tests {
         assert!(spec.contains("Source: support_portal"));
         assert!(spec.contains("renewal_date"));
         assert!(spec.contains("SUP-42"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn customer_mutations_require_verified_principal(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO companies (slug,display_name,metadata)
+               VALUES ('customer-auth-routes','customer-auth-routes',
+                 jsonb_build_object('work_package_policy',jsonb_build_object(
+                   'require_principal_token',true,'enforce_delegation',true)))
+               RETURNING id"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let request_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO customer_requests(company_id,title,request_type) VALUES($1,'existing','support') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-customer-auth-routes"),
+            Some(pool),
+        );
+        let cases = [
+            (
+                format!("/api/company/companies/{company_id}/customers"),
+                json!({"name":"unauthorized customer"}),
+            ),
+            (
+                format!("/api/company/companies/{company_id}/customer-requests"),
+                json!({"title":"unauthorized request"}),
+            ),
+            (
+                format!("/api/company/companies/{company_id}/customer-requests/{request_id}/promote-task"),
+                json!({"created_by":"forged-owner"}),
+            ),
+        ];
+        for (uri, body) in cases {
+            let response = router()
+                .with_state(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(&uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        }
+
+        let pool = state.company_db.as_ref().unwrap();
+        let owner_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'owner','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let worker_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'customer-worker','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let token = "hsmp_customer_route_scope_test_token";
+        let token_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id,expires_at)
+               VALUES($1,'customer-worker',$2,'owner','company_agent',$3,now()+interval '1 hour')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            token,
+        ))
+        .bind(worker_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let delegation_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,'owner','customer-worker','company_os:memory',now()+interval '1 hour',
+                      'company_agent',$2,'company_agent',$3) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(owner_id)
+        .bind(worker_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        async fn post(state: ConsoleState, uri: String, token: &str, body: Value) -> StatusCode {
+            router()
+                .with_state(state)
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(uri)
+                        .header("content-type", "application/json")
+                        .header(
+                            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                            token,
+                        )
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+        }
+
+        let customer_uri = format!("/api/company/companies/{company_id}/customers");
+        assert_eq!(
+            post(
+                state.clone(),
+                customer_uri.clone(),
+                token,
+                json!({"name":"wrong scope"}),
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        sqlx::query("UPDATE company_delegations SET action_scope=$2 WHERE id=$1")
+            .bind(delegation_id)
+            .bind(SCOPE_CUSTOMERS)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            post(
+                state.clone(),
+                format!("/api/company/companies/{company_id}/customer-requests"),
+                token,
+                json!({"title":"scoped request","created_by":"forged-owner"}),
+            )
+            .await,
+            StatusCode::OK
+        );
+        let stored_actor: String = sqlx::query_scalar(
+            "SELECT created_by FROM customer_requests WHERE company_id=$1 AND title='scoped request'",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(stored_actor, "customer-worker");
+
+        sqlx::query(
+            "UPDATE company_principal_tokens SET expires_at=now()-interval '1 second' WHERE id=$1",
+        )
+        .bind(token_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            post(
+                state.clone(),
+                customer_uri.clone(),
+                token,
+                json!({"name":"expired"})
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+        sqlx::query("UPDATE company_principal_tokens SET expires_at=now()+interval '1 hour',status='revoked' WHERE id=$1")
+            .bind(token_id).execute(pool).await.unwrap();
+        assert_eq!(
+            post(
+                state.clone(),
+                customer_uri.clone(),
+                token,
+                json!({"name":"revoked"})
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+        sqlx::query("UPDATE company_principal_tokens SET status='active' WHERE id=$1")
+            .bind(token_id)
+            .execute(pool)
+            .await
+            .unwrap();
+        let foreign_company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('customer-auth-foreign','foreign') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            post(
+                state.clone(),
+                format!("/api/company/companies/{foreign_company_id}/customers"),
+                token,
+                json!({"name":"foreign"}),
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+
+        assert_eq!(
+            post(
+                state.clone(),
+                format!("/api/company/companies/{company_id}/customer-requests/{request_id}/promote-task"),
+                token,
+                json!({"created_by":"forged-owner"}),
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        sqlx::query("UPDATE company_delegations SET action_scope=$2 WHERE id=$1")
+            .bind(delegation_id)
+            .bind(SCOPE_TASKS)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            post(
+                state.clone(),
+                format!("/api/company/companies/{company_id}/customer-requests/{request_id}/promote-task"),
+                token,
+                json!({"created_by":"forged-owner"}),
+            )
+            .await,
+            StatusCode::OK
+        );
+        let receipt_actor: String = sqlx::query_scalar(
+            "SELECT actor FROM governance_events WHERE company_id=$1 AND action='customer_request_promoted' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(receipt_actor, "customer-worker");
     }
 }

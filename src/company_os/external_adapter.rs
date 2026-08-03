@@ -5,8 +5,8 @@
 //! adapter rows, run events, skills, connector sessions, and the spend gateway.
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Extension, Path, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -2114,14 +2114,17 @@ async fn fetch_reconcile_activity_tx(
     .await
 }
 
-async fn settle_reconcile_candidate(
-    pool: &PgPool,
+/// Transaction-bound core of `settle_reconcile_candidate`, so an admitted route can settle a
+/// candidate in the same transaction that revalidated its authority. The caller commits and is
+/// then responsible for the post-commit reputation effect, which is why the returned tuple
+/// carries the event body.
+async fn settle_reconcile_candidate_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     run_id: Uuid,
-) -> Result<Option<(ExternalRunRow, ReconcileDecision)>, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+) -> Result<Option<(ExternalRunRow, ReconcileDecision, AppendRunEventBody)>, sqlx::Error> {
     let Some((resolved_task_id, locked_task_state)) =
-        lock_external_task_for_run_tx(&mut tx, company_id, run_id)
+        lock_external_task_for_run_tx(tx, company_id, run_id)
             .await
             .map_err(|error| match error {
                 ExternalMutationError::Database(error) => error,
@@ -2133,7 +2136,7 @@ async fn settle_reconcile_candidate(
     else {
         return Ok(None);
     };
-    let Some(locked) = fetch_reconcile_run_tx(&mut tx, company_id, run_id).await? else {
+    let Some(locked) = fetch_reconcile_run_tx(tx, company_id, run_id).await? else {
         return Ok(None);
     };
     if locked.task_id != resolved_task_id {
@@ -2141,7 +2144,7 @@ async fn settle_reconcile_candidate(
             "external adapter run task changed during timeout settlement".to_string(),
         ));
     }
-    let activity = fetch_reconcile_activity_tx(&mut tx, locked.id).await?;
+    let activity = fetch_reconcile_activity_tx(tx, locked.id).await?;
     let row = ReconcileRunRow {
         id: locked.id,
         company_id: locked.company_id,
@@ -2195,18 +2198,33 @@ async fn settle_reconcile_candidate(
     .bind(row.company_id)
     .bind(decision.summary)
     .bind(SqlxJson(meta))
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?
     .ok_or(sqlx::Error::RowNotFound)?;
     let event_body = external_event_body(decision.event_type, decision.phase, payload);
-    let receipt = append_external_event_tx(&mut tx, &updated, &event_body).await?;
-    settle_external_failure_task_tx(&mut tx, &updated, locked_task_state.as_deref(), &receipt)
+    let receipt = append_external_event_tx(tx, &updated, &event_body).await?;
+    settle_external_failure_task_tx(tx, &updated, locked_task_state.as_deref(), &receipt)
         .await
         .map_err(|error| match error {
             ExternalMutationError::Database(error) => error,
             ExternalMutationError::NotFound => sqlx::Error::RowNotFound,
             ExternalMutationError::Conflict(reason) => sqlx::Error::Protocol(reason.to_string()),
         })?;
+    Ok(Some((updated, decision, event_body)))
+}
+
+/// Pool wrapper preserving the pre-split contract for the background reconciliation loop.
+async fn settle_reconcile_candidate(
+    pool: &PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+) -> Result<Option<(ExternalRunRow, ReconcileDecision)>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let Some((updated, decision, event_body)) =
+        settle_reconcile_candidate_tx(&mut tx, company_id, run_id).await?
+    else {
+        return Ok(None);
+    };
     tx.commit().await?;
     run_execution_events::record_reputation_after_commit(
         pool,
@@ -2219,12 +2237,13 @@ async fn settle_reconcile_candidate(
     Ok(Some((updated, decision)))
 }
 
-pub async fn reconcile_bridged_runs(
+/// Candidate selection for bridged reconciliation, shared by the background loop and the
+/// admitted HTTP route so both settle exactly the same population.
+async fn bridged_reconcile_candidates(
     pool: &PgPool,
     company_id: Uuid,
-) -> Result<Value, ExternalDispatchError> {
-    let now = Utc::now();
-    let run_ids = sqlx::query_scalar::<_, Uuid>(
+) -> Result<Vec<Uuid>, ExternalDispatchError> {
+    sqlx::query_scalar::<_, Uuid>(
         r#"SELECT ar.id
            FROM agent_runs ar
            WHERE ar.company_id = $1
@@ -2245,7 +2264,15 @@ pub async fn reconcile_bridged_runs(
             company_id,
             None,
         )
-    })?;
+    })
+}
+
+pub async fn reconcile_bridged_runs(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<Value, ExternalDispatchError> {
+    let now = Utc::now();
+    let run_ids = bridged_reconcile_candidates(pool, company_id).await?;
 
     let mut reconciled = Vec::new();
     for run_id in run_ids {
@@ -2384,53 +2411,144 @@ async fn post_wake(
     Ok((status, Json(response)))
 }
 
+/// The admitted route owns the per-candidate transaction rather than delegating to
+/// `reconcile_bridged_runs`, so the authority lock and the revalidated admission live in the same
+/// transaction that settles the run. Batching every candidate into one transaction would instead
+/// hold the company authority lock across an unbounded settlement loop.
 async fn post_reconcile(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let response = reconcile_bridged_runs(pool, company_id)
+    admission.require_company(company_id)?;
+    let dispatch_err = |error: ExternalDispatchError| {
+        let status = error.status_code();
+        (status, Json(json!({ "error": error.to_string() })))
+    };
+    let now = Utc::now();
+    let run_ids = bridged_reconcile_candidates(pool, company_id)
         .await
-        .map_err(|error| {
-            let status = error.status_code();
-            (status, Json(json!({ "error": error.to_string() })))
+        .map_err(dispatch_err)?;
+
+    let mut reconciled = Vec::new();
+    for run_id in run_ids {
+        let mut tx = pool.begin().await.map_err(|error| {
+            dispatch_err(reconcile_database_error(
+                error,
+                "begin bridged reconciliation settlement",
+                company_id,
+                Some(run_id),
+            ))
         })?;
-    Ok(Json(response))
+        super::http_api::lock_mutation_authority_tx(
+            &mut tx,
+            company_id,
+            super::work_package_governance::SCOPE_CONNECTORS,
+        )
+        .await?;
+        super::http_api::revalidate_mutation_admission_tx(
+            &mut tx,
+            &headers,
+            &admission,
+            super::work_package_governance::SCOPE_CONNECTORS,
+        )
+        .await?;
+        let settled = settle_reconcile_candidate_tx(&mut tx, company_id, run_id)
+            .await
+            .map_err(|error| {
+                dispatch_err(reconcile_database_error(
+                    error,
+                    "settle bridged reconciliation candidate",
+                    company_id,
+                    Some(run_id),
+                ))
+            })?;
+        let Some((updated, decision, event_body)) = settled else {
+            continue;
+        };
+        tx.commit().await.map_err(|error| {
+            dispatch_err(reconcile_database_error(
+                error,
+                "commit bridged reconciliation settlement",
+                company_id,
+                Some(run_id),
+            ))
+        })?;
+        run_execution_events::record_reputation_after_commit(
+            pool,
+            updated.id,
+            updated.company_id,
+            updated.task_id,
+            &event_body,
+        )
+        .await;
+        reconciled.push(json!({
+            "run": existing_to_json(&updated),
+            "event": decision.event_type,
+            "reason": decision.reason,
+        }));
+    }
+
+    let count = reconciled.len();
+    Ok(Json(json!({
+        "checked_at": now,
+        "reconciled": reconciled,
+        "count": count,
+    })))
 }
 
 async fn post_claim(
     State(st): State<ConsoleState>,
     Path((company_id, run_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<RunnerEventBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    runner_event(st, company_id, run_id, "claim", body).await
+    runner_event(st, &headers, &admission, company_id, run_id, "claim", body).await
 }
 
 async fn post_progress(
     State(st): State<ConsoleState>,
     Path((company_id, run_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<RunnerEventBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    runner_event(st, company_id, run_id, "progress", body).await
+    runner_event(
+        st, &headers, &admission, company_id, run_id, "progress", body,
+    )
+    .await
 }
 
 async fn post_complete(
     State(st): State<ConsoleState>,
     Path((company_id, run_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<RunnerEventBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    runner_event(st, company_id, run_id, "complete", body).await
+    runner_event(
+        st, &headers, &admission, company_id, run_id, "complete", body,
+    )
+    .await
 }
 
-async fn apply_runner_event(
-    pool: &PgPool,
+/// Transaction-bound core of `apply_runner_event`.
+///
+/// Returns the updated row together with the event body so the caller can run the post-commit
+/// reputation side effect, which must NOT run inside the transaction: it uses its own
+/// connection and would observe uncommitted state.
+async fn apply_runner_event_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     run_id: Uuid,
     kind: &str,
     body: RunnerEventBody,
-) -> Result<ExternalRunRow, ExternalMutationError> {
+) -> Result<(ExternalRunRow, AppendRunEventBody), ExternalMutationError> {
     let (event_type, phase) = match kind {
         "claim" => ("external_adapter_runner_claimed", "claim"),
         "progress" => ("external_adapter_runner_progress", "progress"),
@@ -2493,13 +2611,12 @@ async fn apply_runner_event(
         }
     }
 
-    let mut tx = pool.begin().await?;
     let Some((resolved_task_id, locked_task_state)) =
-        lock_external_task_for_run_tx(&mut tx, company_id, run_id).await?
+        lock_external_task_for_run_tx(&mut *tx, company_id, run_id).await?
     else {
         return Err(ExternalMutationError::NotFound);
     };
-    let Some(run) = fetch_external_run_tx(&mut tx, company_id, run_id).await? else {
+    let Some(run) = fetch_external_run_tx(&mut *tx, company_id, run_id).await? else {
         return Err(ExternalMutationError::NotFound);
     };
     if run.task_id != resolved_task_id {
@@ -2527,7 +2644,7 @@ async fn apply_runner_event(
         )
         .bind(company_id)
         .bind(resolved_task_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?
     } else {
         false
@@ -2586,7 +2703,7 @@ async fn apply_runner_event(
         .bind(summary)
         .bind(SqlxJson(meta))
         .bind(projected_finished)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
     } else {
         sqlx::query_as::<_, ExternalRunRow>(
@@ -2603,7 +2720,7 @@ async fn apply_runner_event(
         .bind(run.company_id)
         .bind(summary)
         .bind(SqlxJson(meta))
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
     }
     .ok_or(ExternalMutationError::Conflict(
@@ -2623,13 +2740,30 @@ async fn apply_runner_event(
     } else {
         external_event_body(event_type, phase, payload)
     };
-    let receipt = append_external_event_tx(&mut tx, &updated, &event_body).await?;
+    let receipt = append_external_event_tx(&mut *tx, &updated, &event_body).await?;
     if finished && status == "success" {
-        stage_external_success_tx(&mut tx, &updated).await?;
+        stage_external_success_tx(&mut *tx, &updated).await?;
     } else if finished {
-        settle_external_failure_task_tx(&mut tx, &updated, locked_task_state.as_deref(), &receipt)
+        settle_external_failure_task_tx(&mut *tx, &updated, locked_task_state.as_deref(), &receipt)
             .await?;
     }
+    Ok((updated, event_body))
+}
+
+/// Pool-based wrapper retained for callers that own no transaction, including the cross-lane
+/// snapshot regression tests. Begins, delegates to the core, commits, then runs the post-commit
+/// reputation side effect.
+#[cfg_attr(not(test), allow(dead_code))]
+async fn apply_runner_event(
+    pool: &PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    kind: &str,
+    body: RunnerEventBody,
+) -> Result<ExternalRunRow, ExternalMutationError> {
+    let mut tx = pool.begin().await?;
+    let (updated, event_body) =
+        apply_runner_event_tx(&mut tx, company_id, run_id, kind, body).await?;
     tx.commit().await?;
     if updated.status != "settlement_pending" {
         run_execution_events::record_reputation_after_commit(
@@ -2765,6 +2899,8 @@ async fn stage_external_success_tx(
 
 async fn runner_event(
     st: ConsoleState,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
     company_id: Uuid,
     run_id: Uuid,
     kind: &str,
@@ -2779,31 +2915,71 @@ async fn runner_event(
         "complete" => "external_adapter_runner_completed",
         _ => "external_adapter_runner_event",
     };
-    let updated = apply_runner_event(pool, company_id, run_id, kind, body)
-        .await
-        .map_err(|error| match error {
-            ExternalMutationError::NotFound => (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "error": "run not found" })),
-            ),
-            ExternalMutationError::Conflict(reason) => {
-                (StatusCode::CONFLICT, Json(json!({ "error": reason })))
-            }
-            ExternalMutationError::Database(error) => {
-                tracing::error!(
-                    target: "hsm.external_adapter",
-                    %company_id,
-                    %run_id,
-                    %kind,
-                    %error,
-                    "runner event receipt transaction failed"
-                );
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": "external adapter runner event transaction failed" })),
-                )
-            }
-        })?;
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        headers,
+        admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    let (updated, runner_event_body) =
+        apply_runner_event_tx(&mut tx, company_id, run_id, kind, body)
+            .await
+            .map_err(|error| match error {
+                ExternalMutationError::NotFound => (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": "run not found" })),
+                ),
+                ExternalMutationError::Conflict(reason) => {
+                    (StatusCode::CONFLICT, Json(json!({ "error": reason })))
+                }
+                ExternalMutationError::Database(error) => {
+                    tracing::error!(
+                        target: "hsm.external_adapter",
+                        %company_id,
+                        %run_id,
+                        %kind,
+                        %error,
+                        "runner event receipt transaction failed"
+                    );
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(
+                            json!({ "error": "external adapter runner event transaction failed" }),
+                        ),
+                    )
+                }
+            })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    // Post-commit only: this uses its own connection and must not observe uncommitted state.
+    if updated.status != "settlement_pending" {
+        run_execution_events::record_reputation_after_commit(
+            pool,
+            updated.id,
+            updated.company_id,
+            updated.task_id,
+            &runner_event_body,
+        )
+        .await;
+    }
     if updated.status == "settlement_pending" {
         event_type = "external_adapter_execution_settlement_pending";
     }

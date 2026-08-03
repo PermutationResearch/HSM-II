@@ -17,15 +17,15 @@
 //!   data_delete    | budget_commit | role_change | workflow_transition
 
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -106,7 +106,8 @@ pub struct ShouldPauseResponse {
 #[derive(Debug, Deserialize)]
 pub struct RecordOverrideBody {
     pub company_id: Uuid,
-    pub user_ref: String,
+    #[serde(rename = "user_ref")]
+    pub _user_ref: String,
     pub action_kind: String,
     /// What the OS decided: "proceed" | "pause"
     pub os_decision: String,
@@ -136,7 +137,8 @@ pub struct PreferenceQuery {
 #[derive(Debug, Deserialize)]
 pub struct SetPreferenceBody {
     pub company_id: Uuid,
-    pub user_ref: String,
+    #[serde(rename = "user_ref")]
+    pub _user_ref: String,
     pub action_kind: String,
     /// "auto" | "ask" | "always_ask"
     pub mode: String,
@@ -175,8 +177,10 @@ pub fn router() -> Router<ConsoleState> {
 /// Core decision endpoint — called by agents before taking an action.
 async fn should_pause(
     State(st): State<ConsoleState>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ShouldPauseBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    admission.require_company(body.company_id)?;
     let pool = require_pool(&st)?;
 
     validate_action_kind(&body.action_kind)?;
@@ -200,6 +204,7 @@ async fn should_pause(
 /// Record a human override and trigger preference learning.
 async fn record_override(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Json(body): Json<RecordOverrideBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = require_pool(&st)?;
@@ -209,6 +214,14 @@ async fn record_override(
     validate_human_override(&body.human_override)?;
 
     let direction = compute_direction(&body.os_decision, &body.human_override);
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+        &mut tx,
+        body.company_id,
+        &headers,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
 
     // Insert override event
     let event_id: Uuid = sqlx::query_scalar(
@@ -220,22 +233,39 @@ async fn record_override(
         "#,
     )
     .bind(body.company_id)
-    .bind(&body.user_ref)
+    .bind(&actor)
     .bind(&body.action_kind)
     .bind(&body.os_decision)
     .bind(&body.human_override)
     .bind(&direction)
     .bind(&body.context)
     .bind(body.workflow_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
 
     // Load or create the preference, then apply learning
     let pref =
-        get_or_default_preference(pool, body.company_id, &body.user_ref, &body.action_kind).await?;
+        get_or_default_preference_tx(&mut tx, body.company_id, &actor, &body.action_kind).await?;
     let (new_count, new_mode, new_confidence, preference_updated) =
-        apply_learning(pool, &pref, &direction, body.company_id).await?;
+        apply_learning_tx(&mut tx, &pref, &direction, body.company_id).await?;
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        body.company_id,
+        &actor,
+        "hitl_override_recorded",
+        "hitl_override",
+        &event_id.to_string(),
+        json!({
+            "action_kind": body.action_kind,
+            "direction": direction,
+            "workflow_id": body.workflow_id,
+        }),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(db_err)?;
 
     Ok(Json(json!(RecordOverrideResponse {
         event_id,
@@ -295,6 +325,7 @@ async fn get_preference(
 
 async fn set_preference(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Json(body): Json<SetPreferenceBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let pool = require_pool(&st)?;
@@ -304,6 +335,14 @@ async fn set_preference(
 
     let reset = body.reset_learning.unwrap_or(false);
     let risk_threshold = body.risk_threshold.clamp(0.0, 1.0);
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+        &mut tx,
+        body.company_id,
+        &headers,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
 
     let row = sqlx::query_as::<_, PreferenceRow>(
         r#"
@@ -325,14 +364,27 @@ async fn set_preference(
         "#,
     )
     .bind(body.company_id)
-    .bind(body.user_ref)
+    .bind(&actor)
     .bind(body.action_kind)
     .bind(body.mode)
     .bind(risk_threshold)
     .bind(reset)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        body.company_id,
+        &actor,
+        "hitl_preference_set",
+        "hitl_preference",
+        &row.id.to_string(),
+        json!({"action_kind": row.action_kind, "mode": row.mode, "risk_threshold": row.risk_threshold}),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(db_err)?;
 
     Ok((StatusCode::OK, Json(json!(row))))
 }
@@ -346,6 +398,7 @@ pub struct UpdatePreferenceBody {
 async fn update_preference(
     State(st): State<ConsoleState>,
     Path(id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<UpdatePreferenceBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = require_pool(&st)?;
@@ -354,6 +407,21 @@ async fn update_preference(
         validate_mode(m)?;
     }
 
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let (company_id, user_ref): (Uuid, String) =
+        sqlx::query_as("SELECT company_id,user_ref FROM hitl_preferences WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| not_found("preference not found"))?;
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
     let row = sqlx::query_as::<_, PreferenceRow>(
         r#"
         UPDATE hitl_preferences SET
@@ -369,10 +437,23 @@ async fn update_preference(
     .bind(id)
     .bind(body.mode)
     .bind(body.risk_threshold)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?
     .ok_or_else(|| not_found("preference not found"))?;
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "hitl_preference_updated",
+        "hitl_preference",
+        &id.to_string(),
+        json!({"user_ref": user_ref, "mode": row.mode, "risk_threshold": row.risk_threshold}),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(db_err)?;
 
     Ok(Json(json!(row)))
 }
@@ -470,8 +551,8 @@ fn compute_direction(os_decision: &str, human_override: &str) -> String {
 /// Apply the learning update to the preference row.
 ///
 /// Returns (new_count, new_mode, new_confidence, did_flip).
-async fn apply_learning(
-    pool: &PgPool,
+async fn apply_learning_tx(
+    tx: &mut Transaction<'_, Postgres>,
     pref: &PreferenceRow,
     direction: &str,
     company_id: Uuid,
@@ -549,7 +630,7 @@ async fn apply_learning(
     .bind(new_count)
     .bind(direction)
     .bind(new_confidence)
-    .execute(pool)
+    .execute(&mut **tx)
     .await
     .map_err(db_err)?;
 
@@ -579,6 +660,43 @@ async fn get_or_default_preference(
     .bind(user_ref)
     .bind(action_kind)
     .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+
+    Ok(row.unwrap_or_else(|| PreferenceRow {
+        id: Uuid::nil(),
+        company_id,
+        user_ref: user_ref.to_string(),
+        action_kind: action_kind.to_string(),
+        mode: "ask".to_string(),
+        risk_threshold: 0.5,
+        override_count: 0,
+        last_override_direction: None,
+        confidence: 0.5,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    }))
+}
+
+async fn get_or_default_preference_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    user_ref: &str,
+    action_kind: &str,
+) -> Result<PreferenceRow, (StatusCode, Json<Value>)> {
+    let row = sqlx::query_as::<_, PreferenceRow>(
+        r#"
+        SELECT id, company_id, user_ref, action_kind, mode, risk_threshold,
+               override_count, last_override_direction, confidence, created_at, updated_at
+        FROM hitl_preferences
+        WHERE company_id = $1 AND user_ref = $2 AND action_kind = $3
+        FOR UPDATE
+        "#,
+    )
+    .bind(company_id)
+    .bind(user_ref)
+    .bind(action_kind)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?;
 
@@ -670,4 +788,213 @@ fn db_err(e: sqlx::Error) -> (StatusCode, Json<Value>) {
 
 fn not_found(msg: &str) -> (StatusCode, Json<Value>) {
     (StatusCode::NOT_FOUND, Json(json!({ "error": msg })))
+}
+
+#[cfg(test)]
+mod mutation_authorization_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Method, Request};
+    use tower::ServiceExt;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn hitl_mutations_require_verified_principal(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO companies (slug,display_name,metadata)
+               VALUES ('hitl-auth-routes','hitl-auth-routes',
+                 jsonb_build_object('work_package_policy',jsonb_build_object(
+                   'require_principal_token',true,'enforce_delegation',true)))
+               RETURNING id"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let preference_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO hitl_preferences(company_id,user_ref,action_kind,mode)
+               VALUES($1,'operator','tool_execution','ask') RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-hitl-auth-routes"),
+            Some(pool),
+        );
+        let cases = [
+            (
+                Method::POST,
+                "/api/company/hitl/record-override".to_string(),
+                json!({
+                    "company_id":company_id,"user_ref":"forged-user",
+                    "action_kind":"tool_execution","os_decision":"pause",
+                    "human_override":"confirmed"
+                }),
+            ),
+            (
+                Method::POST,
+                "/api/company/hitl/preferences".to_string(),
+                json!({
+                    "company_id":company_id,"user_ref":"forged-user",
+                    "action_kind":"tool_execution","mode":"auto"
+                }),
+            ),
+            (
+                Method::PUT,
+                format!("/api/company/hitl/preferences/{preference_id}"),
+                json!({"mode":"auto"}),
+            ),
+        ];
+        for (method, uri, body) in cases {
+            let response = router()
+                .with_state(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(&uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        }
+
+        let pool = state.company_db.as_ref().unwrap();
+        let owner_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'owner','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let worker_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'hitl-worker','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let token = "hsmp_hitl_route_scope_test_token";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,'hitl-worker',$2,'owner','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            token,
+        ))
+        .bind(worker_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let delegation_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,'owner','hitl-worker','company_os:memory',now()+interval '1 hour',
+                      'company_agent',$2,'company_agent',$3) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(owner_id)
+        .bind(worker_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        async fn request(
+            state: ConsoleState,
+            method: Method,
+            uri: String,
+            token: &str,
+            body: Value,
+        ) -> StatusCode {
+            router()
+                .with_state(state)
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("content-type", "application/json")
+                        .header(
+                            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                            token,
+                        )
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+        }
+
+        let override_body = json!({
+            "company_id":company_id,"user_ref":"forged-user",
+            "action_kind":"tool_execution","os_decision":"pause",
+            "human_override":"confirmed"
+        });
+        assert_eq!(
+            request(
+                state.clone(),
+                Method::POST,
+                "/api/company/hitl/record-override".to_string(),
+                token,
+                override_body.clone(),
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        sqlx::query("UPDATE company_delegations SET action_scope=$2 WHERE id=$1")
+            .bind(delegation_id)
+            .bind(super::super::work_package_governance::SCOPE_POLICY)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            request(
+                state.clone(),
+                Method::POST,
+                "/api/company/hitl/record-override".to_string(),
+                token,
+                override_body,
+            )
+            .await,
+            StatusCode::OK
+        );
+        let recorded_user: String = sqlx::query_scalar(
+            "SELECT user_ref FROM hitl_override_events WHERE company_id=$1 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(recorded_user, "hitl-worker");
+
+        let foreign_company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('hitl-auth-foreign','foreign') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let foreign_preference_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO hitl_preferences(company_id,user_ref,action_kind,mode)
+               VALUES($1,'foreign','tool_execution','ask') RETURNING id"#,
+        )
+        .bind(foreign_company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            request(
+                state,
+                Method::PUT,
+                format!("/api/company/hitl/preferences/{foreign_preference_id}"),
+                token,
+                json!({"mode":"auto"}),
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
 }

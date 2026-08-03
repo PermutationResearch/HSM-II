@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -290,8 +290,12 @@ fn proposal_template(failure_class: &str) -> (&'static str, &'static str, Value)
     }
 }
 
-async fn generate_proposals(
-    pool: &PgPool,
+/// Transaction-bound core of `generate_proposals`.
+///
+/// `generate_proposals` is now a thin wrapper that opens and commits its own transaction, so existing
+/// pool-based callers are unchanged while a handler-owned admission route can pass its own.
+async fn generate_proposals_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     limit: i64,
 ) -> Result<i64, sqlx::Error> {
@@ -314,7 +318,7 @@ async fn generate_proposals(
     )
     .bind(company_id)
     .bind(limit)
-    .fetch_all(pool)
+    .fetch_all(&mut **tx)
     .await?;
     let mut created = 0i64;
     for f in failures {
@@ -367,13 +371,24 @@ async fn generate_proposals(
         .bind(SqlxJson(patch))
         .bind(rationale)
         .bind(auto_eligible)
-        .fetch_optional(pool)
+        .fetch_optional(&mut **tx)
         .await?;
         if inserted.is_some() {
             created += 1;
         }
     }
     Ok(created)
+}
+
+async fn generate_proposals(
+    pool: &PgPool,
+    company_id: Uuid,
+    limit: i64,
+) -> Result<i64, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let generated = generate_proposals_tx(&mut tx, company_id, limit).await?;
+    tx.commit().await?;
+    Ok(generated)
 }
 
 /// Synthesize an evidence-specific patch from the failure class + evidence using
@@ -453,14 +468,42 @@ async fn post_generate_proposals(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     Query(q): Query<GenerateQuery>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     let limit = q.limit.unwrap_or(20).clamp(1, 200);
-    let created = generate_proposals(pool, company_id, limit)
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
+    let created = generate_proposals_tx(&mut tx, company_id, limit)
         .await
         .map_err(si_db_err)?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "created": created })))
 }
 
@@ -532,20 +575,41 @@ struct ReplayRow {
 async fn post_replay_proposal(
     State(st): State<ConsoleState>,
     Path((company_id, proposal_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    replay_proposal_core(pool, company_id, proposal_id)
+    let mut tx = pool.begin().await.map_err(si_db_err)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
+    let outcome = replay_proposal_core_tx(&mut tx, company_id, proposal_id)
         .await
-        .map(Json)
-        .map_err(SiError::into_response)
+        .map_err(SiError::into_response)?;
+    tx.commit().await.map_err(si_db_err)?;
+    Ok(Json(outcome))
 }
 
 /// Replay-gate a proposal (statistical + trace-replay eval). Shared by the HTTP
 /// handler and the background cycle. Returns `{proposal_id, status, report}`.
-async fn replay_proposal_core(
-    pool: &PgPool,
+/// Transaction-bound core of `replay_proposal_core`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `replay_proposal_core` remains a pool
+/// wrapper so every existing caller is unchanged.
+async fn replay_proposal_core_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     proposal_id: Uuid,
 ) -> Result<Value, SiError> {
@@ -566,7 +630,7 @@ async fn replay_proposal_core(
     )
     .bind(proposal_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await?;
 
     let Some(row) = row else {
@@ -626,7 +690,7 @@ async fn replay_proposal_core(
         .bind(company_id)
         .bind(&row.failure_class)
         .bind(row.created_at)
-        .fetch_one(pool)
+        .fetch_one(&mut **tx)
         .await?;
 
         let ac: i64 = sqlx::query_scalar(
@@ -637,7 +701,7 @@ async fn replay_proposal_core(
         .bind(company_id)
         .bind(&row.failure_class)
         .bind(row.created_at)
-        .fetch_one(pool)
+        .fetch_one(&mut **tx)
         .await?;
 
         if bc == 0 {
@@ -668,7 +732,7 @@ async fn replay_proposal_core(
         "reject_reason": reject_reason,
     })))
     .bind(stat_passed)
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
 
     // Stage-2: trace-replay eval (only if statistical gate passed).
@@ -677,9 +741,10 @@ async fn replay_proposal_core(
 
     if stat_passed && !row.failure_class.is_empty() {
         // Auto-curate a benchmark pack if none exists for this class.
-        let pack_id = ensure_benchmark_pack(pool, company_id, &row.failure_class).await?;
+        let pack_id = ensure_benchmark_pack_tx(&mut *tx, company_id, &row.failure_class).await?;
         let eval_result =
-            super::eval_harness::run_eval(pool, company_id, pack_id, &row.failure_class).await?;
+            super::eval_harness::run_eval_tx(&mut *tx, company_id, pack_id, &row.failure_class)
+                .await?;
         passed = eval_result.passed;
         let eval_json = serde_json::to_value(&eval_result).unwrap_or(Value::Null);
         sqlx::query(
@@ -691,7 +756,7 @@ async fn replay_proposal_core(
         .bind(pack_id)
         .bind(SqlxJson(eval_json.clone()))
         .bind(passed)
-        .execute(pool)
+        .execute(&mut **tx)
         .await?;
         trace_eval = Some(eval_json);
     }
@@ -726,10 +791,21 @@ async fn replay_proposal_core(
     .bind(status)
     .bind(passed)
     .bind(SqlxJson(report.clone()))
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
 
     Ok(json!({ "proposal_id": proposal_id, "status": status, "report": report }))
+}
+
+async fn replay_proposal_core(
+    pool: &PgPool,
+    company_id: Uuid,
+    proposal_id: Uuid,
+) -> Result<Value, SiError> {
+    let mut tx = pool.begin().await?;
+    let outcome = replay_proposal_core_tx(&mut tx, company_id, proposal_id).await?;
+    tx.commit().await?;
+    Ok(outcome)
 }
 
 async fn persist_apply_artifacts_tx(
@@ -1248,13 +1324,41 @@ async fn get_self_improvement_summary(
 async fn post_check_effectiveness(
     State(st): State<ConsoleState>,
     Path((company_id, apply_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let eff = check_effectiveness_core(pool, company_id, apply_id)
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
+    let eff = check_effectiveness_core_tx(&mut tx, company_id, apply_id)
         .await
         .map_err(SiError::into_response)?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({
         "apply_id": apply_id,
         "failure_class": eff.failure_class,
@@ -1276,8 +1380,12 @@ struct EffOutcome {
 
 /// Compute (and persist) how much of the pre-apply failure baseline a patch
 /// eliminated. Shared by the HTTP handler and the auto-effectiveness sweep.
-async fn check_effectiveness_core(
-    pool: &PgPool,
+/// Transaction-bound core of `check_effectiveness_core`.
+///
+/// `check_effectiveness_core` is now a thin wrapper that opens and commits its own transaction, so existing
+/// pool-based callers are unchanged while a handler-owned admission route can pass its own.
+async fn check_effectiveness_core_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     apply_id: Uuid,
 ) -> Result<EffOutcome, SiError> {
@@ -1300,7 +1408,7 @@ async fn check_effectiveness_core(
     )
     .bind(apply_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await?;
 
     let Some(row) = row else {
@@ -1321,7 +1429,7 @@ async fn check_effectiveness_core(
             .bind(company_id)
             .bind(&row.failure_class)
             .bind(applied_at)
-            .fetch_one(pool)
+            .fetch_one(&mut **tx)
             .await?
         } else {
             0
@@ -1347,7 +1455,7 @@ async fn check_effectiveness_core(
     .bind(company_id)
     .bind(post_count as i32)
     .bind(effectiveness_score)
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
 
     Ok(EffOutcome {
@@ -1357,6 +1465,17 @@ async fn check_effectiveness_core(
         post: post_count,
         score: effectiveness_score,
     })
+}
+
+async fn check_effectiveness_core(
+    pool: &PgPool,
+    company_id: Uuid,
+    apply_id: Uuid,
+) -> Result<EffOutcome, SiError> {
+    let mut tx = pool.begin().await?;
+    let outcome = check_effectiveness_core_tx(&mut tx, company_id, apply_id).await?;
+    tx.commit().await?;
+    Ok(outcome)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1923,6 +2042,375 @@ async fn rollback_ineffective_patch(
     Ok(())
 }
 
+#[derive(sqlx::FromRow)]
+struct WeeklyPlatformOperation {
+    id: Uuid,
+    status: String,
+    request_hash: String,
+    authority_binding_hash: String,
+    authority_company_id: Uuid,
+}
+
+#[derive(Debug)]
+enum WeeklyPlatformOperationError {
+    Db(sqlx::Error),
+    Conflict(&'static str),
+    LeaseUnavailable,
+    StaleGeneration,
+}
+
+impl From<sqlx::Error> for WeeklyPlatformOperationError {
+    fn from(value: sqlx::Error) -> Self {
+        Self::Db(value)
+    }
+}
+
+fn sha256_json(value: &Value) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(value.to_string().as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+async fn prepare_weekly_platform_operation(
+    tx: &mut Transaction<'_, Postgres>,
+    authority_company_id: Uuid,
+    actor: &str,
+    governance: &Value,
+    idempotency_key: &str,
+    request_hash: &str,
+) -> Result<WeeklyPlatformOperation, WeeklyPlatformOperationError> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('weekly_self_improvement:' || $1, 0))",
+    )
+    .bind(idempotency_key)
+    .execute(&mut **tx)
+    .await?;
+    let authority_binding_hash = sha256_json(&json!({
+        "authority_company_id": authority_company_id,
+        "actor": actor,
+        "identity": governance.get("identity"),
+        "auth_mode": governance.get("auth_mode"),
+        "delegation": governance.get("delegation"),
+    }));
+    if let Some(existing) = sqlx::query_as::<_, WeeklyPlatformOperation>(
+        r#"SELECT id,status,request_hash,authority_binding_hash,authority_company_id
+             FROM company_verified_platform_operations
+            WHERE operation_kind='weekly_self_improvement' AND idempotency_key=$1
+            FOR UPDATE"#,
+    )
+    .bind(idempotency_key)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        if existing.request_hash != request_hash {
+            return Err(WeeklyPlatformOperationError::Conflict(
+                "idempotency key was already used for a different request",
+            ));
+        }
+        if existing.authority_binding_hash != authority_binding_hash
+            || existing.authority_company_id != authority_company_id
+        {
+            return Err(WeeklyPlatformOperationError::Conflict(
+                "idempotency key is bound to different verified platform authority",
+            ));
+        }
+        return Ok(existing);
+    }
+
+    let operation_id = Uuid::new_v4();
+    let cutoff_at = Utc::now();
+    let receipt_id = super::tool_catalog::record_governed_receipt_returning_id_tx(
+        tx,
+        authority_company_id,
+        actor,
+        "global_weekly_nudge_prepared",
+        "verified_platform_operation",
+        &operation_id.to_string(),
+        json!({
+            "operation_id": operation_id,
+            "operation_kind": "weekly_self_improvement",
+            "idempotency_key": idempotency_key,
+            "request_hash": request_hash,
+            "authority_binding_hash": authority_binding_hash,
+            "cutoff_at": cutoff_at,
+        }),
+        governance,
+    )
+    .await
+    .map_err(|(_, body)| {
+        WeeklyPlatformOperationError::Db(sqlx::Error::Protocol(body.0.to_string()))
+    })?;
+    sqlx::query(
+        r#"INSERT INTO company_verified_platform_operations
+           (id,authority_company_id,operation_kind,idempotency_key,request_hash,
+            authority_binding_hash,authority_actor,authority_context,cutoff_at,authority_receipt_id)
+           VALUES($1,$2,'weekly_self_improvement',$3,$4,$5,$6,$7,$8,$9)"#,
+    )
+    .bind(operation_id)
+    .bind(authority_company_id)
+    .bind(idempotency_key)
+    .bind(request_hash)
+    .bind(&authority_binding_hash)
+    .bind(actor)
+    .bind(SqlxJson(governance.clone()))
+    .bind(cutoff_at)
+    .bind(receipt_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(WeeklyPlatformOperation {
+        id: operation_id,
+        status: "prepared".to_string(),
+        request_hash: request_hash.to_string(),
+        authority_binding_hash,
+        authority_company_id,
+    })
+}
+
+async fn claim_weekly_platform_operation(
+    pool: &PgPool,
+    operation_id: Uuid,
+) -> Result<Option<(i64, DateTime<Utc>)>, sqlx::Error> {
+    claim_weekly_platform_operation_for(pool, operation_id, 300.0).await
+}
+
+async fn claim_weekly_platform_operation_for(
+    pool: &PgPool,
+    operation_id: Uuid,
+    lease_seconds: f64,
+) -> Result<Option<(i64, DateTime<Utc>)>, sqlx::Error> {
+    sqlx::query_as("SELECT * FROM claim_verified_platform_operation($1,$2)")
+        .bind(operation_id)
+        .bind(lease_seconds)
+        .fetch_optional(pool)
+        .await
+}
+
+pub(crate) async fn lock_weekly_platform_generation_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    lease_generation: i64,
+) -> Result<Option<(String, Value)>, sqlx::Error> {
+    sqlx::query_as::<_, (String, SqlxJson<Value>)>(
+        r#"SELECT authority_actor,authority_context
+             FROM company_verified_platform_operations
+            WHERE id=$1 AND status='executing' AND lease_generation=$2
+              AND lease_expires_at>clock_timestamp()
+            FOR UPDATE"#,
+    )
+    .bind(operation_id)
+    .bind(lease_generation)
+    .fetch_optional(&mut **tx)
+    .await
+    .map(|row| row.map(|(actor, context)| (actor, context.0)))
+}
+
+pub(crate) async fn platform_effect_exists_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    effect_kind: &str,
+    effect_key: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_verified_platform_operation_effects WHERE operation_id=$1 AND effect_kind=$2 AND effect_key=$3)",
+    )
+    .bind(operation_id)
+    .bind(effect_kind)
+    .bind(effect_key)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+pub(crate) async fn insert_platform_effect_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    company_id: Uuid,
+    lease_generation: i64,
+    effect_kind: &str,
+    effect_key: &str,
+    subject_type: &str,
+    subject_id: &str,
+    receipt_id: Uuid,
+    detail: Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO company_verified_platform_operation_effects
+           (operation_id,company_id,lease_generation,effect_kind,effect_key,
+            subject_type,subject_id,receipt_id,detail)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)"#,
+    )
+    .bind(operation_id)
+    .bind(company_id)
+    .bind(lease_generation)
+    .bind(effect_kind)
+    .bind(effect_key)
+    .bind(subject_type)
+    .bind(subject_id)
+    .bind(receipt_id)
+    .bind(SqlxJson(detail))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn commit_weekly_nudge_effect(
+    pool: &PgPool,
+    operation_id: Uuid,
+    lease_generation: i64,
+    cutoff_at: DateTime<Utc>,
+    company_id: Uuid,
+    total_failures: i64,
+    applied_fixes: i64,
+) -> Result<bool, WeeklyPlatformOperationError> {
+    let effect_key = format!("{company_id}:{}", cutoff_at.to_rfc3339());
+    let mut tx = pool.begin().await?;
+    let Some((actor, governance)) =
+        lock_weekly_platform_generation_tx(&mut tx, operation_id, lease_generation).await?
+    else {
+        return Err(WeeklyPlatformOperationError::StaleGeneration);
+    };
+    if platform_effect_exists_tx(&mut tx, operation_id, "weekly_nudge", &effect_key).await? {
+        tx.commit().await?;
+        return Ok(false);
+    }
+    let nudge_id = Uuid::new_v4();
+    let detail = json!({
+        "total_failures_7d": total_failures,
+        "applied_fixes_7d": applied_fixes,
+        "nudge": "Review top recurring failure classes and promote one reusable skill update.",
+        "operation_id": operation_id,
+        "lease_generation": lease_generation,
+        "effect_kind": "weekly_nudge",
+        "effect_key": effect_key.clone(),
+        "subject_type": "self_improvement_nudge",
+        "subject_id": nudge_id,
+    });
+    sqlx::query(
+        r#"INSERT INTO self_improvement_nudges(id,company_id,period_start,period_end,summary)
+           VALUES($1,$2,$3-interval '7 days',$3,$4)"#,
+    )
+    .bind(nudge_id)
+    .bind(company_id)
+    .bind(cutoff_at)
+    .bind(SqlxJson(detail.clone()))
+    .execute(&mut *tx)
+    .await?;
+    let receipt_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO governance_events
+           (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES($1,$2,'self_improvement_weekly_nudge','self_improvement_nudge',$3,$4,'info','system')
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .bind(nudge_id.to_string())
+    .bind(SqlxJson(super::work_package_governance::with_governance(
+        detail.clone(), &governance,
+    )))
+    .fetch_one(&mut *tx)
+    .await?;
+    insert_platform_effect_tx(
+        &mut tx,
+        operation_id,
+        company_id,
+        lease_generation,
+        "weekly_nudge",
+        &effect_key,
+        "self_improvement_nudge",
+        &nudge_id.to_string(),
+        receipt_id,
+        detail,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+async fn finalize_weekly_platform_operation(
+    pool: &PgPool,
+    operation_id: Uuid,
+    lease_generation: i64,
+) -> Result<(), WeeklyPlatformOperationError> {
+    let completed: bool = sqlx::query_scalar("SELECT complete_verified_platform_operation($1,$2)")
+        .bind(operation_id)
+        .bind(lease_generation)
+        .fetch_one(pool)
+        .await?;
+    if !completed {
+        return Err(WeeklyPlatformOperationError::StaleGeneration);
+    }
+    Ok(())
+}
+
+async fn execute_weekly_platform_operation(
+    pool: &PgPool,
+    operation: &WeeklyPlatformOperation,
+) -> Result<u32, WeeklyPlatformOperationError> {
+    if operation.status == "completed" {
+        return sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM company_verified_platform_operation_effects WHERE operation_id=$1 AND effect_kind='weekly_nudge'",
+        )
+        .bind(operation.id)
+        .fetch_one(pool)
+        .await
+        .map(|count| count as u32)
+        .map_err(Into::into);
+    }
+    let Some((generation, cutoff_at)) = claim_weekly_platform_operation(pool, operation.id).await?
+    else {
+        return Err(WeeklyPlatformOperationError::LeaseUnavailable);
+    };
+    #[derive(sqlx::FromRow)]
+    struct Candidate {
+        company_id: Uuid,
+        total_failures: i64,
+        applied_fixes: i64,
+    }
+    let candidates: Vec<Candidate> = sqlx::query_as(
+        r#"SELECT c.id company_id,
+                  count(DISTINCT rfe.id) FILTER(WHERE rfe.created_at>$1-interval '7 days' AND rfe.created_at<=$1) total_failures,
+                  count(DISTINCT sip.id) FILTER(WHERE sip.status='applied' AND sip.applied_at>$1-interval '7 days' AND sip.applied_at<=$1) applied_fixes
+             FROM companies c
+             LEFT JOIN run_failure_events rfe ON rfe.company_id=c.id
+             LEFT JOIN self_improvement_proposals sip ON sip.company_id=c.id
+            WHERE NOT EXISTS(SELECT 1 FROM self_improvement_nudges n WHERE n.company_id=c.id AND n.created_at>$1-interval '7 days' AND n.created_at<=$1)
+            GROUP BY c.id ORDER BY c.id LIMIT 500"#,
+    )
+    .bind(cutoff_at)
+    .fetch_all(pool)
+    .await?;
+    for candidate in candidates {
+        let _created = commit_weekly_nudge_effect(
+            pool,
+            operation.id,
+            generation,
+            cutoff_at,
+            candidate.company_id,
+            candidate.total_failures,
+            candidate.applied_fixes,
+        )
+        .await?;
+        super::patch_registry::auto_rollback_stale_canaries_for_operation(
+            pool,
+            candidate.company_id,
+            operation.id,
+            generation,
+            cutoff_at,
+        )
+        .await?;
+    }
+    finalize_weekly_platform_operation(pool, operation.id, generation).await?;
+    let persisted: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM company_verified_platform_operation_effects WHERE operation_id=$1 AND effect_kind='weekly_nudge'",
+    )
+    .bind(operation.id)
+    .fetch_one(pool)
+    .await?;
+    Ok(persisted as u32)
+}
+
+/// Legacy scheduler lane: this is system-origin automation, not verified
+/// platform authority. The manual global endpoint uses the durable operation
+/// ledger below and must never be routed through this helper.
 pub async fn maybe_run_weekly_nudges(pool: &PgPool) -> Result<u32, sqlx::Error> {
     if !env_flag("HSM_SELF_IMPROVEMENT_WEEKLY_NUDGE", true) {
         return Ok(0);
@@ -2017,12 +2505,71 @@ pub async fn maybe_run_weekly_nudges(pool: &PgPool) -> Result<u32, sqlx::Error> 
 
 async fn post_run_weekly_nudges(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let created = maybe_run_weekly_nudges(pool).await.map_err(si_db_err)?;
-    Ok(Json(json!({ "created": created })))
+    let idempotency_key = headers
+        .get("Idempotency-Key")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 256)
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"bounded nonempty Idempotency-Key header required"})),
+            )
+        })?;
+    let mut auth_tx = pool.begin().await.map_err(si_db_err)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut auth_tx,
+        admission.company_id,
+        super::work_package_governance::SCOPE_ANY,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut auth_tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_ANY,
+    )
+    .await?;
+    let operation = prepare_weekly_platform_operation(
+        &mut auth_tx,
+        admission.company_id,
+        &actor,
+        &governance,
+        idempotency_key,
+        &sha256_json(&json!({"operation":"weekly_self_improvement"})),
+    )
+    .await
+    .map_err(weekly_platform_http_error)?;
+    auth_tx.commit().await.map_err(si_db_err)?;
+    let created = execute_weekly_platform_operation(pool, &operation)
+        .await
+        .map_err(weekly_platform_http_error)?;
+    Ok(Json(
+        json!({ "operation_id": operation.id, "created": created }),
+    ))
+}
+
+fn weekly_platform_http_error(error: WeeklyPlatformOperationError) -> (StatusCode, Json<Value>) {
+    match error {
+        WeeklyPlatformOperationError::Conflict(message) => {
+            (StatusCode::CONFLICT, Json(json!({"error":message})))
+        }
+        WeeklyPlatformOperationError::LeaseUnavailable => (
+            StatusCode::CONFLICT,
+            Json(json!({"error":"platform operation is already executing"})),
+        ),
+        WeeklyPlatformOperationError::StaleGeneration => (
+            StatusCode::CONFLICT,
+            Json(json!({"error":"platform operation lease generation is stale"})),
+        ),
+        WeeklyPlatformOperationError::Db(error) => si_db_err(error),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2031,8 +2578,11 @@ async fn post_run_weekly_nudges(
 
 /// Return the pack_id for the given failure_class, creating one if it doesn't exist.
 /// Populates target, neighbor, and regression_guard traces from the trace store.
-async fn create_benchmark_pack_with_traces(
-    pool: &PgPool,
+/// Transaction-bound core of `create_benchmark_pack_with_traces`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `create_benchmark_pack_with_traces` remains a pool
+/// wrapper so every existing caller is unchanged.
+async fn create_benchmark_pack_with_traces_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     failure_class: &str,
     name: &str,
@@ -2041,7 +2591,6 @@ async fn create_benchmark_pack_with_traces(
     neighbors: &[Uuid],
     guards: &[Uuid],
 ) -> Result<Uuid, sqlx::Error> {
-    let mut tx = pool.begin().await?;
     let pack_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO si_benchmark_packs (company_id, failure_class, name, description)
            VALUES ($1, $2, $3, $4)
@@ -2051,7 +2600,7 @@ async fn create_benchmark_pack_with_traces(
     .bind(failure_class)
     .bind(name)
     .bind(description)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
 
     for (trace_id, role, expected_outcome) in targets
@@ -2080,15 +2629,17 @@ async fn create_benchmark_pack_with_traces(
         .bind(trace_id)
         .bind(role)
         .bind(expected_outcome)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     }
-    tx.commit().await?;
     Ok(pack_id)
 }
 
-async fn ensure_benchmark_pack(
-    pool: &PgPool,
+/// Transaction-bound core of `ensure_benchmark_pack`. The read-then-maybe-create shape is
+/// preserved: the existing-pack lookup and its early return happen on the same transaction,
+/// so no second connection is taken while a caller holds one.
+async fn ensure_benchmark_pack_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     failure_class: &str,
 ) -> Result<Uuid, sqlx::Error> {
@@ -2098,7 +2649,7 @@ async fn ensure_benchmark_pack(
     )
     .bind(company_id)
     .bind(failure_class)
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await?;
 
     if let Some(id) = existing {
@@ -2106,12 +2657,14 @@ async fn ensure_benchmark_pack(
     }
 
     let targets =
-        super::trace_store::sample_traces_for_class(pool, company_id, failure_class, 5).await?;
+        super::trace_store::sample_traces_for_class_tx(&mut *tx, company_id, failure_class, 5)
+            .await?;
     let neighbors =
-        super::trace_store::sample_neighbor_traces(pool, company_id, failure_class, 3).await?;
-    let guards = super::trace_store::sample_success_traces(pool, company_id, 3).await?;
-    create_benchmark_pack_with_traces(
-        pool,
+        super::trace_store::sample_neighbor_traces_tx(&mut *tx, company_id, failure_class, 3)
+            .await?;
+    let guards = super::trace_store::sample_success_traces_tx(&mut *tx, company_id, 3).await?;
+    create_benchmark_pack_with_traces_tx(
+        &mut *tx,
         company_id,
         failure_class,
         &format!("Auto-curated: {failure_class}"),
@@ -2126,6 +2679,8 @@ async fn ensure_benchmark_pack(
 async fn post_curate_benchmark_pack(
     State(st): State<ConsoleState>,
     Path((company_id, failure_class)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
@@ -2144,8 +2699,24 @@ async fn post_curate_benchmark_pack(
     let target_count = targets.len();
     let neighbor_count = neighbors.len();
     let guard_count = guards.len();
-    let pack_id = create_benchmark_pack_with_traces(
-        pool,
+    // Sampling above is read-only and stays on the pool, before the transaction opens.
+    let mut tx = pool.begin().await.map_err(si_db_err)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
+    let pack_id = create_benchmark_pack_with_traces_tx(
+        &mut tx,
         company_id,
         &failure_class,
         &format!("Curated: {failure_class}"),
@@ -2156,6 +2727,7 @@ async fn post_curate_benchmark_pack(
     )
     .await
     .map_err(si_db_err)?;
+    tx.commit().await.map_err(si_db_err)?;
 
     Ok(Json(json!({
         "pack_id": pack_id,
@@ -2209,6 +2781,8 @@ struct CreateCheckFunction {
 async fn post_check_function(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<CreateCheckFunction>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -2241,6 +2815,26 @@ async fn post_check_function(
         ));
     }
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
     let id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO si_check_functions
            (company_id, failure_class, invariant_name, description, check_body, check_kind, applies_to, severity)
@@ -2255,10 +2849,16 @@ async fn post_check_function(
     .bind(&body.check_kind)
     .bind(&body.applies_to)
     .bind(&body.severity)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(si_db_err)?;
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(
         json!({ "id": id, "invariant_name": body.invariant_name }),
     ))
@@ -2267,6 +2867,47 @@ async fn post_check_function(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Seed an owner principal and the admission axum's middleware would have inserted, so a
+    /// handler that now revalidates still reaches the behaviour these tests assert.
+    async fn seed_curation_admission(
+        pool: &PgPool,
+        company_id: Uuid,
+        name: &str,
+    ) -> (HeaderMap, super::super::http_api::VerifiedMutationAdmission) {
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let raw = format!("hsmp_si_{name}_{company_id}");
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4) ON CONFLICT (token_hash) DO NOTHING",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(super::super::work_package_governance::hash_principal_token(&raw))
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            raw.parse().unwrap(),
+        );
+        (
+            headers,
+            super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: name.to_string(),
+                platform_authority: false,
+            },
+        )
+    }
     use axum::body::Body;
     use axum::http::{Method, Request};
     use tower::ServiceExt;
@@ -2279,6 +2920,914 @@ mod tests {
         .fetch_one(pool)
         .await
         .expect("seed company")
+    }
+
+    fn platform_governance(actor: &str) -> Value {
+        json!({
+            "identity":{"kind":"platform_principal","actor":actor,"verified":true},
+            "delegation":{"mode":"platform_authority"},
+            "scope":"*",
+            "auth_mode":"platform_principal_token",
+            "authenticated_principal":actor,
+        })
+    }
+
+    async fn prepare_committed_weekly_operation(
+        pool: &PgPool,
+        authority_company_id: Uuid,
+        key: &str,
+        actor: &str,
+        request_hash: &str,
+    ) -> WeeklyPlatformOperation {
+        let mut tx = pool.begin().await.expect("begin prepare");
+        let operation = prepare_weekly_platform_operation(
+            &mut tx,
+            authority_company_id,
+            actor,
+            &platform_governance(actor),
+            key,
+            request_hash,
+        )
+        .await
+        .expect("prepare operation");
+        tx.commit().await.expect("commit prepare");
+        operation
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn weekly_platform_prepare_is_atomic_and_idempotency_binds_request_and_authority(
+        pool: PgPool,
+    ) {
+        let authority_company = seed_company(&pool, "weekly-platform-prepare").await;
+        let request_hash = sha256_json(&json!({"operation":"weekly_self_improvement"}));
+
+        let mut crashed = pool.begin().await.expect("begin simulated prepare crash");
+        let prepared = prepare_weekly_platform_operation(
+            &mut crashed,
+            authority_company,
+            "platform-a",
+            &platform_governance("platform-a"),
+            "prepare-crash",
+            &request_hash,
+        )
+        .await
+        .expect("prepare before crash");
+        crashed.rollback().await.expect("simulate crash rollback");
+        let absent: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_verified_platform_operations WHERE id=$1",
+        )
+        .bind(prepared.id)
+        .fetch_one(&pool)
+        .await
+        .expect("count rolled back operation");
+        assert_eq!(absent, 0);
+        let absent_receipt: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE subject_id=$1 AND action='global_weekly_nudge_prepared'",
+        )
+        .bind(prepared.id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("count rolled back authority receipt");
+        assert_eq!(absent_receipt, 0);
+
+        let operation = prepare_committed_weekly_operation(
+            &pool,
+            authority_company,
+            "stable-key",
+            "platform-a",
+            &request_hash,
+        )
+        .await;
+        let replay = prepare_committed_weekly_operation(
+            &pool,
+            authority_company,
+            "stable-key",
+            "platform-a",
+            &request_hash,
+        )
+        .await;
+        assert_eq!(
+            replay.id, operation.id,
+            "same request reuses the prepared operation"
+        );
+        let authority_receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE subject_id=$1 AND action='global_weekly_nudge_prepared'",
+        ).bind(operation.id.to_string()).fetch_one(&pool).await.expect("authority receipts");
+        assert_eq!(authority_receipts, 1);
+
+        let mut mismatch_tx = pool.begin().await.expect("begin hash mismatch");
+        let hash_mismatch = prepare_weekly_platform_operation(
+            &mut mismatch_tx,
+            authority_company,
+            "platform-a",
+            &platform_governance("platform-a"),
+            "stable-key",
+            &"f".repeat(64),
+        )
+        .await;
+        assert!(matches!(
+            hash_mismatch,
+            Err(WeeklyPlatformOperationError::Conflict(_))
+        ));
+        mismatch_tx
+            .rollback()
+            .await
+            .expect("rollback hash mismatch");
+
+        let mut authority_tx = pool.begin().await.expect("begin authority mismatch");
+        let authority_mismatch = prepare_weekly_platform_operation(
+            &mut authority_tx,
+            authority_company,
+            "platform-b",
+            &platform_governance("platform-b"),
+            "stable-key",
+            &request_hash,
+        )
+        .await;
+        assert!(matches!(
+            authority_mismatch,
+            Err(WeeklyPlatformOperationError::Conflict(_))
+        ));
+        authority_tx
+            .rollback()
+            .await
+            .expect("rollback authority mismatch");
+
+        let other_company = seed_company(&pool, "weekly-platform-other-audit-company").await;
+        let mut company_tx = pool.begin().await.expect("begin audit company mismatch");
+        let company_mismatch = prepare_weekly_platform_operation(
+            &mut company_tx,
+            other_company,
+            "platform-a",
+            &platform_governance("platform-a"),
+            "stable-key",
+            &request_hash,
+        )
+        .await;
+        assert!(matches!(
+            company_mismatch,
+            Err(WeeklyPlatformOperationError::Conflict(_))
+        ));
+        company_tx
+            .rollback()
+            .await
+            .expect("rollback audit company mismatch");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn weekly_platform_child_receipt_and_effect_failure_rolls_back_domain_dml(pool: PgPool) {
+        let company_id = seed_company(&pool, "weekly-platform-child-rollback").await;
+        let request_hash = sha256_json(&json!({"operation":"weekly_self_improvement"}));
+        let operation = prepare_committed_weekly_operation(
+            &pool,
+            company_id,
+            "child-rollback",
+            "platform-a",
+            &request_hash,
+        )
+        .await;
+        let (generation, cutoff) = claim_weekly_platform_operation_for(&pool, operation.id, 30.0)
+            .await
+            .expect("claim")
+            .expect("generation");
+        sqlx::raw_sql(
+            r#"CREATE FUNCTION fail_weekly_platform_effect() RETURNS trigger AS $$
+               BEGIN RAISE EXCEPTION 'forced effect failure'; END $$ LANGUAGE plpgsql;
+               CREATE TRIGGER fail_weekly_platform_effect_trg BEFORE INSERT
+               ON company_verified_platform_operation_effects
+               FOR EACH ROW EXECUTE FUNCTION fail_weekly_platform_effect();"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("install effect failure");
+        let result =
+            commit_weekly_nudge_effect(&pool, operation.id, generation, cutoff, company_id, 2, 1)
+                .await;
+        assert!(
+            result.is_err(),
+            "forced effect failure must fail child transaction"
+        );
+        let nudges: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM self_improvement_nudges WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .expect("nudges");
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='self_improvement_weekly_nudge'",
+        ).bind(company_id).fetch_one(&pool).await.expect("receipts");
+        let effects: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_verified_platform_operation_effects WHERE operation_id=$1",
+        ).bind(operation.id).fetch_one(&pool).await.expect("effects");
+        assert_eq!((nudges, receipts, effects), (0, 0, 0));
+
+        sqlx::raw_sql(
+            "DROP TRIGGER fail_weekly_platform_effect_trg ON company_verified_platform_operation_effects; DROP FUNCTION fail_weekly_platform_effect()",
+        ).execute(&pool).await.expect("remove effect failure");
+        sqlx::raw_sql(
+            r#"CREATE FUNCTION fail_weekly_platform_child_receipt() RETURNS trigger AS $$
+               BEGIN IF NEW.action='self_improvement_weekly_nudge' THEN
+                   RAISE EXCEPTION 'forced child receipt failure'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql;
+               CREATE TRIGGER fail_weekly_platform_child_receipt_trg BEFORE INSERT ON governance_events
+               FOR EACH ROW EXECUTE FUNCTION fail_weekly_platform_child_receipt();"#,
+        ).execute(&pool).await.expect("install child receipt failure");
+        assert!(commit_weekly_nudge_effect(
+            &pool,
+            operation.id,
+            generation,
+            cutoff,
+            company_id,
+            2,
+            1,
+        )
+        .await
+        .is_err());
+        let after_receipt_failure: (i64,i64,i64) = sqlx::query_as(
+            r#"SELECT
+                (SELECT count(*) FROM self_improvement_nudges WHERE company_id=$1),
+                (SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='self_improvement_weekly_nudge'),
+                (SELECT count(*) FROM company_verified_platform_operation_effects WHERE operation_id=$2)"#,
+        ).bind(company_id).bind(operation.id).fetch_one(&pool).await.expect("receipt rollback counts");
+        assert_eq!(after_receipt_failure, (0, 0, 0));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn weekly_platform_concurrent_claim_has_exactly_one_live_generation(pool: PgPool) {
+        let company_id = seed_company(&pool, "weekly-platform-concurrent-claim").await;
+        let request_hash = sha256_json(&json!({"operation":"weekly_self_improvement"}));
+        let operation = prepare_committed_weekly_operation(
+            &pool,
+            company_id,
+            "concurrent-claim",
+            "platform-a",
+            &request_hash,
+        )
+        .await;
+        let (left, right) = tokio::join!(
+            claim_weekly_platform_operation_for(&pool, operation.id, 30.0),
+            claim_weekly_platform_operation_for(&pool, operation.id, 30.0),
+        );
+        let claimed = [left.expect("left claim"), right.expect("right claim")]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        assert_eq!(
+            claimed.len(),
+            1,
+            "only one contender may claim the prepared operation"
+        );
+        assert_eq!(claimed[0].0, 1);
+        let identity_tamper = sqlx::query(
+            "UPDATE company_verified_platform_operations SET authority_actor='tampered' WHERE id=$1",
+        )
+        .bind(operation.id)
+        .execute(&pool)
+        .await;
+        assert!(
+            identity_tamper.is_err(),
+            "database trigger freezes audit identity"
+        );
+        let receiptless_terminal = sqlx::query(
+            "UPDATE company_verified_platform_operations SET status='completed',lease_expires_at=NULL,completed_at=clock_timestamp(),result='{}'::jsonb WHERE id=$1",
+        )
+        .bind(operation.id)
+        .execute(&pool)
+        .await;
+        assert!(
+            receiptless_terminal.is_err(),
+            "database trigger rejects receiptless terminal state"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn weekly_platform_database_rejects_identity_and_receipt_forgery(pool: PgPool) {
+        let company_id = seed_company(&pool, "weekly-platform-forgery").await;
+        let request_hash = sha256_json(&json!({"operation":"weekly_self_improvement"}));
+        let operation = prepare_committed_weekly_operation(
+            &pool,
+            company_id,
+            "forgery",
+            "platform-a",
+            &request_hash,
+        )
+        .await;
+
+        let runtime_acl: (bool, bool, bool) = sqlx::query_as(
+            r#"SELECT
+                has_table_privilege('hsm_company_runtime',
+                    'company_verified_platform_operations','UPDATE'),
+                has_function_privilege('hsm_company_runtime',
+                    'claim_verified_platform_operation(uuid,double precision)','EXECUTE'),
+                has_function_privilege('hsm_company_runtime',
+                    'complete_verified_platform_operation(uuid,bigint)','EXECUTE')"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("runtime operation ACL");
+        assert_eq!(
+            runtime_acl,
+            (false, true, true),
+            "runtime may claim and complete only through invariant-enforcing functions"
+        );
+
+        let replacement_id = Uuid::new_v4();
+        let claim_with_replaced_id = sqlx::query(
+            r#"UPDATE company_verified_platform_operations
+                  SET id=$2,status='executing',lease_generation=1,
+                      lease_expires_at=clock_timestamp()+interval '30 seconds'
+                WHERE id=$1"#,
+        )
+        .bind(operation.id)
+        .bind(replacement_id)
+        .execute(&pool)
+        .await;
+        assert!(
+            claim_with_replaced_id.is_err(),
+            "claim cannot replace the authority-receipted operation id"
+        );
+
+        let (generation, cutoff) = claim_weekly_platform_operation_for(&pool, operation.id, 30.0)
+            .await
+            .expect("claim operation")
+            .expect("live generation");
+        assert!(commit_weekly_nudge_effect(
+            &pool,
+            operation.id,
+            generation,
+            cutoff,
+            company_id,
+            4,
+            1,
+        )
+        .await
+        .expect("commit authentic effect"));
+
+        let (receipt_id, subject_id, effect_key, SqlxJson(detail)): (
+            Uuid,
+            String,
+            String,
+            SqlxJson<Value>,
+        ) = sqlx::query_as(
+            r#"SELECT receipt_id,subject_id,effect_key,detail
+                 FROM company_verified_platform_operation_effects
+                WHERE operation_id=$1"#,
+        )
+        .bind(operation.id)
+        .fetch_one(&pool)
+        .await
+        .expect("authentic effect evidence");
+        let reused_receipt = sqlx::query(
+            r#"INSERT INTO company_verified_platform_operation_effects
+               (operation_id,company_id,lease_generation,effect_kind,effect_key,
+                subject_type,subject_id,receipt_id,detail)
+               VALUES($1,$2,$3,'weekly_nudge',$4,'self_improvement_nudge',$5,$6,$7)"#,
+        )
+        .bind(operation.id)
+        .bind(company_id)
+        .bind(generation)
+        .bind(format!("{effect_key}:duplicate"))
+        .bind(&subject_id)
+        .bind(receipt_id)
+        .bind(SqlxJson(detail.clone()))
+        .execute(&pool)
+        .await;
+        assert!(
+            reused_receipt.is_err(),
+            "one tenant receipt cannot support multiple operation effects"
+        );
+
+        let forged_nudge_id = Uuid::new_v4();
+        let forged_key = format!("forged:{forged_nudge_id}");
+        let forged_cutoff = cutoff + chrono::Duration::microseconds(1);
+        let forged_detail = json!({
+            "operation_id":operation.id,
+            "lease_generation":generation,
+            "effect_kind":"weekly_nudge",
+            "effect_key":forged_key,
+            "subject_type":"self_improvement_nudge",
+            "subject_id":forged_nudge_id,
+            "total_failures_7d":1,
+            "applied_fixes_7d":0,
+            "nudge":"forged",
+        });
+        let mut forged_child_tx = pool.begin().await.expect("begin forged child");
+        sqlx::query(
+            r#"INSERT INTO self_improvement_nudges(id,company_id,period_start,period_end,summary)
+               VALUES($1,$2,$3-interval '7 days',$3,$4)"#,
+        )
+        .bind(forged_nudge_id)
+        .bind(company_id)
+        .bind(forged_cutoff)
+        .bind(SqlxJson(forged_detail.clone()))
+        .execute(&mut *forged_child_tx)
+        .await
+        .expect("seed forged domain row");
+        let forged_receipt_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO governance_events
+               (company_id,actor,action,subject_type,subject_id,payload,origin)
+               VALUES($1,'forged-actor','self_improvement_weekly_nudge',
+                      'self_improvement_nudge',$2,$3,'system') RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(forged_nudge_id.to_string())
+        .bind(SqlxJson(
+            super::super::work_package_governance::with_governance(
+                forged_detail.clone(),
+                &platform_governance("platform-a"),
+            ),
+        ))
+        .fetch_one(&mut *forged_child_tx)
+        .await
+        .expect("seed forged receipt");
+        let forged_effect = insert_platform_effect_tx(
+            &mut forged_child_tx,
+            operation.id,
+            company_id,
+            generation,
+            "weekly_nudge",
+            &forged_key,
+            "self_improvement_nudge",
+            &forged_nudge_id.to_string(),
+            forged_receipt_id,
+            forged_detail,
+        )
+        .await;
+        assert!(
+            forged_effect.is_err(),
+            "effect receipt actor must match immutable platform authority"
+        );
+        forged_child_tx
+            .rollback()
+            .await
+            .expect("rollback forged child");
+
+        let forged_result = json!({
+            "operation_id":operation.id,
+            "lease_generation":generation,
+            "effects":999,
+            "status":"completed",
+        });
+        let mut forged_terminal_tx = pool.begin().await.expect("begin forged terminal");
+        let forged_terminal_receipt: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO governance_events
+               (company_id,actor,action,subject_type,subject_id,payload,origin)
+               VALUES($1,'platform-a','global_weekly_nudge_completed',
+                      'verified_platform_operation',$2,$3,'system') RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(operation.id.to_string())
+        .bind(SqlxJson(
+            super::super::work_package_governance::with_governance(
+                forged_result.clone(),
+                &platform_governance("platform-a"),
+            ),
+        ))
+        .fetch_one(&mut *forged_terminal_tx)
+        .await
+        .expect("seed forged terminal receipt");
+        let forged_terminal = sqlx::query(
+            r#"UPDATE company_verified_platform_operations
+                  SET status='completed',terminal_receipt_id=$2,
+                      completed_at=clock_timestamp(),lease_expires_at=NULL,result=$3
+                WHERE id=$1"#,
+        )
+        .bind(operation.id)
+        .bind(forged_terminal_receipt)
+        .bind(SqlxJson(forged_result))
+        .execute(&mut *forged_terminal_tx)
+        .await;
+        assert!(
+            forged_terminal.is_err(),
+            "terminal receipt result and effect count must match immutable effects"
+        );
+        forged_terminal_tx
+            .rollback()
+            .await
+            .expect("rollback forged terminal");
+
+        let reclaim_operation = prepare_committed_weekly_operation(
+            &pool,
+            company_id,
+            "reclaim-identity-forgery",
+            "platform-a",
+            &request_hash,
+        )
+        .await;
+        let (stale_generation, _) =
+            claim_weekly_platform_operation_for(&pool, reclaim_operation.id, 0.05)
+                .await
+                .expect("short claim")
+                .expect("short generation");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let reclaim_with_replaced_id = sqlx::query(
+            r#"UPDATE company_verified_platform_operations
+                  SET id=$2,lease_generation=$3,
+                      lease_expires_at=clock_timestamp()+interval '30 seconds'
+                WHERE id=$1"#,
+        )
+        .bind(reclaim_operation.id)
+        .bind(Uuid::new_v4())
+        .bind(stale_generation + 1)
+        .execute(&pool)
+        .await;
+        assert!(
+            reclaim_with_replaced_id.is_err(),
+            "reclaim cannot replace the authority-receipted operation id"
+        );
+
+        finalize_weekly_platform_operation(&pool, operation.id, generation)
+            .await
+            .expect("authentic terminalization still succeeds");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn weekly_platform_effect_insert_locks_out_generation_reclaim(pool: PgPool) {
+        const GATE_CLASS: i32 = 19_088_743;
+        const GATE_OBJECT: i32 = 230_973_796;
+
+        let company_id = seed_company(&pool, "weekly-platform-effect-reclaim-fence").await;
+        let request_hash = sha256_json(&json!({"operation":"weekly_self_improvement"}));
+        let operation = prepare_committed_weekly_operation(
+            &pool,
+            company_id,
+            "effect-reclaim-fence",
+            "platform-a",
+            &request_hash,
+        )
+        .await;
+        sqlx::raw_sql(
+            r#"CREATE FUNCTION pause_after_platform_effect_validation() RETURNS trigger AS $$
+               BEGIN
+                   PERFORM pg_advisory_lock(19088743,230973796);
+                   PERFORM pg_advisory_unlock(19088743,230973796);
+                   RETURN NEW;
+               END $$ LANGUAGE plpgsql;
+               CREATE TRIGGER zz_pause_after_platform_effect_validation_trg
+               BEFORE INSERT ON company_verified_platform_operation_effects
+               FOR EACH ROW EXECUTE FUNCTION pause_after_platform_effect_validation();"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("install post-validation pause");
+        let mut gate = pool.acquire().await.expect("gate connection");
+        sqlx::query("SELECT pg_advisory_lock($1,$2)")
+            .bind(GATE_CLASS)
+            .bind(GATE_OBJECT)
+            .execute(&mut *gate)
+            .await
+            .expect("hold effect gate");
+
+        let (generation_one, cutoff) =
+            claim_weekly_platform_operation_for(&pool, operation.id, 1.0)
+                .await
+                .expect("claim generation one")
+                .expect("generation one");
+        let effect_pool = pool.clone();
+        let operation_id = operation.id;
+        let effect_task = tokio::spawn(async move {
+            let nudge_id = Uuid::new_v4();
+            let effect_key = format!("reclaim-fence:{nudge_id}");
+            let detail = json!({
+                "operation_id":operation_id,
+                "lease_generation":generation_one,
+                "effect_kind":"weekly_nudge",
+                "effect_key":effect_key.clone(),
+                "subject_type":"self_improvement_nudge",
+                "subject_id":nudge_id,
+                "total_failures_7d":1,
+                "applied_fixes_7d":0,
+                "nudge":"reclaim fence",
+            });
+            let mut tx = effect_pool.begin().await?;
+            sqlx::query(
+                r#"INSERT INTO self_improvement_nudges(id,company_id,period_start,period_end,summary)
+                   VALUES($1,$2,$3-interval '7 days',$3,$4)"#,
+            )
+            .bind(nudge_id)
+            .bind(company_id)
+            .bind(cutoff)
+            .bind(SqlxJson(detail.clone()))
+            .execute(&mut *tx)
+            .await?;
+            let receipt_id: Uuid = sqlx::query_scalar(
+                r#"INSERT INTO governance_events
+                   (company_id,actor,action,subject_type,subject_id,payload,origin)
+                   VALUES($1,'platform-a','self_improvement_weekly_nudge',
+                          'self_improvement_nudge',$2,$3,'system') RETURNING id"#,
+            )
+            .bind(company_id)
+            .bind(nudge_id.to_string())
+            .bind(SqlxJson(
+                super::super::work_package_governance::with_governance(
+                    detail.clone(),
+                    &platform_governance("platform-a"),
+                ),
+            ))
+            .fetch_one(&mut *tx)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO company_verified_platform_operation_effects
+                   (operation_id,company_id,lease_generation,effect_kind,effect_key,
+                    subject_type,subject_id,receipt_id,detail)
+                   VALUES($1,$2,$3,'weekly_nudge',$4,'self_improvement_nudge',$5,$6,$7)"#,
+            )
+            .bind(operation_id)
+            .bind(company_id)
+            .bind(generation_one)
+            .bind(&effect_key)
+            .bind(nudge_id.to_string())
+            .bind(receipt_id)
+            .bind(SqlxJson(detail))
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok::<(), sqlx::Error>(())
+        });
+
+        let mut observed_waiter = false;
+        for _ in 0..100 {
+            observed_waiter = sqlx::query_scalar(
+                r#"SELECT EXISTS(
+                    SELECT 1 FROM pg_locks
+                     WHERE locktype='advisory' AND NOT granted
+                       AND classid::bigint=$1 AND objid::bigint=$2)"#,
+            )
+            .bind(i64::from(GATE_CLASS))
+            .bind(i64::from(GATE_OBJECT))
+            .fetch_one(&pool)
+            .await
+            .expect("observe effect gate waiter");
+            if observed_waiter {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            observed_waiter,
+            "effect insert must reach the pause after generation validation"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+
+        let reclaim_pool = pool.clone();
+        let mut reclaim_task = tokio::spawn(async move {
+            claim_weekly_platform_operation_for(&reclaim_pool, operation_id, 30.0).await
+        });
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut reclaim_task)
+                .await
+                .is_err(),
+            "generation reclaim must block behind an effect insert that validated generation one"
+        );
+
+        let released: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1,$2)")
+            .bind(GATE_CLASS)
+            .bind(GATE_OBJECT)
+            .fetch_one(&mut *gate)
+            .await
+            .expect("release effect gate");
+        assert!(released);
+        effect_task
+            .await
+            .expect("join effect task")
+            .expect("commit generation-one effect");
+        let (generation_two, _) = reclaim_task
+            .await
+            .expect("join reclaim task")
+            .expect("reclaim query")
+            .expect("generation two");
+        assert_eq!(generation_two, generation_one + 1);
+        let effect_generations: Vec<i64> = sqlx::query_scalar(
+            "SELECT lease_generation FROM company_verified_platform_operation_effects WHERE operation_id=$1",
+        )
+        .bind(operation.id)
+        .fetch_all(&pool)
+        .await
+        .expect("effect generations");
+        assert_eq!(effect_generations, vec![generation_one]);
+
+        sqlx::raw_sql(
+            "DROP TRIGGER zz_pause_after_platform_effect_validation_trg ON company_verified_platform_operation_effects; DROP FUNCTION pause_after_platform_effect_validation()",
+        )
+        .execute(&pool)
+        .await
+        .expect("remove post-validation pause");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn weekly_platform_canary_rollback_is_receipted_and_replay_safe(pool: PgPool) {
+        let company_id = seed_company(&pool, "weekly-platform-canary-replay").await;
+        let failure_id = seed_failure(&pool, company_id, "canary-regression").await;
+        let proposal_id = seed_replay_passed_proposal(
+            &pool,
+            company_id,
+            failure_id,
+            "Keep the canary safe.",
+            "canary replay",
+        )
+        .await;
+        let patch_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO si_patch_versions
+               (company_id,proposal_id,scope,promotion_state,canary_started_at)
+               VALUES($1,$2,'skill_markdown','canary',clock_timestamp()-interval '3 days') RETURNING id"#,
+        ).bind(company_id).bind(proposal_id).fetch_one(&pool).await.expect("seed canary");
+        sqlx::query(
+            r#"INSERT INTO si_canary_metrics(patch_version_id,company_id,promotion_score,measured_at)
+               VALUES($1,$2,0.1,clock_timestamp()-interval '1 hour')"#,
+        ).bind(patch_id).bind(company_id).execute(&pool).await.expect("seed metric");
+        let request_hash = sha256_json(&json!({"operation":"weekly_self_improvement"}));
+        let operation = prepare_committed_weekly_operation(
+            &pool,
+            company_id,
+            "canary-replay",
+            "platform-a",
+            &request_hash,
+        )
+        .await;
+        let (generation_one, cutoff) =
+            claim_weekly_platform_operation_for(&pool, operation.id, 0.5)
+                .await
+                .expect("claim canary")
+                .expect("canary generation");
+        let rolled = super::super::patch_registry::auto_rollback_stale_canaries_for_operation(
+            &pool,
+            company_id,
+            operation.id,
+            generation_one,
+            cutoff,
+        )
+        .await
+        .expect("rollback canary");
+        assert_eq!(rolled, vec![patch_id]);
+        let evidence: (String,i64,i64) = sqlx::query_as(
+            r#"SELECT p.promotion_state,
+                (SELECT count(*) FROM governance_events WHERE company_id=$2 AND action='self_improvement_canary_rollback' AND subject_id=$1::text),
+                (SELECT count(*) FROM company_verified_platform_operation_effects WHERE operation_id=$3 AND effect_kind='canary_rollback')
+               FROM si_patch_versions p WHERE p.id=$1"#,
+        ).bind(patch_id).bind(company_id).bind(operation.id).fetch_one(&pool).await.expect("rollback evidence");
+        assert_eq!(evidence, ("rolled_back".to_string(), 1, 1));
+        sqlx::raw_sql(
+            r#"CREATE FUNCTION fail_canary_operation_finalize() RETURNS trigger AS $$
+               BEGIN IF NEW.action='global_weekly_nudge_completed' THEN RAISE EXCEPTION 'forced finalize'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql;
+               CREATE TRIGGER fail_canary_operation_finalize_trg BEFORE INSERT ON governance_events
+               FOR EACH ROW EXECUTE FUNCTION fail_canary_operation_finalize();"#,
+        ).execute(&pool).await.expect("install canary finalize failure");
+        assert!(
+            finalize_weekly_platform_operation(&pool, operation.id, generation_one)
+                .await
+                .is_err()
+        );
+        sqlx::raw_sql("DROP TRIGGER fail_canary_operation_finalize_trg ON governance_events; DROP FUNCTION fail_canary_operation_finalize()")
+            .execute(&pool).await.expect("drop canary finalize failure");
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let (generation_two, _) = claim_weekly_platform_operation_for(&pool, operation.id, 30.0)
+            .await
+            .expect("reclaim canary")
+            .expect("canary generation two");
+        let replay = super::super::patch_registry::auto_rollback_stale_canaries_for_operation(
+            &pool,
+            company_id,
+            operation.id,
+            generation_two,
+            cutoff,
+        )
+        .await
+        .expect("replay canary");
+        assert!(replay.is_empty());
+        finalize_weekly_platform_operation(&pool, operation.id, generation_two)
+            .await
+            .expect("finalize canary replay");
+        let effects: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_verified_platform_operation_effects WHERE operation_id=$1 AND effect_kind='canary_rollback'",
+        ).bind(operation.id).fetch_one(&pool).await.expect("canary effects");
+        assert_eq!(effects, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn weekly_platform_replay_preserves_committed_child_across_finalize_failure(
+        pool: PgPool,
+    ) {
+        let company_id = seed_company(&pool, "weekly-platform-finalize-replay").await;
+        let request_hash = sha256_json(&json!({"operation":"weekly_self_improvement"}));
+        let operation = prepare_committed_weekly_operation(
+            &pool,
+            company_id,
+            "finalize-replay",
+            "platform-a",
+            &request_hash,
+        )
+        .await;
+        let (generation_one, cutoff) =
+            claim_weekly_platform_operation_for(&pool, operation.id, 0.5)
+                .await
+                .expect("claim one")
+                .expect("generation one");
+        assert!(commit_weekly_nudge_effect(
+            &pool,
+            operation.id,
+            generation_one,
+            cutoff,
+            company_id,
+            3,
+            1,
+        )
+        .await
+        .expect("commit child"));
+        sqlx::raw_sql(
+            r#"CREATE FUNCTION fail_weekly_platform_finalize() RETURNS trigger AS $$
+               BEGIN IF NEW.action='global_weekly_nudge_completed' THEN
+                   RAISE EXCEPTION 'forced finalize failure'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql;
+               CREATE TRIGGER fail_weekly_platform_finalize_trg BEFORE INSERT ON governance_events
+               FOR EACH ROW EXECUTE FUNCTION fail_weekly_platform_finalize();"#,
+        ).execute(&pool).await.expect("install finalize failure");
+        assert!(
+            finalize_weekly_platform_operation(&pool, operation.id, generation_one)
+                .await
+                .is_err()
+        );
+        let persisted_before_retry: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_verified_platform_operation_effects WHERE operation_id=$1",
+        ).bind(operation.id).fetch_one(&pool).await.expect("persisted effect");
+        assert_eq!(
+            persisted_before_retry, 1,
+            "child commit survives finalize rollback"
+        );
+        sqlx::raw_sql("DROP TRIGGER fail_weekly_platform_finalize_trg ON governance_events; DROP FUNCTION fail_weekly_platform_finalize()")
+            .execute(&pool).await.expect("remove finalize failure");
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let (generation_two, _) = claim_weekly_platform_operation_for(&pool, operation.id, 30.0)
+            .await
+            .expect("reclaim")
+            .expect("generation two");
+        assert_eq!(generation_two, generation_one + 1);
+        assert!(!commit_weekly_nudge_effect(
+            &pool,
+            operation.id,
+            generation_two,
+            cutoff,
+            company_id,
+            3,
+            1,
+        )
+        .await
+        .expect("deterministic replay skip"));
+        finalize_weekly_platform_operation(&pool, operation.id, generation_two)
+            .await
+            .expect("replayed finalization");
+        let terminal: (String, i64, SqlxJson<Value>) = sqlx::query_as(
+            r#"SELECT status,
+                      (SELECT count(*) FROM company_verified_platform_operation_effects WHERE operation_id=o.id),
+                      result
+                 FROM company_verified_platform_operations o WHERE id=$1"#,
+        ).bind(operation.id).fetch_one(&pool).await.expect("terminal operation");
+        assert_eq!(terminal.0, "completed");
+        assert_eq!(terminal.1, 1);
+        assert_eq!(terminal.2 .0["effects"], 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn weekly_platform_stale_generation_cannot_mutate_or_finalize(pool: PgPool) {
+        let company_id = seed_company(&pool, "weekly-platform-stale-generation").await;
+        let request_hash = sha256_json(&json!({"operation":"weekly_self_improvement"}));
+        let operation = prepare_committed_weekly_operation(
+            &pool,
+            company_id,
+            "stale-generation",
+            "platform-a",
+            &request_hash,
+        )
+        .await;
+        let (stale_generation, cutoff) =
+            claim_weekly_platform_operation_for(&pool, operation.id, 0.05)
+                .await
+                .expect("first claim")
+                .expect("first generation");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let (live_generation, _) = claim_weekly_platform_operation_for(&pool, operation.id, 30.0)
+            .await
+            .expect("reclaim")
+            .expect("live generation");
+        assert_eq!(live_generation, stale_generation + 1);
+        assert!(matches!(
+            commit_weekly_nudge_effect(
+                &pool,
+                operation.id,
+                stale_generation,
+                cutoff,
+                company_id,
+                1,
+                0
+            )
+            .await,
+            Err(WeeklyPlatformOperationError::StaleGeneration)
+        ));
+        assert!(matches!(
+            finalize_weekly_platform_operation(&pool, operation.id, stale_generation).await,
+            Err(WeeklyPlatformOperationError::StaleGeneration)
+        ));
+        let effects: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_verified_platform_operation_effects WHERE operation_id=$1",
+        ).bind(operation.id).fetch_one(&pool).await.expect("effects");
+        assert_eq!(effects, 0);
     }
 
     async fn seed_failure(pool: &PgPool, company_id: Uuid, class: &str) -> Uuid {
@@ -2659,9 +4208,13 @@ mod tests {
             Some(pool.clone()),
         );
 
+        let (curate_headers, curate_admission) =
+            seed_curation_admission(&pool, company_id, "curation-operator").await;
         let result = post_curate_benchmark_pack(
             State(state),
             Path((company_id, "schema_mismatch".to_string())),
+            curate_headers,
+            Extension(curate_admission),
         )
         .await;
         assert_eq!(
@@ -2692,9 +4245,13 @@ mod tests {
             Some(pool.clone()),
         );
 
+        let (curate_headers, curate_admission) =
+            seed_curation_admission(&pool, company_id, "curation-operator").await;
         let result = post_curate_benchmark_pack(
             State(state),
             Path((company_id, "schema_mismatch".to_string())),
+            curate_headers,
+            Extension(curate_admission),
         )
         .await;
         assert_eq!(

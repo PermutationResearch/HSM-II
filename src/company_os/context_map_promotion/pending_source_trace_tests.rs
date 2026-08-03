@@ -1,5 +1,47 @@
 use super::*;
 
+async fn seed_admission(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    name: &str,
+) -> (
+    HeaderMap,
+    crate::company_os::http_api::VerifiedMutationAdmission,
+) {
+    let principal_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id",
+    )
+    .bind(company_id)
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let raw = format!("hsmp_admission_{name}_{company_id}");
+    sqlx::query(
+        "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4) ON CONFLICT (token_hash) DO NOTHING",
+    )
+    .bind(company_id)
+    .bind(name)
+    .bind(crate::company_os::work_package_governance::hash_principal_token(&raw))
+    .bind(principal_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+        raw.parse().unwrap(),
+    );
+    (
+        headers,
+        crate::company_os::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: name.to_string(),
+            platform_authority: false,
+        },
+    )
+}
+
 async fn seed_proposal(pool: &sqlx::PgPool, slug: &str) -> (Uuid, Uuid, Uuid) {
     let company_id: Uuid =
         sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id")
@@ -67,9 +109,13 @@ async fn approve_rejects_pending_source_without_promotion_mutation(pool: sqlx::P
         seed_proposal(&pool, "context-map-approve-pending").await;
     mark_trace_pending(&pool, trace_id).await;
 
+    let (error_headers, error_admission) =
+        seed_admission(&pool, company_id, "context-map-verifier").await;
     let error = verify_context_map_proposal(
         State(state(pool.clone())),
         Path((company_id, proposal_id)),
+        error_headers,
+        Extension(error_admission),
         Json(VerifyContextMapProposalBody {
             decision: "approve".into(),
             verifier: Some("pending-fence-test".into()),
@@ -108,9 +154,13 @@ async fn reject_remains_allowed_for_pending_source(pool: sqlx::PgPool) {
         seed_proposal(&pool, "context-map-reject-pending").await;
     mark_trace_pending(&pool, trace_id).await;
 
+    let (response_headers, response_admission) =
+        seed_admission(&pool, company_id, "context-map-verifier").await;
     let response = verify_context_map_proposal(
         State(state(pool.clone())),
         Path((company_id, proposal_id)),
+        response_headers,
+        Extension(response_admission),
         Json(VerifyContextMapProposalBody {
             decision: "reject".into(),
             verifier: Some("pending-fence-test".into()),
@@ -178,9 +228,13 @@ async fn approve_rejects_foreign_superseded_memory_without_read_or_mutation(pool
         .await
         .unwrap();
 
+    let (error_headers, error_admission) =
+        seed_admission(&pool, company_id, "context-map-verifier").await;
     let error = verify_context_map_proposal(
         State(state(pool.clone())),
         Path((company_id, proposal_id)),
+        error_headers,
+        Extension(error_admission),
         Json(VerifyContextMapProposalBody {
             decision: "approve".into(),
             verifier: Some("tenant-fence-test".into()),

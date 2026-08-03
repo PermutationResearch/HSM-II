@@ -371,7 +371,7 @@ pub async fn export_bundle(pool: &PgPool, company_id: Uuid) -> Result<CompanyBun
     })
 }
 
-pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<Uuid> {
+pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<(Uuid, Value)> {
     let mut slug = req.company.slug.trim().to_string();
     if slug.is_empty() {
         return Err(anyhow!("company.slug required"));
@@ -652,16 +652,10 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<Uuid> {
         }
     }
 
+    let governance =
+        super::work_package_api::bootstrap_owner_principal_in_tx(&mut tx, company_id, true)
+            .await
+            .context("bootstrap imported company identity")?;
     tx.commit().await?;
-    // Fail-soft governance bootstrap: imported bundles often carry their own
-    // roster (the bootstrap skips itself when an owner/admin or active token
-    // already exists), and an import must never fail on this. The one-time
-    // token is intentionally not surfaced here — bundle imports are batch
-    // operations; mint explicitly via the Governance panel when needed.
-    if let Err(e) =
-        super::work_package_api::bootstrap_owner_principal(pool, company_id, false).await
-    {
-        tracing::warn!(%company_id, error = %e, "bundle import governance bootstrap failed");
-    }
-    Ok(company_id)
+    Ok((company_id, governance))
 }

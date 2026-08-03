@@ -86,15 +86,11 @@ pub(super) async fn resolve_economics_draft(
         ));
     }
     let actor_claim = body.created_by.as_deref().unwrap_or("operator");
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| db_err("scenario_lab.economics_draft.begin", error))?;
     let (actor, governance) =
         scenario_governance_tx(&mut tx, company_id, &headers, actor_claim).await?;
-    company_os_core::tenant::set_tenant_guc(&mut tx, company_id)
-        .await
-        .map_err(|error| db_err("scenario_lab.economics_draft.tenant", error))?;
 
     let task_exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE company_id=$1 AND id=$2)")

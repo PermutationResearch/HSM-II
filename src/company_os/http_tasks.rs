@@ -94,6 +94,16 @@ async fn task_mutation_guard_tx(
     claimed_actor: &str,
     default_actor: &str,
 ) -> Result<(String, Value), ApiError> {
+    // Take the canonical authority lock before resolving identity, matching the order the central
+    // guard uses (company first). Every route reaching this helper is registered as handler-owned,
+    // so the guard has already released its connection; the serialization it used to provide now
+    // lives here, in the same transaction that performs the task mutation.
+    super::http_api::lock_mutation_authority_tx(
+        tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let (actor, auth) =
         resolve_principal_tx(tx, company_id, headers, claimed_actor, default_actor).await?;
     let governance =
@@ -1187,6 +1197,11 @@ struct CreateTaskBody {
     checked_out_by: Option<String>,
     #[serde(default)]
     parent_task_id: Option<Uuid>,
+    /// Execution provenance injected by Company OS tools. Direct human/API
+    /// task creation may omit it; a rule-spawned subagent may not use the
+    /// generic create-task path to delegate around the depth fence.
+    #[serde(default)]
+    execution_task_id: Option<Uuid>,
     #[serde(default)]
     spawned_by_rule_id: Option<Uuid>,
     /// Declared dependency: this task cannot start until the referenced task completes.
@@ -1369,6 +1384,31 @@ async fn create_task(
     let claimed_actor = body.actor.as_deref().unwrap_or("");
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, claimed_actor, "operator").await?;
+    if let Some(execution_task_id) = body.execution_task_id {
+        let spawned_by_rule_id: Option<Option<Uuid>> = sqlx::query_scalar(
+            "SELECT spawned_by_rule_id FROM tasks WHERE id=$1 AND company_id=$2 FOR SHARE",
+        )
+        .bind(execution_task_id)
+        .bind(company_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(task_db_err)?;
+        let Some(spawned_by_rule_id) = spawned_by_rule_id else {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"execution_task_id not in company"})),
+            ));
+        };
+        if spawned_by_rule_id.is_some() {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"subagents cannot create or spawn delegated tasks",
+                    "code":"nested_subagent_spawn_forbidden"
+                })),
+            ));
+        }
+    }
     register_task_idempotency_tx(
         &mut tx,
         company_id,
@@ -3267,6 +3307,15 @@ async fn spawn_subagent_tasks(
             Json(json!({ "error": "task not found" })),
         ));
     };
+    if parent.spawned_by_rule_id.is_some() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"subagents cannot spawn subagents",
+                "code":"nested_subagent_spawn_forbidden"
+            })),
+        ));
+    }
     let got_lock: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
         .bind(lock_key)
         .fetch_one(&mut *tx)
@@ -4806,6 +4855,80 @@ mod governance_adoption_tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn harness_constitution_spawned_subagent_cannot_delegate(pool: PgPool) {
+        let (company_id, root_task_id) =
+            test_company_and_task(&pool, "nested-subagent-spawn-forbidden").await;
+        sqlx::query(
+            "INSERT INTO task_spawn_rules (company_id,trigger_state,max_subtasks,subagent_persona) VALUES ($1,'open',1,'worker')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-nested-subagent-spawn"),
+            Some(pool.clone()),
+        );
+        let headers = owner_headers(&pool, company_id, "operator").await;
+        let spawned = spawn_subagent_tasks(
+            State(state.clone()),
+            headers.clone(),
+            Path((company_id, root_task_id)),
+            Json(SpawnSubagentsBody {
+                actor: "operator".into(),
+            }),
+        )
+        .await
+        .expect("root task may spawn one level");
+        let child_id = spawned.0["spawned"][0]["id"]
+            .as_str()
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .expect("spawned child id");
+
+        let refusal = spawn_subagent_tasks(
+            State(state.clone()),
+            headers.clone(),
+            Path((company_id, child_id)),
+            Json(SpawnSubagentsBody {
+                actor: "operator".into(),
+            }),
+        )
+        .await
+        .expect_err("subagent must not spawn another subagent");
+        assert_eq!(refusal.0, StatusCode::CONFLICT);
+        assert_eq!(refusal.1 .0["code"], "nested_subagent_spawn_forbidden");
+
+        let create_request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/company/companies/{company_id}/tasks"))
+            .header("content-type", "application/json")
+            .header(
+                super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                headers
+                    .get(super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+                    .unwrap()
+                    .clone(),
+            )
+            .body(Body::from(
+                json!({
+                    "title":"delegation bypass",
+                    "execution_task_id":child_id,
+                    "due_at":"2026-08-02T12:00:00Z",
+                    "priority":50
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let create_status = router()
+            .with_state(state)
+            .oneshot(create_request)
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(create_status, StatusCode::CONFLICT);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn keyed_task_create_handoff_and_requires_human_do_not_repeat_mutations(pool: PgPool) {
         let (company_id, task_id) = test_company_and_task(&pool, "task-retry-idempotency").await;
         let state = ConsoleState::new(
@@ -5036,6 +5159,7 @@ mod governance_adoption_tests {
                 actor: None,
                 checked_out_by: None,
                 parent_task_id: None,
+                execution_task_id: None,
                 spawned_by_rule_id: None,
                 blocked_by_task_id: None,
                 due_at: None,
@@ -5718,6 +5842,7 @@ mod governance_adoption_tests {
                 actor: None,
                 checked_out_by: None,
                 parent_task_id: Some(foreign_task_id),
+                execution_task_id: None,
                 spawned_by_rule_id: None,
                 blocked_by_task_id: None,
                 due_at: None,

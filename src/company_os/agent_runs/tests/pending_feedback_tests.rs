@@ -32,12 +32,32 @@ async fn blocker_feedback_defers_learning_until_the_run_is_published(pool: sqlx:
         std::path::PathBuf::from("/tmp/hsm-pending-blocker-feedback"),
         Some(pool.clone()),
     );
+    let bootstrap =
+        super::super::super::work_package_api::bootstrap_owner_principal(&pool, company_id, true)
+            .await
+            .expect("bootstrap feedback reviewer");
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        super::super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+        bootstrap["principal_token"]
+            .as_str()
+            .expect("bootstrap token")
+            .parse()
+            .expect("principal header"),
+    );
+    let admission = super::super::super::http_api::VerifiedMutationAdmission {
+        company_id,
+        actor: "owner".to_string(),
+        platform_authority: false,
+    };
 
     let _pending_feedback = post_run_feedback(
         State(state.clone()),
+        headers,
         Path((company_id, run_id)),
+        axum::extract::Extension(admission),
         Json(FeedbackBody {
-            actor: "reviewer".into(),
+            _actor: "reviewer".into(),
             body: "investigate before settlement".into(),
             kind: Some("blocker".into()),
             step_index: None,

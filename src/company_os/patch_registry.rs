@@ -7,14 +7,14 @@
 //!   REQUIRES_HUMAN      — surfaces that require explicit human approval before canary
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Extension, Path, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{types::Json as SqlxJson, PgPool};
 use uuid::Uuid;
 
 use super::no_db;
@@ -104,6 +104,8 @@ async fn list_patch_versions(
 async fn start_canary(
     State(st): State<ConsoleState>,
     Path((company_id, pv_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<StartCanaryBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -113,12 +115,32 @@ async fn start_canary(
     let fraction = body.canary_fraction.unwrap_or(0.20).clamp(0.05, 1.0);
 
     // Verify ownership and current state.
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT promotion_state, scope FROM si_patch_versions WHERE id = $1 AND company_id = $2",
     )
     .bind(pv_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
 
@@ -149,10 +171,33 @@ async fn start_canary(
     )
     .bind(fraction)
     .bind(pv_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(db_err)?;
 
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "si_patch_version_canary_started",
+        "si_patch_version",
+        &pv_id.to_string(),
+        json!({
+            "from_state": state,
+            "canary_fraction": fraction,
+            "scope": scope,
+            "requires_human_followup": requires_human,
+        }),
+        &governance,
+    )
+    .await?;
+
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({
         "patch_version_id": pv_id,
         "promotion_state": "canary",
@@ -164,17 +209,39 @@ async fn start_canary(
 async fn promote(
     State(st): State<ConsoleState>,
     Path((company_id, pv_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
     let current: Option<String> = sqlx::query_scalar(
         "SELECT promotion_state FROM si_patch_versions WHERE id = $1 AND company_id = $2",
     )
     .bind(pv_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
 
@@ -196,10 +263,28 @@ async fn promote(
         "UPDATE si_patch_versions SET promotion_state = 'promoted', promoted_at = now() WHERE id = $1",
     )
     .bind(pv_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(db_err)?;
 
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "si_patch_version_promoted",
+        "si_patch_version",
+        &pv_id.to_string(),
+        json!({ "from_state": state }),
+        &governance,
+    )
+    .await?;
+
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(
         json!({ "patch_version_id": pv_id, "promotion_state": "promoted" }),
     ))
@@ -213,18 +298,40 @@ struct RollbackBody {
 async fn rollback(
     State(st): State<ConsoleState>,
     Path((company_id, pv_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<RollbackBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
     let current: Option<String> = sqlx::query_scalar(
         "SELECT promotion_state FROM si_patch_versions WHERE id = $1 AND company_id = $2",
     )
     .bind(pv_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
 
@@ -253,10 +360,28 @@ async fn rollback(
     )
     .bind(reason)
     .bind(pv_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(db_err)?;
 
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "si_patch_version_rolled_back",
+        "si_patch_version",
+        &pv_id.to_string(),
+        json!({ "from_state": state, "rollback_reason": reason }),
+        &governance,
+    )
+    .await?;
+
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({
         "patch_version_id": pv_id,
         "promotion_state": "rolled_back",
@@ -357,6 +482,119 @@ pub async fn auto_rollback_stale_canaries(
     }
 
     Ok(candidates)
+}
+
+/// Verified-platform variant used only by the manual global operation ledger.
+/// Every rollback, tenant receipt, and append-only operation effect commits in
+/// one generation-fenced transaction. The scheduler helper above deliberately
+/// remains a distinct system-automation lane.
+pub(crate) async fn auto_rollback_stale_canaries_for_operation(
+    pool: &PgPool,
+    company_id: Uuid,
+    operation_id: Uuid,
+    lease_generation: i64,
+    cutoff_at: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let candidates: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT DISTINCT p.id
+             FROM si_patch_versions p
+             JOIN si_canary_metrics m ON m.patch_version_id=p.id
+            WHERE p.company_id=$1 AND p.promotion_state='canary'
+              AND p.canary_started_at<$2-interval '48 hours'
+              AND m.promotion_score<$3 AND m.measured_at<=$2
+              AND m.measured_at=(SELECT max(m2.measured_at) FROM si_canary_metrics m2
+                                  WHERE m2.patch_version_id=p.id AND m2.measured_at<=$2)
+            ORDER BY p.id"#,
+    )
+    .bind(company_id)
+    .bind(cutoff_at)
+    .bind(AUTO_ROLLBACK_THRESHOLD)
+    .fetch_all(pool)
+    .await?;
+    let mut applied = Vec::new();
+    for patch_id in candidates {
+        let effect_key = patch_id.to_string();
+        let mut tx = pool.begin().await?;
+        let Some((actor, governance)) =
+            super::self_improvement::lock_weekly_platform_generation_tx(
+                &mut tx,
+                operation_id,
+                lease_generation,
+            )
+            .await?
+        else {
+            return Err(sqlx::Error::Protocol(
+                "stale weekly platform operation generation".into(),
+            ));
+        };
+        if super::self_improvement::platform_effect_exists_tx(
+            &mut tx,
+            operation_id,
+            "canary_rollback",
+            &effect_key,
+        )
+        .await?
+        {
+            tx.commit().await?;
+            continue;
+        }
+        let updated = sqlx::query(
+            r#"UPDATE si_patch_versions
+                  SET promotion_state='rolled_back',rolled_back_at=clock_timestamp(),
+                      rollback_reason='auto-rollback: promotion_score below threshold after 48h'
+                WHERE id=$1 AND company_id=$2 AND promotion_state='canary'
+                  AND canary_started_at<$3-interval '48 hours'"#,
+        )
+        .bind(patch_id)
+        .bind(company_id)
+        .bind(cutoff_at)
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() == 0 {
+            tx.rollback().await?;
+            continue;
+        }
+        let detail = json!({
+            "operation_id":operation_id,
+            "lease_generation":lease_generation,
+            "effect_kind":"canary_rollback",
+            "effect_key":effect_key.clone(),
+            "subject_type":"si_patch_version",
+            "subject_id":patch_id,
+            "patch_version_id":patch_id,
+            "reason":"promotion_score below threshold after 48h",
+        });
+        let receipt_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO governance_events
+               (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+               VALUES($1,$2,'self_improvement_canary_rollback','si_patch_version',$3,$4,'warn','system')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(&actor)
+        .bind(patch_id.to_string())
+        .bind(SqlxJson(super::work_package_governance::with_governance(
+            detail.clone(), &governance,
+        )))
+        .fetch_one(&mut *tx)
+        .await?;
+        super::self_improvement::insert_platform_effect_tx(
+            &mut tx,
+            operation_id,
+            company_id,
+            lease_generation,
+            "canary_rollback",
+            &effect_key,
+            "si_patch_version",
+            &patch_id.to_string(),
+            receipt_id,
+            detail,
+        )
+        .await?;
+        tx.commit().await?;
+        applied.push(patch_id);
+    }
+    Ok(applied)
 }
 
 // ---------------------------------------------------------------------------

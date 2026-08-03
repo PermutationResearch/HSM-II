@@ -43,8 +43,8 @@
 //! | (any other)          | same as namespace        |
 
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -322,6 +322,8 @@ struct SyncResult {
 async fn executor_sync(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<SyncBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -418,6 +420,29 @@ async fn executor_sync(
     let mut skipped_namespaces = Vec::new();
     let mut tools_synced = 0usize;
 
+    // The outbound MCP probe above is complete before the transaction opens: holding a pool
+    // connection across an HTTP round-trip is the starvation shape this bead removes. One
+    // transaction spans the whole upsert loop so the sync commits atomically.
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("db error: {e}") })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     for (namespace, ns_tools) in &by_namespace {
         if !ns_filter.is_empty() && !ns_filter.contains(namespace) {
             skipped_namespaces.push(namespace.clone());
@@ -457,7 +482,7 @@ async fn executor_sync(
             "tool_count": ns_tools.len(),
             "executor_url": executor_base_url(),
         })))
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| {
             (
@@ -493,7 +518,7 @@ async fn executor_sync(
         .bind(&connector_key)
         .bind(SqlxJson(json!([])))
         .bind(SqlxJson(json!({ "managed_by": "executor" })))
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| {
             (
@@ -546,7 +571,7 @@ async fn executor_sync(
                     "namespace": namespace,
                     "executor_managed": true,
                 })))
-                .execute(pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(|e| {
                     (
@@ -570,6 +595,12 @@ async fn executor_sync(
         skipped_namespaces,
     };
 
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("db error: {e}") })),
+        )
+    })?;
     Ok(Json(json!({ "sync": result })))
 }
 

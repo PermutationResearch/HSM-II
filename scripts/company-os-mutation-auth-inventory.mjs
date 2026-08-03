@@ -1,0 +1,893 @@
+#!/usr/bin/env node
+
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { join, relative, resolve } from 'node:path'
+
+const root = resolve(import.meta.dirname, '..')
+const sourceRoot = join(root, 'src/company_os')
+const classificationPath = join(root, 'config/company-os-mutation-auth-classifications.json')
+const apiContractSource = readFileSync(join(root, 'crates/company-os-api/src/http.rs'), 'utf8')
+const routeConstants = new Map(
+  [...apiContractSource.matchAll(/pub\s+const\s+([A-Za-z0-9_]+)\s*:\s*&str\s*=\s*"([^"]+)"/gs)].map(
+    (match) => [match[1], match[2]],
+  ),
+)
+
+function rustFiles(dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) return rustFiles(path)
+    return entry.isFile() && entry.name.endsWith('.rs') ? [path] : []
+  })
+}
+
+function balancedSlice(source, start, open = '(', close = ')') {
+  let depth = 0
+  let string = false
+  let escaped = false
+  for (let i = start; i < source.length; i += 1) {
+    const char = source[i]
+    if (string) {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === '"') string = false
+      continue
+    }
+    if (char === '"') {
+      string = true
+      continue
+    }
+    if (char === open) depth += 1
+    else if (char === close) {
+      depth -= 1
+      if (depth === 0) return source.slice(start, i + 1)
+    }
+  }
+  return ''
+}
+
+function productionSource(source) {
+  const testModule = /#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z0-9_]+\s*\{/g
+  const ranges = []
+  for (const match of source.matchAll(testModule)) {
+    const bodyStart = source.indexOf('{', match.index)
+    const body = balancedSlice(source, bodyStart, '{', '}')
+    if (body) ranges.push([match.index, bodyStart + body.length])
+  }
+  if (ranges.length === 0) return source
+  let cursor = 0
+  let output = ''
+  for (const [start, end] of ranges) {
+    output += source.slice(cursor, start)
+    output += '\n'.repeat((source.slice(start, end).match(/\n/g) ?? []).length)
+    cursor = end
+  }
+  return output + source.slice(cursor)
+}
+
+function functions(source) {
+  const out = new Map()
+  const pattern = /(?:pub(?:\([^)]*\))?\s+)?async\s+fn\s+([A-Za-z0-9_]+)\s*\(/g
+  for (const match of source.matchAll(pattern)) {
+    // The match ends on the parameter list's own `(`. Searching from `match.index` instead finds
+    // the `(` in a `pub(crate)` qualifier, which silently parsed every `pub(crate) async fn` with
+    // `(crate)` as its parameters — so signature checks against those helpers never matched.
+    const params = balancedSlice(source, match.index + match[0].length - 1)
+    const bodyStart = source.indexOf('{', match.index + match[0].length)
+    if (bodyStart < 0) continue
+    const body = balancedSlice(source, bodyStart, '{', '}')
+    out.set(match[1], { params, body })
+  }
+  return out
+}
+
+const directGuardPatterns = [
+  /resolve_(?:admin_)?principal(?:_read_only)?_tx\s*\(/,
+  /require_governed_principal(?:_tx)?\s*\(/,
+  /require_company_agent_principal_tx\s*\(/,
+  /task_mutation_guard_tx\s*\(/,
+  /scenario_governance_tx\s*\(/,
+  /authorize_[A-Za-z0-9_]*mutation[A-Za-z0-9_]*\s*\(/,
+  /company_resolve_[A-Za-z0-9_]*_company_for_token\s*\(/,
+  /\.require_company\s*\(/,
+]
+
+const allowedClassifications = new Set([
+  'global_control_plane',
+  'read_only_operation',
+  'specialized_auth',
+  'transport_bootstrap',
+  // A POST whose effect is external — a model call, a broker request, a subprocess, a read of an
+  // operator-supplied database — and which performs no database mutation at all. Handler-owned
+  // admission cannot apply because there is no DML for a transaction to make atomic. The check
+  // below fails closed the moment such a route starts writing.
+  'external_effect_no_db_mutation',
+])
+const classificationDocument = existsSync(classificationPath)
+  ? JSON.parse(readFileSync(classificationPath, 'utf8'))
+  : { routes: [] }
+const classifications = new Map()
+const classificationErrors = []
+for (const entry of classificationDocument.routes ?? []) {
+  const key = `${entry.method} ${entry.path} ${entry.handler}`
+  if (classifications.has(key)) classificationErrors.push(`duplicate classification: ${key}`)
+  if (!allowedClassifications.has(entry.classification)) {
+    classificationErrors.push(`unsupported classification for ${key}: ${entry.classification}`)
+  }
+  if (typeof entry.reason !== 'string' || entry.reason.trim().length < 20) {
+    classificationErrors.push(`classification reason is missing or too short: ${key}`)
+  }
+  if (!Array.isArray(entry.evidence) || entry.evidence.length === 0) {
+    classificationErrors.push(`classification has no source evidence: ${key}`)
+  }
+  classifications.set(key, entry)
+}
+
+// Strip `#[cfg(test)]` modules before asserting security evidence: a required production check
+// must not be satisfiable by a string that only appears in test code.
+const consoleSource = productionSource(readFileSync(join(root, 'src/console/mod.rs'), 'utf8'))
+const admissionSource = productionSource(
+  readFileSync(join(root, 'src/company_os/http_api.rs'), 'utf8'),
+)
+const governanceSource = readFileSync(join(root, 'src/company_os/work_package_governance.rs'), 'utf8')
+const scopeConstants = new Map(
+  [...governanceSource.matchAll(/pub\s+const\s+(SCOPE_[A-Z0-9_]+)\s*:\s*&str\s*=\s*"([^"]+)"/g)]
+    .map((match) => [match[1], match[2]]),
+)
+const mutationScopeRules = [
+  ...admissionSource.matchAll(
+    /MutationScopeRule::(exact|prefix|contains)\(\s*(?:"([^"]+)"|company_os_api::http::([A-Z0-9_]+))\s*,\s*(SCOPE_[A-Z0-9_]+)\s*\)/g,
+  ),
+].map((match) => ({
+  kind: match[1],
+  pattern: match[2] ?? routeConstants.get(match[3]),
+  scope: scopeConstants.get(match[4]),
+}))
+mutationScopeRules.push({
+  kind: 'company_root',
+  pattern: '/api/company/companies/',
+  scope: scopeConstants.get('SCOPE_ANY'),
+})
+if (mutationScopeRules.length < 10 || mutationScopeRules.some((rule) => !rule.pattern || !rule.scope)) {
+  classificationErrors.push('shared runtime mutation-scope policy could not be parsed completely')
+}
+function routeScope(path) {
+  const rule = mutationScopeRules.find((candidate) => {
+    if (candidate.kind === 'exact') return path === candidate.pattern
+    if (candidate.kind === 'prefix') return path.startsWith(candidate.pattern)
+    if (candidate.kind === 'company_root') {
+      const suffix = path.startsWith(candidate.pattern) ? path.slice(candidate.pattern.length) : ''
+      return suffix.length > 0 && !suffix.includes('/')
+    }
+    return path.includes(candidate.pattern)
+  })
+  return { scope: rule?.scope ?? '*', matched: Boolean(rule) }
+}
+const admissionFunctions = functions(admissionSource)
+const admissionMiddleware = admissionFunctions.get('require_company_mutation_admission')
+const admissionPreflight = admissionFunctions.get('admit_company_mutation_guard')
+// Each entry pins a security property of central admission that must not silently regress.
+// Report the exact missing string: an undiagnosable gate is one a future change simply deletes.
+const centralAdmissionRequirements = [
+  ['src/console/mod.rs', consoleSource, 'from_fn_with_state('],
+  ['src/console/mod.rs', consoleSource, 'require_company_mutation_admission'],
+  ['src/company_os/http_api.rs', admissionSource, 'verify_principal_token_read_only_tx'],
+  ['src/company_os/http_api.rs', admissionSource, 'governance_context_preflight_tx'],
+  ['src/company_os/http_api.rs', admissionSource, 'explicit_company_id(path)'],
+  ['src/company_os/http_api.rs', admissionSource, 'delegation_enforced_tx'],
+  // Tenant authority must never reach a global route, delegated or not. A wildcard route is
+  // admissible only through a separately registered platform principal.
+  ['src/company_os/http_api.rs', admissionSource, 'verified_platform_principal(headers)'],
+  [
+    'src/company_os/http_api.rs',
+    admissionSource,
+    'configured platform authority required for global mutation',
+  ],
+  [
+    'src/company_os/http_api.rs',
+    admissionSource,
+    'pg_advisory_xact_lock(hashtextextended($1::text, 7046029254386353131))',
+  ],
+  ['src/company_os/http_api.rs', admissionSource, 'pg_advisory_xact_lock(-7046029254386353131)'],
+]
+const missingCentralAdmissionEvidence = centralAdmissionRequirements
+  .filter(([, source, evidence]) => !source.includes(evidence))
+  .map(([file, , evidence]) => `${file}: ${JSON.stringify(evidence)}`)
+const centralAdmissionEvidence = missingCentralAdmissionEvidence.length === 0
+for (const missing of missingCentralAdmissionEvidence) {
+  classificationErrors.push(`central mutation admission evidence is missing in ${missing}`)
+}
+const transportIndex = admissionMiddleware?.body.indexOf('require_company_api_transport') ?? -1
+const guardIndex = admissionMiddleware?.body.indexOf('admit_company_mutation_guard') ?? -1
+const handlerIndex = admissionMiddleware?.body.indexOf('next.run(request).await') ?? -1
+const guardCommitIndex = admissionMiddleware?.body.lastIndexOf('.commit()') ?? -1
+if (!admissionMiddleware
+    || transportIndex < 0
+    || guardIndex < 0
+    || handlerIndex < 0
+    || guardCommitIndex < 0
+    || !(transportIndex < guardIndex && guardIndex < handlerIndex && handlerIndex < guardCommitIndex)) {
+  classificationErrors.push('transport bearer authentication does not structurally precede principal admission')
+}
+if (!admissionPreflight || admissionPreflight.body.includes('mutation_admission_granted')) {
+  classificationErrors.push('principal preflight still claims a durable successful mutation admission')
+}
+for (const [key, entry] of classifications) {
+  if (entry.classification === 'global_control_plane' && !centralAdmissionEvidence) {
+    classificationErrors.push(`global control-plane classification lacks central admission: ${key}`)
+  }
+}
+
+const sourceFiles = rustFiles(sourceRoot)
+const sources = new Map(sourceFiles.map((file) => [file, productionSource(readFileSync(file, 'utf8'))]))
+const defsByFile = new Map(sourceFiles.map((file) => [file, functions(sources.get(file))]))
+const functionRefs = new Map()
+const functionEntries = new Map()
+for (const [file, defs] of defsByFile) {
+  for (const [name, fn] of defs) {
+    const key = `${file}::${name}`
+    functionEntries.set(key, { file, name, fn })
+    functionRefs.set(name, [...(functionRefs.get(name) ?? []), key])
+  }
+}
+const guardedFunctions = new Set(
+  [...functionEntries]
+    .filter(([, entry]) => directGuardPatterns.some((pattern) => pattern.test(entry.fn.body)))
+    .map(([key]) => key),
+)
+let guardChanged = true
+while (guardChanged) {
+  guardChanged = false
+  const guardedNames = new Set([...guardedFunctions].map((key) => functionEntries.get(key).name))
+  for (const [key, entry] of functionEntries) {
+    if (guardedFunctions.has(key)) continue
+    for (const guardName of guardedNames) {
+      if (!new RegExp(`\\b${guardName}\\s*\\(`).test(entry.fn.body)) continue
+      const localKey = `${entry.file}::${guardName}`
+      const globalTargets = functionRefs.get(guardName) ?? []
+      const targets = functionEntries.has(localKey)
+        ? [localKey]
+        : globalTargets.length === 1 ? globalTargets : []
+      if (targets.some((target) => guardedFunctions.has(target))) {
+        guardedFunctions.add(key)
+        guardChanged = true
+        break
+      }
+    }
+  }
+}
+
+const rows = []
+for (const file of sourceFiles) {
+  const source = sources.get(file)
+  const defs = defsByFile.get(file)
+  const localRouteBindings = new Map(
+    [...source.matchAll(/\blet\s+([A-Za-z0-9_]+)\s*=\s*"([^"]+)"\s*;/g)]
+      .map((match) => [match[1], match[2]]),
+  )
+  // Resolve `let x = format!("{base}/suffix");` chains so a route composed by interpolation is
+  // still classified. Without this a route escapes scope matching entirely by being built, not
+  // written, which is a blind spot an attacker-shaped change could hide behind.
+  for (let pass = 0; pass < 8; pass += 1) {
+    let resolved = false
+    for (const match of source.matchAll(
+      /\blet\s+([A-Za-z0-9_]+)\s*=\s*format!\(\s*"\{([A-Za-z0-9_]+)\}([^"]*)"\s*\)\s*;/g,
+    )) {
+      const [, name, base, suffix] = match
+      if (localRouteBindings.has(name) || !localRouteBindings.has(base)) continue
+      localRouteBindings.set(name, `${localRouteBindings.get(base)}${suffix}`)
+      resolved = true
+    }
+    if (!resolved) break
+  }
+
+  let cursor = 0
+  while ((cursor = source.indexOf('.route(', cursor)) >= 0) {
+    const open = source.indexOf('(', cursor)
+    const route = balancedSlice(source, open)
+    if (!route) break
+    const routeHead = route.match(/^\(\s*&?(?:"([^"]+)"|([A-Za-z0-9_:]+))/)
+    const formattedRouteHead = route.match(
+      /^\(\s*&format!\(\s*"\{([A-Za-z0-9_]+)\}([^"]*)"\s*\)/,
+    )
+    const path = routeHead?.[1]
+      ?? routeConstants.get(routeHead?.[2]?.split('::').at(-1))
+      ?? localRouteBindings.get(routeHead?.[2])
+      ?? (formattedRouteHead
+        ? `${localRouteBindings.get(formattedRouteHead[1]) ?? ''}${formattedRouteHead[2]}`
+        : undefined)
+      ?? '(dynamic route)'
+    const mutations = [...route.matchAll(/(?:^|[.(,])\s*(post|put|patch|delete)\s*\(\s*([A-Za-z0-9_:]+)/g)]
+    for (const match of mutations) {
+      const handler = match[2].split('::').at(-1)
+      const localHandlerKey = `${file}::${handler}`
+      const handlerCandidates = functionEntries.has(localHandlerKey)
+        ? [localHandlerKey]
+        : (functionRefs.get(handler) ?? [])
+      const handlerKey = handlerCandidates.length === 1 ? handlerCandidates[0] : undefined
+      const handlerEntry = handlerKey ? functionEntries.get(handlerKey) : undefined
+      const fn = handlerEntry?.fn
+      const tenantBinding = Boolean(
+        fn
+        && /VerifiedMutationAdmission/.test(fn.params)
+        && /\.require_company\s*\(/.test(fn.body),
+      )
+      const centralPreflight = centralAdmissionEvidence && (path.includes(':company_id') || tenantBinding)
+      const callerIdentityClaim = Boolean(
+        fn && /\bbody\.(?:actor|created_by|agent_name)\b/.test(fn.body),
+      )
+      const scopePolicy = routeScope(path)
+      rows.push({
+        file: relative(root, file),
+        method: match[1].toUpperCase(),
+        path,
+        handler,
+        handler_file: handlerEntry ? relative(root, handlerEntry.file) : undefined,
+        header_map: Boolean(fn && /\bHeaderMap\b/.test(fn.params)),
+        principal_guard: Boolean(handlerKey && guardedFunctions.has(handlerKey)),
+        central_preflight: centralPreflight,
+        central_admission: centralPreflight && !callerIdentityClaim,
+        caller_identity_claim: callerIdentityClaim,
+        route_scope: scopePolicy.scope,
+        route_scope_matched: scopePolicy.matched,
+        tenant_binding: tenantBinding,
+        found: Boolean(fn),
+        object_id_route: !path.includes(':company_id'),
+      })
+    }
+    cursor = open + route.length
+  }
+}
+
+rows.sort((a, b) => `${a.file}:${a.path}:${a.method}`.localeCompare(`${b.file}:${b.path}:${b.method}`))
+const usedClassifications = new Set()
+for (const row of rows) {
+  const key = `${row.method} ${row.path} ${row.handler}`
+  const classification = classifications.get(key)
+  if (!classification) continue
+  usedClassifications.add(key)
+  const evidenceFile = row.handler_file ?? row.file
+  const fnSource = productionSource(readFileSync(join(root, evidenceFile), 'utf8'))
+  const fn = functions(fnSource).get(row.handler)
+  for (const evidence of classification.evidence) {
+    if (typeof evidence !== 'string' || !fn?.body.includes(evidence)) {
+      classificationErrors.push(`classification evidence not found for ${key}: ${JSON.stringify(evidence)}`)
+    }
+  }
+  row.classification = classification.classification
+  row.classification_reason = classification.reason
+  if (classification.classification === 'global_control_plane' && !row.principal_guard) {
+    classificationErrors.push(
+      `global control-plane handler lacks transaction-owned principal revalidation: ${key}`,
+    )
+  }
+  if (classification.classification === 'global_control_plane' && row.route_scope !== '*') {
+    classificationErrors.push(`global control-plane route does not use wildcard authority: ${key}`)
+  }
+  if (classification.classification === 'read_only_operation'
+      && /(INSERT\s+INTO|UPDATE\s+[A-Za-z_]|DELETE\s+FROM|\.execute\s*\(|\.spawn\s*\(|std::fs|tokio::fs)/i.test(fn?.body ?? '')) {
+    classificationErrors.push(`read-only POST classification contains a direct side effect: ${key}`)
+  }
+  // `external_effect_no_db_mutation` exempts a route because there is no database mutation for a
+  // transaction to make atomic. The moment such a route writes, that premise is false and it must
+  // go back through handler-owned admission.
+  if (classification.classification === 'external_effect_no_db_mutation'
+      && /(INSERT\s+INTO|UPDATE\s+[A-Za-z_]|DELETE\s+FROM|\.execute\s*\()/i.test(fn?.body ?? '')) {
+    classificationErrors.push(
+      `external-effect classification performs a database mutation: ${key}`,
+    )
+  }
+}
+// A route listed in HANDLER_OWNED_ADMISSION_ROUTES loses the central guard, so its handler must
+// take the canonical authority lock inside its own transaction. Enforce that binding here: the
+// registry is the one place where a too-wide pattern silently un-guards a handler that never took
+// over the responsibility, and no end-to-end test can catch it (the guard's own precheck takes
+// the same lock, so a "does it block" assertion passes even when the handler locks nothing).
+// Parse each registry from its own const block. Scanning the whole file would merge them, and a
+// pattern from the non-mutating registry would then be demanded to take the authority lock.
+const routeRegistry = (name) => {
+  const marker = `const ${name}: &[MutationRoutePattern] = &[`
+  const start = admissionSource.indexOf(marker)
+  if (start < 0) return null
+  const end = admissionSource.indexOf('\n];', start)
+  if (end < 0) return null
+  return [
+    ...admissionSource.slice(start + marker.length, end).matchAll(
+      /MutationRoutePattern::(exact|template)\(\s*\n?\s*"([^"]+)"\s*,?\s*\n?\s*\)/g,
+    ),
+  ].map((match) => ({ kind: match[1], pattern: match[2] }))
+}
+const handlerOwnedPatterns = routeRegistry('HANDLER_OWNED_ADMISSION_ROUTES') ?? []
+const nonMutatingPatterns = routeRegistry('NON_MUTATING_ADMISSION_ROUTES') ?? []
+if (handlerOwnedPatterns.length === 0) {
+  classificationErrors.push('handler-owned admission registry could not be parsed')
+}
+if (nonMutatingPatterns.length === 0) {
+  classificationErrors.push('non-mutating admission registry could not be parsed')
+}
+// `*` matches exactly one segment, and a declared route segment like `:company_id` is one
+// concrete segment at runtime, so the same segment-wise comparison works against both.
+const matchesHandlerOwned = (path) => handlerOwnedPatterns.some(({ kind, pattern }) => {
+  if (kind === 'exact') return path === pattern
+  const want = pattern.split('/')
+  const got = path.split('/')
+  if (want.length !== got.length) return false
+  return want.every((segment, index) =>
+    segment === '*' ? got[index].length > 0 : segment === got[index])
+})
+const handlerOwnedRoutes = rows.filter((candidate) => matchesHandlerOwned(candidate.path))
+// Every registered pattern must bind to at least one real route. Comparing totals is not enough:
+// one pattern can match several routes and mask another that matches none, so a typo would leave
+// a dead entry that looks fine here while the runtime silently keeps guarding that route.
+for (const { kind, pattern } of handlerOwnedPatterns) {
+  const bound = rows.some((row) => {
+    if (kind === 'exact') return row.path === pattern
+    const want = pattern.split('/')
+    const got = row.path.split('/')
+    if (want.length !== got.length) return false
+    return want.every((segment, index) =>
+      segment === '*' ? got[index].length > 0 : segment === got[index])
+  })
+  if (!bound) {
+    classificationErrors.push(
+      `handler-owned admission pattern matches no mutation route: ${kind} ${pattern}`,
+    )
+  }
+}
+// A route in NON_MUTATING_ADMISSION_ROUTES also loses the guard before `next.run`, but unlike a
+// handler-owned route nothing re-takes the authority lock. The only thing making that safe is the
+// premise that the route performs no mutation, which is exactly what these two classifications
+// assert and what the DML checks above enforce. So membership is allowed only for a route already
+// carrying one of them: an unclassified or differently-classified route here would silently drop
+// serialization with nothing standing behind it.
+const NON_MUTATING_CLASSIFICATIONS = ['read_only_operation', 'external_effect_no_db_mutation']
+const matchesPattern = ({ kind, pattern }, path) => {
+  if (kind === 'exact') return path === pattern
+  const want = pattern.split('/')
+  const got = path.split('/')
+  if (want.length !== got.length) return false
+  return want.every((segment, index) =>
+    segment === '*' ? got[index].length > 0 : segment === got[index])
+}
+for (const entry of nonMutatingPatterns) {
+  const matched = rows.filter((row) => matchesPattern(entry, row.path))
+  if (matched.length === 0) {
+    classificationErrors.push(
+      `non-mutating admission pattern matches no mutation route: ${entry.kind} ${entry.pattern}`,
+    )
+    continue
+  }
+  for (const row of matched) {
+    // Two ways to earn membership. Either the route carries a classification whose premise is
+    // already "performs no mutation", which the DML checks above enforce; or its classification
+    // declares an explicit `guard_release` argument for why the central lock is not what
+    // serializes it, pinned to a string in the handler body so the argument dies with the code it
+    // describes. Anything else would drop serialization with nothing standing behind it.
+    const release = classifications.get(
+      `${row.method} ${row.path} ${row.handler}`,
+    )?.guard_release
+    if (!NON_MUTATING_CLASSIFICATIONS.includes(row.classification) && !release) {
+      classificationErrors.push(
+        'route releases the central guard as non-mutating but is not classified as performing no '
+        + `mutation and declares no guard_release argument (${row.classification ?? 'unclassified'}): `
+        + `${row.method} ${row.path} ${row.handler}`,
+      )
+    } else if (release) {
+      if (typeof release.reason !== 'string' || release.reason.trim().length < 40) {
+        classificationErrors.push(`guard_release reason is missing or too short: ${row.handler}`)
+      }
+      const fnSource = productionSource(readFileSync(join(root, row.handler_file ?? row.file), 'utf8'))
+      const fn = functions(fnSource).get(row.handler)
+      for (const evidence of release.evidence ?? []) {
+        if (!fn?.body.includes(evidence)) {
+          classificationErrors.push(
+            `guard_release evidence not found for ${row.handler}: ${JSON.stringify(evidence)}`,
+          )
+        }
+      }
+      if (!Array.isArray(release.evidence) || release.evidence.length === 0) {
+        classificationErrors.push(`guard_release has no source evidence: ${row.handler}`)
+      }
+    }
+    if (matchesHandlerOwned(row.path)) {
+      classificationErrors.push(
+        'route is in both the handler-owned and non-mutating admission registries, so its '
+        + `serialization argument is ambiguous: ${row.method} ${row.path} ${row.handler}`,
+      )
+    }
+  }
+}
+// `revalidate_mutation_admission_tx` is one implementation of transaction-owned revalidation, not
+// the definition of it. A route family can instead share a guard helper that performs the same
+// three checks on the caller's transaction: resolve the principal, build the governance/scope
+// context, and enforce delegation — which is exactly what the central guard did before releasing.
+// The names below are NOT trusted: each is verified against its own body, so a helper that stops
+// revalidating stops qualifying and every route relying on it fails the gate.
+const REVALIDATION_EQUIVALENTS = [
+  'task_mutation_guard_tx',
+  'scenario_governance_tx',
+  'work_package_mutation_guard_tx',
+]
+const revalidationHelpers = new Set()
+// Revalidating and taking the lock are separate properties of the same helper. Conflating them
+// makes deleting the lock invisible, because the helper still revalidates and would still be
+// credited for the lock its callers rely on.
+const lockingHelpers = new Set()
+for (const name of REVALIDATION_EQUIVALENTS) {
+  let found = null
+  let siblings = new Map()
+  for (const file of sourceFiles) {
+    const defs = functions(productionSource(readFileSync(file, 'utf8')))
+    const candidate = defs.get(name)
+    if (candidate) { found = candidate; siblings = defs; break }
+  }
+  if (!found) {
+    classificationErrors.push(`revalidation-equivalent helper not found: ${name}`)
+    continue
+  }
+  // A helper may split the lock from the checks it performs (the lock cannot go on a pool-wrapper
+  // path without deadlocking the still-held guard). Follow one level into a transaction-taking
+  // delegate it calls directly, the same resolution the handler-owned binding check uses.
+  const reach = [found.body]
+  for (const [siblingName, sibling] of siblings) {
+    if (siblingName === name) continue
+    if (!new RegExp(`\\b${siblingName}\\s*\\(`).test(found.body)) continue
+    if (/Transaction\s*<'?_?/.test(sibling.params)) reach.push(sibling.body)
+  }
+  const anyReach = (pattern) => reach.some((body) => pattern.test(body))
+  // Either principal-resolution primitive counts; both verify the caller's token against the
+  // company inside the caller's transaction. The governance context and the delegation check are
+  // not optional, because those are what the central guard performed before it released.
+  const revalidates = /Transaction\s*<'?_?/.test(found.params)
+    && (anyReach(/resolve_principal_tx\s*\(/) || anyReach(/verify_principal_token_tx\s*\(/))
+    && anyReach(/governance_context_tx\s*\(/)
+    && anyReach(/delegation_enforced_tx\s*\(/)
+  if (anyReach(/lock_mutation_authority_tx/)) lockingHelpers.add(name)
+  if (revalidates) revalidationHelpers.add(name)
+  else {
+    classificationErrors.push(
+      'revalidation-equivalent helper no longer resolves identity, scope and delegation inside '
+      + `the caller transaction: ${name}`,
+    )
+  }
+}
+
+// Reading the delegation policy is not sufficient if a handler can discard the result and pass
+// a literal (or a different value) to the receipt-authoring refusal helper. Pin the data flow for
+// every direct work-package consumer: the fourth value returned by the transaction-owned guard
+// must be the final argument to `enforce_delegation_or_deny` in that same handler. The wake route
+// is the sole indirect consumer; its downstream helper deliberately re-reads the policy in the
+// same transaction before it performs DML, and that exception is verified rather than trusted.
+const workPackageSource = productionSource(readFileSync(
+  join(root, 'src/company_os/work_package_api.rs'),
+  'utf8',
+))
+const workPackageFunctions = functions(workPackageSource)
+// `functions()` intentionally targets the common `async fn name(` shape; this helper has a
+// transaction lifetime (`name<'p>(...)`), so extract it explicitly instead of making the broad
+// production scanner accept arbitrary generic syntax as a side effect of this invariant.
+const wakeHelperMatch = /async\s+fn\s+perform_daemon_wake_tx\s*<[^>{}]*>\s*\(/.exec(
+  workPackageSource,
+)
+const wakeHelperBodyStart = wakeHelperMatch
+  ? workPackageSource.indexOf('{', wakeHelperMatch.index + wakeHelperMatch[0].length)
+  : -1
+const wakeHelperBody = wakeHelperBodyStart >= 0
+  ? balancedSlice(workPackageSource, wakeHelperBodyStart, '{', '}')
+  : ''
+for (const [name, fn] of workPackageFunctions) {
+  if (!/\bwork_package_mutation_guard_tx\s*\(/.test(fn.body)) continue
+  const binding = fn.body.match(
+    /let\s*\(\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*=\s*work_package_mutation_guard_tx/,
+  )
+  if (!binding) {
+    classificationErrors.push(
+      `work-package handler does not bind the guard's delegation result: ${name}`,
+    )
+    continue
+  }
+  const policyValue = binding[1]
+  if (/\benforce_delegation_or_deny\s*\(/.test(fn.body)) {
+    const propagates = new RegExp(
+      `enforce_delegation_or_deny\\s*\\([\\s\\S]*?,\\s*${policyValue}\\s*,?\\s*\\)\\s*\\.await`,
+    ).test(fn.body)
+    if (!propagates) {
+      classificationErrors.push(
+        `work-package handler does not propagate delegation policy to denial enforcement: ${name}`,
+      )
+    }
+    continue
+  }
+  const verifiedIndirectWake = name === 'persist_daemon_wake'
+    && /\bperform_daemon_wake_tx\s*\(/.test(fn.body)
+    && /\bdelegation_enforced_tx\s*\(/.test(wakeHelperBody)
+    && /enforce_delegation_or_deny\s*\([\s\S]*?,\s*routine_delegation_enforced\s*,?\s*\)\s*\.await/.test(
+      wakeHelperBody,
+    )
+  if (!verifiedIndirectWake) {
+    classificationErrors.push(
+      `work-package handler has no verified delegation-enforcement consumer: ${name}`,
+    )
+  }
+}
+
+// DISCOVERED locking helpers, reported rather than enforced.
+//
+// `lockingHelpers` above is built from REVALIDATION_EQUIVALENTS, a hand-maintained
+// name list, so a NEW shared guard that takes the authority lock is invisible to the
+// deadlock invariant until somebody remembers to add it. That is the standing hazard
+// in every family migration: the lock moves into a shared guard, the guard is not on
+// the list, and routes reaching it are neither credited nor flagged.
+//
+// This scans every production function for one that reaches
+// `lock_mutation_authority_tx` directly, and reports which of them the name list
+// does not know about. It is NOT wired into `callsLockingHelper`: crediting them
+// was tried, and it produced 5 deadlock-invariant errors — post_ack, post_member,
+// post_message, post_wake and post_webhook_trigger_deliver all reach one of these
+// guards without being in the handler-owned registry. Registering those five is
+// the actual next step, and it is a deliberate migration rather than a flag flip.
+//
+// An estimator that predicted the impact was tried and removed: it reported 0
+// twice while the real figure was 5, because reach resolves through same-file
+// delegates in ways the estimate did not reproduce. A number that is wrong in the
+// safe-looking direction is worse than no number, so the honest measurement is to
+// flip the credit locally and read the errors.
+const discoveredLockingHelpers = new Set()
+for (const file of sourceFiles) {
+  for (const [name, fn] of functions(productionSource(readFileSync(file, 'utf8')))) {
+    if (/\block_mutation_authority_tx\s*\(/.test(fn.body)) discoveredLockingHelpers.add(name)
+  }
+}
+// Route handlers are excluded: a handler-owned route takes the lock itself by
+// design, and the registry already binds it. What matters here is a SHARED
+// GUARD — a non-handler function several routes reach — because that is the
+// shape the name list misses and the deadlock invariant cannot see through.
+const handlerNames = new Set(rows.map((row) => row.handler))
+const undiscoveredLockingHelpers = [...discoveredLockingHelpers]
+  .filter((name) => !lockingHelpers.has(name) && !handlerNames.has(name))
+  .sort()
+
+// A shared guard that takes the lock on its family's behalf satisfies the lock requirement for
+// every route reaching it, including across files. Defined once and used by both the binding
+// check below and the deadlock invariant, so the two can never disagree about what "takes the
+// lock" means.
+const callsLockingHelper = (body) =>
+  [...lockingHelpers].some((helper) => new RegExp(`\\b${helper}\\s*\\(`).test(body))
+
+for (const row of handlerOwnedRoutes) {
+  const evidenceFile = row.handler_file ?? row.file
+  const defs = functions(productionSource(readFileSync(join(root, evidenceFile), 'utf8')))
+  const fn = defs.get(row.handler)
+  // Resolve evidence through at most one directly-called helper defined in the same file that
+  // also takes the caller's transaction. Agent lifecycle routes share one authorization helper,
+  // and requiring the literal call in the handler would push callers to inline it or, worse, to
+  // register the route without the check.
+  // A delegate either receives the caller's transaction, or is itself a handler this one
+  // forwards to within the same request (e.g. a child-route wrapper).
+  const delegates = fn
+    ? [...defs.entries()].filter(([name, candidate]) =>
+      name !== row.handler
+        && new RegExp(`\\b${name}\\s*\\(`).test(fn.body)
+        // Either it receives the caller's transaction, or it received the request context in any
+        // of its forms: State<ConsoleState>, &ConsoleState, or ConsoleState by value.
+        && (/Transaction\s*<'?_?/.test(candidate.params)
+          || /\bConsoleState\b/.test(candidate.params)))
+    : []
+  const provides = (evidence) =>
+    Boolean(fn?.body.includes(evidence))
+    || delegates.some(([, candidate]) => candidate.body.includes(evidence))
+  const takesLock = provides('lock_mutation_authority_tx')
+    || callsLockingHelper(fn?.body ?? '')
+    || delegates.some(([, candidate]) => callsLockingHelper(candidate.body))
+  if (!takesLock) {
+    classificationErrors.push(
+      'handler-owned admission route does not take the canonical authority lock: '
+      + `${row.method} ${row.path} ${row.handler}`,
+    )
+  }
+  const revalidatesInTransaction = provides('revalidate_mutation_admission_tx')
+    || [...revalidationHelpers].some((helper) => provides(`${helper}(`))
+  if (!revalidatesInTransaction) {
+    classificationErrors.push(
+      'handler-owned admission route does not revalidate in its own transaction: '
+      + `${row.method} ${row.path} ${row.handler}`,
+    )
+  }
+}
+// The inverse invariant, and a deadlock rather than a mere weakening if it is violated: an
+// UNREGISTERED route still has the central guard holding the company advisory lock in its own
+// transaction across `next.run`. A handler that then takes the same lock in its own transaction
+// blocks on the guard forever. So taking the lock and being registered must go together.
+for (const row of rows.filter((candidate) => !matchesHandlerOwned(candidate.path))) {
+  const evidenceFile = row.handler_file ?? row.file
+  const defs = functions(productionSource(readFileSync(join(root, evidenceFile), 'utf8')))
+  const fn = defs.get(row.handler)
+  if (!fn) continue
+  // A route reaches the lock directly, through a same-file delegate, or by calling one of the
+  // shared guards that take the lock on their family's behalf. That last case is the one a
+  // literal search misses: those helpers live in a different file from many of their callers, and
+  // some callers reach them through a same-file impl function, so neither the direct check nor
+  // the one-level same-file check sees the lock at all.
+  const reaches = fn.body.includes('lock_mutation_authority_tx')
+    || callsLockingHelper(fn.body)
+    || [...defs.entries()].some(([name, candidate]) =>
+      name !== row.handler
+      && new RegExp(`\\b${name}\\s*\\(`).test(fn.body)
+      && (candidate.body.includes('lock_mutation_authority_tx')
+        || callsLockingHelper(candidate.body)))
+  if (reaches) {
+    classificationErrors.push(
+      'route takes the canonical authority lock but is absent from the handler-owned registry, '
+      + `so the central guard will deadlock against it: ${row.method} ${row.path} ${row.handler}`,
+    )
+  }
+}
+for (const key of classifications.keys()) {
+  if (!usedClassifications.has(key)) classificationErrors.push(`stale classification: ${key}`)
+}
+for (const row of rows.filter((candidate) => !candidate.route_scope_matched)) {
+  classificationErrors.push(
+    `mutation route has no explicit shared runtime scope rule: ${row.method} ${row.path} ${row.handler}`,
+  )
+}
+
+for (const [key, entry] of functionEntries) {
+  if (/governance_events/.test(entry.fn.body)
+      && /\.bind\(\s*&?body\.[A-Za-z0-9_]*actor\b/.test(entry.fn.body)) {
+    classificationErrors.push(`caller-controlled receipt actor in ${relative(root, entry.file)}::${entry.name}`)
+  }
+}
+
+// Routes the central guard still holds a pooled connection and the company advisory lock across
+// while the handler runs. That is the deadlock shape the handler-owned migration removes, so it
+// is reported as a number to drive down rather than left invisible. A route escapes it by joining
+// one of the two registries, or by being one of the lanes `specialized_or_bootstrap_mutation`
+// excludes from the guard entirely (those never open a guard transaction at all).
+const bypassBlock = admissionSource.slice(
+  admissionSource.indexOf('fn specialized_or_bootstrap_mutation'),
+)
+const bypassBody = bypassBlock.slice(0, bypassBlock.indexOf('\n}'))
+// Mirror of `specialized_or_bootstrap_mutation`, written out rather than reassembled from the
+// literals it contains: the suffixes are only meaningful paired with their prefixes, and a naive
+// "ends_with any of these" reading credits every `/reconcile` route in the tree as bypassed.
+const guardBypassed = (path) =>
+  path === '/api/company/companies'
+  || path === '/api/company/import'
+  || path === '/api/company/onboarding/apply'
+  || path === '/api/company/task-handoffs/actions/verify'
+  || path.startsWith('/api/company/webhooks/triggers/')
+  || (path.includes('/runtime/daemons/')
+      && (path.endsWith('/heartbeat') || path.endsWith('/deregister')))
+  || path.endsWith('/runtime/daemons/register')
+  || (path.includes('/beads/outbox/')
+      && (path.endsWith('/begin') || path.endsWith('/observe') || path.endsWith('/reconcile')))
+// A mirror silently drifts when the runtime predicate gains a lane, and the drift shows up as a
+// route wrongly counted as still-guarded or wrongly counted as safe. Pin it to the literals.
+const EXPECTED_BYPASS_LITERALS = [
+  '/api/company/companies', '/api/company/import', '/api/company/onboarding/apply',
+  '/api/company/task-handoffs/actions/verify', '/api/company/webhooks/triggers/',
+  '/runtime/daemons/', '/heartbeat', '/deregister', '/runtime/daemons/register',
+  '/beads/outbox/', '/begin', '/observe', '/reconcile',
+]
+const actualBypassLiterals = [...bypassBody.matchAll(/"([^"]+)"/g)].map((m) => m[1])
+if (actualBypassLiterals.length === 0) {
+  classificationErrors.push('specialized/bootstrap guard bypass list could not be parsed')
+} else if (
+  actualBypassLiterals.length !== EXPECTED_BYPASS_LITERALS.length
+  || actualBypassLiterals.some((literal) => !EXPECTED_BYPASS_LITERALS.includes(literal))
+) {
+  classificationErrors.push(
+    'specialized_or_bootstrap_mutation changed; update the guard-bypass mirror used to measure '
+    + `guard_held_across_handler: ${JSON.stringify(actualBypassLiterals)}`,
+  )
+}
+const matchesNonMutating = (path) => nonMutatingPatterns.some((entry) => matchesPattern(entry, path))
+const guardHeldRoutes = rows.filter(
+  (row) => !guardBypassed(row.path)
+    && !matchesHandlerOwned(row.path)
+    && !matchesNonMutating(row.path),
+)
+
+// Lock lifetime is validated, not merely reported. A count that only ever appears in the summary
+// cannot fail, so it would not have caught the guard being re-held across a handler. Exact match
+// in both directions: a rise reintroduces the deadlock, and a fall has to be written down so the
+// ratchet tightens rather than leaving silent slack for a future regression to hide in.
+const guardHeldBaseline = classificationDocument.guard_held_across_handler_baseline
+if (typeof guardHeldBaseline !== 'number') {
+  classificationErrors.push('guard_held_across_handler_baseline is missing from the classification document')
+} else if (guardHeldRoutes.length > guardHeldBaseline) {
+  classificationErrors.push(
+    `lock lifetime regressed: ${guardHeldRoutes.length} routes now hold the central guard across `
+    + `their handler, above the recorded baseline of ${guardHeldBaseline}. Newly guard-held: `
+    + guardHeldRoutes.slice(0, 5).map((row) => `${row.method} ${row.path}`).join(', '),
+  )
+} else if (guardHeldRoutes.length < guardHeldBaseline) {
+  classificationErrors.push(
+    `lock lifetime improved to ${guardHeldRoutes.length} routes but the baseline still says `
+    + `${guardHeldBaseline}; lower guard_held_across_handler_baseline in `
+    + 'config/company-os-mutation-auth-classifications.json so the ratchet holds the new floor',
+  )
+}
+
+const allowedException = (row) => [
+  'read_only_operation',
+  'specialized_auth',
+  'transport_bootstrap',
+  'external_effect_no_db_mutation',
+].includes(row.classification)
+const reviewRequired = rows.filter(
+  (row) => !row.principal_guard && !row.central_admission && !allowedException(row),
+)
+const classifiedExceptions = rows.filter((row) => allowedException(row))
+const output = {
+  schema: 'hsm.company-os-mutation-auth-inventory.v2',
+  summary: {
+    mutation_routes: rows.length,
+    principal_guarded: rows.filter((row) => row.principal_guard).length,
+    central_admission_guarded: rows.filter(
+      (row) => row.central_admission && !row.classification,
+    ).length,
+    central_lock_guard_only: rows.filter(
+      (row) => row.central_preflight && !row.principal_guard && !allowedException(row),
+    ).length,
+    classified_exceptions: classifiedExceptions.length,
+    guard_held_across_handler: guardHeldRoutes.length,
+    // Helpers that reach the authority lock but are absent from the
+    // hand-maintained equivalents list. Every one is a shared guard the
+    // deadlock invariant cannot currently see through.
+    undiscovered_locking_helpers: undiscoveredLockingHelpers.length,
+    review_required: reviewRequired.length,
+    global_object_id_review: reviewRequired.filter((row) => row.object_id_route).length,
+    classification_errors: classificationErrors.length,
+    wildcard_scope_routes: rows.filter((row) => row.route_scope === '*').length,
+    unmatched_scope_routes: rows.filter((row) => !row.route_scope_matched).length,
+  },
+  classification_errors: classificationErrors,
+  undiscovered_locking_helpers: undiscoveredLockingHelpers,
+  classified_exceptions: classifiedExceptions,
+  review_required: reviewRequired,
+  // The membership behind `guard_held_across_handler`, not just its size. The
+  // count is a ratchet target that has to reach zero, and a number with no
+  // members cannot be worked: every agent driving it down was re-deriving this
+  // list by hand from the registries. Grouped by handler file, because routes
+  // migrate as families sharing one guard helper, not one at a time.
+  guard_held_across_handler_routes: guardHeldRoutes
+    .map((row) => ({
+      method: row.method,
+      path: row.path,
+      handler: row.handler,
+      handler_file: row.handler_file ?? row.file,
+    }))
+    .sort(
+      (a, b) => a.handler_file.localeCompare(b.handler_file) || a.path.localeCompare(b.path),
+    ),
+  routes: process.argv.includes('--all') ? rows : undefined,
+}
+const renderedOutput = process.argv.includes('--summary')
+  ? {
+      schema: output.schema,
+      summary: output.summary,
+      classification_errors: output.classification_errors,
+      unmatched_scope_routes: rows
+        .filter((row) => !row.route_scope_matched)
+        .map((row) => `${row.method} ${row.path} -> ${row.handler}`),
+      review_required_by_file: Object.entries(
+        reviewRequired.reduce((grouped, row) => {
+          grouped[row.handler_file ?? row.file] = (grouped[row.handler_file ?? row.file] ?? 0) + 1
+          return grouped
+        }, {}),
+      )
+        .sort((a, b) => b[1] - a[1])
+        .map(([file, routes]) => ({
+          file,
+          routes,
+          handlers: reviewRequired
+            .filter((row) => (row.handler_file ?? row.file) === file)
+            .map((row) => `${row.method} ${row.path} -> ${row.handler}`),
+        })),
+    }
+  : output
+process.stdout.write(`${JSON.stringify(renderedOutput, null, 2)}\n`)
+if (process.argv.includes('--check') && (reviewRequired.length > 0 || classificationErrors.length > 0)) {
+  process.exitCode = 1
+}

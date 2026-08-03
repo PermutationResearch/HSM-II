@@ -18,15 +18,15 @@
 //! in-process `parity_probe` below. No model weights are trained anywhere.
 
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -81,8 +81,11 @@ pub fn router() -> Router<ConsoleState> {
 
 /// Most recent eval mean-score attributed to `model_id` for this company, if any.
 /// This is the quality signal both features read.
-pub async fn latest_model_score(
-    pool: &PgPool,
+/// Transaction-bound core of `latest_model_score`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `latest_model_score` remains a pool
+/// wrapper so every existing caller is unchanged.
+pub async fn latest_model_score_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     model_id: &str,
 ) -> Result<Option<f64>, sqlx::Error> {
@@ -93,9 +96,20 @@ pub async fn latest_model_score(
     )
     .bind(company_id)
     .bind(model_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await
     .map(Option::flatten)
+}
+
+pub async fn latest_model_score(
+    pool: &PgPool,
+    company_id: Uuid,
+    model_id: &str,
+) -> Result<Option<f64>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let score = latest_model_score_tx(&mut tx, company_id, model_id).await?;
+    tx.commit().await?;
+    Ok(score)
 }
 
 /// The company's currently-adopted model, if one has been adopted through the
@@ -126,16 +140,19 @@ struct ParityVerdict {
 /// Evaluate whether adopting `candidate` regresses the company's evals vs
 /// `baseline`, persist the verdict + a `system`-origin governance receipt, and
 /// return it. Fail-closed: a candidate with no eval evidence is blocked.
-async fn evaluate_swap_parity(
-    pool: &PgPool,
+/// Transaction-bound core of `evaluate_swap_parity`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `evaluate_swap_parity` remains a pool
+/// wrapper so every existing caller is unchanged.
+async fn evaluate_swap_parity_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     candidate: &str,
     baseline: Option<&str>,
     tolerance: f64,
 ) -> Result<ParityVerdict, sqlx::Error> {
-    let candidate_score = latest_model_score(pool, company_id, candidate).await?;
+    let candidate_score = latest_model_score_tx(&mut *tx, company_id, candidate).await?;
     let baseline_score = match baseline {
-        Some(b) if !b.is_empty() => latest_model_score(pool, company_id, b).await?,
+        Some(b) if !b.is_empty() => latest_model_score_tx(&mut *tx, company_id, b).await?,
         _ => None,
     };
 
@@ -175,7 +192,7 @@ async fn evaluate_swap_parity(
     .bind(tolerance)
     .bind(blocked)
     .bind(&reason)
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await?;
 
     // Trusted internal writer → origin='system' explicitly.
@@ -197,7 +214,7 @@ async fn evaluate_swap_parity(
         "reason": reason,
     })))
     .bind(if blocked { "warn" } else { "info" })
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
 
     Ok(ParityVerdict {
@@ -207,6 +224,23 @@ async fn evaluate_swap_parity(
         baseline_score,
         reason,
     })
+}
+
+/// Pool-based wrapper retained for callers that own no transaction, including this module's
+/// tests. Handler-owned routes use `evaluate_swap_parity_tx` on their own transaction.
+#[cfg_attr(not(test), allow(dead_code))]
+async fn evaluate_swap_parity(
+    pool: &PgPool,
+    company_id: Uuid,
+    candidate: &str,
+    baseline: Option<&str>,
+    tolerance: f64,
+) -> Result<ParityVerdict, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let verdict =
+        evaluate_swap_parity_tx(&mut tx, company_id, candidate, baseline, tolerance).await?;
+    tx.commit().await?;
+    Ok(verdict)
 }
 
 #[derive(Deserialize)]
@@ -225,6 +259,8 @@ struct AdoptBody {
 async fn adopt_model(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<AdoptBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -245,9 +281,35 @@ async fn adopt_model(
     };
 
     let tolerance = parity_tolerance();
-    let verdict = evaluate_swap_parity(pool, company_id, candidate, baseline.as_deref(), tolerance)
-        .await
-        .map_err(|e| db_err("model_governance.parity", e))?;
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let verdict = evaluate_swap_parity_tx(
+        &mut tx,
+        company_id,
+        candidate,
+        baseline.as_deref(),
+        tolerance,
+    )
+    .await
+    .map_err(|e| db_err("model_governance.parity", e))?;
 
     let force = body.force.unwrap_or(false);
     if verdict.blocked && !force {
@@ -283,7 +345,7 @@ async fn adopt_model(
     .bind(adopted_by)
     .bind(verdict.verdict_id)
     .bind(force)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|e| db_err("model_governance.adopt", e))?;
 
@@ -302,10 +364,16 @@ async fn adopt_model(
         "forced": force,
         "candidate_score": verdict.candidate_score,
     })))
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|e| db_err("model_governance.adopt_receipt", e))?;
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({
         "ok": true,
         "schema": "hsm.company_os.model_governance.adopt.v1",
@@ -353,6 +421,8 @@ struct ParityCheckBody {
 async fn parity_check(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ParityCheckBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -363,8 +433,26 @@ async fn parity_check(
     if candidate.is_empty() {
         return Err(bad_request("candidate_model required"));
     }
-    let verdict = evaluate_swap_parity(
-        pool,
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("model_governance.parity_check", e))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let verdict = evaluate_swap_parity_tx(
+        &mut tx,
         company_id,
         candidate,
         body.baseline_model.as_deref(),
@@ -372,6 +460,9 @@ async fn parity_check(
     )
     .await
     .map_err(|e| db_err("model_governance.parity_check", e))?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("model_governance.parity_check", e))?;
     Ok(Json(json!({
         "verdict_id": verdict.verdict_id,
         "candidate_model": candidate,
@@ -507,6 +598,8 @@ async fn score_model_answer_keyword_packs(
 async fn parity_probe(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ProbeBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -527,6 +620,26 @@ async fn parity_probe(
         ));
     };
     let threshold: f64 = 0.75;
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
     let run_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_eval_runs
            (company_id, candidate, model_id, n_tasks, mean_score, pass_threshold, passed, summary, finished_at)
@@ -541,9 +654,15 @@ async fn parity_probe(
         "probe": "answer_keywords",
         "mean_score": score,
     })))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("model_governance.probe_insert", e))?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({
         "ok": true,
         "model_id": model_id,

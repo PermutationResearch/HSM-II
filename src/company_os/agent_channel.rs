@@ -16,7 +16,7 @@
 //! cannot be forged from outside.
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -31,7 +31,7 @@ use crate::console::ConsoleState;
 
 use super::no_db;
 use super::work_package_governance::{
-    redact_text, resolve_admin_principal_tx, resolve_principal_tx,
+    redact_text, resolve_admin_principal_tx, resolve_principal_tx, SCOPE_TASKS,
 };
 
 pub const SEND_RECEIPT_ACTION: &str = "authored_channel_send";
@@ -264,8 +264,33 @@ async fn insert_receipt_tx(
 
 /// Find or create the channel for a spec. Idempotent: a concurrent creator's
 /// row is returned rather than duplicated. `created_by` records the opener.
+///
+/// Pool wrapper over [`ensure_channel_tx`]. A caller that already holds a
+/// transaction must use the `_tx` form directly: opening one here while its own
+/// is open takes a SECOND connection while holding the first, which is the
+/// bounded-pool starvation shape bead `hsm-20f` exists to remove.
 pub async fn ensure_channel(
     pool: &PgPool,
+    company_id: Uuid,
+    spec: &ChannelSpec,
+    created_by: &str,
+) -> Result<Channel, ChannelError> {
+    let mut tx = pool.begin().await?;
+    let channel = ensure_channel_tx(&mut tx, company_id, spec, created_by).await?;
+    tx.commit().await?;
+    Ok(channel)
+}
+
+/// [`ensure_channel`] against a caller-owned transaction.
+///
+/// Creating a channel is a find-or-insert followed by its initial memberships.
+/// Run against the pool those were independent statements, so a failure between
+/// them could leave a channel with nobody in it — a direct channel neither peer
+/// could read. Sharing one transaction makes the pair atomic, which is a
+/// behaviour change for every caller and the reason it is stated here rather
+/// than left as an implementation detail.
+pub async fn ensure_channel_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     spec: &ChannelSpec,
     created_by: &str,
@@ -312,11 +337,11 @@ pub async fn ensure_channel(
     .bind(name.as_deref())
     .bind(direct_key.as_deref())
     .bind(bead_id.as_deref())
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await?;
     if let Some(channel) = existing {
         if matches!(spec, ChannelSpec::Direct { .. }) {
-            ensure_initial_members(pool, &channel, spec, created_by).await?;
+            ensure_initial_members_tx(tx, &channel, spec, created_by).await?;
         }
         return Ok(channel);
     }
@@ -333,7 +358,7 @@ pub async fn ensure_channel(
     .bind(direct_key.as_deref())
     .bind(bead_id.as_deref())
     .bind(created_by)
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|e| match &e {
         sqlx::Error::Database(db) if db.constraint().is_some() => ChannelError::Invalid(format!(
@@ -348,18 +373,18 @@ pub async fn ensure_channel(
         // Lost a create race: return the winner without granting the losing
         // caller membership in an already-created named channel.
         None => (
-            ensure_channel_reread(pool, company_id, spec, name, direct_key, bead_id).await?,
+            ensure_channel_reread_tx(tx, company_id, spec, name, direct_key, bead_id).await?,
             false,
         ),
     };
     if created || matches!(spec, ChannelSpec::Direct { .. }) {
-        ensure_initial_members(pool, &channel, spec, created_by).await?;
+        ensure_initial_members_tx(tx, &channel, spec, created_by).await?;
     }
     Ok(channel)
 }
 
-async fn ensure_initial_members(
-    pool: &PgPool,
+async fn ensure_initial_members_tx(
+    tx: &mut Transaction<'_, Postgres>,
     channel: &Channel,
     spec: &ChannelSpec,
     added_by: &str,
@@ -371,7 +396,7 @@ async fn ensure_initial_members(
     };
     for principal in principals.into_iter().filter(|p| !p.is_empty()) {
         sqlx::query("INSERT INTO agent_channel_members(company_id,channel_id,principal,added_by) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
-            .bind(channel.company_id).bind(channel.id).bind(principal).bind(added_by.trim()).execute(pool).await?;
+            .bind(channel.company_id).bind(channel.id).bind(principal).bind(added_by.trim()).execute(&mut **tx).await?;
     }
     Ok(())
 }
@@ -505,8 +530,8 @@ pub async fn list_channels(
     .await?)
 }
 
-async fn ensure_channel_reread(
-    pool: &PgPool,
+async fn ensure_channel_reread_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     spec: &ChannelSpec,
     name: Option<String>,
@@ -525,7 +550,7 @@ async fn ensure_channel_reread(
     .bind(name.as_deref())
     .bind(direct_key.as_deref())
     .bind(bead_id.as_deref())
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| ChannelError::Refused("channel vanished during create race".into()))
 }
@@ -1107,8 +1132,16 @@ pub async fn advance_cursor(
 
 /// Explicitly acknowledge a message. Idempotent per (message, principal); a
 /// second ack returns the existing one with no new receipt.
-pub async fn acknowledge(
-    pool: &PgPool,
+/// Acknowledge a message inside the CALLER's transaction.
+///
+/// The receipt and the ack row are written under a SAVEPOINT rather than the
+/// caller's transaction directly. That preserves the original semantics — an
+/// already-acknowledged message discards its freshly written receipt and
+/// reports `false` — without the caller's own work being rolled back with it.
+/// Writing the receipt unconditionally instead would leave a governance receipt
+/// for an event that did not happen.
+pub async fn acknowledge_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     message_id: Uuid,
     principal: &str,
@@ -1116,27 +1149,26 @@ pub async fn acknowledge(
     if principal.trim().is_empty() {
         return Err(ChannelError::Invalid("principal is required".into()));
     }
-    let mut tx = pool.begin().await?;
     let channel_id: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT channel_id FROM agent_channel_messages WHERE company_id = $1 AND id = $2"#,
     )
     .bind(company_id)
     .bind(message_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let Some(channel_id) = channel_id else {
         return Err(ChannelError::Invalid(
             "message not found in this company".into(),
         ));
     };
-    // The tx-bound variant, not the pool one: this runs while `tx` is open, so a
-    // pool call here takes a SECOND connection while holding the first. Under a
-    // bounded pool that is the starvation shape hsm-20f exists to remove. The
-    // other six call sites in this file are pool-only and correctly unchanged.
-    require_channel_access_tx(&mut tx, company_id, channel_id, principal).await?;
+    // The tx-bound variant, not the pool one: a pool call here would take a
+    // SECOND connection while holding the caller's, which under a bounded pool
+    // is the starvation shape hsm-20f exists to remove.
+    require_channel_access_tx(tx, company_id, channel_id, principal).await?;
 
+    let mut savepoint = sqlx::Acquire::begin(&mut **tx).await?;
     let receipt_id = insert_receipt_tx(
-        &mut tx,
+        &mut savepoint,
         company_id,
         principal.trim(),
         ACK_RECEIPT_ACTION,
@@ -1160,20 +1192,34 @@ pub async fn acknowledge(
     .bind(message_id)
     .bind(principal.trim())
     .bind(receipt_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut *savepoint)
     .await?;
 
     match inserted {
         Some(_) => {
-            tx.commit().await?;
+            savepoint.commit().await?;
             Ok(true)
         }
         None => {
-            // Already acked: discard the fresh receipt with the transaction.
-            tx.rollback().await?;
+            // Already acked: discard the fresh receipt with the savepoint,
+            // leaving the caller's transaction intact.
+            savepoint.rollback().await?;
             Ok(false)
         }
     }
+}
+
+/// Pool-owning wrapper over [`acknowledge_tx`].
+pub async fn acknowledge(
+    pool: &PgPool,
+    company_id: Uuid,
+    message_id: Uuid,
+    principal: &str,
+) -> Result<bool, ChannelError> {
+    let mut tx = pool.begin().await?;
+    let acked = acknowledge_tx(&mut tx, company_id, message_id, principal).await?;
+    tx.commit().await?;
+    Ok(acked)
 }
 
 /// Overdue-ack evidence: messages older than `deadline` on a channel with no
@@ -1473,12 +1519,43 @@ async fn post_channel(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ChannelBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let actor = resolve_actor(pool, company_id, &headers, body.actor.as_deref()).await?;
+    // Handler-owned admission (bead `hsm-20f`). This route is registered in
+    // `HANDLER_OWNED_ADMISSION_ROUTES`, so the central guard commits and hands
+    // its connection back before this handler runs. Everything that needs the
+    // database below shares THIS transaction, and therefore one connection: the
+    // authority lock, the principal resolution that `resolve_actor` used to do
+    // by opening a transaction of its own, and the channel DML.
+    //
+    // That second connection was the bug. Under a bounded pool the guard held
+    // connection 1 plus the company advisory lock while `resolve_actor` asked
+    // the same pool for connection 2, so two concurrent creates deadlocked
+    // until the acquire timeout turned them into 500s.
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(internal)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
+    super::http_api::revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS)
+        .await?;
+    // Deliberately still `resolve_principal_tx` with the `agent` role and the
+    // caller's claimed actor, exactly as `resolve_actor` did. The revalidation
+    // above re-checks the admission the central guard already granted; it does
+    // not decide which principal owns the channel, and collapsing the two would
+    // silently change who this route lets you open a channel as.
+    let (actor, _auth) = resolve_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        body.actor.as_deref().unwrap_or(""),
+        "agent",
+    )
+    .await?;
     let spec = match body.kind.as_str() {
         "direct" => {
             let peer = body
@@ -1515,9 +1592,10 @@ async fn post_channel(
             ))))
         }
     };
-    let channel = ensure_channel(pool, company_id, &spec, &actor)
+    let channel = ensure_channel_tx(&mut tx, company_id, &spec, &actor)
         .await
         .map_err(channel_api_error)?;
+    tx.commit().await.map_err(internal)?;
     Ok((StatusCode::OK, Json(json!({ "channel": channel }))))
 }
 
@@ -1688,7 +1766,9 @@ async fn get_messages(
         company_id,
         channel_id,
         &actor,
-        q.after_seq.unwrap_or(0),
+        // Channel sequences begin at zero. With no explicit reconnect cursor,
+        // read from before the first message rather than silently skipping it.
+        q.after_seq.unwrap_or(-1),
         q.limit.unwrap_or(DEFAULT_READ_LIMIT),
     )
     .await
@@ -1719,10 +1799,20 @@ async fn post_cursor(
     Ok(Json(json!({ "delivered_through": cursor })))
 }
 
+/// Handler-owned admission (bead hsm-20f): this route is registered in
+/// `HANDLER_OWNED_ADMISSION_ROUTES`, so the central guard releases its
+/// connection before the handler runs and the handler must re-establish
+/// authority inside its own transaction — take the company authority lock, then
+/// revalidate identity, scope and delegation on that same transaction.
+///
+/// The ack itself runs through [`acknowledge_tx`] so the whole route is one
+/// transaction on one connection, rather than the guard holding a connection
+/// while the handler acquires a second.
 async fn post_ack(
     State(st): State<ConsoleState>,
     Path((company_id, message_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
     let Some(ref pool) = st.company_db else {
@@ -1730,9 +1820,20 @@ async fn post_ack(
     };
     let claimed = body.get("actor").and_then(Value::as_str);
     let actor = resolve_actor(pool, company_id, &headers, claimed).await?;
-    let acked = acknowledge(pool, company_id, message_id, &actor)
+
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|e| channel_api_error(ChannelError::Db(e)))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
+    super::http_api::revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS)
+        .await?;
+    let acked = acknowledge_tx(&mut tx, company_id, message_id, &actor)
         .await
         .map_err(channel_api_error)?;
+    tx.commit()
+        .await
+        .map_err(|e| channel_api_error(ChannelError::Db(e)))?;
     Ok(Json(json!({ "acked": acked })))
 }
 

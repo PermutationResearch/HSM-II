@@ -4,8 +4,8 @@
 //! and serves replay envelopes for evals, GEPA, and promotion gates.
 
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     routing::get,
     Json, Router,
 };
@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -98,13 +99,14 @@ pub fn snapshot_hash(
 }
 
 /// NIF: `snapshot_create/2` → thin adapter over this function.
-pub async fn snapshot_create_inner(
-    pool: &sqlx::PgPool,
+/// Transaction-bound core of `snapshot_create_inner`. The `verify_company` precheck is NOT
+/// part of it: that read stays with the caller and runs before the transaction opens, so a
+/// handler holding this transaction never needs a second pool connection.
+pub async fn snapshot_create_inner_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     body: CreateSnapshotBody,
 ) -> Result<Value, (StatusCode, Json<Value>)> {
-    verify_company(pool, company_id).await?;
-
     let workflow = clean_opt(body.workflow);
     let source_system = clean_opt(body.source_system);
     let state = if body.state.is_null() {
@@ -132,7 +134,6 @@ pub async fn snapshot_create_inner(
         &metadata,
     );
 
-    let mut tx = pool.begin().await.map_err(internal)?;
     let version: i32 = sqlx::query_scalar(
         r#"SELECT COALESCE(MAX(version), 0) + 1
            FROM company_snapshots
@@ -141,7 +142,7 @@ pub async fn snapshot_create_inner(
     .bind(company_id)
     .bind(&workflow)
     .bind(&source_system)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(internal)?;
 
@@ -166,11 +167,9 @@ pub async fn snapshot_create_inner(
     .bind(body.screenshot_ref.as_deref())
     .bind(SqlxJson(&golden_labels))
     .bind(SqlxJson(&metadata))
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(internal)?;
-    tx.commit().await.map_err(internal)?;
-
     Ok(json!({
         "schema": "hsm.company_os.snapshot_service.create.v1",
         "snapshot": row.0,
@@ -179,17 +178,49 @@ pub async fn snapshot_create_inner(
     }))
 }
 
+pub async fn snapshot_create_inner(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    body: CreateSnapshotBody,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    verify_company(pool, company_id).await?;
+    let mut tx = pool.begin().await.map_err(internal)?;
+    let snapshot = snapshot_create_inner_tx(&mut tx, company_id, body).await?;
+    tx.commit().await.map_err(internal)?;
+    Ok(snapshot)
+}
+
 async fn create_snapshot(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<CreateSnapshotBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    snapshot_create_inner(pool, company_id, body)
-        .await
-        .map(Json)
+    // Read-only precheck before the transaction opens, so the handler never needs a second
+    // connection while holding one.
+    verify_company(pool, company_id).await?;
+    let mut tx = pool.begin().await.map_err(internal)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
+    let snapshot = snapshot_create_inner_tx(&mut tx, company_id, body).await?;
+    tx.commit().await.map_err(internal)?;
+    Ok(Json(snapshot))
 }
 
 /// NIF: `snapshot_list/2`

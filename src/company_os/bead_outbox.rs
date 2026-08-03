@@ -558,6 +558,12 @@ struct BeginBody {
     executor_version: String,
 }
 #[derive(Deserialize)]
+struct ExecutorHeartbeatBody {
+    instance_id: String,
+    #[serde(default)]
+    error: Option<String>,
+}
+#[derive(Deserialize)]
 struct OutboxQuery {
     #[serde(default)]
     status: Option<String>,
@@ -819,6 +825,36 @@ async fn post_begin(
     ))
 }
 
+async fn post_executor_heartbeat(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<ExecutorHeartbeatBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let executor = authenticate_executor(&st, company_id, &headers).await?;
+    let instance_id = body.instance_id.trim();
+    let error = body
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if !valid_key(instance_id)
+        || error.is_some_and(|value| value.len() > 512 || value.chars().any(char::is_control))
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "bounded Beads executor heartbeat required",
+        ));
+    }
+    super::worker_supervisor::external_heartbeat("beads-outbox-executor", instance_id, error);
+    Ok(Json(json!({
+        "schema":"company_os.beads_executor_heartbeat.v1",
+        "company_id":company_id,
+        "executor":executor.actor,
+        "accepted":true,
+    })))
+}
+
 async fn require_operator(
     pool: &PgPool,
     company_id: Uuid,
@@ -978,6 +1014,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/beads/outbox/prepare",
             post(post_prepare),
+        )
+        .route(
+            "/api/company/companies/:company_id/beads/outbox/heartbeat",
+            post(post_executor_heartbeat),
         )
         .route(
             "/api/company/companies/:company_id/beads/outbox/:operation_id",

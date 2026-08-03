@@ -5,15 +5,15 @@
 //! surfaces that make the existing runtime objects operator-facing.
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Extension, Path, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -185,6 +185,36 @@ fn external_capability_defaults() -> Value {
     })
 }
 
+/// Transaction-bound receipt write for handler-owned admission routes.
+///
+/// Unlike [`emit_governance_receipt`], a failure here is propagated rather than swallowed: the
+/// receipt has to commit in the same transaction as the mutation it attests, so a lost receipt
+/// must roll the mutation back instead of leaving an unaudited committed change.
+async fn emit_governance_receipt_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    action: &str,
+    subject_type: &str,
+    subject_id: &str,
+    payload: Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id, actor, action, subject_type, subject_id, payload)
+           VALUES ($1, $2, $3, $4, $5, $6)"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(action)
+    .bind(subject_type)
+    .bind(subject_id)
+    .bind(SqlxJson(payload))
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
+}
+
 async fn emit_governance_receipt(
     pool: &PgPool,
     company_id: Uuid,
@@ -274,6 +304,8 @@ async fn status(
 async fn install_adapter(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<AdapterInstallBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -301,6 +333,26 @@ async fn install_adapter(
     } else {
         "installed"
     };
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let row = sqlx::query(
         r#"INSERT INTO company_external_adapter_installs
            (company_id, package_name, package_version, adapter_config, capabilities, status, verification)
@@ -321,7 +373,7 @@ async fn install_adapter(
     .bind(SqlxJson(capabilities.clone()))
     .bind(status)
     .bind(SqlxJson(json!({ "diagnostics": diagnostics, "receipt": RECEIPT_INSTALL_VERIFY })))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -331,8 +383,8 @@ async fn install_adapter(
     })?;
     let install_id: Uuid = row.get("id");
     let install_status: String = row.get("status");
-    emit_governance_receipt(
-        pool,
+    emit_governance_receipt_tx(
+        &mut tx,
         company_id,
         "operator",
         RECEIPT_INSTALL_VERIFY,
@@ -340,7 +392,19 @@ async fn install_adapter(
         &install_id.to_string(),
         json!({ "package_name": package_name, "status": install_status }),
     )
-    .await;
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({
         "install_id": install_id,
         "status": install_status,
@@ -353,11 +417,33 @@ async fn install_adapter(
 async fn migrate_agent(
     State(st): State<ConsoleState>,
     Path((company_id, install_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<AdapterMigrateBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let install = sqlx::query(
         r#"SELECT adapter_config, capabilities
            FROM company_external_adapter_installs
@@ -365,7 +451,7 @@ async fn migrate_agent(
     )
     .bind(install_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -406,7 +492,7 @@ async fn migrate_agent(
     .bind(body.company_agent_id)
     .bind(company_id)
     .bind(SqlxJson(patched_config.clone()))
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -426,12 +512,12 @@ async fn migrate_agent(
     .bind(body.company_agent_id)
     .bind(install_id)
     .bind(company_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .ok();
     let agent_id: Uuid = updated.get("id");
-    emit_governance_receipt(
-        pool,
+    emit_governance_receipt_tx(
+        &mut tx,
         company_id,
         "operator",
         RECEIPT_INSTALL_VERIFY,
@@ -439,7 +525,19 @@ async fn migrate_agent(
         &agent_id.to_string(),
         json!({ "install_id": install_id, "receipt": RECEIPT_ROLE_CONTRACT }),
     )
-    .await;
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({
         "agent": {
             "id": agent_id,
@@ -455,16 +553,38 @@ async fn migrate_agent(
 async fn verify_adapter(
     State(st): State<ConsoleState>,
     Path((company_id, install_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let row = sqlx::query(
         "SELECT adapter_config, migrated_agent_id FROM company_external_adapter_installs WHERE id = $1 AND company_id = $2",
     )
     .bind(install_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -500,12 +620,18 @@ async fn verify_adapter(
     .bind(company_id)
     .bind(status)
     .bind(SqlxJson(verification.clone()))
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
         )
     })?;
     Ok(Json(
@@ -563,6 +689,8 @@ async fn list_routines(
 async fn create_routine(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<RoutineBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -570,6 +698,26 @@ async fn create_routine(
     };
     let slug = clean_required(&body.slug, "slug")?;
     let name = clean_required(&body.name, "name")?;
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_WORKFLOW,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_WORKFLOW,
+    )
+    .await?;
     let row = sqlx::query(
         r#"INSERT INTO company_routines
            (company_id, slug, name, description, owner_agent_id, schedule, trigger_config,
@@ -599,7 +747,7 @@ async fn create_routine(
     .bind(SqlxJson(value_or_object(body.secrets)))
     .bind(SqlxJson(value_or_object(body.coalescing)))
     .bind(SqlxJson(value_or_array(body.actions)))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -608,8 +756,8 @@ async fn create_routine(
         )
     })?;
     let routine_id: Uuid = row.get("id");
-    emit_governance_receipt(
-        pool,
+    emit_governance_receipt_tx(
+        &mut tx,
         company_id,
         "operator",
         RECEIPT_ROUTINE_DEFINITION,
@@ -617,7 +765,19 @@ async fn create_routine(
         &routine_id.to_string(),
         json!({ "slug": slug, "name": name }),
     )
-    .await;
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(
         json!({ "routine_id": routine_id, "receipt": RECEIPT_ROUTINE_DEFINITION }),
     ))
@@ -673,6 +833,8 @@ async fn list_routine_runs(
 async fn create_routine_run(
     State(st): State<ConsoleState>,
     Path((company_id, routine_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<RoutineRunBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -734,6 +896,26 @@ async fn create_routine_run(
             "coalescing": body.coalescing_key
         })
     });
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_WORKFLOW,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_WORKFLOW,
+    )
+    .await?;
     let row = sqlx::query(
         r#"INSERT INTO company_routine_runs
            (company_id, routine_id, task_id, agent_run_id, status, env_snapshot, coalescing_key, receipt, started_at)
@@ -747,9 +929,15 @@ async fn create_routine_run(
     .bind(env_snapshot)
     .bind(body.coalescing_key.as_deref())
     .bind(SqlxJson(receipt))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -845,6 +1033,8 @@ async fn list_squads(
 async fn create_squad(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<SquadBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -852,13 +1042,33 @@ async fn create_squad(
     };
     let slug = clean_required(&body.slug, "slug")?;
     let name = clean_required(&body.name, "name")?;
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     if let Some(leader_id) = body.leader_agent_id {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM company_agents WHERE id = $1 AND company_id = $2)",
         )
         .bind(leader_id)
         .bind(company_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .unwrap_or(false);
         if !exists {
@@ -887,7 +1097,7 @@ async fn create_squad(
     .bind(body.description.unwrap_or_default())
     .bind(body.leader_agent_id)
     .bind(SqlxJson(value_or_object(body.routing_policy)))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -896,8 +1106,8 @@ async fn create_squad(
         )
     })?;
     let squad_id: Uuid = row.get("id");
-    emit_governance_receipt(
-        pool,
+    emit_governance_receipt_tx(
+        &mut tx,
         company_id,
         "operator",
         RECEIPT_SQUAD_ROUTING,
@@ -905,7 +1115,19 @@ async fn create_squad(
         &squad_id.to_string(),
         json!({ "slug": slug, "name": name, "leader_agent_id": body.leader_agent_id }),
     )
-    .await;
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(
         json!({ "squad_id": squad_id, "receipt": RECEIPT_SQUAD_ROUTING }),
     ))
@@ -914,17 +1136,39 @@ async fn create_squad(
 async fn add_squad_member(
     State(st): State<ConsoleState>,
     Path((company_id, squad_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<SquadMemberBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let squad_exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM company_agent_squads WHERE id = $1 AND company_id = $2)",
     )
     .bind(squad_id)
     .bind(company_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .unwrap_or(false);
     if !squad_exists {
@@ -939,7 +1183,7 @@ async fn add_squad_member(
         )
         .bind(agent_id)
         .bind(company_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .unwrap_or(false);
         if !exists {
@@ -974,12 +1218,18 @@ async fn add_squad_member(
     .bind(member_ref.trim())
     .bind(body.role.unwrap_or_else(|| "member".to_string()))
     .bind(body.routing_weight.unwrap_or(100).clamp(1, 1000))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
         )
     })?;
     Ok(Json(json!({
@@ -1008,11 +1258,33 @@ fn strings_from_value(value: Option<&Value>) -> Vec<String> {
 async fn route_squad(
     State(st): State<ConsoleState>,
     Path((company_id, squad_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<SquadRouteBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let squad = sqlx::query(
         r#"SELECT s.id, s.name, s.leader_agent_id, leader.name AS leader_name
            FROM company_agent_squads s
@@ -1021,7 +1293,7 @@ async fn route_squad(
     )
     .bind(squad_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -1046,7 +1318,7 @@ async fn route_squad(
     )
     .bind(company_id)
     .bind(squad_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .unwrap_or_default();
 
@@ -1105,8 +1377,8 @@ async fn route_squad(
             "routing_score": 0,
         })
     });
-    emit_governance_receipt(
-        pool,
+    emit_governance_receipt_tx(
+        &mut tx,
         company_id,
         "system",
         RECEIPT_SQUAD_ROUTING,
@@ -1120,7 +1392,19 @@ async fn route_squad(
             "decision": decision,
         }),
     )
-    .await;
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({
         "squad_id": squad_id,
         "squad_name": squad.get::<String, _>("name"),
@@ -1265,12 +1549,34 @@ async fn list_skills_store(
 async fn install_skill(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<SkillInstallBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     let slug = clean_required(&body.skill_slug, "skill_slug")?;
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
     let row = sqlx::query(
         r#"INSERT INTO company_skill_installs
            (company_id, skill_slug, source, installed_by, metadata)
@@ -1287,12 +1593,18 @@ async fn install_skill(
     .bind(body.source.unwrap_or_else(|| "company_skills".to_string()))
     .bind(body.installed_by.unwrap_or_else(|| "operator".to_string()))
     .bind(SqlxJson(value_or_object(body.metadata)))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
         )
     })?;
     Ok(Json(json!({
@@ -1341,6 +1653,8 @@ async fn list_sandbox_providers(
 async fn register_sandbox_provider(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<SandboxProviderBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -1355,6 +1669,26 @@ async fn register_sandbox_provider(
         "network_policy": capabilities.get("networkPolicy").cloned().unwrap_or(Value::Null),
         "status": "registered"
     });
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
     let row = sqlx::query(
         r#"INSERT INTO company_sandbox_providers
            (company_id, name, provider_type, endpoint, capabilities, diagnostics)
@@ -1374,12 +1708,18 @@ async fn register_sandbox_provider(
     .bind(body.endpoint.as_deref())
     .bind(SqlxJson(capabilities))
     .bind(SqlxJson(diagnostics.clone()))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
         )
     })?;
     Ok(Json(json!({

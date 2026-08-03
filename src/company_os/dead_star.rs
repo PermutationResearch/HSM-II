@@ -17,8 +17,8 @@
 //!   POST /api/company/dead-star/royalty-events/:event_id/settle
 
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, patch, post},
     Json, Router,
 };
@@ -86,6 +86,8 @@ struct CreateContributorBody {
 async fn create_contributor(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<CreateContributorBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -111,6 +113,26 @@ async fn create_contributor(
         body.beneficiary_meta
     };
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let row = sqlx::query_as::<_, ContributorRow>(
         r#"INSERT INTO dead_star_contributors
             (company_id, contributor_name, role, departed_at, judgment_corpus, beneficiary_meta, royalty_rate_bps)
@@ -125,7 +147,7 @@ async fn create_contributor(
     .bind(body.judgment_corpus.unwrap_or_default())
     .bind(&beneficiary)
     .bind(rate)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         let msg = e.to_string();
@@ -137,6 +159,12 @@ async fn create_contributor(
         (status, Json(json!({ "error": msg })))
     })?;
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "contributor": contributor_to_json(&row) })))
 }
 
@@ -193,12 +221,34 @@ struct PatchContributorBody {
 async fn patch_contributor(
     State(st): State<ConsoleState>,
     Path((company_id, contrib_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PatchContributorBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let row = sqlx::query_as::<_, ContributorRow>(
         r#"UPDATE dead_star_contributors
            SET role = COALESCE($3, role),
@@ -218,7 +268,7 @@ async fn patch_contributor(
     .bind(body.beneficiary_meta)
     .bind(body.royalty_rate_bps)
     .bind(body.status)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -233,6 +283,12 @@ async fn patch_contributor(
             Json(json!({ "error": "contributor not found" })),
         ));
     };
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "contributor": contributor_to_json(&row) })))
 }
 
@@ -255,12 +311,34 @@ struct ReviewBody {
 async fn review_with_contributor(
     State(st): State<ConsoleState>,
     Path((company_id, contrib_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ReviewBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let contributor = sqlx::query_as::<_, ContributorRow>(
         r#"SELECT id, company_id, contributor_name, role, departed_at, judgment_corpus,
                   beneficiary_meta, royalty_rate_bps, status, created_at, updated_at
@@ -269,7 +347,7 @@ async fn review_with_contributor(
     )
     .bind(company_id)
     .bind(contrib_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -297,7 +375,7 @@ async fn review_with_contributor(
     )
     .bind(company_id)
     .bind(body.task_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -332,7 +410,7 @@ async fn review_with_contributor(
     .bind(contributor.id)
     .bind(body.task_id)
     .bind(&verdict.verdict)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -341,6 +419,12 @@ async fn review_with_contributor(
         )
     })?;
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({
         "event_id": event_id,
         "contributor": contributor_to_json(&contributor),
@@ -433,6 +517,8 @@ struct AccrueBody {
 async fn accrue_royalty(
     State(st): State<ConsoleState>,
     Path((company_id, contrib_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<AccrueBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -452,6 +538,26 @@ async fn accrue_royalty(
         ));
     }
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let event_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO dead_star_royalty_events
             (company_id, contributor_id, task_id, event_kind, verdict, amount_usd, settlement_meta)
@@ -465,7 +571,7 @@ async fn accrue_royalty(
     .bind(body.note)
     .bind(body.amount_usd)
     .bind(json!({}))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -474,6 +580,12 @@ async fn accrue_royalty(
         )
     })?;
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "event_id": event_id })))
 }
 
@@ -586,18 +698,37 @@ struct SettleBody {
 async fn settle_event(
     State(st): State<ConsoleState>,
     Path(event_id): Path<Uuid>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<SettleBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
 
+    let company_id: Uuid =
+        sqlx::query_scalar("SELECT company_id FROM dead_star_royalty_events WHERE id=$1")
+            .bind(event_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?
+            .ok_or_else(|| {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": "royalty event not found" })),
+                )
+            })?;
+    admission.require_company(company_id)?;
     let updated = sqlx::query_scalar::<_, Uuid>(
         r#"UPDATE dead_star_royalty_events
            SET settlement_status = 'settled',
                settled_at = now(),
                settlement_meta = CASE WHEN $2::jsonb = '{}'::jsonb THEN settlement_meta ELSE $2 END
-           WHERE id = $1 AND settlement_status = 'pending'
+           WHERE id = $1 AND company_id=$3 AND settlement_status = 'pending'
            RETURNING id"#,
     )
     .bind(event_id)
@@ -606,6 +737,7 @@ async fn settle_event(
     } else {
         body.settlement_meta
     })
+    .bind(company_id)
     .fetch_optional(pool)
     .await
     .map_err(|e| {

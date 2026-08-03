@@ -11,7 +11,7 @@
 //! completion evidence cannot be forged through the public governance lane.
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -163,14 +163,16 @@ pub async fn link_bead_to_task(
 /// no second receipt. Refused when the run is not finished, has no task, or
 /// its task was never linked to the bead — a completion that does not trace
 /// back to a link is not evidence.
-pub async fn stamp_completion(
-    pool: &PgPool,
+/// Transaction-bound core of `stamp_completion`, so an admitted route can stamp inside the same
+/// transaction that took the authority lock and revalidated its admission. The caller is
+/// responsible for having set the tenant context, which `begin_correlation_transaction` does.
+async fn stamp_completion_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     bead_id: &str,
     run_id: Uuid,
     created_by: &str,
 ) -> Result<(BeadCorrelation, bool), CorrelationError> {
-    let mut tx = begin_correlation_transaction(pool, company_id).await?;
     let result = sqlx::query(
         r#"SELECT correlation_id,created
              FROM company_runtime_stamp_bead_completion($1,$2,$3,$4)"#,
@@ -179,14 +181,26 @@ pub async fn stamp_completion(
     .bind(bead_id)
     .bind(run_id)
     .bind(created_by)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(correlation_procedure_error)?;
     let correlation_id: Uuid = result.get("correlation_id");
     let created: bool = result.get("created");
-    let correlation = fetch_correlation_tx(&mut tx, company_id, correlation_id).await?;
-    tx.commit().await?;
+    let correlation = fetch_correlation_tx(tx, company_id, correlation_id).await?;
     Ok((correlation, created))
+}
+
+pub async fn stamp_completion(
+    pool: &PgPool,
+    company_id: Uuid,
+    bead_id: &str,
+    run_id: Uuid,
+    created_by: &str,
+) -> Result<(BeadCorrelation, bool), CorrelationError> {
+    let mut tx = begin_correlation_transaction(pool, company_id).await?;
+    let stamped = stamp_completion_tx(&mut tx, company_id, bead_id, run_id, created_by).await?;
+    tx.commit().await?;
+    Ok(stamped)
 }
 
 /// Stamp successful completion evidence for every bead linked to one task as
@@ -364,14 +378,22 @@ struct PendingStamp {
 /// `stamp_completion` used by the API, so duplicate sweeps are harmless.
 /// Per-row failures are logged and skipped (fail-soft, daemon-scheduler
 /// mold). Returns how many completions were stamped.
-pub async fn reconcile_pending_completions(pool: &PgPool) -> Result<u32, sqlx::Error> {
-    let pending: Vec<PendingStamp> = sqlx::query_as(
+/// Selects linked correlations whose run has finished but which carry no completion stamp yet.
+/// `company_id` is `None` only for the background sweep, which is a platform-wide job; a
+/// company-scoped HTTP caller must pass its own company so it cannot drive another tenant's
+/// reconciliation.
+async fn pending_completion_stamps(
+    pool: &PgPool,
+    company_id: Option<Uuid>,
+) -> Result<Vec<PendingStamp>, sqlx::Error> {
+    sqlx::query_as(
         r#"SELECT link.company_id, link.bead_id, run.id AS run_id
            FROM bead_task_correlations link
            JOIN agent_runs run
              ON run.company_id = link.company_id AND run.task_id = link.task_id
            WHERE link.phase = 'linked'
              AND run.finished_at IS NOT NULL
+             AND ($1::uuid IS NULL OR link.company_id = $1)
              AND NOT EXISTS (
                  SELECT 1 FROM bead_task_correlations done
                  WHERE done.company_id = link.company_id
@@ -382,8 +404,13 @@ pub async fn reconcile_pending_completions(pool: &PgPool) -> Result<u32, sqlx::E
            ORDER BY run.finished_at
            LIMIT 200"#,
     )
+    .bind(company_id)
     .fetch_all(pool)
-    .await?;
+    .await
+}
+
+pub async fn reconcile_pending_completions(pool: &PgPool) -> Result<u32, sqlx::Error> {
+    let pending = pending_completion_stamps(pool, None).await?;
 
     let mut stamped = 0u32;
     for row in pending {
@@ -496,16 +523,71 @@ pub fn router() -> Router<ConsoleState> {
 /// On-demand sweep (the background reconciler covers steady state). The
 /// sweep is global and idempotent; tenant isolation is enforced per-row by
 /// the correlation constraints, so exposing it per-company is safe.
+/// Reconciles only the company named in the path. This route previously discarded its path
+/// company and swept every tenant, so one company's caller drove reconciliation for all of them;
+/// the platform-wide sweep remains the background job's responsibility. Each candidate is stamped
+/// in its own transaction, which is where the authority lock and the revalidated admission live —
+/// one transaction spanning the whole batch would hold the company lock across an unbounded loop.
 async fn post_reconcile(
     State(st): State<ConsoleState>,
-    Path(_company_id): Path<Uuid>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let stamped = reconcile_pending_completions(pool)
+    admission.require_company(company_id)?;
+    let pending = pending_completion_stamps(pool, Some(company_id))
         .await
         .map_err(internal)?;
+
+    let mut stamped = 0u32;
+    for row in pending {
+        let mut tx = begin_correlation_transaction(pool, company_id)
+            .await
+            .map_err(internal)?;
+        super::http_api::lock_mutation_authority_tx(
+            &mut tx,
+            company_id,
+            super::work_package_governance::SCOPE_TASKS,
+        )
+        .await?;
+        super::http_api::revalidate_mutation_admission_tx(
+            &mut tx,
+            &headers,
+            &admission,
+            super::work_package_governance::SCOPE_TASKS,
+        )
+        .await?;
+        // Per-candidate stamping stays tolerant, exactly as the background sweep is: a single
+        // unstampable correlation must not fail the whole batch. Authorization failures above are
+        // deliberately not swallowed.
+        match stamp_completion_tx(
+            &mut tx,
+            company_id,
+            &row.bead_id,
+            row.run_id,
+            RECONCILER_ACTOR,
+        )
+        .await
+        {
+            Ok((_, created)) => {
+                tx.commit().await.map_err(internal)?;
+                if created {
+                    stamped += 1;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    target: "hsm_bead_correlation",
+                    "reconcile skip bead={} run={}: {e}",
+                    row.bead_id,
+                    row.run_id
+                );
+            }
+        }
+    }
     Ok(Json(json!({ "stamped": stamped })))
 }
 
@@ -1055,6 +1137,116 @@ mod tests {
         .expect("run")
     }
 
+    async fn mutation_auth(
+        pool: &PgPool,
+        company_id: Uuid,
+    ) -> (
+        HeaderMap,
+        Extension<super::super::http_api::VerifiedMutationAdmission>,
+    ) {
+        let bootstrap =
+            super::super::work_package_api::bootstrap_owner_principal(pool, company_id, true)
+                .await
+                .expect("bootstrap correlation owner");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            bootstrap["principal_token"]
+                .as_str()
+                .expect("bootstrap token")
+                .parse()
+                .expect("principal header"),
+        );
+        (
+            headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "owner".to_string(),
+                platform_authority: false,
+            }),
+        )
+    }
+
+    fn console_state(pool: &PgPool) -> ConsoleState {
+        ConsoleState::new(
+            std::path::PathBuf::from("/tmp/bead-correlation"),
+            Some(pool.clone()),
+        )
+    }
+
+    /// Seeds one company that has exactly one reconcilable correlation.
+    async fn seed_reconcilable(pool: &PgPool, bead_id: &str) -> Uuid {
+        let company_id = company(pool).await;
+        let task_id = task(pool, company_id).await;
+        link_bead_to_task(pool, company_id, bead_id, task_id, "test", "alice")
+            .await
+            .expect("link");
+        finished_run(pool, company_id, task_id, "success").await;
+        company_id
+    }
+
+    async fn completed_count(pool: &PgPool, company_id: Uuid) -> i64 {
+        sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM bead_task_correlations
+               WHERE company_id = $1 AND phase = 'completed'"#,
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("completed count")
+    }
+
+    /// The route is company-scoped in its path but used to discard that company and sweep every
+    /// tenant, so one company's caller reconciled all of them.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn http_reconcile_settles_only_the_path_company(pool: PgPool) {
+        let mine = seed_reconcilable(&pool, "hsm-test-mine").await;
+        let other = seed_reconcilable(&pool, "hsm-test-other").await;
+        let (headers, admission) = mutation_auth(&pool, mine).await;
+
+        let Json(response) =
+            post_reconcile(State(console_state(&pool)), Path(mine), headers, admission)
+                .await
+                .expect("admitted reconcile");
+
+        assert_eq!(response["stamped"], json!(1));
+        assert_eq!(completed_count(&pool, mine).await, 1);
+        assert_eq!(
+            completed_count(&pool, other).await,
+            0,
+            "another tenant's correlations must not be reconciled by this company's caller"
+        );
+
+        // The platform-wide sweep still covers every tenant.
+        let swept = reconcile_pending_completions(&pool).await.expect("sweep");
+        assert_eq!(swept, 1);
+        assert_eq!(completed_count(&pool, other).await, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn http_reconcile_rejects_admission_bound_to_another_company(pool: PgPool) {
+        let target = seed_reconcilable(&pool, "hsm-test-target").await;
+        let intruder = seed_reconcilable(&pool, "hsm-test-intruder").await;
+        let (headers, admission) = mutation_auth(&pool, intruder).await;
+
+        let (status, Json(error)) = post_reconcile(
+            State(console_state(&pool)),
+            Path(target),
+            headers,
+            admission,
+        )
+        .await
+        .expect_err("cross-company reconcile must be refused");
+
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            error["error"],
+            json!("mutation target belongs to a different company")
+        );
+        assert_eq!(completed_count(&pool, target).await, 0);
+        assert_eq!(completed_count(&pool, intruder).await, 0);
+    }
+
     async fn receipt_count(pool: &PgPool, company_id: Uuid, action: &str) -> i64 {
         sqlx::query_scalar(
             r#"SELECT COUNT(*) FROM governance_events WHERE company_id = $1 AND action = $2"#,
@@ -1498,7 +1690,7 @@ mod tests {
 
         // Direction 1: linked bead with no completion at all.
         let task_a = task(&pool, company_id).await;
-        link_bead_to_task(
+        let _ = link_bead_to_task(
             &pool,
             company_id,
             "hsm-orphan-link",
@@ -1604,47 +1796,27 @@ mod tests {
         )
         .await
         .expect("foreign link");
-
         let source_snapshot_digest = "a".repeat(64);
         let source_epoch_digest = "b".repeat(64);
         let source_revision = format!(
             "beads-snapshot-sha256:{source_snapshot_digest};epoch-sha256:{source_epoch_digest}"
         );
         let evidence_source_revision = format!("{source_revision};bead:2026-07-30T12:00:00Z");
-        for (bead_id, task_id, digest, receipt_id, canonical_status) in [
-            (
-                "hsm-proof-a",
-                task_a,
-                "c".repeat(64),
-                link_a.receipt_id.expect("link a receipt"),
-                "in_progress",
-            ),
-            (
-                "hsm-proof-b",
-                task_b,
-                "d".repeat(64),
-                link_b.receipt_id.expect("link b receipt"),
-                "closed",
-            ),
-        ] {
-            sqlx::query(
-                r#"INSERT INTO company_flywheel_bead_evidence
-                   (company_id,bead_id,task_id,canonical_status,snapshot_digest,captured_at,
-                    expires_at,gate_summary,capacity_summary,source_revision,recorded_by,receipt_id)
-                   VALUES($1,$2,$3,$4,$5,now(),now()+interval '1 hour',
-                          '{}'::jsonb,'{}'::jsonb,$6,'test',$7)"#,
-            )
-            .bind(company_id)
-            .bind(bead_id)
-            .bind(task_id)
-            .bind(canonical_status)
-            .bind(digest)
-            .bind(&evidence_source_revision)
-            .bind(receipt_id)
-            .execute(&pool)
-            .await
-            .expect("evidence");
-        }
+        sqlx::query(
+            r#"INSERT INTO company_flywheel_bead_evidence
+               (company_id,bead_id,task_id,canonical_status,snapshot_digest,captured_at,
+                expires_at,gate_summary,capacity_summary,source_revision,recorded_by,receipt_id)
+               VALUES($1,'hsm-proof-a',$2,'in_progress',$3,now(),now()+interval '1 hour',
+                      '{}'::jsonb,'{}'::jsonb,$4,'test',$5)"#,
+        )
+        .bind(company_id)
+        .bind(task_a)
+        .bind("c".repeat(64))
+        .bind(&evidence_source_revision)
+        .bind(link_a.receipt_id.expect("link receipt"))
+        .execute(&pool)
+        .await
+        .expect("evidence");
         sqlx::query(
             r#"INSERT INTO company_beads_projection_reconciliation_events
                (company_id,reconciliation_id,event_type,source_revision,summary)
@@ -1673,28 +1845,48 @@ mod tests {
         .await
         .expect("first page")
         .0;
-        assert_eq!(first["company_id"], company_id.to_string());
         assert_eq!(first["total_links"], 2);
+        assert_eq!(first["company_id"], company_id.to_string());
         assert_eq!(first["returned"], 1);
         assert_eq!(first["has_more"], true);
         assert_eq!(first["complete"], false);
-        assert_eq!(first["zero_drift"], true);
         assert_eq!(first["proofs"][0]["bead_id"], "hsm-proof-a");
+        assert_eq!(first["proofs"][0]["canonical_status"], "in_progress");
+        assert_eq!(first["proofs"][0]["evidence_state"], "current");
+        assert_eq!(first["integrity"]["distinct_beads"], 2);
+        assert_eq!(first["integrity"]["current_evidence"], 1);
+        assert_eq!(first["integrity"]["missing_evidence"], 1);
+        assert_eq!(first["integrity"]["canonical_status_unknown_or_null"], 1);
+        assert_eq!(first["integrity"]["expected_counts_match"], true);
+        assert_eq!(first["integrity"]["mixed_source_epochs"], false);
+        assert_eq!(first["zero_drift"], false);
+        assert_eq!(
+            first["proofs"][0]["source_snapshot_digest"],
+            source_snapshot_digest
+        );
+        assert_eq!(
+            first["proofs"][0]["source_epoch_digest"],
+            source_epoch_digest
+        );
 
-        let task_c = task(&pool, company_id).await;
-        link_bead_to_task(
-            &pool,
-            company_id,
-            "hsm-proof-after-snapshot",
-            task_c,
-            "canonical_br_bv_opener",
-            "owner",
+        sqlx::query(
+            r#"INSERT INTO company_flywheel_bead_evidence
+               (company_id,bead_id,task_id,canonical_status,snapshot_digest,captured_at,
+                expires_at,gate_summary,capacity_summary,source_revision,recorded_by,receipt_id)
+               VALUES($1,'hsm-proof-b',$2,'closed',$3,now(),now()+interval '1 hour',
+                      '{}'::jsonb,'{}'::jsonb,$4,'test',$5)"#,
         )
+        .bind(company_id)
+        .bind(task_b)
+        .bind("d".repeat(64))
+        .bind(&evidence_source_revision)
+        .bind(link_b.receipt_id.expect("link receipt"))
+        .execute(&pool)
         .await
-        .expect("later link");
+        .expect("later evidence");
 
         let second = list_projection_proofs(
-            State(state),
+            State(state.clone()),
             Path(company_id),
             Query(ProjectionProofQuery {
                 limit: Some(1),
@@ -1707,17 +1899,38 @@ mod tests {
         assert_eq!(second["snapshot_as_of"], first["snapshot_as_of"]);
         assert_eq!(second["total_links"], 2);
         assert_eq!(second["integrity"], first["integrity"]);
-        assert_eq!(second["zero_drift"], true);
+        assert_eq!(second["zero_drift"], false);
         assert_eq!(second["returned"], 1);
         assert_eq!(second["has_more"], false);
         assert_eq!(second["complete"], true);
         assert!(second["next_cursor"].is_null());
         assert_eq!(second["proofs"][0]["bead_id"], "hsm-proof-b");
-        assert!(second["proofs"]
+        assert_eq!(second["proofs"][0]["evidence_state"], "missing");
+        assert!(second["proofs"][0]["canonical_status"].is_null());
+
+        let converged = list_projection_proofs(
+            State(state),
+            Path(company_id),
+            Query(ProjectionProofQuery {
+                limit: Some(500),
+                cursor: None,
+            }),
+        )
+        .await
+        .expect("converged scan")
+        .0;
+        assert_eq!(converged["integrity"]["current_evidence"], 2);
+        assert_eq!(converged["integrity"]["missing_evidence"], 0);
+        assert_eq!(
+            converged["integrity"]["canonical_status_unknown_or_null"],
+            0
+        );
+        assert_eq!(converged["integrity"]["distinct_source_epochs"], 1);
+        assert_eq!(converged["zero_drift"], true);
+        assert!(converged["proofs"]
             .as_array()
             .expect("proofs")
             .iter()
-            .all(|proof| proof["bead_id"] != "hsm-proof-foreign"
-                && proof["bead_id"] != "hsm-proof-after-snapshot"));
+            .all(|proof| proof["bead_id"] != "hsm-proof-foreign"));
     }
 }

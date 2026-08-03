@@ -1,8 +1,8 @@
 //! Governance-gated promotion of trace-distilled context maps into shared memory.
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Extension, Path, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -68,6 +68,8 @@ async fn list_context_map_proposals(
 async fn verify_context_map_proposal(
     State(st): State<ConsoleState>,
     Path((company_id, proposal_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<VerifyContextMapProposalBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -96,6 +98,20 @@ async fn verify_context_map_proposal(
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONTEXT,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONTEXT,
+    )
+    .await?;
     let row = sqlx::query_as::<_, Row>(
         r#"SELECT trace_id, proposed_body, status, superseded_memory_id
            FROM context_map_proposals

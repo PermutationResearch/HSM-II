@@ -1,0 +1,329 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import test from 'node:test'
+import { dirname, join, resolve } from 'node:path'
+
+const root = resolve(import.meta.dirname, '..')
+const SCRIPT = 'scripts/company-os-mutation-auth-inventory.mjs'
+
+function runInventory(cwd = root, args = ['--summary', '--check']) {
+  const result = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: 'utf8' })
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr }
+}
+
+test('mutation authorization inventory proves the executable runtime boundary', () => {
+  const result = runInventory()
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  const inventory = JSON.parse(result.stdout)
+  assert.equal(inventory.summary.review_required, 0)
+  assert.equal(inventory.summary.global_object_id_review, 0)
+  assert.equal(inventory.summary.classification_errors, 0)
+  assert.equal(inventory.summary.unmatched_scope_routes, 0)
+  // Every mutation route now carries its own transaction-owned authorization, or is a classified
+  // exception with verified evidence. This asserted `> 0` while the migration was in flight; the
+  // end state is zero, and holding it there is what stops a new route from shipping with the
+  // central guard as its only authority.
+  assert.equal(inventory.summary.central_lock_guard_only, 0)
+  assert.ok(inventory.summary.principal_guarded > 0)
+  assert.ok(inventory.summary.classified_exceptions > 0)
+  // The central admission signal must be live. A single drifted evidence string once collapsed
+  // this to zero for every route, which silently disabled the whole classification.
+  assert.ok(inventory.summary.central_admission_guarded > 0)
+})
+
+// A gate that only ever passes proves nothing. Each case below reproduces a real weakening of the
+// runtime against an isolated copy of the tree and requires the gate to fail closed.
+const FIXTURE_PATHS = [
+  SCRIPT,
+  'config/company-os-mutation-auth-classifications.json',
+  'crates/company-os-api/src/http.rs',
+  'src/console/mod.rs',
+  'src/company_os',
+]
+
+function withFixture(run) {
+  const fixture = mkdtempSync(join(tmpdir(), 'hsm-mutation-auth-gate-'))
+  try {
+    for (const path of FIXTURE_PATHS) {
+      const target = join(fixture, path)
+      mkdirSync(dirname(target), { recursive: true })
+      cpSync(join(root, path), target, { recursive: true })
+    }
+    const patch = (path, mutate) => {
+      const target = join(fixture, path)
+      const original = readFileSync(target, 'utf8')
+      const mutated = mutate(original)
+      assert.notEqual(mutated, original, `adversarial mutation did not apply to ${path}`)
+      writeFileSync(target, mutated)
+      return () => writeFileSync(target, original)
+    }
+    // The fixture must start green, otherwise a later failure proves nothing.
+    assert.equal(runInventory(fixture).status, 0, 'unmutated fixture should pass')
+    run({ fixture, patch })
+  } finally {
+    rmSync(fixture, { recursive: true, force: true })
+  }
+}
+
+function assertGateRejects(fixture, expected) {
+  const result = runInventory(fixture)
+  assert.equal(result.status, 1, `gate accepted a weakened runtime: ${result.stdout}`)
+  const errors = JSON.parse(result.stdout).classification_errors
+  assert.ok(
+    errors.some((error) => error.includes(expected)),
+    `expected an error mentioning ${JSON.stringify(expected)}, got ${JSON.stringify(errors)}`,
+  )
+}
+
+test('gate fails closed when tenant authority is allowed to reach a global route', () => {
+  withFixture(({ fixture, patch }) => {
+    // Restores the older, weaker contract in which a delegated wildcard sufficed for a global
+    // mutation instead of a separately registered platform principal.
+    patch('src/company_os/http_api.rs', (source) =>
+      source.replace(
+        'configured platform authority required for global mutation',
+        'wildcard delegation required',
+      ))
+    assertGateRejects(fixture, 'configured platform authority required for global mutation')
+  })
+})
+
+test('gate fails closed when the separate platform principal path is removed', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/http_api.rs', (source) =>
+      source.replaceAll('verified_platform_principal(headers)', 'platform_actor_stub()'))
+    assertGateRejects(fixture, 'verified_platform_principal(headers)')
+  })
+})
+
+test('gate fails closed when required evidence survives only in test code', () => {
+  withFixture(({ fixture, patch }) => {
+    // Deleting the production check while a #[cfg(test)] module still mentions the string used to
+    // satisfy the gate, because evidence was matched against raw file contents.
+    patch('src/company_os/http_api.rs', (source) =>
+      `${source.replace(
+        'configured platform authority required for global mutation',
+        'PLACEHOLDER_DENY_MSG',
+      )}\n#[cfg(test)]\nmod gate_bypass_probe {\n    const _S: &str = "configured platform authority required for global mutation";\n}\n`)
+    assertGateRejects(fixture, 'configured platform authority required for global mutation')
+  })
+})
+
+test('gate fails closed on an ungoverned route composed by string interpolation', () => {
+  withFixture(({ fixture, patch }) => {
+    // A route built with format! rather than written literally must still be resolved and scoped.
+    patch('src/company_os/http_worker.rs', (source) =>
+      source.replace(
+        '    Router::new()\n'
+        + '        .route(\n'
+        + '            company_os_api::http::EXECUTE_WORKER_PATH,',
+        '    let rogue_base = "/api/rogue/probe";\n'
+        + '    let rogue_path = format!("{rogue_base}/sneak");\n'
+        + '    Router::new()\n'
+        + '        .route(&rogue_path, post(post_execute_task_worker_admitted))\n'
+        + '        .route(\n'
+        + '            company_os_api::http::EXECUTE_WORKER_PATH,',
+      ))
+    assertGateRejects(fixture, '/api/rogue/probe/sneak')
+  })
+})
+
+test('gate fails closed when a handler-owned route stops taking the authority lock', () => {
+  withFixture(({ fixture, patch }) => {
+    // A route in HANDLER_OWNED_ADMISSION_ROUTES has no central guard, so losing its own lock
+    // silently removes serialization entirely.
+    patch('src/company_os/http_api.rs', (source) =>
+      source.replace(
+        '    lock_mutation_authority_tx(\n'
+        + '        &mut tx,\n'
+        + '        company_id,\n'
+        + '        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,\n'
+        + '    )\n'
+        + '    .await?;\n',
+        '',
+      ))
+    assertGateRejects(fixture, 'does not take the canonical authority lock')
+  })
+})
+
+test('gate fails closed when the handler-owned registry pattern is too wide', () => {
+  withFixture(({ fixture, patch }) => {
+    // `/api/company/improvement-runs/:run_id/decision` is a different handler that never took
+    // over revalidation. A pattern matching it would un-guard it without anyone noticing.
+    patch('src/company_os/http_api.rs', (source) =>
+      source.replace(
+        '    MutationRoutePattern::template("/api/company/companies/*/improvement-runs"),\n',
+        '    MutationRoutePattern::template("/api/company/companies/*/improvement-runs"),\n'
+        + '    MutationRoutePattern::template("/api/company/improvement-runs/*/decision"),\n',
+      ))
+    assertGateRejects(fixture, 'decide_improvement_run')
+  })
+})
+
+test('gate fails closed when a shared authorization helper drops the authority lock', () => {
+  withFixture(({ fixture, patch }) => {
+    // Agent lifecycle routes resolve their evidence through one shared helper. Following that
+    // delegate must not become a way to pass without the lock existing anywhere.
+    patch('src/company_os/agents.rs', (source) =>
+      source.replace(
+        '    super::http_api::lock_mutation_authority_tx(\n'
+        + '        tx,\n        company_id,\n'
+        + '        super::work_package_governance::SCOPE_POLICY,\n    )\n    .await?;\n',
+        '',
+      ))
+    assertGateRejects(fixture, 'does not take the canonical authority lock')
+  })
+})
+
+test('gate fails closed on a handler-owned pattern that matches no route', () => {
+  withFixture(({ fixture, patch }) => {
+    // A dead registry entry must not pass silently: counting matched routes in aggregate hides
+    // it, because another pattern matching two routes keeps the total looking correct.
+    patch('src/company_os/http_api.rs', (source) =>
+      source.replace(
+        'MutationRoutePattern::template("/api/company/companies/*/thread-sessions")',
+        'MutationRoutePattern::template("/api/company/companies/*/thread-sesions")',
+      ))
+    assertGateRejects(fixture, 'matches no mutation route')
+  })
+})
+
+test('gate fails closed when an external-effect route starts writing to the database', () => {
+  withFixture(({ fixture, patch }) => {
+    // `external_effect_no_db_mutation` exempts a route on the premise that it has no DML for a
+    // transaction to make atomic. A single write falsifies that premise.
+    patch('src/company_os/workspace_files.rs', (source) =>
+      source.replace(
+        '    Json(body): Json<super::colgrep_bridge::ColgrepRequest>,\n'
+        + ') -> Result<Json<Value>, (StatusCode, Json<Value>)> {\n',
+        '    Json(body): Json<super::colgrep_bridge::ColgrepRequest>,\n'
+        + ') -> Result<Json<Value>, (StatusCode, Json<Value>)> {\n'
+        + '    let _ = sqlx::query("INSERT INTO governance_events (company_id) VALUES ($1)");\n',
+      ))
+    assertGateRejects(fixture, 'performs a database mutation')
+  })
+})
+
+test('gate fails closed when a revalidation-equivalent helper stops enforcing delegation', () => {
+  withFixture(({ fixture, patch }) => {
+    // The task-mutation family is registered as handler-owned on the strength of
+    // `task_mutation_guard_tx` revalidating inside the caller's transaction. That helper is
+    // accepted for what it does, not for its name, so dropping any of the three checks must
+    // disqualify it and take every route relying on it down with it.
+    patch('src/company_os/http_tasks.rs', (source) =>
+      source.replace('if delegation_enforced_tx(tx, company_id)', 'if always_allowed(company_id)'))
+    assertGateRejects(fixture, 'no longer resolves identity, scope and delegation')
+  })
+})
+
+test('gate fails closed when the work-package guard stops reading delegation policy', () => {
+  withFixture(({ fixture, patch }) => {
+    // Work-package handlers split the policy read from the receipt-authoring refusal because the
+    // latter consumes and may commit the caller transaction. The shared guard must still read the
+    // policy in that transaction and pass the result into `enforce_delegation_or_deny`; otherwise
+    // all five handler-owned routes keep their lock but lose the delegation half of revalidation.
+    patch('src/company_os/work_package_api.rs', (source) =>
+      source.replace(
+        'let enforced = delegation_enforced_tx(tx, company_id)',
+        'let enforced = delegation_policy_was_not_read(company_id)',
+      ))
+    assertGateRejects(fixture, 'work_package_mutation_guard_tx')
+  })
+})
+
+test('gate fails closed when a work-package handler discards the guard policy result', () => {
+  withFixture(({ fixture, patch }) => {
+    // Keeping the policy read while replacing its direct consumer with a literal used to leave
+    // the inventory green. This mutation preserves the guard's shape and changes only the value
+    // reaching denial enforcement, so the propagation invariant is the only thing that catches it.
+    patch('src/company_os/work_package_api.rs', (source) =>
+      source.replace(
+        'SCOPE_DAEMON, &governance, enforced)',
+        'SCOPE_DAEMON, &governance, false)',
+      ))
+    assertGateRejects(fixture, 'does not propagate delegation policy')
+  })
+})
+
+test('gate fails closed when the task-mutation family loses its authority lock', () => {
+  withFixture(({ fixture, patch }) => {
+    // The whole family is registered on one shared lock call; losing it un-serializes all of them
+    // at once, which is exactly the blast radius that makes the shared-helper approach worth
+    // gating tightly.
+    patch('src/company_os/http_tasks.rs', (source) =>
+      source.replace(
+        '    super::http_api::lock_mutation_authority_tx(\n'
+        + '        tx,\n        company_id,\n'
+        + '        super::work_package_governance::SCOPE_TASKS,\n    )\n    .await?;\n',
+        '',
+      ))
+    assertGateRejects(fixture, 'does not take the canonical authority lock')
+  })
+})
+
+test('gate fails closed when a route stops releasing the central guard', () => {
+  withFixture(({ fixture, patch }) => {
+    // Removing a pattern from NON_MUTATING_ADMISSION_ROUTES puts its route back under a guard held
+    // across the handler. Nothing else in the gate notices — the route keeps its classification and
+    // its evidence — so only the lock-lifetime ratchet stands between that and a silent return of
+    // the deadlock this whole migration removed.
+    patch('src/company_os/http_api.rs', (source) =>
+      source.replace(
+        '    MutationRoutePattern::template("/api/company/companies/*/workspace/document-parse"),\n',
+        '',
+      ))
+    assertGateRejects(fixture, 'lock lifetime regressed')
+  })
+})
+
+test('gate fails closed when the lock-lifetime ratchet is left slack', () => {
+  withFixture(({ fixture, patch }) => {
+    // An improvement that is not written down leaves room for a later regression to hide in, so
+    // the ratchet refuses to sit above the real figure.
+    patch('config/company-os-mutation-auth-classifications.json', (source) =>
+      source.replace(
+        /"guard_held_across_handler_baseline": \d+/,
+        '"guard_held_across_handler_baseline": 400',
+      ))
+    assertGateRejects(fixture, 'lock lifetime improved')
+  })
+})
+
+test('gate fails closed when a mutating route claims to be non-mutating', () => {
+  withFixture(({ fixture, patch }) => {
+    // A route in NON_MUTATING_ADMISSION_ROUTES loses the central guard with nothing re-taking the
+    // authority lock. The only thing making that safe is its no-mutation classification, so a
+    // route that writes must never be admitted to that registry.
+    patch('src/company_os/http_api.rs', (source) =>
+      source.replace(
+        '    MutationRoutePattern::template("/api/company/companies/*/workspace/colgrep"),\n',
+        '    MutationRoutePattern::template("/api/company/companies/*/workspace/colgrep"),\n'
+        + '    MutationRoutePattern::template("/api/company/companies/*/thread-sessions"),\n',
+      ))
+    assertGateRejects(fixture, 'is not classified as performing no mutation')
+  })
+})
+
+test('gate fails closed on a non-mutating pattern that matches no route', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/http_api.rs', (source) =>
+      source.replace(
+        'MutationRoutePattern::template("/api/company/companies/*/workspace/colgrep")',
+        'MutationRoutePattern::template("/api/company/companies/*/workspace/colgrepp")',
+      ))
+    assertGateRejects(fixture, 'non-mutating admission pattern matches no mutation route')
+  })
+})
+
+test('gate fails closed when a classified handler drops its atomic receipt contract', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/self_improvement.rs', (source) =>
+      source.replace(
+        '    let operation = prepare_weekly_platform_operation(',
+        '    let operation = legacy_unreceipted_prepare(',
+      ))
+    assertGateRejects(fixture, 'prepare_weekly_platform_operation')
+  })
+})

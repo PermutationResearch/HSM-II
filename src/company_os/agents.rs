@@ -1,8 +1,8 @@
 //! Workforce agents (Paperclip-style): org chart, adapter, budget, briefing.
 
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, patch},
     Json, Router,
 };
@@ -10,7 +10,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -20,9 +20,9 @@ use super::company_memory::{fetch_agent_memory_addon, fetch_shared_memory_addon}
 use super::company_memory_hybrid::HybridSearchOptions;
 use super::markdown_toc::heading_outline;
 use super::memory_engine::build_memory_context_addon;
-use super::no_db;
 use super::reputation::{query_reputation, record_reputation_event};
 use super::workspace_files::list_agent_markdown_instructions;
+use super::{db_err, no_db};
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -80,8 +80,8 @@ fn valid_agent_name(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-async fn company_has_agent(
-    pool: &PgPool,
+async fn company_has_agent_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     agent_id: Uuid,
 ) -> Result<bool, sqlx::Error> {
@@ -90,13 +90,13 @@ async fn company_has_agent(
     )
     .bind(agent_id)
     .bind(company_id)
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await
 }
 
 /// True if walking managers upward from `from_manager` reaches `target` (would create a cycle if target reports to from_manager).
-async fn manager_chain_reaches(
-    pool: &PgPool,
+async fn manager_chain_reaches_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     from_manager: Uuid,
     target: Uuid,
@@ -116,11 +116,66 @@ async fn manager_chain_reaches(
         )
         .bind(id)
         .bind(company_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut **tx)
         .await?;
         cur = row.unwrap_or_default();
     }
     Ok(false)
+}
+
+async fn authorize_agent_lifecycle_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
+    company_id: Uuid,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    admission.require_company(company_id)?;
+    // Taken before the row-level `FOR UPDATE` below so agent lifecycle changes acquire the
+    // company authority lock in the same order as every other handler-owned mutation.
+    super::http_api::lock_mutation_authority_tx(
+        tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        tx,
+        headers,
+        admission,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    let authority: Option<(String, String)> = sqlx::query_as(
+        r#"SELECT role,status FROM company_agents
+           WHERE company_id=$1 AND name=$2
+           FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| db_err("agent lifecycle authority", error))?;
+    if !authority.is_some_and(|(role, status)| {
+        status == "active" && matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin")
+    }) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"active owner or admin authority required"})),
+        ));
+    }
+    // Lock the complete workforce identity set in one stable order. This makes
+    // last-owner checks, manager-cycle validation, and the ensuing mutation
+    // one serializable authority-lifecycle decision inside this transaction.
+    sqlx::query("SELECT id FROM company_agents WHERE company_id=$1 ORDER BY id FOR UPDATE")
+        .bind(company_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|error| db_err("agent lifecycle lock", error))?;
+    Ok((actor, governance))
+}
+
+fn is_active_authority(role: &str, status: &str) -> bool {
+    status == "active" && matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin")
 }
 
 #[derive(Deserialize)]
@@ -615,7 +670,9 @@ async fn get_agent_operator_thread(
 
 async fn create_agent(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Path(company_id): Path<Uuid>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<CreateAgentBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -641,8 +698,14 @@ async fn create_agent(
             Json(json!({ "error": "role cannot be empty" })),
         ));
     }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("create company agent", error))?;
+    let (actor, governance) =
+        authorize_agent_lifecycle_tx(&mut tx, &headers, &admission, company_id).await?;
     if let Some(rid) = body.reports_to {
-        if !company_has_agent(pool, company_id, rid)
+        if !company_has_agent_tx(&mut tx, company_id, rid)
             .await
             .map_err(|e| {
                 (
@@ -679,10 +742,31 @@ async fn create_agent(
     .bind(body.budget_monthly_cents)
     .bind(&body.briefing)
     .bind(sort_order)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await;
     match row {
-        Ok(r) => Ok((StatusCode::CREATED, Json(json!({ "agent": r })))),
+        Ok(r) => {
+            super::tool_catalog::record_governed_receipt_tx(
+                &mut tx,
+                company_id,
+                &actor,
+                "company_agent_created",
+                "company_agent",
+                &r.id.to_string(),
+                json!({
+                    "agent_name": &r.name,
+                    "role": &r.role,
+                    "status": &r.status,
+                    "reports_to": r.reports_to,
+                }),
+                &governance,
+            )
+            .await?;
+            tx.commit()
+                .await
+                .map_err(|error| db_err("create company agent", error))?;
+            Ok((StatusCode::CREATED, Json(json!({ "agent": r }))))
+        }
         Err(sqlx::Error::Database(d)) if d.code().as_deref() == Some("23505") => Err((
             StatusCode::CONFLICT,
             Json(json!({ "error": "agent name already exists in this company" })),
@@ -742,43 +826,39 @@ fn opt_i32_patch(v: Option<Value>) -> Result<Option<Option<i32>>, &'static str> 
 
 async fn patch_agent(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Path((company_id, agent_id)): Path<(Uuid, Uuid)>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PatchAgentBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    if !company_has_agent(pool, company_id, agent_id)
+    let mut tx = pool
+        .begin()
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?
-    {
+        .map_err(|error| db_err("patch company agent", error))?;
+    let (actor, governance) =
+        authorize_agent_lifecycle_tx(&mut tx, &headers, &admission, company_id).await?;
+
+    let current: Option<CompanyAgentRow> = sqlx::query_as::<_, CompanyAgentRow>(
+        r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
+                  adapter_config, budget_monthly_cents, briefing, status, sort_order,
+                  created_at::text, updated_at::text
+           FROM company_agents WHERE id = $1 AND company_id = $2
+           FOR UPDATE"#,
+    )
+    .bind(agent_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| db_err("patch company agent", error))?;
+    let Some(current) = current else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "agent not found" })),
         ));
-    }
-
-    let current: CompanyAgentRow = sqlx::query_as::<_, CompanyAgentRow>(
-        r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
-                  adapter_config, budget_monthly_cents, briefing, status, sort_order,
-                  created_at::text, updated_at::text
-           FROM company_agents WHERE id = $1 AND company_id = $2"#,
-    )
-    .bind(agent_id)
-    .bind(company_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    };
 
     let mut role = current.role.clone();
     if let Some(r) = &body.role {
@@ -851,18 +931,21 @@ async fn patch_agent(
                         Json(json!({ "error": "agent cannot report to itself" })),
                     ));
                 }
-                if !company_has_agent(pool, company_id, u).await.map_err(|e| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({ "error": e.to_string() })),
-                    )
-                })? {
+                if !company_has_agent_tx(&mut tx, company_id, u)
+                    .await
+                    .map_err(|e| {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "error": e.to_string() })),
+                        )
+                    })?
+                {
                     return Err((
                         StatusCode::BAD_REQUEST,
                         Json(json!({ "error": "reports_to agent not in this company" })),
                     ));
                 }
-                if manager_chain_reaches(pool, company_id, u, agent_id)
+                if manager_chain_reaches_tx(&mut tx, company_id, u, agent_id)
                     .await
                     .map_err(|e| {
                         (
@@ -914,6 +997,25 @@ async fn patch_agent(
 
     let sort_order = body.sort_order.unwrap_or(current.sort_order);
 
+    if is_active_authority(&current.role, &current.status) && !is_active_authority(&role, &status) {
+        let remaining_authorities: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM company_agents
+               WHERE company_id=$1 AND id<>$2 AND status='active'
+                 AND lower(role) IN ('owner','admin')"#,
+        )
+        .bind(company_id)
+        .bind(agent_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| db_err("patch company agent", error))?;
+        if remaining_authorities == 0 {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({"error":"cannot remove the last active owner or admin"})),
+            ));
+        }
+    }
+
     let row = sqlx::query_as::<_, CompanyAgentRow>(
         r#"UPDATE company_agents SET
              role = $3, title = $4, capabilities = $5, reports_to = $6,
@@ -937,7 +1039,7 @@ async fn patch_agent(
     .bind(&briefing)
     .bind(&status)
     .bind(sort_order)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -946,34 +1048,82 @@ async fn patch_agent(
         )
     })?;
 
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "company_agent_updated",
+        "company_agent",
+        &row.id.to_string(),
+        json!({
+            "agent_name": &row.name,
+            "previous_role": &current.role,
+            "role": &row.role,
+            "previous_status": &current.status,
+            "status": &row.status,
+            "reports_to": row.reports_to,
+        }),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("patch company agent", error))?;
     Ok(Json(json!({ "agent": row })))
 }
 
 async fn delete_agent(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Path((company_id, agent_id)): Path<(Uuid, Uuid)>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    if !company_has_agent(pool, company_id, agent_id)
+    let mut tx = pool
+        .begin()
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?
-    {
+        .map_err(|error| db_err("delete company agent", error))?;
+    let (actor, governance) =
+        authorize_agent_lifecycle_tx(&mut tx, &headers, &admission, company_id).await?;
+    let target: Option<(String, String, String)> = sqlx::query_as(
+        r#"SELECT name,role,status FROM company_agents
+           WHERE id=$1 AND company_id=$2 FOR UPDATE"#,
+    )
+    .bind(agent_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| db_err("delete company agent", error))?;
+    let Some((target_name, target_role, target_status)) = target else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "agent not found" })),
         ));
+    };
+    if is_active_authority(&target_role, &target_status) {
+        let remaining_authorities: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM company_agents
+               WHERE company_id=$1 AND id<>$2 AND status='active'
+                 AND lower(role) IN ('owner','admin')"#,
+        )
+        .bind(company_id)
+        .bind(agent_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| db_err("delete company agent", error))?;
+        if remaining_authorities == 0 {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({"error":"cannot delete the last active owner or admin"})),
+            ));
+        }
     }
     let res = sqlx::query("DELETE FROM company_agents WHERE id = $1 AND company_id = $2")
         .bind(agent_id)
         .bind(company_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| {
             (
@@ -987,6 +1137,24 @@ async fn delete_agent(
             Json(json!({ "error": "agent not found" })),
         ));
     }
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "company_agent_deleted",
+        "company_agent",
+        &agent_id.to_string(),
+        json!({
+            "agent_name": target_name,
+            "role": target_role,
+            "status": target_status,
+        }),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("delete company agent", error))?;
     Ok((
         StatusCode::OK,
         Json(json!({ "deleted": true, "agent_id": agent_id })),
@@ -1581,14 +1749,14 @@ async fn get_task_llm_context(
     let combined_system_addon_bytes = combined_system_addon.len();
 
     let pol = crate::policy_config::get();
-    let context_manifest = crate::context_manifest::company_task_llm_context_manifest(
+    let context_manifest = crate::context_manifest::company_task_llm_context_manifest_with_content(
         vec![
-            ("company", company_context_addon_bytes),
-            ("vision_alignment", vision_alignment_addon_bytes),
-            ("shared_memory", shared_memory_addon_bytes),
-            ("agent_memory", agent_memory_addon_bytes),
-            ("task", task_context_addon_bytes),
-            ("agent_profile", profile.system_context_addon_bytes),
+            ("company", company_addon.as_str()),
+            ("vision_alignment", vision_alignment_addon.as_str()),
+            ("shared_memory", shared_mem_addon.as_str()),
+            ("agent_memory", agent_mem_addon.as_str()),
+            ("task", task_addon.as_str()),
+            ("agent_profile", profile.system_context_addon.as_str()),
         ],
         |k| pol.tier_for_company_llm_section(k),
     );
@@ -1620,6 +1788,7 @@ async fn get_task_llm_context(
                 "key": s.key,
                 "bytes": s.emitted_bytes,
                 "tier": format!("{:?}", s.tier),
+                "digest_sha256": s.digest_sha256.clone(),
             })).collect::<Vec<_>>(),
         }),
     );
@@ -1698,4 +1867,254 @@ struct AgentListItem {
     agent: CompanyAgentRow,
     live_in_runs_surfaces: &'static [&'static str],
     profile_only_surfaces: &'static [&'static str],
+}
+
+#[cfg(test)]
+mod authority_lifecycle_tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    fn principal_headers(token: &str, company_id: Uuid) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            HeaderValue::from_str(token).unwrap(),
+        );
+        headers.insert(
+            super::super::http_api::PRINCIPAL_COMPANY_HEADER,
+            HeaderValue::from_str(&company_id.to_string()).unwrap(),
+        );
+        headers
+    }
+
+    fn create_body(name: &str, role: &str) -> CreateAgentBody {
+        CreateAgentBody {
+            name: name.to_string(),
+            role: Some(role.to_string()),
+            title: None,
+            capabilities: None,
+            reports_to: None,
+            adapter_type: None,
+            adapter_config: None,
+            budget_monthly_cents: None,
+            briefing: None,
+            sort_order: None,
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn workforce_authority_is_transactional_and_tasks_scope_cannot_escalate(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(format!("agent-authority-{}", Uuid::new_v4()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let bootstrap =
+            super::super::work_package_api::bootstrap_owner_principal(&pool, company_id, true)
+                .await
+                .unwrap();
+        let owner_token = bootstrap["principal_token"].as_str().unwrap().to_string();
+        let owner_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name='owner'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let worker_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'tasks-worker','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let worker_token = "hsmp_tasks_worker_cannot_escalate";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,'tasks-worker',$2,'owner','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            worker_token,
+        ))
+        .bind(worker_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,'owner','tasks-worker',$2,now()+interval '1 hour',
+                      'company_agent',$3,'company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::SCOPE_TASKS)
+        .bind(owner_id)
+        .bind(worker_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/agent-authority-lifecycle"),
+            Some(pool.clone()),
+        );
+        let worker_admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "tasks-worker".to_string(),
+            platform_authority: false,
+        };
+
+        let promote_self = patch_agent(
+            State(state.clone()),
+            principal_headers(worker_token, company_id),
+            Path((company_id, worker_id)),
+            Extension(worker_admission.clone()),
+            Json(PatchAgentBody {
+                role: Some("owner".to_string()),
+                ..PatchAgentBody::default()
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(promote_self.0, StatusCode::FORBIDDEN);
+        let create_owner = create_agent(
+            State(state.clone()),
+            principal_headers(worker_token, company_id),
+            Path(company_id),
+            Extension(worker_admission),
+            Json(create_body("forged-owner", "owner")),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(create_owner.0, StatusCode::FORBIDDEN);
+        let worker_role: String = sqlx::query_scalar("SELECT role FROM company_agents WHERE id=$1")
+            .bind(worker_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(worker_role, "worker");
+
+        let owner_admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "owner".to_string(),
+            platform_authority: false,
+        };
+        let last_authority = patch_agent(
+            State(state.clone()),
+            principal_headers(&owner_token, company_id),
+            Path((company_id, owner_id)),
+            Extension(owner_admission.clone()),
+            Json(PatchAgentBody {
+                role: Some("worker".to_string()),
+                ..PatchAgentBody::default()
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(last_authority.0, StatusCode::CONFLICT);
+
+        let (_, Json(created)) = create_agent(
+            State(state.clone()),
+            principal_headers(&owner_token, company_id),
+            Path(company_id),
+            Extension(owner_admission.clone()),
+            Json(create_body("authority-admin", "admin")),
+        )
+        .await
+        .unwrap();
+        let admin_id = Uuid::parse_str(created["agent"]["id"].as_str().unwrap()).unwrap();
+        let creation_receipt: (String, String) = sqlx::query_as(
+            r#"SELECT actor,payload->'governance'->>'scope'
+               FROM governance_events
+               WHERE company_id=$1 AND action='company_agent_created' AND subject_id=$2"#,
+        )
+        .bind(company_id)
+        .bind(admin_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(creation_receipt.0, "owner");
+        assert_eq!(
+            creation_receipt.1,
+            super::super::work_package_governance::SCOPE_POLICY
+        );
+
+        let admin_token = "hsmp_authority_admin_lifecycle";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,'authority-admin',$2,'owner','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            admin_token,
+        ))
+        .bind(admin_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,'authority-admin','authority-admin',$2,now()+interval '1 hour',
+                      'company_agent',$3,'company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::SCOPE_POLICY)
+        .bind(admin_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let _ = patch_agent(
+            State(state.clone()),
+            principal_headers(&owner_token, company_id),
+            Path((company_id, owner_id)),
+            Extension(owner_admission),
+            Json(PatchAgentBody {
+                role: Some("worker".to_string()),
+                ..PatchAgentBody::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let admin_admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "authority-admin".to_string(),
+            platform_authority: false,
+        };
+        let delete_last_authority = delete_agent(
+            State(state.clone()),
+            principal_headers(admin_token, company_id),
+            Path((company_id, admin_id)),
+            Extension(admin_admission.clone()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(delete_last_authority.0, StatusCode::CONFLICT);
+
+        let _ = delete_agent(
+            State(state),
+            principal_headers(admin_token, company_id),
+            Path((company_id, worker_id)),
+            Extension(admin_admission),
+        )
+        .await
+        .unwrap();
+        let delete_receipt_actor: String = sqlx::query_scalar(
+            r#"SELECT actor FROM governance_events
+               WHERE company_id=$1 AND action='company_agent_deleted' AND subject_id=$2"#,
+        )
+        .bind(company_id)
+        .bind(worker_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(delete_receipt_actor, "authority-admin");
+    }
 }

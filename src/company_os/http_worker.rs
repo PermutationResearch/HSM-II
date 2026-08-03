@@ -6,6 +6,7 @@
 use super::run_status::RunStatus;
 use super::*;
 use crate::console::ConsoleState;
+use axum::extract::Extension;
 use hsm_agent_runtime::RuntimeSurface;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -3469,15 +3470,57 @@ pub(crate) async fn post_execute_task_worker(
     execute_worker_inner(&st, task_id, body).await
 }
 
+async fn admitted_task_company(
+    st: &ConsoleState,
+    admission: &super::http_api::VerifiedMutationAdmission,
+    task_id: Uuid,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let company_id: Uuid = sqlx::query_scalar("SELECT company_id FROM tasks WHERE id=$1")
+        .bind(task_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| db_err("worker mutation admission", error))?
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "task not found" })),
+            )
+        })?;
+    admission.require_company(company_id)
+}
+
+async fn post_execute_task_worker_admitted(
+    State(st): State<ConsoleState>,
+    Path(task_id): Path<Uuid>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<ExecuteTaskWorkerBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    admitted_task_company(&st, &admission, task_id).await?;
+    post_execute_task_worker(State(st), Path(task_id), Json(body)).await
+}
+
+async fn post_task_run_telemetry_admitted(
+    State(st): State<ConsoleState>,
+    Path(task_id): Path<Uuid>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<PostRunTelemetryBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    admitted_task_company(&st, &admission, task_id).await?;
+    post_task_run_telemetry(State(st), Path(task_id), Json(body)).await
+}
+
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
             company_os_api::http::EXECUTE_WORKER_PATH,
-            post(post_execute_task_worker),
+            post(post_execute_task_worker_admitted),
         )
         .route(
             company_os_api::http::RUN_TELEMETRY_PATH,
-            post(post_task_run_telemetry),
+            post(post_task_run_telemetry_admitted),
         )
 }
 

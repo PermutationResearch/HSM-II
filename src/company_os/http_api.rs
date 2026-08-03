@@ -3,7 +3,7 @@ use super::http_worker::{
     company_worker_exec_identity_markdown, truncate_worker_log,
 };
 use super::*;
-use axum::http::Method;
+use axum::{extract::Extension, http::Method};
 use sqlx::Row;
 
 mod auto_dispatch;
@@ -631,11 +631,212 @@ fn mutation_scope(path: &str) -> &'static str {
 /// [`revalidate_mutation_admission_tx`] and commits its DML in that same transaction. Anything
 /// not listed keeps the guard and its existing behaviour.
 const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
+    // tbh.1.2.5.4: the work-package work-action family. All five reach
+    // `work_package_mutation_guard_tx`, which takes the company authority lock
+    // first, resolves the principal inside the handler's transaction, builds the
+    // governance context and refuses an unscoped bearer where the company
+    // enforces delegation — the same four properties `task_mutation_guard_tx`
+    // carries, verified by the inventory against the body rather than the name.
+    //
+    // Registration and the lock had to land together: taking that lock while the
+    // central guard still held it across `next.run` is a self-deadlock, not a fix.
+    //
+    // The lane's three authority-administering routes (delegation revoke,
+    // principal-token revoke/rotate) are deliberately NOT here. They resolve
+    // authority by another path and each needs its serialization argument
+    // written down rather than assumed.
     MutationRoutePattern::template("/api/company/companies/*/work-packages/daemon/install"),
     MutationRoutePattern::template("/api/company/companies/*/work-packages/daemon/wake"),
     MutationRoutePattern::template("/api/company/companies/*/work-packages/workflow/trigger"),
     MutationRoutePattern::template("/api/company/companies/*/work-packages/halo/report"),
     MutationRoutePattern::template("/api/company/companies/*/context-canvas/branches"),
+    // hsm-20f: post_ack owns its transaction, takes the authority lock and
+    // revalidates on it. acknowledge_tx runs in the same transaction, so the
+    // route uses one connection end to end.
+    MutationRoutePattern::template("/api/company/companies/*/agent-channel-messages/*/ack"),
+    // hsm-20f: the first of the self-resolving-principal family. `post_channel`
+    // resolved its actor through `resolve_actor`, which opened a transaction of
+    // its own — a second connection taken while the central guard held the
+    // first. It now takes the authority lock, revalidates, resolves the
+    // principal and runs `ensure_channel_tx` in one transaction.
+    MutationRoutePattern::template("/api/company/companies/*/agent-channels"),
+    // Reach their family's shared guard indirectly — through a same-file impl function, or
+    // across files — so they take the authority lock without naming it.
+    MutationRoutePattern::template("/api/company/tasks/*/release"),
+    MutationRoutePattern::template("/api/company/tasks/*/terminal-break-glass"),
+    MutationRoutePattern::template("/api/company/companies/*/scenarios/economics/resolve"),
+    MutationRoutePattern::template("/api/company/scenarios/*/economics/resolve"),
+    // Scenario Lab family: shares `scenario_governance_tx`, which now takes the authority
+    // lock alongside the identity, scope and delegation checks it already performed in
+    // the caller's transaction.
+    MutationRoutePattern::template("/api/company/companies/*/scenarios"),
+    MutationRoutePattern::template("/api/company/companies/*/scenarios/run"),
+    MutationRoutePattern::template("/api/company/companies/*/scenarios/*/run"),
+    MutationRoutePattern::template("/api/company/scenarios/*"),
+    MutationRoutePattern::template("/api/company/scenarios/*/run"),
+    MutationRoutePattern::template("/api/company/scenarios/*/*/run"),
+    // Task-mutation family: these share `task_mutation_guard_tx`, which resolves identity,
+    // scope and delegation inside the caller's transaction and now takes the authority
+    // lock there too, so the central guard has nothing left to hold across them.
+    MutationRoutePattern::template("/api/company/companies/*/spawn-rules"),
+    MutationRoutePattern::template("/api/company/companies/*/tasks"),
+    MutationRoutePattern::template("/api/company/companies/*/tasks/*"),
+    MutationRoutePattern::template("/api/company/companies/*/tasks/*/handoffs"),
+    MutationRoutePattern::template("/api/company/companies/*/tasks/*/spawn-subagents"),
+    MutationRoutePattern::template("/api/company/task-handoffs/*/actions/token"),
+    MutationRoutePattern::template("/api/company/task-handoffs/*/review"),
+    MutationRoutePattern::template("/api/company/tasks/*/blocker"),
+    MutationRoutePattern::template("/api/company/tasks/*/checkout"),
+    MutationRoutePattern::template("/api/company/tasks/*/context"),
+    MutationRoutePattern::template("/api/company/tasks/*/decision"),
+    MutationRoutePattern::template("/api/company/tasks/*/harness-overlay"),
+    MutationRoutePattern::template("/api/company/tasks/*/requires-human"),
+    MutationRoutePattern::template("/api/company/tasks/*/sla"),
+    MutationRoutePattern::template("/api/company/tasks/*/state"),
+    MutationRoutePattern::template("/api/company/tasks/*/stigmergic-note"),
+    MutationRoutePattern::exact("/api/company/connectors/presets"),
+    MutationRoutePattern::exact("/api/company/contracts/versions"),
+    MutationRoutePattern::exact("/api/company/self-improvement/weekly-nudge"),
+    MutationRoutePattern::template("/api/company/contracts/versions/*/status"),
+    MutationRoutePattern::template("/api/company/companies/*/improvement-runs"),
+    MutationRoutePattern::template("/api/company/companies/*/go-live-checklist/seed"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/feedback"),
+    MutationRoutePattern::template("/api/company/companies/*/thread-sessions"),
+    MutationRoutePattern::template("/api/company/companies/*/intelligence/business-data/sync-runs"),
+    MutationRoutePattern::template("/api/company/companies/*/runtime-policy/versions/*/rollback"),
+    MutationRoutePattern::template("/api/company/companies/*/runtime-policy/deltas/*/activate"),
+    MutationRoutePattern::template("/api/company/companies/*/runtime-policy/import-best-config"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/feedback/*/promote-task"),
+    MutationRoutePattern::template("/api/company/companies/*/context-map-proposals/*/verify"),
+    MutationRoutePattern::template("/api/company/companies/*/context-repo/rollback"),
+    MutationRoutePattern::template("/api/company/companies/*/intelligence/dashboards/*/activate"),
+    MutationRoutePattern::template("/api/company/companies/*/promote/ladybug-bundle"),
+    MutationRoutePattern::template("/api/company/companies/*/promote/rollback/*"),
+    MutationRoutePattern::template("/api/company/companies/*/promote/roodb-skills"),
+    MutationRoutePattern::template("/api/company/companies/*/tools/executions/*/resume"),
+    MutationRoutePattern::template("/api/company/companies/*/goals"),
+    MutationRoutePattern::template("/api/company/companies/*/eval-pack/preload-fixtures"),
+    MutationRoutePattern::template("/api/company/companies/*/eval-pack/tasks"),
+    MutationRoutePattern::template("/api/company/companies/*/eval-pack/tasks/*"),
+    MutationRoutePattern::template("/api/company/companies/*/kill-criteria"),
+    MutationRoutePattern::template("/api/company/companies/*/kill-criteria/*"),
+    MutationRoutePattern::template("/api/company/companies/*/dead-star/contributors"),
+    MutationRoutePattern::template("/api/company/companies/*/dead-star/contributors/*"),
+    MutationRoutePattern::template("/api/company/companies/*/dead-star/contributors/*/accrue"),
+    MutationRoutePattern::template("/api/company/companies/*/dead-star/contributors/*/review"),
+    MutationRoutePattern::template("/api/company/companies/*/goals/*"),
+    MutationRoutePattern::template("/api/company/companies/*/connectors"),
+    MutationRoutePattern::template("/api/company/companies/*/external-adapter/*/verify"),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/intelligence/business-data/analytics-store",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/intelligence/business-data/definitions",
+    ),
+    MutationRoutePattern::template("/api/company/companies/*/sandbox-providers/register"),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/self-improvement/patch-versions/*/promote",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/self-improvement/patch-versions/*/rollback",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/self-improvement/patch-versions/*/start-canary",
+    ),
+    MutationRoutePattern::template("/api/company/companies/*/skills-store/install"),
+    MutationRoutePattern::template("/api/company/companies/*/squads/*/members"),
+    MutationRoutePattern::template("/api/company/companies/*/sync/paperclip-goals"),
+    MutationRoutePattern::template("/api/company/companies/*/workflows"),
+    MutationRoutePattern::template("/api/company/companies/*/workflows/*/child"),
+    MutationRoutePattern::template("/api/company/companies/*/workflows/*/transition"),
+    MutationRoutePattern::template("/api/company/companies/*/profile"),
+    MutationRoutePattern::template("/api/company/companies/*/dri-assignments"),
+    MutationRoutePattern::template("/api/company/companies/*/dri-assignments/*"),
+    MutationRoutePattern::template("/api/company/companies/*/go-live-checklist"),
+    MutationRoutePattern::template("/api/company/companies/*/issue-labels"),
+    MutationRoutePattern::template("/api/company/companies/*/issue-labels/seed-defaults"),
+    MutationRoutePattern::template("/api/company/companies/*/projects"),
+    MutationRoutePattern::template("/api/company/companies/*/projects/*"),
+    MutationRoutePattern::template("/api/company/companies/*/sync/paperclip-dris"),
+    MutationRoutePattern::template("/api/company/companies/*/connectors/discover"),
+    MutationRoutePattern::template("/api/company/companies/*/intelligence/checks"),
+    MutationRoutePattern::template("/api/company/companies/*/memory/artifacts/*/retry"),
+    MutationRoutePattern::template("/api/company/companies/*/models/parity-probe"),
+    MutationRoutePattern::template("/api/company/companies/*/promotion-experiments"),
+    MutationRoutePattern::template("/api/company/companies/*/schema-catalog/query"),
+    MutationRoutePattern::template("/api/company/companies/*/schema-catalog/sources"),
+    MutationRoutePattern::template("/api/company/companies/*/self-improvement/check-functions"),
+    MutationRoutePattern::template("/api/company/companies/*/sentinel/baseline"),
+    MutationRoutePattern::template("/api/company/companies/*/tools/discover"),
+    MutationRoutePattern::template("/api/company/companies/*/trace-router/deltas"),
+    MutationRoutePattern::template("/api/company/companies/*/external-adapter/*/migrate-agent"),
+    MutationRoutePattern::template("/api/company/companies/*/external-adapter/install"),
+    MutationRoutePattern::template("/api/company/companies/*/external-adapter/reconcile"),
+    MutationRoutePattern::template("/api/company/companies/*/beads/correlations/reconcile"),
+    MutationRoutePattern::template("/api/company/companies/*/import-paperclip-home"),
+    MutationRoutePattern::template("/api/company/companies/*/routines"),
+    MutationRoutePattern::template("/api/company/companies/*/squads"),
+    MutationRoutePattern::template("/api/company/companies/*/squads/*/route"),
+    MutationRoutePattern::template("/api/company/companies/*/intelligence/db-preview/promote"),
+    MutationRoutePattern::template("/api/company/companies/*/intelligence/dashboards"),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/intelligence/business-data/analytics/run",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/intelligence/business-data/quality/run",
+    ),
+    MutationRoutePattern::template("/api/company/companies/*/models/parity-check"),
+    MutationRoutePattern::template("/api/company/companies/*/models/adopt"),
+    MutationRoutePattern::template("/api/company/companies/*/snapshots"),
+    MutationRoutePattern::template("/api/company/companies/*/routines/*/runs"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs"),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/failure-classes/*/benchmark-pack/curate",
+    ),
+    MutationRoutePattern::template("/api/company/companies/*/self-improvement/proposals/*/replay"),
+    MutationRoutePattern::template("/api/company/companies/*/trace-router/deltas/*/activate"),
+    MutationRoutePattern::template("/api/company/companies/*/sentinel/events"),
+    MutationRoutePattern::template("/api/company/companies/*"),
+    MutationRoutePattern::template("/api/company/companies/*/context-repo/ensure"),
+    MutationRoutePattern::template("/api/company/companies/*/context-repo/publish"),
+    MutationRoutePattern::template("/api/company/companies/*/connectors/executor/sync"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/execution-events"),
+    MutationRoutePattern::template("/api/company/companies/*/trace-router/export"),
+    MutationRoutePattern::template("/api/company/companies/*/intelligence/business-data/sources"),
+    MutationRoutePattern::template("/api/company/companies/*/trace-router/activate"),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/self-improvement/applies/*/check-effectiveness",
+    ),
+    MutationRoutePattern::template("/api/company/companies/*/self-improvement/proposals/generate"),
+    MutationRoutePattern::template("/api/company/companies/*/promotion-experiments/*/promote"),
+    MutationRoutePattern::template("/api/company/companies/*/promotion-experiments/*/rollback"),
+    MutationRoutePattern::template("/api/company/companies/*/memory/ingest/audio"),
+    MutationRoutePattern::template("/api/company/companies/*/memory/ingest/file"),
+    MutationRoutePattern::template("/api/company/companies/*/memory/ingest/image"),
+    MutationRoutePattern::template("/api/company/companies/*/memory/ingest/web"),
+    MutationRoutePattern::template("/api/company/companies/*/workflows/*/assign"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/external-adapter/claim"),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/agent-runs/*/external-adapter/progress",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/agent-runs/*/external-adapter/complete",
+    ),
+    MutationRoutePattern::template("/api/company/companies/*/workflows/*/contract/evaluate"),
+    MutationRoutePattern::template("/api/company/companies/*/workflows/*/contract/violations"),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/workflows/*/contract/violations/*/resolve",
+    ),
+    // Agent lifecycle: create, patch, delete all authorize through one shared helper that takes
+    // the authority lock and the target-row `FOR UPDATE` inside the handler transaction.
+    MutationRoutePattern::template("/api/company/companies/*/agents"),
+    MutationRoutePattern::template("/api/company/companies/*/agents/*"),
+    MutationRoutePattern::template("/api/company/companies/*/flywheel/choice-class-controls"),
+    MutationRoutePattern::template("/api/company/companies/*/flywheel/choice-class-policies"),
+    MutationRoutePattern::template("/api/company/companies/*/flywheel/exploration-kill"),
+    MutationRoutePattern::template("/api/company/companies/*/flywheel/promotion-assessments"),
+    MutationRoutePattern::template("/api/company/companies/*/flywheel/promotion-controls"),
 ];
 
 /// Deliberately a separate match kind from [`MutationScopeRule`]. Scope rules are intentionally
@@ -720,7 +921,28 @@ fn handler_owns_admission(path: &str) -> bool {
 /// checks that each pattern below resolves to a route holding one of those two classifications.
 /// A route that starts writing therefore breaks the gate before it can silently lose
 /// serialization.
-const NON_MUTATING_ADMISSION_ROUTES: &[MutationRoutePattern] = &[];
+const NON_MUTATING_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
+    MutationRoutePattern::exact("/api/company/external-adapter/diagnose"),
+    MutationRoutePattern::template("/api/company/companies/*/admission-control/policy/preview"),
+    MutationRoutePattern::template("/api/company/companies/*/intelligence/db-preview"),
+    MutationRoutePattern::template("/api/company/companies/*/gepa/optimize"),
+    MutationRoutePattern::template("/api/company/companies/*/runtime/v1/chat/completions"),
+    MutationRoutePattern::template("/api/company/companies/*/policies/evaluate"),
+    MutationRoutePattern::template("/api/company/companies/*/models/test"),
+    MutationRoutePattern::template("/api/company/companies/*/sentinel/do-not-revert-check"),
+    MutationRoutePattern::template("/api/company/companies/*/trace-router/route"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/rewind-points"),
+    MutationRoutePattern::template("/api/company/companies/*/workspace/colgrep"),
+    MutationRoutePattern::template("/api/company/companies/*/workspace/document-parse"),
+    // The four below are not classified as non-mutating, so each declares an explicit
+    // `guard_release` argument in the classification document for why the central lock serializes
+    // nothing it does. The inventory pins every one of those arguments to a string in the
+    // handler body.
+    MutationRoutePattern::exact("/api/company/onboarding/contracts/validate"),
+    MutationRoutePattern::exact("/api/company/onboarding/draft"),
+    MutationRoutePattern::template("/api/company/companies/*/tasks/*/rlm-tools/tools/call"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/rewind-points/*/restore"),
+];
 
 fn route_performs_no_mutation(path: &str) -> bool {
     NON_MUTATING_ADMISSION_ROUTES
@@ -1027,12 +1249,6 @@ pub(crate) async fn require_company_mutation_admission(
             },
         )?;
     }
-    // Incremental rollout: routes enter centralized principal admission only when their
-    // handler transaction and exact route pattern land together. Unregistered routes
-    // retain HEAD behavior until their Bead-scoped migration commit.
-    if !handler_owns_admission(request.uri().path()) {
-        return Ok(next.run(request).await);
-    }
     let guarded_admission = admit_company_mutation_guard(
         &state,
         request.headers(),
@@ -1074,137 +1290,6 @@ fn hash_idem_payload(v: &Value) -> String {
     let mut hasher = Sha256::new();
     hasher.update(v.to_string().as_bytes());
     format!("{:x}", hasher.finalize())
-}
-
-#[cfg(test)]
-mod minimal_handler_owned_admission_tests {
-    use super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER;
-    use super::*;
-    use axum::{body::Body, http::Request};
-    use tower::ServiceExt;
-
-    const TEST_TRANSPORT_BEARER: &str = "minimal-p0-transport-bearer";
-    const TEST_DAEMON: &str = r#"---
-id: bounded-pool-admission
-purpose: Prove handler-owned admission releases the central connection.
-watch:
-  - A bounded-pool test event arrives.
-routines:
-  - Record an install receipt.
-deny:
-  - Do not act without a receipt.
----
-# Bounded Pool Admission
-"#;
-
-    async fn seed_company(pool: &PgPool) -> (Uuid, String) {
-        let company_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO companies(slug,display_name) VALUES('minimal-p0-admission','Minimal P0 Admission') RETURNING id",
-        )
-        .fetch_one(pool)
-        .await
-        .expect("seed company");
-        let bootstrap =
-            super::super::work_package_api::bootstrap_owner_principal(pool, company_id, true)
-                .await
-                .expect("bootstrap owner principal");
-        let token = bootstrap["principal_token"]
-            .as_str()
-            .expect("show-once owner token")
-            .to_string();
-        (company_id, token)
-    }
-
-    #[test]
-    fn minimal_registry_matches_only_the_enrolled_route_shape() {
-        let company = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
-        assert!(handler_owns_admission(&format!(
-            "/api/company/companies/{company}/work-packages/daemon/install"
-        )));
-        assert!(!handler_owns_admission(&format!(
-            "/api/company/companies/{company}/work-packages/daemon/install/extra"
-        )));
-        assert!(!handler_owns_admission(&format!(
-            "/api/company/companies/{company}/unrelated/daemon/install"
-        )));
-        assert!(!handler_owns_admission(
-            "/api/company/companies//work-packages/daemon/install"
-        ));
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn enrolled_work_package_route_releases_guard_before_handler_transaction(
-        pool_options: sqlx::postgres::PgPoolOptions,
-        connect_options: sqlx::postgres::PgConnectOptions,
-    ) {
-        let pool = pool_options
-            .max_connections(2)
-            .acquire_timeout(std::time::Duration::from_secs(5))
-            .connect_with(connect_options)
-            .await
-            .expect("bounded pool");
-        let env_guard = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
-        std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", TEST_TRANSPORT_BEARER);
-        std::env::remove_var("HSM_COMPANY_API_ALLOW_NO_AUTH");
-        let (company_id, owner_token) = seed_company(&pool).await;
-        let state = ConsoleState::new(
-            std::path::PathBuf::from("/tmp/minimal-p0-admission"),
-            Some(pool.clone()),
-        );
-        let request = || {
-            Request::builder()
-                .method("POST")
-                .uri(format!(
-                    "/api/company/companies/{company_id}/work-packages/daemon/install"
-                ))
-                .header("authorization", format!("Bearer {TEST_TRANSPORT_BEARER}"))
-                .header(PRINCIPAL_TOKEN_HEADER, &owner_token)
-                .header(PRINCIPAL_COMPANY_HEADER, company_id.to_string())
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "content": TEST_DAEMON,
-                        "source": "bounded-pool-regression",
-                        "actor": "owner"
-                    })
-                    .to_string(),
-                ))
-                .expect("request")
-        };
-        let first = tokio::spawn(crate::console::console_router(state.clone()).oneshot(request()));
-        let second = tokio::spawn(crate::console::console_router(state).oneshot(request()));
-        let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
-            (
-                first.await.expect("first task"),
-                second.await.expect("second task"),
-            )
-        })
-        .await
-        .expect("both requests finish without pool starvation");
-        for response in [
-            first.expect("first response"),
-            second.expect("second response"),
-        ] {
-            assert!(
-                response.status().is_success(),
-                "bounded-pool mutation returned {}",
-                response.status(),
-            );
-        }
-        let receipts: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='authored_daemon_install'",
-        )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .expect("receipt count");
-        assert_eq!(
-            receipts, 2,
-            "both handler transactions commit their receipts"
-        );
-        std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
-        drop(env_guard);
-    }
 }
 
 pub(crate) async fn register_idempotency(
@@ -2759,18 +2844,39 @@ struct PatchCompanyBody {
 async fn patch_company(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Json(body): Json<PatchCompanyBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        admission.company_id,
+        super::work_package_governance::SCOPE_ANY,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_ANY,
+    )
+    .await?;
     let current = sqlx::query_as::<_, CompanyRow>(
         r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
                   context_markdown, webhook_url, created_at::text
            FROM companies WHERE id = $1"#,
     )
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -2829,9 +2935,15 @@ async fn patch_company(
     .bind(&c.display_name)
     .bind(&c.hsmii_home)
     .bind(&c.context_markdown)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -2849,6 +2961,8 @@ struct DeleteCompanyQuery {
 async fn delete_company(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Query(q): Query<DeleteCompanyQuery>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -2864,9 +2978,28 @@ async fn delete_company(
             })),
         ));
     }
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        admission.company_id,
+        super::work_package_governance::SCOPE_ANY,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_ANY,
+    )
+    .await?;
     let row: Option<(String,)> = sqlx::query_as("SELECT slug FROM companies WHERE id = $1")
         .bind(company_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| {
             (
@@ -2891,7 +3024,7 @@ async fn delete_company(
     }
     let res = sqlx::query("DELETE FROM companies WHERE id = $1")
         .bind(company_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| {
             (
@@ -2905,6 +3038,12 @@ async fn delete_company(
             Json(json!({ "error": "company not found" })),
         ));
     }
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
     Ok((
         StatusCode::OK,
         Json(json!({
@@ -2915,22 +3054,48 @@ async fn delete_company(
     ))
 }
 
+/// Parsing the pack reads the filesystem and shells out to an upstream fetch, so it runs before
+/// the transaction opens; only the roster and skill writes happen under the authority lock, and
+/// they now all land in one transaction instead of leaving a half-imported roster on failure.
 async fn import_paperclip_home(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    paperclip_import::import_paperclip_pack(pool, company_id)
+    admission.require_company(company_id)?;
+    let import_err = |e: anyhow::Error| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+    };
+    let plan = paperclip_import::plan_paperclip_import(pool, company_id)
         .await
-        .map(Json)
-        .map_err(|e| {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })
+        .map_err(import_err)?;
+
+    let mut tx = pool.begin().await.map_err(db_err_json)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    let imported = paperclip_import::apply_paperclip_import_tx(&mut tx, company_id, &plan)
+        .await
+        .map_err(import_err)?;
+    tx.commit().await.map_err(db_err_json)?;
+    Ok(Json(imported))
 }
 
 #[derive(Deserialize, Default)]
@@ -2942,6 +3107,8 @@ struct SyncPaperclipDrisBody {
 async fn sync_paperclip_dris_post(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Json(body): Json<SyncPaperclipDrisBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -2970,6 +3137,26 @@ async fn sync_paperclip_dris_post(
             )
         })?;
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let _ = sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, 'sync', 'paperclip_dris_synced', 'company', $2, $3, 'info')"#,
@@ -2977,9 +3164,15 @@ async fn sync_paperclip_dris_post(
     .bind(company_id)
     .bind(company_id.to_string())
     .bind(SqlxJson(report.clone()))
-    .execute(pool)
+    .execute(&mut *tx)
     .await;
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "ok": true, "report": report })))
 }
 
@@ -3043,6 +3236,8 @@ struct CreateDriAssignmentBody {
 async fn create_dri_assignment(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Json(body): Json<CreateDriAssignmentBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -3082,6 +3277,26 @@ async fn create_dri_assignment(
         ));
     }
 
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let row = sqlx::query_as::<_, DriAssignmentRow>(
         r#"INSERT INTO dri_assignments (
             company_id, dri_key, display_name, agent_ref, domains, authority,
@@ -3100,7 +3315,7 @@ async fn create_dri_assignment(
     .bind(&tenure_kind)
     .bind(body.valid_from)
     .bind(body.valid_until)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         if let sqlx::Error::Database(ref d) = e {
@@ -3117,6 +3332,12 @@ async fn create_dri_assignment(
         )
     })?;
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok((StatusCode::CREATED, Json(json!({ "dri_assignment": row }))))
 }
 
@@ -3141,11 +3362,33 @@ struct PatchDriAssignmentBody {
 async fn patch_dri_assignment(
     State(st): State<ConsoleState>,
     Path((company_id, row_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Json(body): Json<PatchDriAssignmentBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let cur = sqlx::query_as::<_, DriAssignmentRow>(
         r#"SELECT id, company_id, dri_key, display_name, agent_ref, domains, authority,
                   tenure_kind, valid_from, valid_until, paperclip_dri_id,
@@ -3154,7 +3397,7 @@ async fn patch_dri_assignment(
     )
     .bind(row_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -3226,7 +3469,7 @@ async fn patch_dri_assignment(
     .bind(&tenure_kind)
     .bind(valid_from)
     .bind(valid_until)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -3235,20 +3478,48 @@ async fn patch_dri_assignment(
         )
     })?;
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "dri_assignment": row })))
 }
 
 async fn delete_dri_assignment(
     State(st): State<ConsoleState>,
     Path((company_id, row_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let r = sqlx::query("DELETE FROM dri_assignments WHERE id = $1 AND company_id = $2")
         .bind(row_id)
         .bind(company_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| {
             (
@@ -3262,6 +3533,12 @@ async fn delete_dri_assignment(
             Json(json!({ "error": "dri_assignment not found" })),
         ));
     }
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok((
         StatusCode::OK,
         Json(json!({ "deleted": true, "id": row_id })),
@@ -4016,6 +4293,11 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/feedback/{event_id}/promote-task", "summary": "Create a task from feedback; sets spawned_task_id on the event" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/rewind-points", "summary": "List proof-bearing rewind points or checkpoint a broker-owned phase boundary" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/rewind-points/{snapshot_id}/restore", "summary": "Capability-check and atomically restore a broker-owned rewind point" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/tasks/{task_id}/runs/{run_id}/review-artifacts/{artifact_id}", "summary": "Authenticated broker-authoritative patch, changed-path, and exact-file Hashline evidence" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/tasks/{task_id}/runs/{run_id}/review-artifacts/{artifact_id}/annotations", "summary": "Read durable redacted annotation state or author an additions-side annotation bound to immutable artifact proof; grants no approval authority" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/tasks/{task_id}/runs/{run_id}/review-artifacts/{artifact_id}/annotations/{annotation_id}/delivery", "summary": "Link one submitted annotation to an exact canonical channel recipient; idempotent and annotation-only" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/review-annotations/{annotation_id}", "summary": "Resolve a reference as the exact annotation author or intended delivery recipient" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/review-annotations/{annotation_id}/ack", "summary": "Record the intended recipient acknowledgement through the canonical channel ledger" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/memory", "summary": "Company shared / agent-scoped memory: hybrid FTS + vector + recency (RRF), optional Ollama embed + HTTP rerank when q= set; see HSM_MEMORY_* env" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/memory/export.md", "summary": "Export shared memories as SHARED_MEMORY_INDEX.md markdown" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/memory/{memory_id}/delete", "summary": "Delete memory entry (POST alias when DELETE is blocked)" },
@@ -4211,6 +4493,12 @@ async fn create_company(
         ));
     }
     let prefix = derive_issue_key_prefix(&slug);
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
     let row: Result<CompanyRow, sqlx::Error> = sqlx::query_as::<_, CompanyRow>(
         r#"INSERT INTO companies (slug, display_name, hsmii_home, issue_key_prefix)
            VALUES ($1, $2, $3, $4)
@@ -4221,19 +4509,30 @@ async fn create_company(
     .bind(&display_name)
     .bind(&body.hsmii_home)
     .bind(&prefix)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await;
     match row {
         Ok(c) => {
+            let governance = super::work_package_api::bootstrap_owner_principal_in_tx(
+                &mut tx, c.id, true,
+            )
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("company identity bootstrap failed: {e}") })),
+                )
+            })?;
+            tx.commit().await.map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?;
             let bootstrap_imported =
                 bootstrap_company_skills(pool, c.id, &c.slug, &c.display_name, None)
                     .await
                     .unwrap_or(0);
-            // Fail-soft: a governance bootstrap error must not fail company
-            // creation — the manual first-token path still works as recovery.
-            let governance = super::work_package_api::bootstrap_owner_principal(pool, c.id, true)
-                .await
-                .unwrap_or_else(|e| json!({ "seeded": false, "error": e.to_string() }));
             Ok((
                 StatusCode::CREATED,
                 Json(json!({
@@ -4494,6 +4793,8 @@ struct CreateProjectBody {
 async fn create_project(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Json(body): Json<CreateProjectBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -4513,6 +4814,26 @@ async fn create_project(
         .filter(|s| !s.is_empty())
         .unwrap_or("active");
     let sort_order = body.sort_order.unwrap_or(0);
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let row = sqlx::query_as::<_, ProjectRow>(
         r#"INSERT INTO projects (company_id, title, description, status, sort_order)
            VALUES ($1, $2, $3, $4, $5)
@@ -4523,12 +4844,18 @@ async fn create_project(
     .bind(&body.description)
     .bind(status)
     .bind(sort_order)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
         )
     })?;
     Ok((StatusCode::CREATED, Json(json!({ "project": row }))))
@@ -4549,17 +4876,39 @@ struct PatchProjectBody {
 async fn patch_project(
     State(st): State<ConsoleState>,
     Path((company_id, project_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Json(body): Json<PatchProjectBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1 AND company_id = $2)",
     )
     .bind(project_id)
     .bind(company_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -4594,12 +4943,18 @@ async fn patch_project(
     .bind(body.description.as_ref())
     .bind(body.status.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()))
     .bind(body.sort_order)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
         )
     })?;
     Ok(Json(json!({ "project": row })))
@@ -4677,6 +5032,8 @@ struct CreateIssueLabelBody {
 async fn create_issue_label(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Json(body): Json<CreateIssueLabelBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -4692,6 +5049,26 @@ async fn create_issue_label(
         ));
     }
     let sort = body.sort_order.unwrap_or(0);
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let row = sqlx::query_as::<_, IssueLabelRow>(
         r#"INSERT INTO company_issue_labels (company_id, slug, display_name, description, sort_order)
            VALUES ($1, $2, $3, $4, $5)
@@ -4702,7 +5079,7 @@ async fn create_issue_label(
     .bind(&name)
     .bind(body.description.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()))
     .bind(sort)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         let msg = e.to_string();
@@ -4718,6 +5095,12 @@ async fn create_issue_label(
             )
         }
     })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok((StatusCode::CREATED, Json(json!({ "label": row }))))
 }
 
@@ -4725,6 +5108,8 @@ async fn create_issue_label(
 async fn seed_default_issue_labels(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
@@ -4741,6 +5126,26 @@ async fn seed_default_issue_labels(
         ("design", "Design", 90),
         ("research", "Research", 100),
     ];
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     for (slug, display_name, ord) in DEFAULTS {
         let _ = sqlx::query(
             r#"INSERT INTO company_issue_labels (company_id, slug, display_name, sort_order)
@@ -4751,7 +5156,7 @@ async fn seed_default_issue_labels(
         .bind(*slug)
         .bind(*display_name)
         .bind(*ord)
-        .execute(pool)
+        .execute(&mut *tx)
         .await;
     }
     let rows = sqlx::query_as::<_, IssueLabelRow>(
@@ -4759,12 +5164,18 @@ async fn seed_default_issue_labels(
            FROM company_issue_labels WHERE company_id = $1 ORDER BY sort_order, display_name"#,
     )
     .bind(company_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
         )
     })?;
     Ok(Json(json!({ "labels": rows })))
@@ -4802,7 +5213,7 @@ async fn get_company_dashboard(
              AND t.updated_at < now() - interval '2 hours'
              AND NOT EXISTS (
                  SELECT 1 FROM agent_runs ar
-                 WHERE ar.task_id = t.id AND ar.status IN ('running', 'deferred')
+                 WHERE ar.task_id = t.id AND ar.status = 'running'
              )"#,
     )
     .bind(company_id)
@@ -4922,7 +5333,7 @@ async fn stream_task_events(
             return Sse::new(stream::iter(
                 Vec::<Result<Event, std::convert::Infallible>>::new(),
             ))
-            .into_response()
+            .into_response();
         }
     };
 
@@ -5087,7 +5498,9 @@ async fn list_improvement_runs(
 
 async fn create_improvement_run(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Path(company_id): Path<Uuid>,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Json(body): Json<CreateImprovementRunBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -5099,6 +5512,24 @@ async fn create_improvement_run(
             Json(json!({"error":"title and scope required"})),
         ));
     }
+    admission.require_company(company_id)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("create improvement run", e))?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
+    let (actor, governance) = revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+    )
+    .await?;
     let row = sqlx::query_as::<_, ImprovementRunRow>(
         r#"INSERT INTO improvement_runs
            (company_id, title, scope, baseline_meta, candidate_meta, gate_contract, metrics_meta, status)
@@ -5113,16 +5544,31 @@ async fn create_improvement_run(
     .bind(SqlxJson(body.candidate_meta))
     .bind(SqlxJson(body.gate_contract))
     .bind(SqlxJson(body.metrics_meta))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "improvement_run_created",
+        "improvement_run",
+        &row.id.to_string(),
+        json!({"title": &row.title, "scope": &row.scope, "status": &row.status}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("create improvement run", e))?;
     Ok((StatusCode::CREATED, Json(json!({ "run": row }))))
 }
 
 #[derive(Deserialize)]
 struct DecideImprovementRunBody {
     decision: String,
-    actor: String,
+    #[serde(default, rename = "actor")]
+    _actor: String,
     #[serde(default)]
     reason: String,
 }
@@ -5131,6 +5577,7 @@ async fn decide_improvement_run(
     State(st): State<ConsoleState>,
     headers: HeaderMap,
     Path(run_id): Path<Uuid>,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Json(body): Json<DecideImprovementRunBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -5162,13 +5609,14 @@ async fn decide_improvement_run(
             Json(json!({"error":"improvement run not found"})),
         ));
     };
+    admission.require_company(current.company_id)?;
     if let Some(k) = headers
         .get("Idempotency-Key")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
     {
-        let payload = json!({ "run_id": run_id, "decision": next, "actor": body.actor.trim() });
+        let payload = json!({ "run_id": run_id, "decision": next, "actor": admission.actor });
         let ok = register_idempotency(
             pool,
             current.company_id,
@@ -5234,14 +5682,14 @@ async fn decide_improvement_run(
             .to_ascii_lowercase();
         if requires_reviewer
             && (risk == "high" || risk == "critical")
-            && body.actor.trim().is_empty()
+            && admission.actor.trim().is_empty()
         {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({"error":"promotion gate failed: reviewer required for high risk"})),
             ));
         }
-        if body.actor.trim().is_empty() {
+        if admission.actor.trim().is_empty() {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({"error":"promotion gate failed: actor (verifier) required"})),
@@ -5257,7 +5705,7 @@ async fn decide_improvement_run(
             .or_else(|| separate_verifier::proposer_from_meta(&current.metrics_meta.0))
         {
             separate_verifier::require_distinct_verifier(
-                body.actor.trim(),
+                admission.actor.trim(),
                 &proposer,
                 "improvement_run_promote",
             )?;
@@ -5285,7 +5733,7 @@ async fn decide_improvement_run(
     .bind(run_id)
     .bind(next)
     .bind(rationale)
-    .bind(body.actor.trim())
+    .bind(&admission.actor)
     .fetch_optional(pool)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
@@ -5300,7 +5748,7 @@ async fn decide_improvement_run(
            VALUES ($1,$2,'improvement_decision','improvement_run',$3,$4,$5,'info')"#,
     )
     .bind(run.company_id)
-    .bind(body.actor.trim())
+    .bind(&admission.actor)
     .bind(run.id.to_string())
     .bind(SqlxJson(json!({ "status": run.status, "reason": run.decision_reason })))
     .bind(run.status.clone())
@@ -5358,6 +5806,8 @@ async fn list_contract_versions(
 
 async fn create_contract_version(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Json(body): Json<CreateContractVersionBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -5383,6 +5833,23 @@ async fn create_contract_version(
             Json(json!({"error":"status must be active|deprecated|sunset"})),
         ));
     }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("create global contract version", e))?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        admission.company_id,
+        super::work_package_governance::SCOPE_ANY,
+    )
+    .await?;
+    let (actor, governance) = revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_ANY,
+    )
+    .await?;
     let row = sqlx::query_as::<_, ContractVersionRow>(
         r#"INSERT INTO onboarding_contract_versions (contract_id, version, status, schema)
            VALUES ($1,$2,$3,$4)
@@ -5392,7 +5859,7 @@ async fn create_contract_version(
     .bind(ver)
     .bind(status)
     .bind(SqlxJson(body.schema))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -5400,12 +5867,28 @@ async fn create_contract_version(
             Json(json!({"error": e.to_string()})),
         )
     })?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        admission.company_id,
+        &actor,
+        "global_contract_version_created",
+        "onboarding_contract_version",
+        &row.id.to_string(),
+        json!({"contract_id": &row.contract_id, "version": &row.version, "status": &row.status}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("create global contract version", e))?;
     Ok((StatusCode::CREATED, Json(json!({ "version": row }))))
 }
 
 async fn patch_contract_version_status(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Path(version_id): Path<Uuid>,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Json(body): Json<PatchContractVersionStatusBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -5418,6 +5901,23 @@ async fn patch_contract_version_status(
             Json(json!({"error":"status must be active|deprecated|sunset"})),
         ));
     }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("update global contract version", e))?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        admission.company_id,
+        super::work_package_governance::SCOPE_ANY,
+    )
+    .await?;
+    let (actor, governance) = revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_ANY,
+    )
+    .await?;
     let row = sqlx::query_as::<_, ContractVersionRow>(
         r#"UPDATE onboarding_contract_versions
            SET status = $2
@@ -5426,7 +5926,7 @@ async fn patch_contract_version_status(
     )
     .bind(version_id)
     .bind(next)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -5440,6 +5940,20 @@ async fn patch_contract_version_status(
             Json(json!({"error":"contract version not found"})),
         ));
     };
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        admission.company_id,
+        &actor,
+        "global_contract_version_status_updated",
+        "onboarding_contract_version",
+        &v.id.to_string(),
+        json!({"contract_id": &v.contract_id, "version": &v.version, "status": &v.status}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("update global contract version", e))?;
     Ok(Json(json!({ "version": v })))
 }
 
@@ -5482,6 +5996,8 @@ async fn list_connector_presets(
 
 async fn upsert_connector_preset(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Json(body): Json<UpsertConnectorPresetBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -5495,6 +6011,23 @@ async fn upsert_connector_preset(
             Json(json!({"error":"vertical and connector_provider required"})),
         ));
     }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("upsert global connector preset", e))?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        admission.company_id,
+        super::work_package_governance::SCOPE_ANY,
+    )
+    .await?;
+    let (actor, governance) = revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_ANY,
+    )
+    .await?;
     let row = sqlx::query_as::<_, ConnectorPresetRow>(
         r#"INSERT INTO connector_permission_presets (vertical, connector_provider, allowed_actions, blocked_actions)
            VALUES ($1,$2,$3,$4)
@@ -5507,9 +6040,23 @@ async fn upsert_connector_preset(
     .bind(provider)
     .bind(SqlxJson(body.allowed_actions))
     .bind(SqlxJson(body.blocked_actions))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        admission.company_id,
+        &actor,
+        "global_connector_preset_upserted",
+        "connector_permission_preset",
+        &row.id.to_string(),
+        json!({"vertical": &row.vertical, "connector_provider": &row.connector_provider}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("upsert global connector preset", e))?;
     Ok((StatusCode::CREATED, Json(json!({ "preset": row }))))
 }
 
@@ -5562,6 +6109,8 @@ async fn list_go_live_checklist(
 async fn post_go_live_checklist_item(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Json(body): Json<PostGoLiveChecklistBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -5573,6 +6122,26 @@ async fn post_go_live_checklist_item(
             Json(json!({"error":"item_key and item_label required"})),
         ));
     }
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
     let row = sqlx::query_as::<_, GoLiveChecklistRow>(
         r#"INSERT INTO company_go_live_checklists
            (company_id, item_key, item_label, required, notes)
@@ -5590,15 +6159,22 @@ async fn post_go_live_checklist_item(
     .bind(body.item_label.trim())
     .bind(body.required.unwrap_or(true))
     .bind(body.notes.as_deref())
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok((StatusCode::CREATED, Json(json!({ "item": row }))))
 }
 
 #[derive(Deserialize)]
 struct CompleteGoLiveChecklistBody {
-    actor: String,
+    #[serde(default, rename = "actor")]
+    _actor: String,
     #[serde(default)]
     notes: String,
 }
@@ -5606,18 +6182,37 @@ struct CompleteGoLiveChecklistBody {
 #[derive(Deserialize)]
 struct SeedGoLiveChecklistBody {
     vertical: String,
-    #[serde(default)]
-    actor: String,
+    #[serde(default, rename = "actor")]
+    _actor: String,
 }
 
 async fn complete_go_live_checklist_item(
     State(st): State<ConsoleState>,
     Path(item_id): Path<Uuid>,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Json(body): Json<CompleteGoLiveChecklistBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let company_id: Uuid =
+        sqlx::query_scalar("SELECT company_id FROM company_go_live_checklists WHERE id=$1")
+            .bind(item_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": e.to_string()})),
+                )
+            })?
+            .ok_or_else(|| {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({"error":"checklist item not found"})),
+                )
+            })?;
+    admission.require_company(company_id)?;
     let row = sqlx::query_as::<_, GoLiveChecklistRow>(
         r#"UPDATE company_go_live_checklists
            SET completed = true,
@@ -5625,13 +6220,14 @@ async fn complete_go_live_checklist_item(
                completed_at = NOW(),
                notes = CASE WHEN $3 = '' THEN notes ELSE $3 END,
                updated_at = NOW()
-           WHERE id = $1
+           WHERE id = $1 AND company_id=$4
            RETURNING id, company_id, item_key, item_label, required, completed, completed_by, completed_at, notes,
                      created_at::text, updated_at::text"#,
     )
     .bind(item_id)
-    .bind(body.actor.trim())
+    .bind(&admission.actor)
     .bind(body.notes.trim())
+    .bind(company_id)
     .fetch_optional(pool)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
@@ -5696,15 +6292,35 @@ fn go_live_template(vertical: &str) -> Vec<(&'static str, &'static str)> {
 
 async fn seed_go_live_checklist(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Path(company_id): Path<Uuid>,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Json(body): Json<SeedGoLiveChecklistBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    admission.require_company(company_id)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("seed go-live checklist", e))?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    let (actor, governance) = revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
     let items = go_live_template(&body.vertical);
     for (key, label) in items {
-        let _ = sqlx::query(
+        sqlx::query(
             r#"INSERT INTO company_go_live_checklists (company_id, item_key, item_label, required)
                VALUES ($1,$2,$3,true)
                ON CONFLICT (company_id, item_key) DO NOTHING"#,
@@ -5712,19 +6328,24 @@ async fn seed_go_live_checklist(
         .bind(company_id)
         .bind(key)
         .bind(label)
-        .execute(pool)
-        .await;
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| db_err("seed go-live checklist", e))?;
     }
-    let _ = sqlx::query(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1,$2,'go_live_checklist_seed','company',$3,$4,'info')"#,
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "go_live_checklist_seed",
+        "company",
+        &company_id.to_string(),
+        json!({ "vertical": body.vertical }),
+        &governance,
     )
-    .bind(company_id)
-    .bind(if body.actor.trim().is_empty() { "admin_ui" } else { body.actor.trim() })
-    .bind(company_id.to_string())
-    .bind(SqlxJson(json!({ "vertical": body.vertical })))
-    .execute(pool)
-    .await;
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("seed go-live checklist", e))?;
     list_go_live_checklist(State(st), Path(company_id)).await
 }
 
@@ -6244,7 +6865,7 @@ async fn load_company_audit_summary(hsmii_home: Option<&str>) -> AuditSummary {
                     "path": path.display().to_string(),
                     "error": e.to_string(),
                 }),
-            }
+            };
         }
     };
     let mut turns = 0usize;
@@ -6726,7 +7347,7 @@ async fn import_company_bundle(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let id = run_import_bundle(pool, req).await.map_err(|e| {
+    let (id, governance) = run_import_bundle(pool, req).await.map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -6734,7 +7355,11 @@ async fn import_company_bundle(
     })?;
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "company_id": id, "message": "imported" })),
+        Json(json!({
+            "company_id": id,
+            "message": "imported",
+            "bootstrap": { "governance": governance }
+        })),
     ))
 }
 
@@ -7327,6 +7952,15 @@ async fn apply_onboarding_draft(
         })?;
     }
 
+    let governance =
+        super::work_package_api::bootstrap_owner_principal_in_tx(&mut tx, company_id, true)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("company identity bootstrap failed: {e}") })),
+                )
+            })?;
     tx.commit().await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -7342,12 +7976,6 @@ async fn apply_onboarding_draft(
     )
     .await
     .unwrap_or(0);
-    // Fail-soft: onboarding drafts may already seed an owner/admin roster —
-    // the bootstrap skips itself in that case and never blocks onboarding.
-    let governance = super::work_package_api::bootstrap_owner_principal(pool, company_id, true)
-        .await
-        .unwrap_or_else(|e| json!({ "seeded": false, "error": e.to_string() }));
-
     Ok((
         StatusCode::CREATED,
         Json(json!({
@@ -7368,9 +7996,9 @@ async fn apply_onboarding_draft(
 struct AgentChatBody {
     /// The user's natural-language message.
     message: String,
-    /// Agent or operator identity (used for tool audit + stigmergic notes).
-    #[serde(default)]
-    actor: String,
+    /// Legacy caller claim. Accepted for wire compatibility but never used as authority.
+    #[serde(default, rename = "actor")]
+    _actor: String,
     /// Optional thread ID for conversational continuity. If omitted, a new thread is created
     /// and returned in the response. Pass the returned `thread_id` on subsequent messages
     /// to maintain conversation history as context.
@@ -7612,12 +8240,6 @@ async fn post_agent_chat(
             .into_response();
     }
 
-    let actor_raw = if body.actor.trim().is_empty() {
-        std::env::var("HSM_COMPANY_TASK_ACTOR").unwrap_or_else(|_| "operator".to_string())
-    } else {
-        body.actor.trim().to_string()
-    };
-
     let Some(ref pool) = st.company_db else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -7628,10 +8250,57 @@ async fn post_agent_chat(
             .into_response();
     };
 
+    // AgentChat can create tasks, write memory, and execute tools, so transport
+    // bearer access is not authority. Resolve one company-bound principal at
+    // admission and discard the caller's free-text actor claim.
+    let admission_id = Uuid::new_v4();
+    let mut auth_tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("agent-chat authorization failed: {error}")})),
+            )
+                .into_response();
+        }
+    };
+    let (actor, governance) = match super::tool_catalog::require_governed_principal_tx(
+        &mut auth_tx,
+        company_id,
+        &headers,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await
+    {
+        Ok(authority) => authority,
+        Err((status, body)) => return (status, body).into_response(),
+    };
+    if let Err((status, body)) = super::tool_catalog::record_governed_receipt_tx(
+        &mut auth_tx,
+        company_id,
+        &actor,
+        "agent_chat_admitted",
+        "agent_chat_admission",
+        &admission_id.to_string(),
+        json!({"thread_id": body.thread_id, "message_bytes": message.len()}),
+        &governance,
+    )
+    .await
+    {
+        return (status, body).into_response();
+    }
+    if let Err(error) = auth_tx.commit().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("agent-chat authorization commit failed: {error}")})),
+        )
+            .into_response();
+    }
+
     // ── Canonical identity resolution ────────────────────────────────────────
     // Resolve the actor string to a stable internal_user_id before creating any
     // thread or task records so the same person is never split across channels.
-    let (provider, provider_user_id) = crate::company_os::identity::parse_actor(&actor_raw);
+    let (provider, provider_user_id) = crate::company_os::identity::parse_actor(&actor);
     let canonical_user_id = crate::company_os::identity::resolve_identity(
         pool,
         company_id,
@@ -7643,11 +8312,26 @@ async fn post_agent_chat(
     .await
     .ok(); // non-fatal: fall back to string actor if identity table doesn't exist yet
 
-    let actor = actor_raw.clone();
-
     // ── Thread continuity ────────────────────────────────────────────────────
     let thread_id = match body.thread_id {
-        Some(tid) => tid,
+        Some(tid) => {
+            let belongs_to_company: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM chat_threads WHERE id=$1 AND company_id=$2)",
+            )
+            .bind(tid)
+            .bind(company_id)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(false);
+            if !belongs_to_company {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({"error":"chat thread not found for company"})),
+                )
+                    .into_response();
+            }
+            tid
+        }
         None => {
             let with_canonical = sqlx::query_scalar::<_, Uuid>(
                 r#"INSERT INTO chat_threads (company_id, actor, canonical_user_id)
@@ -7995,5 +8679,1401 @@ mod goal_coverage_tests {
         assert_eq!(rows, 1, "exactly one live snapshot per company");
         assert_eq!(total, 12);
         assert!((pct - 75.0).abs() < f64::EPSILON);
+    }
+}
+
+#[cfg(test)]
+mod centralized_mutation_admission_tests {
+    use super::super::work_package_governance::{
+        hash_principal_token, PRINCIPAL_TOKEN_HEADER, SCOPE_MEMORY,
+    };
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    async fn seed_company(pool: &PgPool, slug: &str) -> (Uuid, String, Uuid) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let bootstrap =
+            super::super::work_package_api::bootstrap_owner_principal(pool, company_id, true)
+                .await
+                .unwrap();
+        let token = bootstrap["principal_token"].as_str().unwrap().to_string();
+        let owner_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name='owner'",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        (company_id, token, owner_id)
+    }
+
+    fn principal_headers(token: &str, company_id: Option<Uuid>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().unwrap());
+        if let Some(company_id) = company_id {
+            headers.insert(
+                PRINCIPAL_COMPANY_HEADER,
+                company_id.to_string().parse().unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn centralized_admission_binds_token_company_and_scope_without_preflight_receipt(
+        pool: PgPool,
+    ) {
+        let (company_id, owner_token, owner_id) = seed_company(&pool, "central-admission").await;
+        let (foreign_id, _, _) = seed_company(&pool, "central-admission-foreign").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/central-admission"),
+            Some(pool.clone()),
+        );
+        let task_path = format!("/api/company/companies/{company_id}/tasks/example");
+
+        let missing = admit_company_mutation(&state, &HeaderMap::new(), &Method::PATCH, &task_path)
+            .await
+            .unwrap_err();
+        assert_eq!(missing.0, StatusCode::UNAUTHORIZED);
+
+        let foreign_path = format!("/api/company/companies/{foreign_id}/tasks/example");
+        let foreign = admit_company_mutation(
+            &state,
+            &principal_headers(&owner_token, Some(company_id)),
+            &Method::PATCH,
+            &foreign_path,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(foreign.0, StatusCode::FORBIDDEN);
+        let mismatched_binding = admit_company_mutation(
+            &state,
+            &principal_headers(&owner_token, Some(foreign_id)),
+            &Method::PATCH,
+            &task_path,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(mismatched_binding.0, StatusCode::FORBIDDEN);
+
+        let owner_admission = admit_company_mutation(
+            &state,
+            &principal_headers(&owner_token, Some(company_id)),
+            &Method::PATCH,
+            &task_path,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(owner_admission.company_id, company_id);
+
+        let worker_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'scoped-worker','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let worker_token = "hsmp_central_admission_worker_token";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,'scoped-worker',$2,'owner','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(hash_principal_token(worker_token))
+        .bind(worker_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,'owner','scoped-worker',$2,now()+interval '1 hour',
+                      'company_agent',$3,'company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(SCOPE_MEMORY)
+        .bind(owner_id)
+        .bind(worker_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let wrong_scope = admit_company_mutation(
+            &state,
+            &principal_headers(worker_token, Some(company_id)),
+            &Method::PATCH,
+            &task_path,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(wrong_scope.0, StatusCode::FORBIDDEN);
+        let memory_path = format!("/api/company/companies/{company_id}/memory/items");
+        let memory_admission = admit_company_mutation(
+            &state,
+            &principal_headers(worker_token, Some(company_id)),
+            &Method::POST,
+            &memory_path,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(memory_admission.company_id, company_id);
+
+        sqlx::query(
+            "UPDATE company_delegations SET action_scope=$2 WHERE company_id=$1 AND grantee='scoped-worker'",
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::SCOPE_TASKS)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let agent_path = format!("/api/company/companies/{company_id}/agents/{worker_id}");
+        assert_eq!(
+            mutation_scope(&agent_path),
+            super::super::work_package_governance::SCOPE_POLICY,
+            "workforce role mutations require policy authority"
+        );
+        // Snapshot every governance event for this company, not one action name. The previous
+        // assertion counted `mutation_admission_granted`, which nothing in the tree writes, so it
+        // could not have detected the preflight starting to emit a receipt under any name.
+        let events_before: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM governance_events WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let role_escalation = admit_company_mutation(
+            &state,
+            &principal_headers(worker_token, Some(company_id)),
+            &Method::PATCH,
+            &agent_path,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(role_escalation.0, StatusCode::FORBIDDEN);
+        let task_admission = admit_company_mutation(
+            &state,
+            &principal_headers(worker_token, Some(company_id)),
+            &Method::PATCH,
+            &task_path,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(task_admission.company_id, company_id);
+
+        let events_after: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM governance_events WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            events_after, events_before,
+            "admission preflight must record no governance event, under any action name"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn global_control_plane_requires_configured_platform_principal(pool: PgPool) {
+        let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        std::env::remove_var(PLATFORM_PRINCIPAL_TOKEN_ENV);
+        std::env::remove_var(PLATFORM_PRINCIPAL_ENV);
+        std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
+        let (company_id, owner_token, _) = seed_company(&pool, "central-global-authority").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/central-admission"),
+            Some(pool.clone()),
+        );
+
+        // An untouched fresh tenant owner has every tenant scope but no
+        // authority over non-tenant control-plane objects.
+        let denied = admit_company_mutation(
+            &state,
+            &principal_headers(&owner_token, Some(company_id)),
+            &Method::POST,
+            "/api/company/connectors/presets",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(denied.0, StatusCode::FORBIDDEN);
+
+        let shared_token = "hsmp_shared_transport_platform_token_32_chars";
+        std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", shared_token);
+        std::env::set_var(PLATFORM_PRINCIPAL_TOKEN_ENV, shared_token);
+        std::env::set_var(PLATFORM_PRINCIPAL_ENV, "platform-security-operator");
+        let collision = admit_company_mutation(
+            &state,
+            &principal_headers(shared_token, Some(company_id)),
+            &Method::POST,
+            "/api/company/connectors/presets",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(collision.0, StatusCode::UNAUTHORIZED);
+        std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
+
+        std::env::set_var(
+            PLATFORM_PRINCIPAL_TOKEN_ENV,
+            "hsmp_configured_platform_principal",
+        );
+        std::env::set_var(PLATFORM_PRINCIPAL_ENV, "platform-security-operator");
+        let headers = principal_headers("hsmp_configured_platform_principal", Some(company_id));
+        let platform = admit_company_mutation(
+            &state,
+            &headers,
+            &Method::POST,
+            "/api/company/connectors/presets",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(platform.platform_authority);
+        assert_eq!(platform.actor, "platform-security-operator");
+        let mut tx = pool.begin().await.unwrap();
+        let (actor, governance) = revalidate_mutation_admission_tx(
+            &mut tx,
+            &headers,
+            &platform,
+            super::super::work_package_governance::SCOPE_ANY,
+        )
+        .await
+        .unwrap();
+        assert_eq!(actor, "platform-security-operator");
+        assert_eq!(governance["auth_mode"], "platform_principal_token");
+        assert_eq!(governance["delegation"]["mode"], "platform_authority");
+        std::env::remove_var(PLATFORM_PRINCIPAL_TOKEN_ENV);
+        std::env::remove_var(PLATFORM_PRINCIPAL_ENV);
+        std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
+    }
+
+    /// Pin the process-global transport credential state for tests that drive the full router.
+    /// Other tests in this module set `HSM_COMPANY_API_BEARER_TOKEN`, and without this lock a
+    /// concurrent test turns these mutations into 401 depending purely on ordering.
+    const TEST_TRANSPORT_BEARER: &str = "bounded-pool-transport-bearer";
+
+    fn pinned_transport_env() -> std::sync::MutexGuard<'static, ()> {
+        let guard = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", TEST_TRANSPORT_BEARER);
+        std::env::remove_var("HSM_COMPANY_API_ALLOW_NO_AUTH");
+        guard
+    }
+
+    fn improvement_run_body() -> Body {
+        Body::from(
+            serde_json::to_vec(&json!({
+                "title": "bounded pool probe",
+                "scope": "admission",
+            }))
+            .unwrap(),
+        )
+    }
+
+    /// `POST /api/company/companies/:id/improvement-runs` is a handler-owned admission route: it
+    /// takes the canonical authority lock and revalidates inside the same transaction as its DML,
+    /// so the central guard releases its connection before the handler runs.
+    ///
+    /// Before that migration the guard kept its advisory-lock transaction open across `next.run`
+    /// while the handler asked the same pool for a second connection. Under `max_connections=2`
+    /// two concurrent mutations deadlocked: both connections were held by guards that could not
+    /// commit until handlers that could not get a connection finished.
+    /// A route can carry `principal_guard` because it resolves a principal itself rather than by
+    /// calling `revalidate_mutation_admission_tx`, and such a route is not in the handler-owned
+    /// registry. The central guard therefore still holds a connection and the company lock across
+    /// it, while `resolve_actor` opens its own transaction for a second connection.
+    ///
+    /// No longer ignored. The route this drives — `POST /agent-channels` — was the first of that
+    /// family to migrate (hsm-20f): `post_channel` now takes the authority lock, revalidates,
+    /// resolves its principal and runs `ensure_channel_tx` in ONE transaction, and the route is
+    /// registered in `HANDLER_OWNED_ADMISSION_ROUTES` so the guard commits before the handler
+    /// runs. Before that it failed here in ~6.2s with a 500 as the 5s acquire timeout fired.
+    ///
+    /// The family is not finished — `guard_held_across_handler` is still 102, and the remaining
+    /// routes resolve principals the same way `post_channel` used to. This test now guards the
+    /// migrated route against regression rather than documenting the gap; the ratchet in
+    /// `config/company-os-mutation-auth-classifications.json` tracks the rest.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn bounded_pool_self_resolving_principal_routes_do_not_starve(
+        pool_options: sqlx::postgres::PgPoolOptions,
+        connect_options: sqlx::postgres::PgConnectOptions,
+    ) {
+        let pool = pool_options
+            .max_connections(2)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+            .connect_with(connect_options)
+            .await
+            .expect("bounded pool");
+        let _transport = pinned_transport_env();
+        let (company_id, owner_token, _) = seed_company(&pool, "self-resolving-starvation").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/self-resolving-starvation"),
+            Some(pool.clone()),
+        );
+        let request = |name: &str| {
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/company/companies/{company_id}/agent-channels"
+                ))
+                .header("authorization", format!("Bearer {TEST_TRANSPORT_BEARER}"))
+                .header(PRINCIPAL_TOKEN_HEADER, &owner_token)
+                .header(PRINCIPAL_COMPANY_HEADER, company_id.to_string())
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "kind": "named", "name": name }).to_string(),
+                ))
+                .unwrap()
+        };
+        let first =
+            tokio::spawn(crate::console::console_router(state.clone()).oneshot(request("probe-a")));
+        let second =
+            tokio::spawn(crate::console::console_router(state).oneshot(request("probe-b")));
+        let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            (
+                first.await.unwrap().unwrap(),
+                second.await.unwrap().unwrap(),
+            )
+        })
+        .await
+        .expect("both bounded-pool requests must finish instead of deadlocking the pool");
+        for response in [first, second] {
+            assert!(
+                response.status().is_success() || response.status().is_client_error(),
+                "a bounded pool must not turn a request into {}",
+                response.status(),
+            );
+        }
+    }
+
+    /// The same bounded-pool deadlock reached routes the guard kept holding across `next.run`,
+    /// which after the handler-owned migration meant every classified exception. A route in
+    /// NON_MUTATING_ADMISSION_ROUTES has no mutation for the guard's lock to serialize, so the
+    /// guard hands its connection back first; without that, these two requests starve exactly the
+    /// way two mutations did, because `evaluate_policy` reads the database itself.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn bounded_pool_non_mutating_routes_do_not_starve(
+        pool_options: sqlx::postgres::PgPoolOptions,
+        connect_options: sqlx::postgres::PgConnectOptions,
+    ) {
+        let pool = pool_options
+            .max_connections(2)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+            .connect_with(connect_options)
+            .await
+            .expect("bounded pool");
+        let _transport = pinned_transport_env();
+        let (company_id, owner_token, _) = seed_company(&pool, "non-mutating-starvation").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/non-mutating-starvation"),
+            Some(pool.clone()),
+        );
+        let request = || {
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/company/companies/{company_id}/policies/evaluate"
+                ))
+                .header("authorization", format!("Bearer {TEST_TRANSPORT_BEARER}"))
+                .header(PRINCIPAL_TOKEN_HEADER, &owner_token)
+                .header(PRINCIPAL_COMPANY_HEADER, company_id.to_string())
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "action_type": "spend", "risk_level": "low" }).to_string(),
+                ))
+                .unwrap()
+        };
+        let first = tokio::spawn(crate::console::console_router(state.clone()).oneshot(request()));
+        let second = tokio::spawn(crate::console::console_router(state).oneshot(request()));
+        let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            (
+                first.await.unwrap().unwrap(),
+                second.await.unwrap().unwrap(),
+            )
+        })
+        .await
+        .expect("both bounded-pool requests must finish instead of deadlocking the pool");
+        for response in [first, second] {
+            assert!(
+                response.status().is_success(),
+                "a bounded pool must not turn a valid non-mutating request into {}",
+                response.status(),
+            );
+        }
+    }
+
+    /// `specialized_auth` is the third way a classified exception escapes the guard, and it is
+    /// the least visible: these routes never reach `require_company_mutation_admission`'s guard
+    /// at all, because `specialized_or_bootstrap_mutation` returns `Ok(None)` before one is
+    /// built. Nothing in Rust pinned that. The bypass is a path-shaped predicate, so renaming a
+    /// route or adding a sibling silently drops it back under the guard, and the failure is a
+    /// pool deadlock under load rather than a test failure.
+    ///
+    /// `heartbeat_daemon` is the representative: it authenticates on a company-bound daemon
+    /// credential and then does a keyed `UPDATE runtime_daemons` on `company_db` — the same pool
+    /// the guard would hold. Two concurrent calls on a two-connection pool are exactly the shape
+    /// that starves if the guard is reinstated.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn bounded_pool_specialized_auth_routes_do_not_starve(
+        pool_options: sqlx::postgres::PgPoolOptions,
+        connect_options: sqlx::postgres::PgConnectOptions,
+    ) {
+        let pool = pool_options
+            .max_connections(2)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+            .connect_with(connect_options)
+            .await
+            .expect("bounded pool");
+        let _transport = pinned_transport_env();
+        let (company_id, _owner_token, _) =
+            seed_company(&pool, "specialized-auth-starvation").await;
+        let minted = crate::company_os::daemon_auth::mint_daemon_credential(
+            &pool,
+            company_id,
+            "starvation-device",
+            "starvation-agent",
+            None,
+            false,
+        )
+        .await
+        .expect("mint daemon credential");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/specialized-auth-starvation"),
+            Some(pool.clone()),
+        );
+        let request = || {
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/company/companies/{company_id}/runtime/daemons/starvation-device/heartbeat"
+                ))
+                .header("authorization", format!("Bearer {TEST_TRANSPORT_BEARER}"))
+                .header(
+                    crate::company_os::daemon_auth::DAEMON_CREDENTIAL_HEADER,
+                    &minted.token,
+                )
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "agent_ref": "starvation-agent", "status": "idle", "metadata": {} })
+                        .to_string(),
+                ))
+                .unwrap()
+        };
+        let first = tokio::spawn(crate::console::console_router(state.clone()).oneshot(request()));
+        let second = tokio::spawn(crate::console::console_router(state).oneshot(request()));
+        let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            (
+                first.await.unwrap().unwrap(),
+                second.await.unwrap().unwrap(),
+            )
+        })
+        .await
+        .expect("both bounded-pool requests must finish instead of deadlocking the pool");
+        // The daemon row may or may not exist, so a 4xx is a legitimate outcome. What must never
+        // happen is a 5xx or a timeout, which is what pool starvation produces.
+        for response in [first, second] {
+            assert!(
+                response.status().is_success() || response.status().is_client_error(),
+                "a bounded pool must not turn a specialized-auth request into {}",
+                response.status(),
+            );
+        }
+    }
+
+    /// `transport_bootstrap` is the fourth, and it bypasses for a different reason: these routes
+    /// run before a company principal exists, so there is no company whose authority lock the
+    /// guard could take. `create_company` is the representative — it writes the company itself on
+    /// `company_db`, so if the bypass were lost it would starve the same way, while the guard sat
+    /// on a lock for a company that does not exist yet.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn bounded_pool_transport_bootstrap_routes_do_not_starve(
+        pool_options: sqlx::postgres::PgPoolOptions,
+        connect_options: sqlx::postgres::PgConnectOptions,
+    ) {
+        let pool = pool_options
+            .max_connections(2)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+            .connect_with(connect_options)
+            .await
+            .expect("bounded pool");
+        let _transport = pinned_transport_env();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/transport-bootstrap-starvation"),
+            Some(pool.clone()),
+        );
+        // Distinct slugs so neither request is merely losing a uniqueness race: both should do
+        // real work concurrently on a two-connection pool.
+        let request = |slug: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/company/companies")
+                .header("authorization", format!("Bearer {TEST_TRANSPORT_BEARER}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "slug": slug, "display_name": slug }).to_string(),
+                ))
+                .unwrap()
+        };
+        let first = tokio::spawn(
+            crate::console::console_router(state.clone()).oneshot(request("bootstrap-starve-a")),
+        );
+        let second = tokio::spawn(
+            crate::console::console_router(state).oneshot(request("bootstrap-starve-b")),
+        );
+        let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            (
+                first.await.unwrap().unwrap(),
+                second.await.unwrap().unwrap(),
+            )
+        })
+        .await
+        .expect("both bounded-pool requests must finish instead of deadlocking the pool");
+        for response in [first, second] {
+            assert!(
+                response.status().is_success() || response.status().is_client_error(),
+                "a bounded pool must not turn a transport-bootstrap request into {}",
+                response.status(),
+            );
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn bounded_pool_same_company_mutations_do_not_starve(
+        pool_options: sqlx::postgres::PgPoolOptions,
+        connect_options: sqlx::postgres::PgConnectOptions,
+    ) {
+        let pool = pool_options
+            .max_connections(2)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+            .connect_with(connect_options)
+            .await
+            .expect("bounded pool");
+        let _transport = pinned_transport_env();
+        let (company_id, owner_token, _) =
+            seed_company(&pool, "central-admission-starvation").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/central-admission-starvation"),
+            Some(pool.clone()),
+        );
+        let request = || {
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/company/companies/{company_id}/improvement-runs"
+                ))
+                .header("authorization", format!("Bearer {TEST_TRANSPORT_BEARER}"))
+                .header(PRINCIPAL_TOKEN_HEADER, &owner_token)
+                .header(PRINCIPAL_COMPANY_HEADER, company_id.to_string())
+                .header("content-type", "application/json")
+                .body(improvement_run_body())
+                .unwrap()
+        };
+        let first = tokio::spawn(crate::console::console_router(state.clone()).oneshot(request()));
+        let second = tokio::spawn(crate::console::console_router(state).oneshot(request()));
+        let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            (
+                first.await.unwrap().unwrap(),
+                second.await.unwrap().unwrap(),
+            )
+        })
+        .await
+        .expect("both bounded-pool mutations must finish instead of deadlocking the pool");
+        for response in [first, second] {
+            assert!(
+                response.status().is_success(),
+                "a bounded pool must not turn a valid mutation into {}",
+                response.status(),
+            );
+        }
+        let created: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM improvement_runs WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(created, 2, "both mutations must actually commit their DML");
+    }
+
+    /// The same capacity property across tenants: two companies mutate concurrently on a bounded
+    /// pool, so neither guard may hold a connection its own handler still needs.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn bounded_pool_cross_company_mutations_do_not_starve(
+        pool_options: sqlx::postgres::PgPoolOptions,
+        connect_options: sqlx::postgres::PgConnectOptions,
+    ) {
+        let pool = pool_options
+            .max_connections(2)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+            .connect_with(connect_options)
+            .await
+            .expect("bounded pool");
+        let _transport = pinned_transport_env();
+        let (first_company, first_token, _) =
+            seed_company(&pool, "cross-company-starvation-a").await;
+        let (second_company, second_token, _) =
+            seed_company(&pool, "cross-company-starvation-b").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/cross-company-starvation"),
+            Some(pool.clone()),
+        );
+        let request = |company_id: Uuid, token: &str| {
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/company/companies/{company_id}/improvement-runs"
+                ))
+                .header("authorization", format!("Bearer {TEST_TRANSPORT_BEARER}"))
+                .header(PRINCIPAL_TOKEN_HEADER, token)
+                .header(PRINCIPAL_COMPANY_HEADER, company_id.to_string())
+                .header("content-type", "application/json")
+                .body(improvement_run_body())
+                .unwrap()
+        };
+        let first = tokio::spawn(
+            crate::console::console_router(state.clone())
+                .oneshot(request(first_company, &first_token)),
+        );
+        let second = tokio::spawn(
+            crate::console::console_router(state).oneshot(request(second_company, &second_token)),
+        );
+        let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            (
+                first.await.unwrap().unwrap(),
+                second.await.unwrap().unwrap(),
+            )
+        })
+        .await
+        .expect("cross-company mutations must not starve the pool of handler connections");
+        for response in [first, second] {
+            assert!(
+                response.status().is_success(),
+                "cross-company contention must not turn a valid mutation into {}",
+                response.status(),
+            );
+        }
+    }
+
+    /// Releasing the central guard must MOVE serialization into the handler, not remove it.
+    ///
+    /// This tests [`lock_mutation_authority_tx`] directly rather than through a route. An
+    /// end-to-end "does the request block" test cannot isolate the handler, because the guard's
+    /// own precheck takes the same company lock before releasing it — such a test passes even
+    /// when the handler takes no lock at all, which makes it worthless as a security assertion.
+    /// The route-to-lock binding is instead enforced mechanically by the mutation-auth inventory,
+    /// which requires every handler-owned route's handler to call this function.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn canonical_authority_lock_serializes_company_and_global_scope(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('authority-lock','authority-lock') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let mut holder = pool.begin().await.unwrap();
+        lock_mutation_authority_tx(
+            &mut holder,
+            company_id,
+            super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+        )
+        .await
+        .unwrap();
+
+        // A second transaction must not obtain the same company authority lock.
+        let mut contender = pool.begin().await.unwrap();
+        let blocked = lock_mutation_authority_tx(
+            &mut contender,
+            company_id,
+            super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+        );
+        tokio::pin!(blocked);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(300), &mut blocked)
+                .await
+                .is_err(),
+            "the company authority lock must serialize concurrent holders",
+        );
+
+        // A different company is independent and must not be blocked by it.
+        let other_company: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('authority-lock-other','other') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut independent = pool.begin().await.unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            lock_mutation_authority_tx(
+                &mut independent,
+                other_company,
+                super::work_package_governance::SCOPE_SELF_IMPROVEMENT,
+            ),
+        )
+        .await
+        .expect("a distinct company must not contend for another company's authority lock")
+        .unwrap();
+        independent.rollback().await.unwrap();
+
+        holder.rollback().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), blocked)
+            .await
+            .expect("the contender must proceed once the holder releases")
+            .unwrap();
+        // `contender` rolls back on drop; the pinned future still borrows it here.
+    }
+
+    /// Global scope additionally takes the single platform lock, so two different companies
+    /// performing global mutations still serialize against each other.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn canonical_authority_lock_serializes_global_scope_across_companies(pool: PgPool) {
+        let first: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('global-lock-a','a') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let second: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('global-lock-b','b') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let mut holder = pool.begin().await.unwrap();
+        lock_mutation_authority_tx(
+            &mut holder,
+            first,
+            super::work_package_governance::SCOPE_ANY,
+        )
+        .await
+        .unwrap();
+
+        let mut contender = pool.begin().await.unwrap();
+        let blocked = lock_mutation_authority_tx(
+            &mut contender,
+            second,
+            super::work_package_governance::SCOPE_ANY,
+        );
+        tokio::pin!(blocked);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(300), &mut blocked)
+                .await
+                .is_err(),
+            "global scope must serialize across companies on the platform lock",
+        );
+        holder.rollback().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), blocked)
+            .await
+            .expect("the global contender must proceed once the holder releases")
+            .unwrap();
+        // `contender` rolls back on drop; the pinned future still borrows it here.
+    }
+
+    /// A route that is NOT in the handler-owned registry must keep the central guard, so removing
+    /// the guard for migrated routes cannot silently drop serialization everywhere else.
+    #[test]
+    fn handler_owned_registry_excludes_routes_that_do_not_revalidate() {
+        assert!(handler_owns_admission(
+            "/api/company/companies/11111111-1111-1111-1111-111111111111/improvement-runs"
+        ));
+        assert!(handler_owns_admission("/api/company/connectors/presets"));
+        assert!(handler_owns_admission(
+            "/api/company/contracts/versions/22222222-2222-2222-2222-222222222222/status"
+        ));
+        assert!(handler_owns_admission(
+            "/api/company/companies/66666666-6666-6666-6666-666666666666/runtime-policy/versions/77777777-7777-7777-7777-777777777777/rollback"
+        ));
+        assert!(handler_owns_admission(
+            "/api/company/companies/88888888-8888-8888-8888-888888888888/agent-runs/99999999-9999-9999-9999-999999999999/feedback"
+        ));
+
+        // decide_improvement_run does not own its admission; a `contains` pattern would have
+        // wrongly matched it.
+        assert!(!handler_owns_admission(
+            "/api/company/improvement-runs/33333333-3333-3333-3333-333333333333/decision"
+        ));
+        assert!(!handler_owns_admission(
+            "/api/company/go-live-checklist/55555555-5555-5555-5555-555555555555/complete"
+        ));
+        // The task-mutation family joined the registry as a family: every one of these reaches
+        // `task_mutation_guard_tx`, which takes the authority lock and revalidates identity,
+        // scope and delegation in the caller's transaction.
+        assert!(handler_owns_admission(
+            "/api/company/companies/44444444-4444-4444-4444-444444444444/tasks/t1"
+        ));
+        assert!(handler_owns_admission(
+            "/api/company/tasks/44444444-4444-4444-4444-444444444444/state"
+        ));
+        // Agent-channel creation was the bounded-pool worked example for self-resolving
+        // principals. It now takes the authority lock and revalidates the admitted principal in
+        // its own transaction, so it must remain registered; putting it back behind the central
+        // guard deterministically reintroduces the two-connection starvation regression.
+        assert!(handler_owns_admission(
+            "/api/company/companies/44444444-4444-4444-4444-444444444444/agent-channels"
+        ));
+        // Five routes end in `/rollback`; four are now handler-owned and one is not. That mix is
+        // exactly why the registry matches whole templates and never suffixes.
+        for owned_rollback in [
+            "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/context-repo/rollback",
+            "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/self-improvement/patch-versions/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/rollback",
+            "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/promotion-experiments/cccccccc-cccc-cccc-cccc-cccccccccccc/rollback",
+            "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/runtime-policy/versions/dddddddd-dddd-dddd-dddd-dddddddddddd/rollback",
+        ] {
+            assert!(
+                handler_owns_admission(owned_rollback),
+                "{owned_rollback} owns its admission and must be registered, or the guard deadlocks it"
+            );
+        }
+        for foreign_rollback in [
+            "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/admission-control/overrides/rollback",
+        ] {
+            assert!(
+                !handler_owns_admission(foreign_rollback),
+                "{foreign_rollback} must keep the central guard"
+            );
+        }
+        // A `*` stands for exactly one segment and must not swallow a longer path.
+        assert!(!handler_owns_admission(
+            "/api/company/companies/dddddddd-dddd-dddd-dddd-dddddddddddd/nested/improvement-runs"
+        ));
+        assert!(!handler_owns_admission(
+            "/api/company/companies//improvement-runs"
+        ));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn mutation_guard_serializes_same_company_until_handler_finishes(pool: PgPool) {
+        let (company_id, owner_token, _) = seed_company(&pool, "central-admission-lease").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/central-admission"),
+            Some(pool),
+        );
+        let path = format!("/api/company/companies/{company_id}/tasks/example");
+        let headers = principal_headers(&owner_token, Some(company_id));
+        let (_, first_guard) =
+            admit_company_mutation_guard(&state, &headers, &Method::PATCH, &path)
+                .await
+                .unwrap()
+                .unwrap();
+
+        let second = admit_company_mutation_guard(&state, &headers, &Method::PATCH, &path);
+        tokio::pin!(second);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut second)
+                .await
+                .is_err(),
+            "a second same-company mutation must wait for the first handler boundary"
+        );
+        first_guard.commit().await.unwrap();
+        let (_, second_guard) = tokio::time::timeout(std::time::Duration::from_secs(2), second)
+            .await
+            .expect("second mutation should proceed after the first response boundary")
+            .unwrap()
+            .unwrap();
+        second_guard.commit().await.unwrap();
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn transport_rejection_precedes_principal_dml(pool: PgPool) {
+        let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", "expected-transport-bearer");
+        std::env::remove_var("HSM_COMPANY_API_ALLOW_NO_AUTH");
+        let (company_id, owner_token, _) = seed_company(&pool, "transport-before-principal").await;
+        let token_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_principal_tokens WHERE company_id=$1 AND principal='owner'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let used_before: Option<chrono::DateTime<chrono::Utc>> =
+            sqlx::query_scalar("SELECT last_used_at FROM company_principal_tokens WHERE id=$1")
+                .bind(token_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/central-admission"),
+            Some(pool.clone()),
+        );
+        let response = crate::console::console_router(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/company/companies/{company_id}/improvement-runs"
+                    ))
+                    .header("authorization", "Bearer invalid-transport-bearer")
+                    .header(PRINCIPAL_TOKEN_HEADER, &owner_token)
+                    .header(PRINCIPAL_COMPANY_HEADER, company_id.to_string())
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"title":"candidate","scope":"test"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let used_after: Option<chrono::DateTime<chrono::Utc>> =
+            sqlx::query_scalar("SELECT last_used_at FROM company_principal_tokens WHERE id=$1")
+                .bind(token_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        // Same correction as below: count the receipt this route really writes, not an action no
+        // production code emits.
+        let receipts = improvement_run_receipts(&pool, company_id).await;
+        assert_eq!(used_after, used_before);
+        assert_eq!(receipts, 0);
+        std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn failed_handler_does_not_leave_success_admission_receipt(pool: PgPool) {
+        let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", "valid-transport-bearer");
+        std::env::remove_var("HSM_COMPANY_API_ALLOW_NO_AUTH");
+        let (company_id, owner_token, _) = seed_company(&pool, "failed-handler-admission").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/central-admission"),
+            Some(pool.clone()),
+        );
+        let response = crate::console::console_router(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/company/companies/{company_id}/improvement-runs"
+                    ))
+                    .header("authorization", "Bearer valid-transport-bearer")
+                    .header(PRINCIPAL_TOKEN_HEADER, &owner_token)
+                    .header(PRINCIPAL_COMPANY_HEADER, company_id.to_string())
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({"title":"","scope":""}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        // This asserted on `mutation_admission_granted`, which no production code has ever
+        // written, so it held no matter what the runtime did. The receipt this route actually
+        // commits is `improvement_run_created`, recorded by `record_governed_receipt_tx` inside
+        // the same transaction as the DML — which is the atomicity the assertion is meant to pin.
+        let receipts = improvement_run_receipts(&pool, company_id).await;
+        let rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM improvement_runs WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            receipts, 0,
+            "a refused handler must leave no success receipt"
+        );
+        assert_eq!(rows, 0, "a refused handler must leave no row either");
+        std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
+    }
+
+    /// Counts the receipt the improvement-run route actually commits. Kept next to the tests that
+    /// use it so a future rename of the action cannot leave them silently asserting nothing.
+    async fn improvement_run_receipts(pool: &PgPool, company_id: Uuid) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='improvement_run_created'",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// The companion the suite lacked: without it, "a failure writes no receipt" is satisfied just
+    /// as well by a runtime that never writes one. This proves the count can reach 1, so the
+    /// assertion above is discriminating rather than vacuous.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn successful_handler_commits_its_receipt_with_its_dml(pool: PgPool) {
+        let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", "valid-transport-bearer");
+        std::env::remove_var("HSM_COMPANY_API_ALLOW_NO_AUTH");
+        let (company_id, owner_token, _) = seed_company(&pool, "receipt-atomicity").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/central-admission"),
+            Some(pool.clone()),
+        );
+        let response = crate::console::console_router(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/company/companies/{company_id}/improvement-runs"
+                    ))
+                    .header("authorization", "Bearer valid-transport-bearer")
+                    .header(PRINCIPAL_TOKEN_HEADER, &owner_token)
+                    .header(PRINCIPAL_COMPANY_HEADER, company_id.to_string())
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"title":"receipt probe","scope":"company_os:self_improvement"})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM improvement_runs WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, 1);
+        assert_eq!(
+            improvement_run_receipts(&pool, company_id).await,
+            1,
+            "a committed mutation must carry exactly one receipt from the same transaction"
+        );
+        std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn checklist_seed_receipt_uses_verified_actor(pool: PgPool) {
+        let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", "valid-transport-bearer");
+        std::env::remove_var("HSM_COMPANY_API_ALLOW_NO_AUTH");
+        let (company_id, owner_token, _) = seed_company(&pool, "seed-checklist-actor").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/central-admission"),
+            Some(pool.clone()),
+        );
+        let response = crate::console::console_router(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/company/companies/{company_id}/go-live-checklist/seed"
+                    ))
+                    .header("authorization", "Bearer valid-transport-bearer")
+                    .header(PRINCIPAL_TOKEN_HEADER, &owner_token)
+                    .header(PRINCIPAL_COMPANY_HEADER, company_id.to_string())
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"vertical":"default","actor":"forged-admin"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let actor: String = sqlx::query_scalar(
+            "SELECT actor FROM governance_events WHERE company_id=$1 AND action='go_live_checklist_seed' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(actor, "owner");
+        std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn centralized_admission_rejects_expired_and_revoked_tokens_but_preserves_specialized_lanes(
+        pool: PgPool,
+    ) {
+        let (company_id, _, owner_id) = seed_company(&pool, "central-admission-lifecycle").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/central-admission"),
+            Some(pool.clone()),
+        );
+        let path = format!("/api/company/companies/{company_id}/tasks/example");
+        for (token, status, expires) in [
+            ("hsmp_central_expired", "active", "now()-interval '1 hour'"),
+            ("hsmp_central_revoked", "revoked", "now()+interval '1 hour'"),
+        ] {
+            let query = format!(
+                "INSERT INTO company_principal_tokens(company_id,principal,token_hash,status,expires_at,created_by,principal_kind,principal_id) VALUES($1,'owner',$2,'{status}',{expires},'owner','company_agent',$3)"
+            );
+            sqlx::query(&query)
+                .bind(company_id)
+                .bind(hash_principal_token(token))
+                .bind(owner_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let denied = admit_company_mutation(
+                &state,
+                &principal_headers(token, Some(company_id)),
+                &Method::POST,
+                &path,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(denied.0, StatusCode::UNAUTHORIZED);
+        }
+
+        for specialized in [
+            "/api/company/companies",
+            "/api/company/import",
+            "/api/company/onboarding/apply",
+            "/api/company/task-handoffs/actions/verify",
+            "/api/company/webhooks/triggers/00000000-0000-0000-0000-000000000001",
+            "/api/company/companies/00000000-0000-0000-0000-000000000001/runtime/daemons/register",
+            "/api/company/companies/00000000-0000-0000-0000-000000000001/beads/outbox/00000000-0000-0000-0000-000000000002/begin",
+        ] {
+            assert!(
+                admit_company_mutation(&state, &HeaderMap::new(), &Method::POST, specialized)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn object_id_handlers_reject_cross_tenant_targets_and_ignore_forged_actor(pool: PgPool) {
+        let (company_id, _, _) = seed_company(&pool, "object-admission").await;
+        let (foreign_id, _, _) = seed_company(&pool, "object-admission-foreign").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/object-admission"),
+            Some(pool.clone()),
+        );
+        let admission = VerifiedMutationAdmission {
+            company_id,
+            actor: "verified-owner".to_string(),
+            platform_authority: false,
+        };
+        let foreign_run: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO improvement_runs
+               (company_id,title,scope,baseline_meta,candidate_meta,gate_contract,metrics_meta,status)
+               VALUES($1,'foreign run','test','{}','{}','{}','{}','proposed') RETURNING id"#,
+        )
+        .bind(foreign_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let denied = decide_improvement_run(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path(foreign_run),
+            Extension(admission.clone()),
+            Json(DecideImprovementRunBody {
+                decision: "revert".to_string(),
+                _actor: "forged-admin".to_string(),
+                reason: "cross tenant".to_string(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(denied.0, StatusCode::FORBIDDEN);
+        let run_status: String =
+            sqlx::query_scalar("SELECT status FROM improvement_runs WHERE id=$1")
+                .bind(foreign_run)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(run_status, "proposed");
+
+        let own_item: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_go_live_checklists
+               (company_id,item_key,item_label,required) VALUES($1,'proof','Proof',true) RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let _ = complete_go_live_checklist_item(
+            State(state),
+            Path(own_item),
+            Extension(admission),
+            Json(CompleteGoLiveChecklistBody {
+                _actor: "forged-admin".to_string(),
+                notes: "verified".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        let completed_by: String =
+            sqlx::query_scalar("SELECT completed_by FROM company_go_live_checklists WHERE id=$1")
+                .bind(own_item)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(completed_by, "verified-owner");
+    }
+}
+
+#[cfg(test)]
+mod agent_chat_authorization_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use sqlx::PgPool;
+    use tower::ServiceExt;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn agent_chat_requires_verified_principal_before_thread_or_tool_access(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO companies (slug,display_name,metadata)
+               VALUES ('agent-chat-auth','agent-chat-auth',
+                 jsonb_build_object('work_package_policy',jsonb_build_object(
+                   'require_principal_token',true,'enforce_delegation',true)))
+               RETURNING id"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-agent-chat-auth"),
+            Some(pool.clone()),
+        );
+        let response = router()
+            .with_state(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/company/companies/{company_id}/agent-chat"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"message":"create a task","actor":"forged-owner"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let thread_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM chat_threads WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            thread_count, 0,
+            "authorization must precede thread mutation"
+        );
+
+        let owner_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'owner','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let worker_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'chat-worker','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let token = "hsmp_agent_chat_scope_test_token";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,'chat-worker',$2,'owner','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            token,
+        ))
+        .bind(worker_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let delegation_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,'owner','chat-worker','company_os:memory',now()+interval '1 hour',
+                      'company_agent',$2,'company_agent',$3) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(owner_id)
+        .bind(worker_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let foreign_company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('agent-chat-auth-foreign','foreign') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let foreign_thread_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_threads(company_id,actor) VALUES($1,'foreign') RETURNING id",
+        )
+        .bind(foreign_company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        async fn chat_status(
+            state: ConsoleState,
+            company_id: Uuid,
+            thread_id: Uuid,
+            token: &str,
+        ) -> StatusCode {
+            router()
+                .with_state(state)
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/company/companies/{company_id}/agent-chat"))
+                        .header("content-type", "application/json")
+                        .header(
+                            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                            token,
+                        )
+                        .body(Body::from(
+                            json!({
+                                "message":"create a task",
+                                "actor":"forged-owner",
+                                "thread_id":thread_id,
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+        }
+
+        assert_eq!(
+            chat_status(state.clone(), company_id, foreign_thread_id, token).await,
+            StatusCode::FORBIDDEN
+        );
+        sqlx::query("UPDATE company_delegations SET action_scope=$2 WHERE id=$1")
+            .bind(delegation_id)
+            .bind(super::super::work_package_governance::SCOPE_TOOLS)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            chat_status(state, company_id, foreign_thread_id, token).await,
+            StatusCode::NOT_FOUND
+        );
+        let admission_actor: String = sqlx::query_scalar(
+            "SELECT actor FROM governance_events WHERE company_id=$1 AND action='agent_chat_admitted' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(admission_actor, "chat-worker");
+        let foreign_messages: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM chat_thread_messages WHERE thread_id=$1")
+                .bind(foreign_thread_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(foreign_messages, 0);
     }
 }

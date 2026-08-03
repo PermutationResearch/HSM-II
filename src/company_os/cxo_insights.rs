@@ -1,8 +1,8 @@
 //! DB-to-CXO productization: persist dashboards, install checks, anomaly → task routing.
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Extension, Path, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -10,7 +10,7 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -95,6 +95,8 @@ async fn list_dashboards(
 async fn promote_dashboard(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PromoteDashboardBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -113,9 +115,32 @@ async fn promote_dashboard(
         .map(str::to_string)
         .unwrap_or_else(|| format!("dashboard-{}", Utc::now().format("%Y%m%d%H%M%S")));
     let source_preview = with_promoted_by(body.source_preview, body.promoted_by.as_deref());
-    let id = insert_dashboard_draft(pool, company_id, &version, title, body.spec, source_preview)
-        .await
-        .map_err(|e| db_err("cxo_insights", e))?;
+    let mut tx = pool.begin().await.map_err(|e| db_err("cxo_insights", e))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    let id = insert_dashboard_draft_tx(
+        &mut tx,
+        company_id,
+        &version,
+        title,
+        body.spec,
+        source_preview,
+    )
+    .await
+    .map_err(|e| db_err("cxo_insights", e))?;
+    tx.commit().await.map_err(|e| db_err("cxo_insights", e))?;
     Ok(Json(json!({
         "dashboard_id": id,
         "version": version,
@@ -126,11 +151,27 @@ async fn promote_dashboard(
 async fn activate_dashboard(
     State(st): State<ConsoleState>,
     Path((company_id, dashboard_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     let mut tx = pool.begin().await.map_err(|e| db_err("cxo_insights", e))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     sqlx::query(
         "UPDATE executive_dashboard_versions SET status = 'superseded' WHERE company_id = $1 AND status = 'active'",
     )
@@ -182,6 +223,8 @@ async fn list_checks(
 async fn install_check(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<InstallCheckBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -199,6 +242,26 @@ async fn install_check(
         .trim()
         .to_string();
     let interval = body.interval_sec.unwrap_or(86400).clamp(300, 604_800);
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO scheduled_insight_checks
            (company_id, dashboard_version_id, title, check_kind, spec, interval_sec, baseline_value)
@@ -212,15 +275,23 @@ async fn install_check(
     .bind(SqlxJson(body.spec))
     .bind(interval)
     .bind(body.baseline_value.as_ref().map(SqlxJson))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("cxo_insights", e))?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "check_id": id, "status": "active" })))
 }
 
 async fn promote_db_preview(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PromoteDbPreviewBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -241,8 +312,21 @@ async fn promote_db_preview(
     let version = format!("db-preview-{}", Utc::now().format("%Y%m%d%H%M%S"));
     let source_preview = with_promoted_by(body.preview.clone(), body.promoted_by.as_deref());
 
-    let dashboard_id = insert_dashboard_draft(
-        pool,
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    let dashboard_id = insert_dashboard_draft_tx(
+        &mut tx,
         company_id,
         &version,
         &title,
@@ -260,6 +344,13 @@ async fn promote_db_preview(
         .unwrap_or_default();
 
     let mut installed_checks = Vec::new();
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     for wf in workflows.iter().take(20) {
         let wf_title = wf
             .get("title")
@@ -282,7 +373,7 @@ async fn promote_db_preview(
         .bind(&wf_title)
         .bind(SqlxJson(wf.clone()))
         .bind(interval)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| db_err("cxo_insights", e))?;
         installed_checks.push(json!({ "check_id": check_id, "title": wf_title }));
@@ -311,7 +402,7 @@ async fn promote_db_preview(
                 json!({ "preview_status": body.preview.get("status") }),
             ))
             .bind(body.promoted_by.as_deref().unwrap_or("operator"))
-            .fetch_one(pool)
+            .fetch_one(&mut *tx)
             .await
             .map_err(|e| db_err("cxo_insights", e))?,
         )
@@ -319,6 +410,12 @@ async fn promote_db_preview(
         None
     };
 
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({
         "dashboard_id": dashboard_id,
         "version": version,
@@ -428,8 +525,10 @@ fn with_promoted_by(mut preview: Value, promoted_by: Option<&str>) -> Value {
     preview
 }
 
-async fn insert_dashboard_draft(
-    pool: &PgPool,
+/// Transaction-bound draft insert so the dashboard row commits with the authority
+/// revalidation that admitted it, rather than through a second pool connection.
+async fn insert_dashboard_draft_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     version: &str,
     title: &str,
@@ -447,7 +546,7 @@ async fn insert_dashboard_draft(
     .bind(title)
     .bind(SqlxJson(spec))
     .bind(SqlxJson(source_preview))
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await
 }
 

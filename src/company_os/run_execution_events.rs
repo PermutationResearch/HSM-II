@@ -1,8 +1,8 @@
 //! Monotonic per-`run_id` execution trace for agent-chat / harness (TurnPlan v1 grammar).
 
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
@@ -157,20 +157,22 @@ async fn next_run_seq_for_parent_tx(
     .await
 }
 
-pub async fn append(
-    pool: &PgPool,
+/// Transaction-bound append INCLUDING the settlement guard: it takes the task row `FOR UPDATE`
+/// and refuses a run in `settlement_pending`. Callers must use this rather than `append_tx`,
+/// which performs the insert only — bypassing it lets an event land after settlement.
+pub async fn append_guarded_tx(
+    tx: &mut Transaction<'_, Postgres>,
     run_id: Uuid,
     company_id: Uuid,
     task_id: Option<Uuid>,
     body: &AppendRunEventBody,
 ) -> Result<RunExecutionEventRow, sqlx::Error> {
-    let mut tx = pool.begin().await?;
     if let Some(task_id) = task_id {
         let locked_task: Option<Uuid> =
             sqlx::query_scalar("SELECT id FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE")
                 .bind(task_id)
                 .bind(company_id)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await?;
         if locked_task != Some(task_id) {
             return Err(sqlx::Error::RowNotFound);
@@ -184,7 +186,7 @@ pub async fn append(
     .bind(run_id)
     .bind(company_id)
     .bind(task_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let Some(status) = status else {
         return Err(sqlx::Error::RowNotFound);
@@ -194,9 +196,20 @@ pub async fn append(
             RUN_EVENTS_SETTLEMENT_PENDING_CODE.into(),
         ));
     }
-    let row = append_tx(&mut tx, run_id, company_id, task_id, body).await?;
+    let row = append_tx(&mut *tx, run_id, company_id, task_id, body).await?;
+    Ok(row)
+}
+
+pub async fn append(
+    pool: &PgPool,
+    run_id: Uuid,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    body: &AppendRunEventBody,
+) -> Result<RunExecutionEventRow, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let row = append_guarded_tx(&mut tx, run_id, company_id, task_id, body).await?;
     tx.commit().await?;
-    record_reputation_after_commit(pool, run_id, company_id, task_id, body).await;
     Ok(row)
 }
 
@@ -444,6 +457,8 @@ async fn lookup_run_task_binding(
 async fn append_run_event(
     State(st): State<ConsoleState>,
     Path((company_id, run_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<AppendRunEventBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -480,7 +495,24 @@ async fn append_run_event(
                 )
             })?;
     }
-    let row = append(pool, run_id, company_id, binding.task_id, &body)
+    // The phase-boundary VCS checkpoint above dispatches to the broker; the transaction opens
+    // only afterwards so no pool connection is held across that request.
+    let mut tx = pool.begin().await.map_err(internal)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let row = append_guarded_tx(&mut tx, run_id, company_id, binding.task_id, &body)
         .await
         .map_err(|error| {
             if matches!(&error, sqlx::Error::Protocol(message) if message == RUN_EVENTS_SETTLEMENT_PENDING_CODE)
@@ -496,6 +528,7 @@ async fn append_run_event(
                 internal(error)
             }
         })?;
+    tx.commit().await.map_err(internal)?;
     Ok(Json(row_to_json(&row)))
 }
 
@@ -574,6 +607,47 @@ fn internal(e: sqlx::Error) -> (StatusCode, Json<Value>) {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    /// Seed an owner principal and the admission the middleware would have inserted, so a handler
+    /// that now revalidates still reaches the behaviour these tests assert.
+    async fn seed_event_admission(
+        pool: &PgPool,
+        company_id: Uuid,
+        name: &str,
+    ) -> (HeaderMap, super::super::http_api::VerifiedMutationAdmission) {
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let raw = format!("hsmp_rev_{name}_{company_id}");
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4) ON CONFLICT (token_hash) DO NOTHING",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(super::super::work_package_governance::hash_principal_token(&raw))
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            raw.parse().unwrap(),
+        );
+        (
+            headers,
+            super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: name.to_string(),
+                platform_authority: false,
+            },
+        )
+    }
 
     use super::*;
     use tokio::sync::Barrier;
@@ -656,9 +730,13 @@ mod tests {
         assert!(event.get("model").is_none());
         assert!(event.get("tool_name").is_none());
 
+        let (evt_headers, evt_admission) =
+            seed_event_admission(&pool, company_id, "event-operator").await;
         let refused = append_run_event(
             State(state),
             Path((company_id, run_id)),
+            evt_headers,
+            Extension(evt_admission),
             Json(AppendRunEventBody {
                 event_type: "assistant_message".into(),
                 phase: Some("complete".into()),
@@ -698,10 +776,15 @@ mod tests {
             std::path::PathBuf::from("/tmp/hsm-pending-run-event-race"),
             Some(pool.clone()),
         );
+        let seed_pool = pool.clone();
         let append = tokio::spawn(async move {
+            let (evt_headers, evt_admission) =
+                seed_event_admission(&seed_pool, company_id, "event-operator").await;
             append_run_event(
                 State(state),
                 Path((company_id, run_id)),
+                evt_headers,
+                Extension(evt_admission),
                 Json(AppendRunEventBody {
                     event_type: "assistant_message".into(),
                     phase: Some("complete".into()),

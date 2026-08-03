@@ -5,8 +5,8 @@ use std::path::{Path as StdPath, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use tokio::fs;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -809,8 +809,10 @@ fn resolve_company_file_path(
     Ok(resolved)
 }
 
-async fn create_artifact_job(
-    pool: &PgPool,
+/// Transaction-bound core of `create_artifact_job`, so an ingest route can commit the artifact
+/// row in the same transaction that revalidated its authority.
+async fn create_artifact_job_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     payload: &IngestArtifactPayload,
 ) -> Result<MemoryArtifactRow, sqlx::Error> {
@@ -850,8 +852,19 @@ async fn create_artifact_job(
     .bind(SqlxJson(json!({
         "job_payload": payload,
     })))
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await
+}
+
+async fn create_artifact_job(
+    pool: &PgPool,
+    company_id: Uuid,
+    payload: &IngestArtifactPayload,
+) -> Result<MemoryArtifactRow, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let artifact = create_artifact_job_tx(&mut tx, company_id, payload).await?;
+    tx.commit().await?;
+    Ok(artifact)
 }
 
 async fn enqueue_artifact_processing(pool: PgPool, artifact_id: Uuid) {
@@ -1398,12 +1411,16 @@ pub async fn enqueue_workspace_file_ingest(
 
 async fn create_and_enqueue(
     st: &ConsoleState,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
     company_id: Uuid,
     payload: IngestArtifactPayload,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    // Read-only prechecks run before the transaction opens, so they never need a second
+    // connection while the handler already holds one.
     verify_company(pool, company_id).await?;
     let scope = normalize_scope(payload.scope.as_deref())
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
@@ -1414,9 +1431,32 @@ async fn create_and_enqueue(
         ));
     }
     verify_company_agent(pool, company_id, payload.company_agent_id).await?;
-    let artifact = create_artifact_job(pool, company_id, &payload)
+    let mut tx = pool
+        .begin()
         .await
         .map_err(|e| ingest_db_err("create_artifact_job", &e))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_MEMORY,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        headers,
+        admission,
+        super::work_package_governance::SCOPE_MEMORY,
+    )
+    .await?;
+    let artifact = create_artifact_job_tx(&mut tx, company_id, &payload)
+        .await
+        .map_err(|e| ingest_db_err("create_artifact_job", &e))?;
+    tx.commit()
+        .await
+        .map_err(|e| ingest_db_err("create_artifact_job", &e))?;
+    // Enqueue only AFTER the commit: the background worker uses its own connection and would not
+    // see an artifact that is still uncommitted.
     enqueue_artifact_processing(pool.clone(), artifact.id).await;
     Ok((
         StatusCode::ACCEPTED,
@@ -1430,6 +1470,8 @@ async fn create_and_enqueue(
 async fn post_ingest_web(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<IngestWebBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let url = body.url.trim();
@@ -1441,6 +1483,8 @@ async fn post_ingest_web(
     }
     create_and_enqueue(
         &st,
+        &headers,
+        &admission,
         company_id,
         IngestArtifactPayload {
             source_kind: IngestSourceKind::Web,
@@ -1469,6 +1513,8 @@ async fn post_ingest_web(
 async fn post_ingest_file(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<IngestFileBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let raw_path = body.path.trim();
@@ -1485,6 +1531,8 @@ async fn post_ingest_file(
         .unwrap_or_else(|| "text".to_string());
     create_and_enqueue(
         &st,
+        &headers,
+        &admission,
         company_id,
         IngestArtifactPayload {
             source_kind: IngestSourceKind::File,
@@ -1513,6 +1561,8 @@ async fn post_ingest_file(
 async fn post_ingest_audio(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<IngestModalBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     if body.extracted_text.trim().is_empty() {
@@ -1523,6 +1573,8 @@ async fn post_ingest_audio(
     }
     create_and_enqueue(
         &st,
+        &headers,
+        &admission,
         company_id,
         IngestArtifactPayload {
             source_kind: IngestSourceKind::Audio,
@@ -1551,6 +1603,8 @@ async fn post_ingest_audio(
 async fn post_ingest_image(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<IngestModalBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     if body.extracted_text.trim().is_empty() {
@@ -1561,6 +1615,8 @@ async fn post_ingest_image(
     }
     create_and_enqueue(
         &st,
+        &headers,
+        &admission,
         company_id,
         IngestArtifactPayload {
             source_kind: IngestSourceKind::Image,
@@ -1666,10 +1722,32 @@ async fn get_memory_artifact(
 async fn post_retry_artifact(
     State(st): State<ConsoleState>,
     Path((company_id, artifact_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_MEMORY,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_MEMORY,
+    )
+    .await?;
     let updated = sqlx::query(
         r#"UPDATE memory_artifacts
            SET extraction_status = 'queued',
@@ -1680,7 +1758,7 @@ async fn post_retry_artifact(
     )
     .bind(company_id)
     .bind(artifact_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|e| ingest_db_err("post_retry_artifact", &e))?;
     if updated.rows_affected() == 0 {
@@ -1690,6 +1768,12 @@ async fn post_retry_artifact(
         ));
     }
     enqueue_artifact_processing(pool.clone(), artifact_id).await;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "ok": true, "artifact_id": artifact_id })))
 }
 

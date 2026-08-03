@@ -8,7 +8,7 @@
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 /// Skill identity captured at run start (slug + body hash for Reflex pairing).
@@ -339,8 +339,11 @@ pub async fn load_trace_header(
 /// This unscoped loader is crate-internal for trusted callers that establish
 /// trace ownership through their own database relation. Model-facing tools
 /// must use [`load_trace_steps_for_company`].
-pub(crate) async fn load_trace_steps(
-    pool: &PgPool,
+/// Transaction-bound core of `load_trace_steps`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `load_trace_steps` remains a pool
+/// wrapper so every existing caller is unchanged.
+pub(crate) async fn load_trace_steps_tx(
+    tx: &mut Transaction<'_, Postgres>,
     trace_id: Uuid,
 ) -> Result<Vec<Value>, sqlx::Error> {
     sqlx::query_scalar::<_, SqlxJson<Value>>(
@@ -351,9 +354,19 @@ pub(crate) async fn load_trace_steps(
            ORDER BY s.turn, s.created_at"#,
     )
     .bind(trace_id)
-    .fetch_all(pool)
+    .fetch_all(&mut **tx)
     .await
     .map(|rows| rows.into_iter().map(|j| j.0).collect())
+}
+
+pub(crate) async fn load_trace_steps(
+    pool: &PgPool,
+    trace_id: Uuid,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let steps = load_trace_steps_tx(&mut tx, trace_id).await?;
+    tx.commit().await?;
+    Ok(steps)
 }
 
 /// All public steps for a trace owned by the caller's company.
@@ -380,8 +393,11 @@ pub(crate) async fn load_trace_steps_for_company(
 }
 
 /// Sample recent failed traces for a given failure class (for benchmark curation).
-pub async fn sample_traces_for_class(
-    pool: &PgPool,
+/// Transaction-bound core of `sample_traces_for_class`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `sample_traces_for_class` remains a pool
+/// wrapper so every existing caller is unchanged.
+pub async fn sample_traces_for_class_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     failure_class: &str,
     limit: i64,
@@ -395,13 +411,28 @@ pub async fn sample_traces_for_class(
     .bind(company_id)
     .bind(failure_class)
     .bind(limit)
-    .fetch_all(pool)
+    .fetch_all(&mut **tx)
     .await
 }
 
-/// Sample recent success traces for use as regression guards.
-pub async fn sample_success_traces(
+pub async fn sample_traces_for_class(
     pool: &PgPool,
+    company_id: Uuid,
+    failure_class: &str,
+    limit: i64,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let rows = sample_traces_for_class_tx(&mut tx, company_id, failure_class, limit).await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
+/// Sample recent success traces for use as regression guards.
+/// Transaction-bound core of `sample_success_traces`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `sample_success_traces` remains a pool
+/// wrapper so every existing caller is unchanged.
+pub async fn sample_success_traces_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     limit: i64,
 ) -> Result<Vec<Uuid>, sqlx::Error> {
@@ -413,13 +444,27 @@ pub async fn sample_success_traces(
     )
     .bind(company_id)
     .bind(limit)
-    .fetch_all(pool)
+    .fetch_all(&mut **tx)
     .await
 }
 
-/// Sample recent traces from a failure class other than the target (for neighbor set).
-pub async fn sample_neighbor_traces(
+pub async fn sample_success_traces(
     pool: &PgPool,
+    company_id: Uuid,
+    limit: i64,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let rows = sample_success_traces_tx(&mut tx, company_id, limit).await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
+/// Sample recent traces from a failure class other than the target (for neighbor set).
+/// Transaction-bound core of `sample_neighbor_traces`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `sample_neighbor_traces` remains a pool
+/// wrapper so every existing caller is unchanged.
+pub async fn sample_neighbor_traces_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     exclude_class: &str,
     limit: i64,
@@ -435,8 +480,20 @@ pub async fn sample_neighbor_traces(
     .bind(company_id)
     .bind(exclude_class)
     .bind(limit)
-    .fetch_all(pool)
+    .fetch_all(&mut **tx)
     .await
+}
+
+pub async fn sample_neighbor_traces(
+    pool: &PgPool,
+    company_id: Uuid,
+    exclude_class: &str,
+    limit: i64,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let rows = sample_neighbor_traces_tx(&mut tx, company_id, exclude_class, limit).await?;
+    tx.commit().await?;
+    Ok(rows)
 }
 
 /// Extract shell exit code from common tool result strings.

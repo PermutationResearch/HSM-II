@@ -5,8 +5,8 @@
 //! operator-owned definitions, quality checks, and analytics signals.
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Extension, Path, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -81,7 +81,8 @@ struct SyncRunBody {
     #[serde(default)]
     records: Option<Value>,
     #[serde(default)]
-    actor: Option<String>,
+    #[serde(rename = "actor")]
+    _actor: Option<String>,
     #[serde(default)]
     error: Option<String>,
 }
@@ -165,6 +166,8 @@ async fn get_business_data_summary(
 async fn upsert_business_source(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<UpsertSourceBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -181,8 +184,28 @@ async fn upsert_business_source(
     let sync_mode =
         normalize_allowed_default(body.sync_mode.as_deref(), SYNC_MODES, "manual", "sync_mode")?;
     let name = non_empty(body.name.as_deref()).unwrap_or_else(|| source_kind.to_string());
-    let source = upsert_source(
-        pool,
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    let source = upsert_source_row_tx(
+        &mut tx,
         company_id,
         body.connector_id,
         &source_kind,
@@ -193,12 +216,20 @@ async fn upsert_business_source(
     )
     .await
     .map_err(|e| db_err("business_data.upsert_source", e))?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "source": source })))
 }
 
 async fn record_sync_run(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Path(company_id): Path<Uuid>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<SyncRunBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -214,7 +245,6 @@ async fn record_sync_run(
     )?;
     let status =
         normalize_allowed_default(body.status.as_deref(), SYNC_STATUSES, "succeeded", "status")?;
-    let actor = non_empty(body.actor.as_deref()).unwrap_or_else(|| "system".to_string());
     let sample_payload = body.sample_payload.unwrap_or_else(|| json!({}));
     let records = body.records.unwrap_or_else(|| json!({}));
 
@@ -222,6 +252,20 @@ async fn record_sync_run(
         .begin()
         .await
         .map_err(|e| db_err("business_data.record_sync.begin", e))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    let (actor, _) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let source_id = match body.source_id {
         Some(source_id) => Some(source_id),
         None => {
@@ -345,6 +389,8 @@ async fn record_sync_run(
 async fn upsert_business_definition(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<DefinitionBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -364,6 +410,26 @@ async fn upsert_business_definition(
         "status",
     )?;
     let source = non_empty(body.source.as_deref()).unwrap_or_else(|| "operator".to_string());
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let definition = sqlx::query_scalar::<_, SqlxJson<Value>>(
         r#"
         WITH upserted AS (
@@ -391,16 +457,24 @@ async fn upsert_business_definition(
     .bind(source)
     .bind(SqlxJson(body.tags.unwrap_or_else(|| json!([]))))
     .bind(status)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("business_data.definition", e))?
     .0;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "definition": definition })))
 }
 
 /// Compute and persist the deterministic quality checks. Shared by the manual
 /// `/quality/run` endpoint and the post-sync auto-refresh in `record_sync_run`.
-async fn compute_quality_checks(
+/// Gathering half of `compute_quality_checks`: reads only, persists nothing, so a handler-owned route
+/// can run it BEFORE opening its transaction and then persist on that transaction.
+async fn gather_quality_checks(
     pool: &sqlx::PgPool,
     company_id: Uuid,
 ) -> Result<Vec<QualityCheck>, sqlx::Error> {
@@ -471,33 +545,84 @@ async fn compute_quality_checks(
             }),
         ),
     ];
-
-    for check in &checks {
-        upsert_quality_check(pool, company_id, check).await?;
-    }
     Ok(checks)
+}
+
+async fn compute_quality_checks(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+) -> Result<Vec<QualityCheck>, sqlx::Error> {
+    let checks = gather_quality_checks(pool, company_id).await?;
+    // Pool callers keep the original behaviour: gather, then persist in their own
+    // transaction. Handler-owned routes call gather_quality_checks then persist_compute_quality_checks_tx instead.
+    let mut tx = pool.begin().await?;
+    persist_compute_quality_checks_tx(&mut tx, company_id, &checks).await?;
+    tx.commit().await?;
+    Ok(checks)
+}
+
+/// Persist step for `compute_quality_checks`, bound to the caller's transaction so these rows commit
+/// with the authority revalidation that admitted the request. The gathering above stays
+/// on the pool and runs before the transaction opens.
+async fn persist_compute_quality_checks_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    checks: &[QualityCheck],
+) -> Result<(), sqlx::Error> {
+    for check in checks {
+        upsert_quality_check_tx(&mut *tx, company_id, check).await?;
+    }
+    Ok(())
 }
 
 async fn run_quality_checks(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let checks = compute_quality_checks(pool, company_id)
+    let checks = gather_quality_checks(pool, company_id)
         .await
         .map_err(|e| db_err("business_data.quality.run", e))?;
     let summary = fetch_business_data_summary(pool, company_id)
         .await
         .map_err(|e| db_err("business_data.quality.summary", e))?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("business_data.quality.run", e))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    persist_compute_quality_checks_tx(&mut tx, company_id, &checks)
+        .await
+        .map_err(|e| db_err("business_data.quality.run", e))?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("business_data.quality.run", e))?;
     Ok(Json(json!({ "checks": checks, "summary": summary })))
 }
 
 /// Compute and persist the analytics signals. Shared by the manual
 /// `/analytics/run` endpoint and the post-sync auto-refresh in `record_sync_run`.
-async fn compute_analytics_signals(
+/// Gathering half of `compute_analytics_signals`: reads only, persists nothing, so a handler-owned route
+/// can run it BEFORE opening its transaction and then persist on that transaction.
+async fn gather_analytics_signals(
     pool: &sqlx::PgPool,
     company_id: Uuid,
 ) -> Result<Vec<AnalyticsSignal>, sqlx::Error> {
@@ -546,32 +671,84 @@ async fn compute_analytics_signals(
             }),
         ),
     ];
-    for signal in &signals {
-        insert_analytics_signal(pool, company_id, signal).await?;
-    }
     Ok(signals)
+}
+
+async fn compute_analytics_signals(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+) -> Result<Vec<AnalyticsSignal>, sqlx::Error> {
+    let signals = gather_analytics_signals(pool, company_id).await?;
+    // Pool callers keep the original behaviour: gather, then persist in their own
+    // transaction. Handler-owned routes call gather_analytics_signals then persist_compute_analytics_signals_tx instead.
+    let mut tx = pool.begin().await?;
+    persist_compute_analytics_signals_tx(&mut tx, company_id, &signals).await?;
+    tx.commit().await?;
+    Ok(signals)
+}
+
+/// Persist step for `compute_analytics_signals`, bound to the caller's transaction so these rows commit
+/// with the authority revalidation that admitted the request. The gathering above stays
+/// on the pool and runs before the transaction opens.
+async fn persist_compute_analytics_signals_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    signals: &[AnalyticsSignal],
+) -> Result<(), sqlx::Error> {
+    for signal in signals {
+        insert_analytics_signal_tx(&mut *tx, company_id, signal).await?;
+    }
+    Ok(())
 }
 
 async fn run_analytics_signals(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let signals = compute_analytics_signals(pool, company_id)
+    let signals = gather_analytics_signals(pool, company_id)
         .await
         .map_err(|e| db_err("business_data.analytics.run", e))?;
     let summary = fetch_business_data_summary(pool, company_id)
         .await
         .map_err(|e| db_err("business_data.analytics.summary", e))?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("business_data.analytics.run", e))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    persist_compute_analytics_signals_tx(&mut tx, company_id, &signals)
+        .await
+        .map_err(|e| db_err("business_data.analytics.run", e))?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("business_data.analytics.run", e))?;
     Ok(Json(json!({ "signals": signals, "summary": summary })))
 }
 
 async fn upsert_analytics_store(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<AnalyticsStoreBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -589,6 +766,26 @@ async fn upsert_analytics_store(
         },
         "status",
     )?;
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let store = sqlx::query_scalar::<_, SqlxJson<Value>>(
         r#"
         WITH upserted AS (
@@ -610,10 +807,16 @@ async fn upsert_analytics_store(
     .bind(status)
     .bind(non_empty(body.connection_ref.as_deref()))
     .bind(SqlxJson(body.config.unwrap_or_else(|| json!({}))))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("business_data.analytics_store", e))?
     .0;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
     Ok(Json(json!({ "analytics_store": store })))
 }
 
@@ -826,8 +1029,11 @@ async fn fetch_business_data_summary(
     }))
 }
 
-async fn upsert_source(
-    pool: &PgPool,
+/// Row-returning upsert bound to the caller's transaction, so the source row commits with the
+/// authority revalidation that admitted it. Distinct from `upsert_source_tx`, which returns
+/// only the id.
+async fn upsert_source_row_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     connector_id: Option<Uuid>,
     source_kind: &str,
@@ -860,7 +1066,7 @@ async fn upsert_source(
     .bind(status)
     .bind(sync_mode)
     .bind(SqlxJson(config_summary))
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await
     .map(|v| v.0)
 }
@@ -1300,8 +1506,11 @@ async fn load_order_revenue(pool: &PgPool, company_id: Uuid) -> Result<f64, sqlx
     .await
 }
 
-async fn upsert_quality_check(
-    pool: &PgPool,
+/// Transaction-bound core of `upsert_quality_check`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `upsert_quality_check` remains a pool
+/// wrapper so every existing caller is unchanged.
+async fn upsert_quality_check_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     check: &QualityCheck,
 ) -> Result<(), sqlx::Error> {
@@ -1326,13 +1535,16 @@ async fn upsert_quality_check(
     .bind(check.severity)
     .bind(check.status)
     .bind(SqlxJson(check.result.clone()))
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
     Ok(())
 }
 
-async fn insert_analytics_signal(
-    pool: &PgPool,
+/// Transaction-bound core of `insert_analytics_signal`, so an admitted route can commit this work in
+/// the same transaction that revalidated its authority. `insert_analytics_signal` remains a pool
+/// wrapper so every existing caller is unchanged.
+async fn insert_analytics_signal_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     signal: &AnalyticsSignal,
 ) -> Result<(), sqlx::Error> {
@@ -1350,7 +1562,7 @@ async fn insert_analytics_signal(
     .bind(signal.value)
     .bind(signal.confidence)
     .bind(SqlxJson(signal.payload.clone()))
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
     Ok(())
 }
@@ -1528,8 +1740,38 @@ fn merge_counts(existing: Value, ingested: Value) -> Value {
 #[cfg(test)]
 mod sync_auto_refresh_tests {
     use super::*;
-    use axum::extract::{Path, State};
-    use axum::http::StatusCode;
+    use axum::extract::{Extension, Path, State};
+    use axum::http::{HeaderMap, StatusCode};
+
+    async fn mutation_auth(
+        pool: &PgPool,
+        company_id: Uuid,
+    ) -> (
+        HeaderMap,
+        Extension<super::super::http_api::VerifiedMutationAdmission>,
+    ) {
+        let bootstrap =
+            super::super::work_package_api::bootstrap_owner_principal(pool, company_id, true)
+                .await
+                .expect("bootstrap business-data owner");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            bootstrap["principal_token"]
+                .as_str()
+                .expect("bootstrap token")
+                .parse()
+                .expect("principal header"),
+        );
+        (
+            headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "owner".to_string(),
+                platform_authority: false,
+            }),
+        )
+    }
 
     #[sqlx::test(migrations = "./migrations")]
     async fn successful_sync_refreshes_quality_and_analytics_automatically(pool: PgPool) {
@@ -1544,9 +1786,12 @@ mod sync_auto_refresh_tests {
             Some(pool.clone()),
         );
 
+        let (headers, admission) = mutation_auth(&pool, company_id).await;
         let (status, Json(resp)) = record_sync_run(
             State(state),
+            headers,
             Path(company_id),
+            admission,
             Json(SyncRunBody {
                 source_id: None,
                 source_kind: Some("crm".to_string()),
@@ -1555,7 +1800,7 @@ mod sync_auto_refresh_tests {
                 entity_counts: None,
                 sample_payload: None,
                 records: None,
-                actor: None,
+                _actor: None,
                 error: None,
             }),
         )
@@ -1607,9 +1852,12 @@ mod sync_auto_refresh_tests {
             Some(pool.clone()),
         );
 
+        let (headers, admission) = mutation_auth(&pool, company_id).await;
         let (_, Json(resp)) = record_sync_run(
             State(state),
+            headers,
             Path(company_id),
+            admission,
             Json(SyncRunBody {
                 source_id: None,
                 source_kind: Some("crm".to_string()),
@@ -1618,7 +1866,7 @@ mod sync_auto_refresh_tests {
                 entity_counts: None,
                 sample_payload: None,
                 records: None,
-                actor: None,
+                _actor: None,
                 error: Some("connector down".to_string()),
             }),
         )

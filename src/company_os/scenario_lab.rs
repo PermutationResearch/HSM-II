@@ -40,6 +40,14 @@ async fn scenario_governance_tx(
     headers: &HeaderMap,
     claimed_actor: &str,
 ) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    // Authority lock first, matching the central guard's order, so the serialization the guard
+    // used to hold across these handlers now lives in the transaction that mutates.
+    super::http_api::lock_mutation_authority_tx(
+        tx,
+        company_id,
+        super::work_package_governance::SCOPE_SCENARIO,
+    )
+    .await?;
     let (actor, auth) =
         resolve_principal_tx(tx, company_id, headers, claimed_actor, "operator").await?;
     if auth.is_none() {
@@ -251,8 +259,7 @@ async fn create_scenario(
     verify_company(pool, company_id).await?;
     let claimed = body.created_by.clone().unwrap_or_else(|| "operator".into());
     let input = normalize_input(body, None, None, None, None, None)?;
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| db_err("scenario_lab.create.begin", e))?;
     let (actor, governance) =
@@ -333,8 +340,7 @@ async fn run_new_scenario(
     let claimed = body.created_by.clone().unwrap_or_else(|| "operator".into());
     let input = normalize_input(body, None, None, None, None, None)?;
 
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| db_err("scenario_lab.run_new.begin", e))?;
     let (actor, governance) =
@@ -392,8 +398,7 @@ async fn run_existing_scenario(
     verify_company(pool, company_id).await?;
 
     let claimed = body.created_by.clone().unwrap_or_else(|| "operator".into());
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| db_err("scenario_lab.run_existing.begin", e))?;
     let (actor, governance) =
