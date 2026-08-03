@@ -2221,6 +2221,64 @@ async fn mark_automation_job_done(pool: &PgPool, job_id: Uuid) -> Result<(), sql
     }
 }
 
+fn automation_job_retry_decision(
+    attempts_completed: i32,
+    max_attempts: i32,
+) -> company_os_core::step_policy::AttemptDecision {
+    use company_os_core::step_policy::{FailureClass, RetryPolicy};
+
+    // Preserve the existing automation ledger schedule: after attempt 1 the
+    // first retry waits 2 seconds, then 4, 8, ... capped at 300 seconds. The
+    // important change is ownership, not timing: attempt ceiling and backoff
+    // now come from the same serializable policy used by authored steps.
+    let policy = RetryPolicy {
+        max_attempts: max_attempts.max(1) as u32,
+        initial_backoff_ms: 2_000,
+        max_backoff_ms: 300_000,
+        backoff_multiplier: 2.0,
+        // The existing ledger retries every job error until the ceiling. Keep
+        // that behavior explicit rather than inferring a new classification
+        // from free-form error strings in this migration.
+        retryable: Some(vec![FailureClass::Transient]),
+    };
+    policy.decide(
+        attempts_completed.max(1) as u32,
+        FailureClass::Transient,
+        None,
+    )
+}
+
+#[cfg(test)]
+mod automation_job_retry_policy_tests {
+    use company_os_core::step_policy::{AttemptDecision, GiveUpReason};
+
+    use super::automation_job_retry_decision;
+
+    #[test]
+    fn declared_policy_preserves_the_job_ledger_schedule_and_ceiling() {
+        for (attempt, expected_next, expected_backoff_ms) in [
+            (1, 2, 2_000),
+            (2, 3, 4_000),
+            (3, 4, 8_000),
+            (9, 10, 300_000),
+        ] {
+            assert_eq!(
+                automation_job_retry_decision(attempt, 20),
+                AttemptDecision::Retry {
+                    next_attempt: expected_next,
+                    backoff_ms: expected_backoff_ms,
+                }
+            );
+        }
+        assert_eq!(
+            automation_job_retry_decision(5, 5),
+            AttemptDecision::GiveUp {
+                reason: GiveUpReason::AttemptsExhausted,
+            }
+        );
+    }
+}
+
 async fn record_automation_job_failure(
     pool: &PgPool,
     job_id: Uuid,
@@ -2231,47 +2289,49 @@ async fn record_automation_job_failure(
     max_attempts: i32,
     error: &str,
 ) -> Result<(), sqlx::Error> {
+    use company_os_core::step_policy::AttemptDecision;
+
     let mut tx = pool.begin().await?;
-    let rows = if next_attempt >= max_attempts {
-        sqlx::query(
-            r#"INSERT INTO automation_dead_letters
-               (company_id, job_id, kind, payload, error, attempts)
-               VALUES($1,$2,$3,$4,$5,$6)"#,
-        )
-        .bind(company_id)
-        .bind(job_id)
-        .bind(kind)
-        .bind(SqlxJson(payload.clone()))
-        .bind(error)
-        .bind(next_attempt)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
+    let rows = match automation_job_retry_decision(next_attempt, max_attempts) {
+        AttemptDecision::GiveUp { .. } => {
+            sqlx::query(
+                r#"INSERT INTO automation_dead_letters
+                   (company_id, job_id, kind, payload, error, attempts)
+                   VALUES($1,$2,$3,$4,$5,$6)"#,
+            )
+            .bind(company_id)
+            .bind(job_id)
+            .bind(kind)
+            .bind(SqlxJson(payload.clone()))
+            .bind(error)
+            .bind(next_attempt)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                r#"UPDATE automation_jobs
+                   SET status='dead_letter', attempts=$2, last_error=$3, updated_at=NOW()
+                   WHERE id=$1 AND status='running'"#,
+            )
+            .bind(job_id)
+            .bind(next_attempt)
+            .bind(error)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+        }
+        AttemptDecision::Retry { backoff_ms, .. } => sqlx::query(
             r#"UPDATE automation_jobs
-               SET status='dead_letter', attempts=$2, last_error=$3, updated_at=NOW()
-               WHERE id=$1 AND status='running'"#,
+                   SET status='pending', attempts=$2, last_error=$3,
+                       next_run_at=NOW()+($4::bigint * INTERVAL '1 millisecond'), updated_at=NOW()
+                   WHERE id=$1 AND status='running'"#,
         )
         .bind(job_id)
         .bind(next_attempt)
         .bind(error)
+        .bind(backoff_ms as i64)
         .execute(&mut *tx)
         .await?
-        .rows_affected()
-    } else {
-        let backoff_sec = (2_i64).pow(next_attempt as u32).min(300);
-        sqlx::query(
-            r#"UPDATE automation_jobs
-               SET status='pending', attempts=$2, last_error=$3,
-                   next_run_at=NOW()+($4::bigint * INTERVAL '1 second'), updated_at=NOW()
-               WHERE id=$1 AND status='running'"#,
-        )
-        .bind(job_id)
-        .bind(next_attempt)
-        .bind(error)
-        .bind(backoff_sec)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
+        .rows_affected(),
     };
     if rows != 1 {
         return Err(sqlx::Error::RowNotFound);
