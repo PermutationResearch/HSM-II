@@ -1073,7 +1073,7 @@ async fn native_checkout_release_audit_failure_rolls_back_terminal_settlement(po
                END;
                $$ LANGUAGE plpgsql;
                CREATE TRIGGER reject_dispatch_checkout_release_trg
-               BEFORE INSERT ON governance_events
+               BEFORE INSERT ON governance_events_stored
                FOR EACH ROW EXECUTE FUNCTION reject_dispatch_checkout_release()"#,
     )
     .execute(&pool)
