@@ -2,12 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  deliverReviewArtifactAnnotation,
   getLocalPatchStats,
   isBoundedLocalPatch,
   isCompleteUnifiedPatch,
   localPatchByteLength,
   MAX_LOCAL_PATCH_BYTES,
+  loadReviewArtifact,
+  loadReviewArtifactAnnotations,
+  splitReviewArtifactPatchFiles,
   splitUnifiedPatchFiles,
+  submitReviewArtifactAnnotation,
 } from "../app/components/workspace/workspace-diff-review-model.ts";
 
 const TWO_FILE_PATCH = `diff --git a/app/first.ts b/app/first.ts
@@ -61,4 +66,62 @@ test("enforces the 512 KiB UTF-8 local input limit at the boundary", () => {
   assert.equal(isBoundedLocalPatch(exactlyAtLimit), true);
   assert.equal(isBoundedLocalPatch(overLimit), false);
   assert.equal(localPatchByteLength("é"), 2);
+});
+
+test("extracts text hunks while retaining non-renderable files as proof-only UI states", () => {
+  const mixed = `${TWO_FILE_PATCH}diff --git a/assets/logo.bin b/assets/logo.bin\nBinary files differ\n`;
+  assert.equal(isCompleteUnifiedPatch(mixed), false);
+  assert.deepEqual(splitReviewArtifactPatchFiles(mixed).map((file) => file.label), ["app/first.ts", "app/second.ts"]);
+});
+
+test("scoped client reloads and delivers annotations with exact idempotency and no browser bearer access", async () => {
+  const previousFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    if (init.method === "GET" && String(url).endsWith("/annotations")) {
+      return Response.json({ annotations: [{ id: "annotation-1", delivery: { state: "acknowledged" } }] });
+    }
+    if (init.method === "GET") return Response.json({ artifact: { id: "artifact-1" } });
+    if (String(url).endsWith("/delivery")) {
+      return Response.json({
+        delivery: { annotation_id: "annotation-1", message_id: "message-1", delivered: true, authority: "annotation_only" },
+        governance: { approval_authority: false, task_mutation_authority: false },
+      });
+    }
+    return Response.json({
+      annotation: { id: "annotation-1", authority: "annotation_only" },
+      governance: { approval_authority: false, task_mutation_authority: false },
+    });
+  };
+  try {
+    const scope = { companyId: "company-1", taskId: "task-1", runId: "run-1", artifactId: "artifact-1" };
+    assert.equal((await loadReviewArtifact(scope)).id, "artifact-1");
+    assert.equal((await loadReviewArtifactAnnotations(scope))[0].delivery.state, "acknowledged");
+    const request = {
+      path: "app/first.ts",
+      side: "additions",
+      start_line: 1,
+      end_line: 1,
+      comment: "keep proof",
+      author_idempotency_key: "author-key",
+      submission_idempotency_key: "submit-key",
+    };
+    await submitReviewArtifactAnnotation(scope, request);
+    await submitReviewArtifactAnnotation(scope, request);
+    const delivery = { channel_id: "channel-1", recipient: "worker-1", delivery_idempotency_key: "delivery-key" };
+    await deliverReviewArtifactAnnotation(scope, "annotation-1", delivery);
+    await deliverReviewArtifactAnnotation(scope, "annotation-1", delivery);
+    assert.equal(calls.length, 6);
+    assert.equal(calls[2].url, calls[3].url);
+    assert.equal(calls[2].init.body, calls[3].init.body);
+    assert.equal(calls[4].url, calls[5].url);
+    assert.equal(calls[4].init.body, calls[5].init.body);
+    for (const call of calls) {
+      assert.equal(call.init.headers["x-hsm-principal-token"], undefined);
+      assert.equal(call.init.credentials, "same-origin");
+    }
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
 });

@@ -1,46 +1,37 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   PatchDiff as PierrePatchDiff,
   type SelectedLineRange,
   type ThemesType,
   type VirtualFileMetrics,
 } from "@pierre/diffs/react";
-import { GitBranch, RotateCcw, SplitSquareHorizontal } from "lucide-react";
+import { AlertTriangle, GitBranch, Loader2, MessageSquare, RotateCcw, ShieldCheck, SplitSquareHorizontal } from "lucide-react";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
+import { Input } from "@/app/components/ui/input";
 import { Textarea } from "@/app/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/app/components/ui/tabs";
 import {
+  type ArtifactAnnotationRequest,
+  type ArtifactScope,
+  type ReviewArtifact,
+  type ReviewAnnotation,
+  type ReviewFileProof,
+  deliverReviewArtifactAnnotation,
   getLocalPatchStats,
-  isBoundedLocalPatch,
   isCompleteUnifiedPatch,
-  localPatchByteLength,
-  MAX_LOCAL_PATCH_BYTES,
-  splitUnifiedPatchFiles,
+  loadReviewArtifact,
+  loadReviewArtifactAnnotations,
+  splitReviewArtifactPatchFiles,
+  submitReviewArtifactAnnotation,
 } from "./workspace-diff-review-model";
 
-const SAMPLE_DIFF = `diff --git a/app/example.ts b/app/example.ts
---- a/app/example.ts
-+++ b/app/example.ts
-@@ -1,4 +1,5 @@
- export function status() {
--  return "draft";
-+  return "reviewed";
- }
-+// Evidence linked to task run
-`;
-
-// @pierre/diffs resolves highlighting themes through Shiki's bundled-theme
-// loaders. A bare `theme: "dark"` is a theme *name* with no registered loader,
-// so highlighting rejects ("No valid theme loader registered for \"dark\"") and
-// the diff body never paints. The supported shape is a light/dark map of real
-// bundled themes plus `themeType: "system"`, which also tracks the Console's
-// color-scheme so contrast is correct in both schemes.
 const DIFF_THEMES: ThemesType = { dark: "github-dark", light: "github-light" };
 const DIFF_THEME_TYPE = "system" as const;
-
 const VIRTUAL_PATCH_METRICS: VirtualFileMetrics = {
   hunkLineCount: 120,
   lineHeight: 20,
@@ -48,189 +39,290 @@ const VIRTUAL_PATCH_METRICS: VirtualFileMetrics = {
   spacing: 8,
 };
 
+type SubmissionKeys = Pick<ArtifactAnnotationRequest, "author_idempotency_key" | "submission_idempotency_key">;
+
+function shortDigest(value: string, length = 12): string {
+  return value.length <= length ? value : `${value.slice(0, length)}…`;
+}
+
 function selectionLabel(selection: SelectedLineRange | null): string {
   if (!selection) return "No lines selected.";
-
   const side = selection.side === "deletions" ? "removed" : "added";
   const end = selection.end === selection.start ? `${selection.start}` : `${selection.start}–${selection.end}`;
   return `Selected ${side} line${selection.end === selection.start ? "" : "s"} ${end}.`;
 }
 
-export function WorkspaceDiffReviewPanel() {
-  const [diff, setDiff] = useState("");
-  const [inputError, setInputError] = useState<string | null>(null);
-  const [activeFileId, setActiveFileId] = useState<string | null>(null);
-  const [selectedLines, setSelectedLines] = useState<SelectedLineRange | null>(null);
-  const patchBytes = useMemo(() => localPatchByteLength(diff), [diff]);
-  const isUnifiedPatch = useMemo(() => isCompleteUnifiedPatch(diff), [diff]);
-  const patchFiles = useMemo(() => splitUnifiedPatchFiles(diff), [diff]);
-  const activeFile = patchFiles.find((file) => file.id === activeFileId) ?? patchFiles[0];
-  const stats = useMemo(() => getLocalPatchStats(diff), [diff]);
+function additionsSelectionRefusal(selection: SelectedLineRange | null, file: ReviewFileProof | undefined): string | null {
+  if (!file) return "Select a broker-proven file first.";
+  if (file.disposition !== "text") return `${file.disposition === "binary" ? "Binary" : "Deleted"} proofs cannot receive line annotations.`;
+  if (!selection) return "Select a contiguous additions-side line range in the diff.";
+  if (selection.side !== "additions" || (selection.endSide && selection.endSide !== "additions")) {
+    return "Deletion-side and cross-side selections are read-only. Select added lines to comment.";
+  }
+  if (selection.start < 1 || selection.end < selection.start || selection.end > file.line_anchors.length) {
+    return "The selected range is outside this artifact's line proof. Refresh the artifact.";
+  }
+  return null;
+}
 
-  const updateDiff = (next: string) => {
-    if (!isBoundedLocalPatch(next)) {
-      setInputError("Local patch input is limited to 512 KiB.");
+function newSubmissionKeys(): SubmissionKeys {
+  return {
+    author_idempotency_key: crypto.randomUUID(),
+    submission_idempotency_key: crypto.randomUUID(),
+  };
+}
+
+function utf8ByteLength(value: string): number {
+  return new TextEncoder().encode(value).byteLength;
+}
+
+export function WorkspaceDiffReviewPanel() {
+  const searchParams = useSearchParams();
+  const scope = useMemo<ArtifactScope | null>(() => {
+    const companyId = searchParams.get("companyId")?.trim();
+    const taskId = searchParams.get("taskId")?.trim();
+    const runId = searchParams.get("runId")?.trim();
+    const artifactId = searchParams.get("artifactId")?.trim();
+    return companyId && taskId && runId && artifactId ? { companyId, taskId, runId, artifactId } : null;
+  }, [searchParams]);
+  const [artifact, setArtifact] = useState<ReviewArtifact | null>(null);
+  const [annotations, setAnnotations] = useState<ReviewAnnotation[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [activePath, setActivePath] = useState<string | null>(null);
+  const [selectedLines, setSelectedLines] = useState<SelectedLineRange | null>(null);
+  const [comment, setComment] = useState("");
+  const [submissionKeys, setSubmissionKeys] = useState<SubmissionKeys | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submittedId, setSubmittedId] = useState<string | null>(null);
+  const [deliveryAnnotationId, setDeliveryAnnotationId] = useState<string | null>(null);
+  const [deliveryChannelId, setDeliveryChannelId] = useState("");
+  const [deliveryRecipient, setDeliveryRecipient] = useState("");
+  const [deliveryKey, setDeliveryKey] = useState<string | null>(null);
+  const [delivering, setDelivering] = useState(false);
+  const [deliveryError, setDeliveryError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!scope) {
+      setArtifact(null);
+      setAnnotations([]);
+      setLoadError("Company, task, run, and artifact IDs are required in the review URL.");
       return;
     }
-    setInputError(null);
-    setActiveFileId(null);
+    const controller = new AbortController();
+    setLoading(true);
+    setLoadError(null);
+    Promise.all([
+      loadReviewArtifact(scope, controller.signal),
+      loadReviewArtifactAnnotations(scope, controller.signal),
+    ])
+      .then(([next, durableAnnotations]) => {
+        setArtifact(next);
+        setAnnotations(durableAnnotations);
+        setActivePath((current) => (next.files.some((file) => file.path === current) ? current : next.files[0]?.path ?? null));
+        setSelectedLines(null);
+        setComment("");
+        setSubmissionKeys(null);
+        setSubmittedId(null);
+        setDeliveryAnnotationId(null);
+        setDeliveryChannelId("");
+        setDeliveryRecipient("");
+        setDeliveryKey(null);
+        setDeliveryError(null);
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setArtifact(null);
+        setAnnotations([]);
+        setLoadError(error instanceof Error ? error.message : "Company OS could not load this review artifact.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [scope, reload]);
+
+  const patchFiles = useMemo(() => (artifact ? splitReviewArtifactPatchFiles(artifact.patch) : []), [artifact]);
+  const activeProof = artifact?.files.find((file) => file.path === activePath) ?? artifact?.files[0];
+  const activePatch = patchFiles.find((file) => file.label === activeProof?.path);
+  const activePatchIsRenderable = Boolean(activePatch && isCompleteUnifiedPatch(activePatch.patch));
+  const stats = useMemo(() => getLocalPatchStats(artifact?.patch ?? ""), [artifact]);
+  const selectionRefusal = additionsSelectionRefusal(selectedLines, activeProof);
+  const commentBytes = utf8ByteLength(comment.trim());
+  const commentTooLarge = commentBytes > 8192;
+  const canSubmit = Boolean(!selectionRefusal && comment.trim() && !commentTooLarge && !submitting && scope && artifact);
+
+  const resetDraft = useCallback(() => {
     setSelectedLines(null);
-    setDiff(next);
+    setComment("");
+    setSubmissionKeys(null);
+    setSubmitError(null);
+    setSubmittedId(null);
+  }, []);
+
+  const submitAnnotation = async () => {
+    if (!scope || !artifact || !activeProof || !selectedLines || selectionRefusal || !comment.trim()) return;
+    const keys = submissionKeys ?? newSubmissionKeys();
+    if (!submissionKeys) setSubmissionKeys(keys);
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const result = await submitReviewArtifactAnnotation(scope, {
+        path: activeProof.path,
+        side: "additions",
+        end_side: "additions",
+        start_line: selectedLines.start,
+        end_line: selectedLines.end,
+        comment: comment.trim(),
+        ...keys,
+      });
+      setSubmittedId(result.annotation.id);
+      setAnnotations(await loadReviewArtifactAnnotations(scope));
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : "Company OS refused this annotation.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const deliverSelectedAnnotation = async () => {
+    if (!scope || !deliveryAnnotationId || !deliveryChannelId.trim() || !deliveryRecipient.trim()) return;
+    const key = deliveryKey ?? crypto.randomUUID();
+    if (!deliveryKey) setDeliveryKey(key);
+    setDelivering(true);
+    setDeliveryError(null);
+    try {
+      await deliverReviewArtifactAnnotation(scope, deliveryAnnotationId, {
+        channel_id: deliveryChannelId.trim(),
+        recipient: deliveryRecipient.trim(),
+        delivery_idempotency_key: key,
+      });
+      setAnnotations(await loadReviewArtifactAnnotations(scope));
+      setDeliveryAnnotationId(null);
+      setDeliveryChannelId("");
+      setDeliveryRecipient("");
+      setDeliveryKey(null);
+    } catch (error) {
+      setDeliveryError(error instanceof Error ? error.message : "Company OS refused this delivery.");
+    } finally {
+      setDelivering(false);
+    }
   };
 
   return (
-    <div className="space-y-6">
-      <div className="space-y-2 border-b border-admin-border pb-4">
-        <p className="pc-page-eyebrow">Task review</p>
-        <h1 className="pc-page-title">Workspace diff viewer</h1>
-        <p className="pc-page-desc">
-          Inspect bounded local patch text in unified and split views before it enters a governed review workflow.
-        </p>
-      </div>
+    <div className="space-y-5">
+      <header className="border-b border-admin-border pb-4">
+        <p className="pc-page-eyebrow">Task review · broker artifact</p>
+        <h1 className="pc-page-title">Workspace diff review</h1>
+        <p className="pc-page-desc">Inspect immutable publication evidence and author inert, additions-side annotations. Approval remains in the approvals workflow.</p>
+      </header>
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="space-y-4">
-          <div className="space-y-2">
-            <Textarea
-              value={diff}
-              onChange={(event) => updateDiff(event.target.value)}
-              aria-label="Local unified patch input"
-              aria-describedby="workspace-diff-input-help"
-              placeholder="Paste a local unified patch to inspect it. No patch leaves this browser."
-              className="min-h-36 font-mono text-xs"
-            />
-            <div id="workspace-diff-input-help" className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>{inputError ?? "Local presentation only — no fetch, mutation, approval, or evidence action."}</span>
-              <span className="font-mono">{Math.ceil(patchBytes / 1024)} / 512 KiB</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" onClick={() => updateDiff(SAMPLE_DIFF)}>
-                Load local fixture
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => updateDiff("")} disabled={!diff}>
-                Clear patch
-              </Button>
-            </div>
-          </div>
-          {patchFiles.length > 0 ? (
-            <nav aria-label="Changed files" className="flex flex-wrap gap-2 border-y border-admin-border py-3">
-              {patchFiles.map((file) => (
-                <Button
-                  key={file.id}
-                  type="button"
-                  size="sm"
-                  variant={activeFile?.id === file.id ? "secondary" : "ghost"}
-                  aria-current={activeFile?.id === file.id ? "page" : undefined}
-                  onClick={() => {
-                    setActiveFileId(file.id);
-                    setSelectedLines(null);
-                  }}
-                >
-                  {file.label}
+      {loading ? (
+        <div className="flex min-h-64 items-center justify-center gap-2 border border-admin-border bg-card text-sm text-muted-foreground" role="status">
+          <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> Loading broker-authoritative review artifact…
+        </div>
+      ) : loadError ? (
+        <div className="border border-amber-500/40 bg-amber-500/10 p-5" role="alert">
+          <div className="flex items-start gap-3"><AlertTriangle className="mt-0.5 size-4 text-amber-500" /><div><h2 className="text-sm font-semibold">Review artifact unavailable</h2><p className="mt-1 text-sm text-muted-foreground">{loadError}</p></div></div>
+          <Button className="mt-4" size="sm" variant="outline" onClick={() => setReload((value) => value + 1)} disabled={!scope}>Retry exact scope</Button>
+        </div>
+      ) : artifact ? (
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+          <main className="min-w-0 space-y-4">
+            <nav aria-label="Changed files" className="flex flex-wrap gap-1 border-y border-admin-border py-2">
+              {artifact.files.map((file) => (
+                <Button key={file.path} type="button" size="sm" variant={activeProof?.path === file.path ? "secondary" : "ghost"} aria-current={activeProof?.path === file.path ? "page" : undefined} onClick={() => { setActivePath(file.path); resetDraft(); }}>
+                  <span className="font-mono text-xs">{file.path}</span><Badge variant="outline" className="ml-2 text-[10px]">{file.disposition}</Badge>
                 </Button>
               ))}
             </nav>
-          ) : null}
-          <Tabs defaultValue="unified">
-            <TabsList>
-              <TabsTrigger value="unified">Unified</TabsTrigger>
-              <TabsTrigger value="split">Split</TabsTrigger>
-            </TabsList>
-            <TabsContent value="unified" className="mt-3 overflow-hidden rounded-xl border border-admin-border bg-card">
-              <div
-                className="max-h-[520px] overflow-auto motion-reduce:scroll-auto"
-                aria-label="Unified local patch preview"
-                aria-describedby="workspace-diff-selection-status"
-                tabIndex={0}
-              >
-                {isUnifiedPatch && activeFile ? (
-                  <PierrePatchDiff
-                    patch={activeFile.patch}
-                    metrics={VIRTUAL_PATCH_METRICS}
-                    selectedLines={selectedLines}
-                    options={{
-                      diffStyle: "unified",
-                      theme: DIFF_THEMES,
-                      themeType: DIFF_THEME_TYPE,
-                      overflow: "scroll",
-                      enableLineSelection: true,
-                      controlledSelection: true,
-                      onLineSelected: setSelectedLines,
-                    }}
-                  />
-                ) : diff ? (
-                  <div className="min-h-80 p-6 text-sm text-amber-700 dark:text-amber-200">
-                    This text is not a complete unified patch. Include file headers and at least one hunk before reviewing it.
-                  </div>
-                ) : (
-                  <div className="min-h-80 p-6 text-sm text-muted-foreground">
-                    Paste a bounded local unified patch or load the deterministic fixture to preview it.
-                  </div>
-                )}
-              </div>
-            </TabsContent>
-            <TabsContent value="split" className="mt-3 overflow-hidden rounded-xl border border-admin-border bg-card">
-              <div
-                className="max-h-[520px] overflow-auto motion-reduce:scroll-auto"
-                aria-label="Split local patch preview"
-                aria-describedby="workspace-diff-selection-status"
-                tabIndex={0}
-              >
-                {isUnifiedPatch && activeFile ? (
-                  <PierrePatchDiff
-                    patch={activeFile.patch}
-                    metrics={VIRTUAL_PATCH_METRICS}
-                    selectedLines={selectedLines}
-                    options={{
-                      diffStyle: "split",
-                      theme: DIFF_THEMES,
-                      themeType: DIFF_THEME_TYPE,
-                      overflow: "scroll",
-                      enableLineSelection: true,
-                      controlledSelection: true,
-                      onLineSelected: setSelectedLines,
-                    }}
-                  />
-                ) : diff ? (
-                  <div className="min-h-80 p-6 text-sm text-amber-700 dark:text-amber-200">
-                    Split review is unavailable until the local input is a complete unified patch.
-                  </div>
-                ) : (
-                  <div className="min-h-80 p-6 text-sm text-muted-foreground">
-                    Split review appears after a local patch is supplied.
-                  </div>
-                )}
-              </div>
-            </TabsContent>
-          </Tabs>
-        </div>
 
-        <aside className="space-y-3 rounded-xl border border-admin-border bg-card p-4">
-          <div className="flex items-center gap-2">
-            <SplitSquareHorizontal className="size-4 text-primary" />
-            <h2 className="text-sm font-semibold">Review summary</h2>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Badge variant="outline">{stats.files} files</Badge>
-            <Badge variant="outline" className="text-emerald-600">+{stats.added}</Badge>
-            <Badge variant="outline" className="text-rose-600">-{stats.removed}</Badge>
-          </div>
-          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-700 dark:text-amber-200">
-            Presentation-only preview. Diff review here cannot stage, reseed, attach, approve, or alter task state.
-          </div>
-          <p id="workspace-diff-selection-status" aria-live="polite" className="text-xs text-muted-foreground">
-            {selectionLabel(selectedLines)} Select a contiguous range directly in either preview; the selection stays local to this file.
-          </p>
-          <Button className="w-full gap-2" variant="outline" disabled>
-            <RotateCcw className="size-4" />
-            Governed actions pending
-          </Button>
-          <Button className="w-full gap-2" disabled>
-            <GitBranch className="size-4" />
-            Review evidence pending
-          </Button>
-        </aside>
-      </div>
+            <Tabs defaultValue="unified">
+              <TabsList><TabsTrigger value="unified">Unified</TabsTrigger><TabsTrigger value="split">Split</TabsTrigger></TabsList>
+              {(["unified", "split"] as const).map((view) => (
+                <TabsContent key={view} value={view} className="mt-3 overflow-hidden border border-admin-border bg-card">
+                  <div className="max-h-[620px] overflow-auto motion-reduce:scroll-auto" aria-label={`${view === "unified" ? "Unified" : "Split"} broker patch preview`} aria-describedby="workspace-diff-selection-status" tabIndex={0}>
+                    {activeProof?.disposition !== "text" ? (
+                      <div className="min-h-72 p-6 text-sm text-muted-foreground">{activeProof?.disposition === "binary" ? "Binary content is represented by digest proof only." : "Deleted content is represented by deletion proof only."}</div>
+                    ) : activePatchIsRenderable && activePatch ? (
+                      <PierrePatchDiff patch={activePatch.patch} metrics={VIRTUAL_PATCH_METRICS} selectedLines={selectedLines} options={{ diffStyle: view, theme: DIFF_THEMES, themeType: DIFF_THEME_TYPE, overflow: "scroll", enableLineSelection: true, controlledSelection: true, onLineSelected: (selection) => { setSelectedLines(selection); setSubmissionKeys(null); setSubmittedId(null); setSubmitError(null); } }} />
+                    ) : (
+                      <div className="min-h-72 p-6 text-sm text-amber-700 dark:text-amber-200">This text proof has no renderable unified hunk. Refresh or reconcile the broker artifact.</div>
+                    )}
+                  </div>
+                </TabsContent>
+              ))}
+            </Tabs>
+          </main>
+
+          <aside className="space-y-4 border border-admin-border bg-card p-4">
+            <div className="flex items-center gap-2"><ShieldCheck className="size-4 text-emerald-500" /><h2 className="text-sm font-semibold">Proof state</h2></div>
+            <div className="flex flex-wrap gap-2"><Badge variant="outline">broker-authoritative</Badge><Badge variant="outline">{stats.files} files</Badge><Badge variant="outline" className="text-emerald-600">+{stats.added}</Badge><Badge variant="outline" className="text-rose-600">-{stats.removed}</Badge></div>
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 border-y border-admin-border py-3 font-mono text-[11px]">
+              <dt className="text-muted-foreground">patch</dt><dd title={artifact.patch_digest}>{shortDigest(artifact.patch_digest)}</dd>
+              <dt className="text-muted-foreground">proof</dt><dd title={artifact.changed_file_proof_key}>{shortDigest(artifact.changed_file_proof_key)}</dd>
+              <dt className="text-muted-foreground">revision</dt><dd title={artifact.vcs_commit_id}>{artifact.backend}:{shortDigest(artifact.vcs_commit_id)}</dd>
+              <dt className="text-muted-foreground">file</dt><dd title={activeProof?.file_digest}>{shortDigest(activeProof?.file_digest ?? "—")}</dd>
+              <dt className="text-muted-foreground">lease</dt><dd title={activeProof?.file_lease_fence_digest}>g{activeProof?.file_lease_generation ?? "—"}:{shortDigest(activeProof?.file_lease_fence_digest ?? "—", 8)}</dd>
+              <dt className="text-muted-foreground">capability</dt><dd title={artifact.workspace_capability_fingerprint}>{shortDigest(artifact.workspace_capability_fingerprint, 8)}</dd>
+            </dl>
+
+            <section className="space-y-3" aria-labelledby="annotation-heading">
+              <div className="flex items-center gap-2"><MessageSquare className="size-4 text-primary" /><h2 id="annotation-heading" className="text-sm font-semibold">Annotation</h2></div>
+              <p id="workspace-diff-selection-status" aria-live="polite" className="text-xs text-muted-foreground">{selectionLabel(selectedLines)} {selectionRefusal ?? "Exact additions-side proof selected."}</p>
+              <Textarea value={comment} onChange={(event) => { setComment(event.target.value); setSubmissionKeys(null); setSubmittedId(null); setSubmitError(null); }} disabled={Boolean(selectionRefusal) || submitting} maxLength={8192} aria-label="Review annotation comment" placeholder="Describe a specific issue or requested change." className="min-h-28 font-mono text-xs" />
+              <p className={`text-xs ${commentTooLarge ? "text-amber-700 dark:text-amber-200" : "text-muted-foreground"}`} role={commentTooLarge ? "alert" : undefined}>{commentBytes.toLocaleString()} / 8,192 UTF-8 bytes{commentTooLarge ? " — shorten the annotation before submitting." : ""}</p>
+              {submitError ? <div className="border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-200" role="alert">{submitError} Retry reuses the same idempotency keys.</div> : null}
+              {submittedId ? <div className="border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-200" role="status">Submitted inert annotation <span className="font-mono">{shortDigest(submittedId)}</span>. No approval authority was granted.</div> : null}
+              <Button className="w-full gap-2" disabled={!canSubmit || Boolean(submittedId)} onClick={submitAnnotation}>{submitting ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> : <MessageSquare className="size-4" />}{submitError ? "Retry annotation" : "Submit annotation"}</Button>
+              <Button className="w-full gap-2" variant="outline" onClick={resetDraft}><RotateCcw className="size-4" />Reset draft</Button>
+            </section>
+
+            <section className="space-y-3 border-t border-admin-border pt-4" aria-labelledby="durable-annotations-heading">
+              <div className="flex items-center justify-between gap-2">
+                <h2 id="durable-annotations-heading" className="text-sm font-semibold">Durable annotations</h2>
+                <Badge variant="outline">{annotations.length}</Badge>
+              </div>
+              <p className="text-xs text-muted-foreground">Authoritative redacted state reloads after reconnect. Delivery uses the canonical channel ledger.</p>
+              <div className="max-h-72 space-y-2 overflow-auto" aria-live="polite">
+                {annotations.map((annotation) => (
+                  <article key={annotation.id} className="space-y-2 border border-admin-border p-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono">{annotation.path}:{annotation.start_line}{annotation.end_line === annotation.start_line ? "" : `–${annotation.end_line}`}</span>
+                      <Badge variant="outline">{annotation.delivery.state.replace("_", " ")}</Badge>
+                    </div>
+                    <p className="whitespace-pre-wrap break-words">{annotation.comment}</p>
+                    <p className="text-muted-foreground">By {annotation.principal} · {annotation.lifecycle}</p>
+                    {annotation.delivery.state === "not_delivered" ? (
+                      <Button size="sm" variant="outline" onClick={() => { setDeliveryAnnotationId(annotation.id); setDeliveryKey(null); setDeliveryError(null); }}>Prepare canonical delivery</Button>
+                    ) : (
+                      <p className="text-muted-foreground">Recipient {annotation.delivery.recipient} · message {shortDigest(annotation.delivery.message_id)}</p>
+                    )}
+                  </article>
+                ))}
+                {annotations.length === 0 ? <p className="text-xs text-muted-foreground">No durable annotations for this immutable artifact.</p> : null}
+              </div>
+              {deliveryAnnotationId ? (
+                <div className="space-y-2 border border-admin-border bg-muted/20 p-3">
+                  <Input aria-label="Delivery channel UUID" value={deliveryChannelId} onChange={(event) => { setDeliveryChannelId(event.target.value); setDeliveryKey(null); setDeliveryError(null); }} placeholder="Canonical channel UUID" />
+                  <Input aria-label="Delivery recipient principal" value={deliveryRecipient} onChange={(event) => { setDeliveryRecipient(event.target.value); setDeliveryKey(null); setDeliveryError(null); }} placeholder="Exact recipient principal" />
+                  {deliveryError ? <p role="alert" className="text-xs text-amber-700 dark:text-amber-200">{deliveryError} Retry reuses the same delivery key.</p> : null}
+                  <div className="flex gap-2">
+                    <Button size="sm" disabled={delivering || !deliveryChannelId.trim() || !deliveryRecipient.trim()} onClick={deliverSelectedAnnotation}>{delivering ? "Delivering…" : "Deliver reference"}</Button>
+                    <Button size="sm" variant="ghost" onClick={() => { setDeliveryAnnotationId(null); setDeliveryChannelId(""); setDeliveryRecipient(""); setDeliveryKey(null); setDeliveryError(null); }}>Cancel</Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">Only a bounded reference and line range enter the channel; the redacted comment remains in Company OS.</p>
+                </div>
+              ) : null}
+            </section>
+
+            <div className="border-t border-admin-border pt-4 text-xs text-muted-foreground">Annotations cannot approve, reject, stage, promote, or mutate task state.</div>
+            <Button asChild className="w-full gap-2" variant="outline"><Link href={`/workspace/approvals?focus=${encodeURIComponent(artifact.task_id)}`}><GitBranch className="size-4" />Open governed approvals</Link></Button>
+          </aside>
+        </div>
+      ) : null}
     </div>
   );
 }
