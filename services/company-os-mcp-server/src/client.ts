@@ -252,15 +252,100 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       return client.get(`/api/company/companies/${encode(companyId)}/dashboard`);
     },
 
-    company_os_list_tasks: (params: WithCompany & { state?: string; agent?: string; limit?: number }) => {
+    company_os_list_tasks: (
+      params: WithCompany & { state?: string; agent?: string; limit?: number; offset?: number },
+    ) => {
       const companyId = client.requireCompanyId(params.company_id);
       return client.get(`/api/company/companies/${encode(companyId)}/tasks`, {
-        query: { state: params.state, agent: params.agent, limit: params.limit },
+        query: { state: params.state, agent: params.agent, limit: params.limit, offset: params.offset },
       });
     },
 
-    company_os_list_task_events: (params: { task_id: string }) =>
-      client.get(`/api/company/tasks/${encode(params.task_id)}/events`),
+    company_os_list_task_events: (
+      params: WithCompany & { task_id: string; after_seq?: number; limit?: number },
+    ) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/tasks/${encode(params.task_id)}/events`,
+        { query: { after_seq: params.after_seq, limit: params.limit } },
+      );
+    },
+
+    company_os_list_agent_runs: (
+      params: WithCompany & { task_id?: string; status?: string; limit?: number; offset?: number },
+    ) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(`/api/company/companies/${encode(companyId)}/agent-runs`, {
+        query: {
+          task_id: params.task_id,
+          status: params.status,
+          limit: params.limit,
+          offset: params.offset,
+        },
+      });
+    },
+
+    company_os_get_agent_run: (params: WithCompany & { run_id: string }) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}`,
+      );
+    },
+
+    company_os_projection_health: (params: WithCompany) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(`/api/company/companies/${encode(companyId)}/flywheel/projection-health`);
+    },
+
+    company_os_list_beads_projection_proofs: (
+      params: WithCompany & { limit?: number; cursor?: string },
+    ) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(`/api/company/companies/${encode(companyId)}/beads/projection-proofs`, {
+        query: { limit: params.limit, cursor: params.cursor },
+      });
+    },
+
+    company_os_list_beads_outbox: (
+      params: WithCompany & {
+        status?: "prepared" | "executing" | "applied" | "reconciliation_required" | "refused";
+        operation?: "claim" | "close";
+        limit?: number;
+      },
+    ) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(`/api/company/companies/${encode(companyId)}/beads/outbox`, {
+        query: { status: params.status, operation: params.operation, limit: params.limit },
+      });
+    },
+
+    company_os_get_beads_outbox_operation: (
+      params: WithCompany & { operation_id: string },
+    ) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/beads/outbox/${encode(params.operation_id)}`,
+      );
+    },
+
+    company_os_list_recovery_executions: (
+      params: WithCompany & {
+        status?: "pending" | "executing" | "applied" | "failed";
+        proposal_task_id?: string;
+        limit?: number;
+        offset?: number;
+      },
+    ) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(`/api/company/companies/${encode(companyId)}/recovery-executions`, {
+        query: {
+          status: params.status,
+          proposal_task_id: params.proposal_task_id,
+          limit: params.limit,
+          offset: params.offset,
+        },
+      });
+    },
 
     company_os_upsert_customer: (
       params: WithConfirm &

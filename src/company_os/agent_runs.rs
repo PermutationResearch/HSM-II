@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::FromRow;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -78,6 +79,29 @@ impl AgentRunRow {
         }));
         self
     }
+}
+
+#[derive(FromRow, Serialize, Clone)]
+struct RunLeaseProjection {
+    run_id: Uuid,
+    native_session_id: Option<String>,
+    worker_lease_generation: Option<Uuid>,
+    worker_lease_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    worker_lease_heartbeat_at: Option<chrono::DateTime<chrono::Utc>>,
+    recovery_count: i64,
+}
+
+fn public_run_with_lease(run: AgentRunRow, lease: Option<&RunLeaseProjection>) -> Value {
+    let mut value = serde_json::to_value(run.public_projection()).unwrap_or_else(|_| json!({}));
+    if let Value::Object(object) = &mut value {
+        object.insert(
+            "lease".into(),
+            lease
+                .and_then(|lease| serde_json::to_value(lease).ok())
+                .unwrap_or(Value::Null),
+        );
+    }
+    value
 }
 
 #[derive(FromRow, Serialize)]
@@ -405,9 +429,37 @@ async fn list_agent_runs(
         )
     })?;
 
+    let run_ids = rows.iter().map(|run| run.id).collect::<Vec<_>>();
+    let leases = if run_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as::<_, RunLeaseProjection>(
+            r#"SELECT run.id AS run_id,run.native_session_id,run.worker_lease_generation,
+                      run.worker_lease_expires_at,run.worker_lease_heartbeat_at,
+                      (SELECT count(*)::bigint FROM run_execution_events event
+                       WHERE event.company_id=run.company_id AND event.run_id=run.id
+                         AND event.event_type='execution_recovered') AS recovery_count
+               FROM agent_runs run
+               WHERE run.company_id=$1 AND run.id=ANY($2)"#,
+        )
+        .bind(company_id)
+        .bind(&run_ids)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?
+    };
+    let leases = leases
+        .into_iter()
+        .map(|lease| (lease.run_id, lease))
+        .collect::<HashMap<_, _>>();
     let rows: Vec<_> = rows
         .into_iter()
-        .map(AgentRunRow::public_projection)
+        .map(|run| public_run_with_lease(run.clone(), leases.get(&run.id)))
         .collect();
     Ok(Json(
         json!({ "runs": rows, "limit": limit, "offset": offset }),
@@ -607,8 +659,26 @@ async fn get_agent_run(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    let lease = sqlx::query_as::<_, RunLeaseProjection>(
+        r#"SELECT run.id AS run_id,run.native_session_id,run.worker_lease_generation,
+                  run.worker_lease_expires_at,run.worker_lease_heartbeat_at,
+                  (SELECT count(*)::bigint FROM run_execution_events event
+                   WHERE event.company_id=run.company_id AND event.run_id=run.id
+                     AND event.event_type='execution_recovered') AS recovery_count
+           FROM agent_runs run WHERE run.company_id=$1 AND run.id=$2"#,
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
     Ok(Json(
-        json!({ "run": run.public_projection(), "feedback": feedback }),
+        json!({ "run": public_run_with_lease(run, lease.as_ref()), "feedback": feedback }),
     ))
 }
 
@@ -1624,6 +1694,100 @@ mod tests {
         assert_eq!(stored.1 .0["result_classification"], "authoritative");
         assert!(stored.1 .0.get("caller_secret").is_some());
         assert!(stored.1 .0.get("pending_completion_note").is_some());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn agent_run_reads_expose_lease_recovery_and_enforce_tenant_scope(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('agent-run-proof','Agent run proof') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let other_company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('agent-run-proof-other','Other') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'Lease proof',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let generation = Uuid::new_v4();
+        let run_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO agent_runs(
+                   company_id,task_id,external_run_id,external_system,status,native_session_id,
+                   worker_lease_generation,worker_lease_heartbeat_at,worker_lease_expires_at
+               ) VALUES($1,$2,'lease-proof','hsm','running','native-session-proof',$3,
+                        now(),now()+interval '5 minutes')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(generation)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO run_execution_events(
+                   run_id,company_id,task_id,event_seq,event_type,payload
+               ) VALUES($1,$2,$3,1,'execution_recovered','{}'::jsonb)"#,
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(task_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-agent-run-proof"),
+            Some(pool),
+        );
+
+        let list = list_agent_runs(
+            State(state.clone()),
+            Path(company_id),
+            Query(ListRunsQuery {
+                task_id: Some(task_id),
+                company_agent_id: None,
+                limit: Some(10),
+                offset: Some(0),
+                status: None,
+                needs_human: None,
+                execution_mode: None,
+                operator_inbox: None,
+            }),
+        )
+        .await
+        .expect("tenant run list")
+        .0;
+        assert_eq!(
+            list["runs"][0]["lease"]["native_session_id"],
+            "native-session-proof"
+        );
+        assert_eq!(
+            list["runs"][0]["lease"]["worker_lease_generation"],
+            generation.to_string()
+        );
+        assert_eq!(list["runs"][0]["lease"]["recovery_count"], 1);
+        assert!(list["runs"][0]["lease"]["worker_lease_heartbeat_at"].is_string());
+        assert!(list["runs"][0]["lease"]["worker_lease_expires_at"].is_string());
+
+        let detail = get_agent_run(State(state.clone()), Path((company_id, run_id)))
+            .await
+            .expect("tenant run detail")
+            .0;
+        assert_eq!(detail["run"]["id"], run_id.to_string());
+        assert_eq!(detail["run"]["lease"]["recovery_count"], 1);
+
+        let foreign = get_agent_run(State(state), Path((other_company_id, run_id)))
+            .await
+            .expect_err("another tenant must not read the run");
+        assert_eq!(foreign.0, StatusCode::NOT_FOUND);
     }
 
     fn assert_pending_run_is_masked(run: &Value) {

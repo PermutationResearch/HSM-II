@@ -89,6 +89,85 @@ test("tool handlers use default company id and build memory-search query", async
   );
 });
 
+test("lifecycle proof handlers use company-scoped paginated evidence routes", async () => {
+  const { fetchImpl, requests } = mockFetch({ ok: true });
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({
+      apiBase: "http://company.test",
+      defaultCompanyId: "11111111-1111-1111-1111-111111111111",
+      fetchImpl,
+    }),
+  );
+
+  await tools.company_os_list_tasks({ limit: 500, offset: 500 });
+  await tools.company_os_list_task_events({
+    task_id: "22222222-2222-2222-2222-222222222222",
+    after_seq: 4,
+    limit: 25,
+  });
+  await tools.company_os_list_agent_runs({ status: "running", limit: 10, offset: 20 });
+  await tools.company_os_get_agent_run({ run_id: "33333333-3333-3333-3333-333333333333" });
+  await tools.company_os_projection_health({});
+  await tools.company_os_list_beads_projection_proofs({ limit: 50, cursor: "cursor-page-1" });
+  await tools.company_os_list_recovery_executions({
+    status: "executing",
+    proposal_task_id: "44444444-4444-4444-4444-444444444444",
+    limit: 5,
+  });
+
+  assert.equal(
+    requests[0].url,
+    "http://company.test/api/company/companies/11111111-1111-1111-1111-111111111111/tasks?limit=500&offset=500",
+  );
+  assert.equal(
+    requests[1].url,
+    "http://company.test/api/company/companies/11111111-1111-1111-1111-111111111111/tasks/22222222-2222-2222-2222-222222222222/events?after_seq=4&limit=25",
+  );
+  assert.equal(
+    requests[2].url,
+    "http://company.test/api/company/companies/11111111-1111-1111-1111-111111111111/agent-runs?status=running&limit=10&offset=20",
+  );
+  assert.equal(
+    requests[3].url,
+    "http://company.test/api/company/companies/11111111-1111-1111-1111-111111111111/agent-runs/33333333-3333-3333-3333-333333333333",
+  );
+  assert.equal(
+    requests[4].url,
+    "http://company.test/api/company/companies/11111111-1111-1111-1111-111111111111/flywheel/projection-health",
+  );
+  assert.equal(
+    requests[5].url,
+    "http://company.test/api/company/companies/11111111-1111-1111-1111-111111111111/beads/projection-proofs?limit=50&cursor=cursor-page-1",
+  );
+  assert.equal(
+    requests[6].url,
+    "http://company.test/api/company/companies/11111111-1111-1111-1111-111111111111/recovery-executions?status=executing&proposal_task_id=44444444-4444-4444-4444-444444444444&limit=5",
+  );
+});
+
+test("Beads outbox proof handlers expose operation lists and immutable attempt detail", async () => {
+  const { fetchImpl, requests } = mockFetch({ ok: true });
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({
+      apiBase: "http://company.test",
+      defaultCompanyId: "11111111-1111-1111-1111-111111111111",
+      fetchImpl,
+    }),
+  );
+  await tools.company_os_list_beads_outbox({ status: "applied", operation: "close", limit: 25 });
+  await tools.company_os_get_beads_outbox_operation({
+    operation_id: "22222222-2222-2222-2222-222222222222",
+  });
+  assert.equal(
+    requests[0].url,
+    "http://company.test/api/company/companies/11111111-1111-1111-1111-111111111111/beads/outbox?status=applied&operation=close&limit=25",
+  );
+  assert.equal(
+    requests[1].url,
+    "http://company.test/api/company/companies/11111111-1111-1111-1111-111111111111/beads/outbox/22222222-2222-2222-2222-222222222222",
+  );
+});
+
 test("approval guard blocks mutating task decisions without explicit confirmation", async () => {
   const { fetchImpl } = mockFetch({ task: { id: "task-1" } });
   const client = new CompanyOsMcpClient({

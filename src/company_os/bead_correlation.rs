@@ -16,6 +16,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -479,6 +480,10 @@ pub fn router() -> Router<ConsoleState> {
             get(get_orphans),
         )
         .route(
+            "/api/company/companies/:company_id/beads/projection-proofs",
+            get(list_projection_proofs),
+        )
+        .route(
             "/api/company/companies/:company_id/beads/:bead_id/close-readiness",
             get(get_close_readiness),
         )
@@ -652,6 +657,327 @@ async fn list_correlations(
     Ok(Json(
         json!({ "correlations": rows, "limit": limit, "offset": offset }),
     ))
+}
+
+#[derive(Debug, Deserialize)]
+struct ProjectionProofQuery {
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct ProjectionProofCursor {
+    version: u8,
+    as_of: DateTime<Utc>,
+    after_bead_id: String,
+    after_task_id: Uuid,
+    after_correlation_id: Uuid,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+struct ProjectionProofRow {
+    correlation_id: Uuid,
+    bead_id: String,
+    task_id: Uuid,
+    provenance: String,
+    linked_by: String,
+    linked_at: DateTime<Utc>,
+    evidence_id: Option<Uuid>,
+    canonical_status: Option<String>,
+    evidence_digest: Option<String>,
+    source_revision: Option<String>,
+    source_snapshot_digest: Option<String>,
+    source_epoch_digest: Option<String>,
+    evidence_captured_at: Option<DateTime<Utc>>,
+    evidence_expires_at: Option<DateTime<Utc>>,
+    evidence_recorded_at: Option<DateTime<Utc>>,
+    evidence_state: String,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ProjectionIntegrityRow {
+    total_links: i64,
+    distinct_beads: i64,
+    current_evidence: i64,
+    missing_evidence: i64,
+    expired_evidence: i64,
+    canonical_status_unknown_or_null: i64,
+    malformed_source_or_evidence_digest: i64,
+    source_revision_mismatch: i64,
+    distinct_source_epochs: i64,
+    expected_canonical_beads: Option<i64>,
+    expected_linked_projections: Option<i64>,
+    expected_source_revision: Option<String>,
+}
+
+fn projection_proof_bad_request(message: impl Into<String>) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "error": message.into() })),
+    )
+}
+
+fn decode_projection_proof_cursor(
+    value: &str,
+) -> Result<ProjectionProofCursor, (StatusCode, Json<Value>)> {
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(value.trim())
+        .map_err(|_| projection_proof_bad_request("invalid projection proof cursor"))?;
+    let cursor: ProjectionProofCursor = serde_json::from_slice(&bytes)
+        .map_err(|_| projection_proof_bad_request("invalid projection proof cursor"))?;
+    if cursor.version != 1
+        || cursor.after_bead_id.trim().is_empty()
+        || cursor.after_bead_id.len() > 128
+        || cursor.as_of > Utc::now() + chrono::Duration::minutes(5)
+    {
+        return Err(projection_proof_bad_request(
+            "unsupported or invalid projection proof cursor",
+        ));
+    }
+    Ok(cursor)
+}
+
+fn encode_projection_proof_cursor(cursor: &ProjectionProofCursor) -> Result<String, sqlx::Error> {
+    let bytes = serde_json::to_vec(cursor).map_err(|error| {
+        sqlx::Error::Protocol(format!("encode projection proof cursor: {error}"))
+    })?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+}
+
+async fn list_projection_proofs(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<ProjectionProofQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let limit = query.limit.unwrap_or(100);
+    if !(1..=500).contains(&limit) {
+        return Err(projection_proof_bad_request(
+            "limit must be between 1 and 500",
+        ));
+    }
+    let cursor = query
+        .cursor
+        .as_deref()
+        .map(decode_projection_proof_cursor)
+        .transpose()?;
+    let after_bead_id = cursor.as_ref().map(|value| value.after_bead_id.as_str());
+    let after_task_id = cursor.as_ref().map(|value| value.after_task_id);
+    let after_correlation_id = cursor.as_ref().map(|value| value.after_correlation_id);
+
+    let mut tx = begin_correlation_transaction(pool, company_id)
+        .await
+        .map_err(internal)?;
+    let as_of = if let Some(cursor) = cursor.as_ref() {
+        cursor.as_of
+    } else {
+        sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?
+    };
+    let integrity = sqlx::query_as::<_, ProjectionIntegrityRow>(
+        r#"WITH latest_success AS (
+             SELECT source_revision,
+                    CASE WHEN summary->>'canonicalBeads' ~ '^[0-9]+$'
+                         THEN (summary->>'canonicalBeads')::bigint END AS expected_canonical_beads,
+                    CASE WHEN summary->>'linkedProjections' ~ '^[0-9]+$'
+                         THEN (summary->>'linkedProjections')::bigint END AS expected_linked_projections
+             FROM company_beads_projection_reconciliation_events
+             WHERE company_id=$1 AND event_type='succeeded' AND created_at <= $2
+             ORDER BY created_at DESC,id DESC LIMIT 1
+           ), snapshot_links AS (
+             SELECT correlation.bead_id,
+                    evidence.id AS evidence_id,
+                    evidence.canonical_status,
+                    evidence.snapshot_digest,
+                    evidence.source_revision,
+                    evidence.expires_at,
+                    substring(evidence.source_revision from 'beads-snapshot-sha256:([0-9a-f]{64})') AS source_snapshot_digest,
+                    substring(evidence.source_revision from 'epoch-sha256:([0-9a-f]{64})') AS source_epoch_digest
+             FROM bead_task_correlations correlation
+             LEFT JOIN LATERAL (
+               SELECT observed.id,observed.canonical_status,observed.snapshot_digest,
+                      observed.source_revision,observed.expires_at
+               FROM company_flywheel_bead_evidence observed
+               WHERE observed.company_id=correlation.company_id
+                 AND observed.bead_id=correlation.bead_id
+                 AND observed.task_id=correlation.task_id
+                 AND observed.created_at <= $2
+               ORDER BY observed.captured_at DESC,observed.id DESC LIMIT 1
+             ) evidence ON TRUE
+             WHERE correlation.company_id=$1
+               AND correlation.phase='linked'
+               AND correlation.created_at <= $2
+           )
+           SELECT count(snapshot_links.bead_id) AS total_links,
+                  count(DISTINCT snapshot_links.bead_id) AS distinct_beads,
+                  count(*) FILTER (
+                    WHERE evidence_id IS NOT NULL AND expires_at > $2
+                  ) AS current_evidence,
+                  count(*) FILTER (
+                    WHERE snapshot_links.bead_id IS NOT NULL AND evidence_id IS NULL
+                  ) AS missing_evidence,
+                  count(*) FILTER (
+                    WHERE evidence_id IS NOT NULL AND expires_at <= $2
+                  ) AS expired_evidence,
+                  count(*) FILTER (
+                    WHERE snapshot_links.bead_id IS NOT NULL
+                      AND (canonical_status IS NULL OR canonical_status='unknown')
+                  ) AS canonical_status_unknown_or_null,
+                  count(*) FILTER (
+                    WHERE evidence_id IS NOT NULL AND (
+                      snapshot_digest !~ '^[0-9a-f]{64}$'
+                      OR source_snapshot_digest IS NULL
+                      OR source_epoch_digest IS NULL
+                    )
+                  ) AS malformed_source_or_evidence_digest,
+                  count(*) FILTER (
+                    WHERE evidence_id IS NOT NULL
+                      AND latest_success.source_revision IS NOT NULL
+                      AND snapshot_links.source_revision
+                          NOT LIKE latest_success.source_revision || ';bead:%'
+                  ) AS source_revision_mismatch,
+                  count(DISTINCT (source_snapshot_digest,source_epoch_digest)) FILTER (
+                    WHERE source_snapshot_digest IS NOT NULL AND source_epoch_digest IS NOT NULL
+                  ) AS distinct_source_epochs,
+                  latest_success.expected_canonical_beads,
+                  latest_success.expected_linked_projections,
+                  latest_success.source_revision AS expected_source_revision
+           FROM (SELECT 1) anchor
+           LEFT JOIN latest_success ON TRUE
+           LEFT JOIN snapshot_links ON TRUE
+           GROUP BY latest_success.expected_canonical_beads,
+                    latest_success.expected_linked_projections,
+                    latest_success.source_revision"#,
+    )
+    .bind(company_id)
+    .bind(as_of)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let mut proofs = sqlx::query_as::<_, ProjectionProofRow>(
+        r#"SELECT correlation.id AS correlation_id,
+                  correlation.bead_id,
+                  correlation.task_id,
+                  correlation.provenance,
+                  correlation.created_by AS linked_by,
+                  correlation.created_at AS linked_at,
+                  evidence.id AS evidence_id,
+                  evidence.canonical_status,
+                  evidence.snapshot_digest AS evidence_digest,
+                  evidence.source_revision,
+                  substring(evidence.source_revision from 'beads-snapshot-sha256:([0-9a-f]{64})') AS source_snapshot_digest,
+                  substring(evidence.source_revision from 'epoch-sha256:([0-9a-f]{64})') AS source_epoch_digest,
+                  evidence.captured_at AS evidence_captured_at,
+                  evidence.expires_at AS evidence_expires_at,
+                  evidence.created_at AS evidence_recorded_at,
+                  CASE
+                    WHEN evidence.id IS NULL THEN 'missing'
+                    WHEN evidence.expires_at <= $2 THEN 'expired'
+                    ELSE 'current'
+                  END AS evidence_state
+           FROM bead_task_correlations correlation
+           LEFT JOIN LATERAL (
+             SELECT observed.id,observed.canonical_status,observed.snapshot_digest,
+                    observed.source_revision,observed.captured_at,observed.expires_at,
+                    observed.created_at
+             FROM company_flywheel_bead_evidence observed
+             WHERE observed.company_id=correlation.company_id
+               AND observed.bead_id=correlation.bead_id
+               AND observed.task_id=correlation.task_id
+               AND observed.created_at <= $2
+             ORDER BY observed.captured_at DESC,observed.id DESC
+             LIMIT 1
+           ) evidence ON TRUE
+           WHERE correlation.company_id=$1
+             AND correlation.phase='linked'
+             AND correlation.created_at <= $2
+             AND (
+               $3::text IS NULL
+               OR (correlation.bead_id,correlation.task_id,correlation.id)
+                  > ($3,$4::uuid,$5::uuid)
+             )
+           ORDER BY correlation.bead_id ASC,correlation.task_id ASC,correlation.id ASC
+           LIMIT $6"#,
+    )
+    .bind(company_id)
+    .bind(as_of)
+    .bind(after_bead_id)
+    .bind(after_task_id)
+    .bind(after_correlation_id)
+    .bind(limit + 1)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+
+    let has_more = proofs.len() > limit as usize;
+    if has_more {
+        proofs.truncate(limit as usize);
+    }
+    let next_cursor = if has_more {
+        let last = proofs.last().expect("non-empty page when has_more");
+        Some(
+            encode_projection_proof_cursor(&ProjectionProofCursor {
+                version: 1,
+                as_of,
+                after_bead_id: last.bead_id.clone(),
+                after_task_id: last.task_id,
+                after_correlation_id: last.correlation_id,
+            })
+            .map_err(internal)?,
+        )
+    } else {
+        None
+    };
+    let returned = proofs.len();
+    let mixed_source_epochs = integrity.distinct_source_epochs > 1;
+    let expected_counts_match = integrity.expected_canonical_beads
+        == Some(integrity.distinct_beads)
+        && integrity.expected_linked_projections == Some(integrity.total_links);
+    let zero_drift = expected_counts_match
+        && integrity.missing_evidence == 0
+        && integrity.expired_evidence == 0
+        && integrity.canonical_status_unknown_or_null == 0
+        && integrity.malformed_source_or_evidence_digest == 0
+        && integrity.source_revision_mismatch == 0
+        && !mixed_source_epochs
+        && (integrity.total_links == 0 || integrity.distinct_source_epochs == 1);
+    Ok(Json(json!({
+        "schema":"hsm.beads_projection.proof_page.v1",
+        "company_id":company_id,
+        "snapshot_as_of":as_of,
+        "cursor_version":1,
+        "page_size":limit,
+        "returned":returned,
+        "total_links":integrity.total_links,
+        "has_more":has_more,
+        "complete":!has_more,
+        "next_cursor":next_cursor,
+        "integrity":{
+            "distinct_beads":integrity.distinct_beads,
+            "current_evidence":integrity.current_evidence,
+            "missing_evidence":integrity.missing_evidence,
+            "expired_evidence":integrity.expired_evidence,
+            "canonical_status_unknown_or_null":integrity.canonical_status_unknown_or_null,
+            "malformed_source_or_evidence_digest":integrity.malformed_source_or_evidence_digest,
+            "source_revision_mismatch":integrity.source_revision_mismatch,
+            "distinct_source_epochs":integrity.distinct_source_epochs,
+            "mixed_source_epochs":mixed_source_epochs,
+            "expected_canonical_beads":integrity.expected_canonical_beads,
+            "expected_linked_projections":integrity.expected_linked_projections,
+            "expected_source_revision":integrity.expected_source_revision,
+            "expected_counts_match":expected_counts_match,
+            "zero_drift":zero_drift,
+        },
+        "zero_drift":zero_drift,
+        "proofs":proofs,
+    })))
 }
 
 async fn get_close_readiness(
@@ -1219,5 +1545,179 @@ mod tests {
             .linked_without_completion
             .iter()
             .all(|v| v["bead_id"].as_str() != Some("hsm-orphan-run")));
+    }
+
+    #[test]
+    fn projection_proof_cursor_is_opaque_versioned_and_round_trips() {
+        let cursor = ProjectionProofCursor {
+            version: 1,
+            as_of: Utc::now(),
+            after_bead_id: "hsm-proof-cursor".into(),
+            after_task_id: Uuid::new_v4(),
+            after_correlation_id: Uuid::new_v4(),
+        };
+        let encoded = encode_projection_proof_cursor(&cursor).expect("encode cursor");
+        assert!(!encoded.contains("hsm-proof-cursor"));
+        let decoded = decode_projection_proof_cursor(&encoded).expect("decode cursor");
+        assert_eq!(decoded.version, cursor.version);
+        assert_eq!(decoded.as_of, cursor.as_of);
+        assert_eq!(decoded.after_bead_id, cursor.after_bead_id);
+        assert_eq!(decoded.after_task_id, cursor.after_task_id);
+        assert_eq!(decoded.after_correlation_id, cursor.after_correlation_id);
+        assert!(decode_projection_proof_cursor("not-a-cursor").is_err());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn projection_proofs_are_tenant_scoped_and_snapshot_paginated(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_a = task(&pool, company_id).await;
+        let task_b = task(&pool, company_id).await;
+        let (link_a, _) = link_bead_to_task(
+            &pool,
+            company_id,
+            "hsm-proof-a",
+            task_a,
+            "canonical_br_bv_opener",
+            "owner",
+        )
+        .await
+        .expect("link a");
+        let (link_b, _) = link_bead_to_task(
+            &pool,
+            company_id,
+            "hsm-proof-b",
+            task_b,
+            "canonical_br_bv_opener",
+            "owner",
+        )
+        .await
+        .expect("link b");
+        let other_company_id = company(&pool).await;
+        let other_task_id = task(&pool, other_company_id).await;
+        link_bead_to_task(
+            &pool,
+            other_company_id,
+            "hsm-proof-foreign",
+            other_task_id,
+            "canonical_br_bv_opener",
+            "owner",
+        )
+        .await
+        .expect("foreign link");
+
+        let source_snapshot_digest = "a".repeat(64);
+        let source_epoch_digest = "b".repeat(64);
+        let source_revision = format!(
+            "beads-snapshot-sha256:{source_snapshot_digest};epoch-sha256:{source_epoch_digest}"
+        );
+        let evidence_source_revision = format!("{source_revision};bead:2026-07-30T12:00:00Z");
+        for (bead_id, task_id, digest, receipt_id, canonical_status) in [
+            (
+                "hsm-proof-a",
+                task_a,
+                "c".repeat(64),
+                link_a.receipt_id.expect("link a receipt"),
+                "in_progress",
+            ),
+            (
+                "hsm-proof-b",
+                task_b,
+                "d".repeat(64),
+                link_b.receipt_id.expect("link b receipt"),
+                "closed",
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO company_flywheel_bead_evidence
+                   (company_id,bead_id,task_id,canonical_status,snapshot_digest,captured_at,
+                    expires_at,gate_summary,capacity_summary,source_revision,recorded_by,receipt_id)
+                   VALUES($1,$2,$3,$4,$5,now(),now()+interval '1 hour',
+                          '{}'::jsonb,'{}'::jsonb,$6,'test',$7)"#,
+            )
+            .bind(company_id)
+            .bind(bead_id)
+            .bind(task_id)
+            .bind(canonical_status)
+            .bind(digest)
+            .bind(&evidence_source_revision)
+            .bind(receipt_id)
+            .execute(&pool)
+            .await
+            .expect("evidence");
+        }
+        sqlx::query(
+            r#"INSERT INTO company_beads_projection_reconciliation_events
+               (company_id,reconciliation_id,event_type,source_revision,summary)
+               VALUES($1,$2,'succeeded',$3,
+                      '{"canonicalBeads":2,"linkedProjections":2,"unresolvedProjectionDrift":0}'::jsonb)"#,
+        )
+        .bind(company_id)
+        .bind(Uuid::new_v4())
+        .bind(&source_revision)
+        .execute(&pool)
+        .await
+        .expect("successful reconciliation evidence");
+
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-projection-proofs"),
+            Some(pool.clone()),
+        );
+        let first = list_projection_proofs(
+            State(state.clone()),
+            Path(company_id),
+            Query(ProjectionProofQuery {
+                limit: Some(1),
+                cursor: None,
+            }),
+        )
+        .await
+        .expect("first page")
+        .0;
+        assert_eq!(first["company_id"], company_id.to_string());
+        assert_eq!(first["total_links"], 2);
+        assert_eq!(first["returned"], 1);
+        assert_eq!(first["has_more"], true);
+        assert_eq!(first["complete"], false);
+        assert_eq!(first["zero_drift"], true);
+        assert_eq!(first["proofs"][0]["bead_id"], "hsm-proof-a");
+
+        let task_c = task(&pool, company_id).await;
+        link_bead_to_task(
+            &pool,
+            company_id,
+            "hsm-proof-after-snapshot",
+            task_c,
+            "canonical_br_bv_opener",
+            "owner",
+        )
+        .await
+        .expect("later link");
+
+        let second = list_projection_proofs(
+            State(state),
+            Path(company_id),
+            Query(ProjectionProofQuery {
+                limit: Some(1),
+                cursor: Some(first["next_cursor"].as_str().expect("next cursor").into()),
+            }),
+        )
+        .await
+        .expect("second page")
+        .0;
+        assert_eq!(second["snapshot_as_of"], first["snapshot_as_of"]);
+        assert_eq!(second["total_links"], 2);
+        assert_eq!(second["integrity"], first["integrity"]);
+        assert_eq!(second["zero_drift"], true);
+        assert_eq!(second["returned"], 1);
+        assert_eq!(second["has_more"], false);
+        assert_eq!(second["complete"], true);
+        assert!(second["next_cursor"].is_null());
+        assert_eq!(second["proofs"][0]["bead_id"], "hsm-proof-b");
+        assert!(second["proofs"]
+            .as_array()
+            .expect("proofs")
+            .iter()
+            .all(|proof| proof["bead_id"] != "hsm-proof-foreign"
+                && proof["bead_id"] != "hsm-proof-after-snapshot"));
     }
 }

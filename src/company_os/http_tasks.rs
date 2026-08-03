@@ -238,6 +238,10 @@ pub fn router() -> Router<ConsoleState> {
             get(list_tasks).post(create_task),
         )
         .route(
+            "/api/company/companies/:company_id/recovery-executions",
+            get(list_recovery_executions),
+        )
+        .route(
             "/api/company/companies/:company_id/tasks/:task_id",
             delete(delete_task),
         )
@@ -860,6 +864,89 @@ async fn post_task_harness_overlay(
     .await;
 
     Ok(Json(json!({ "ok": true, "context_notes": new_notes })))
+}
+
+#[derive(Deserialize, Default)]
+struct ListRecoveryExecutionsQuery {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    proposal_task_id: Option<Uuid>,
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    offset: Option<i64>,
+}
+
+async fn list_recovery_executions(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<ListRecoveryExecutionsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let status = query
+        .status
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty());
+    if status
+        .as_deref()
+        .is_some_and(|value| !matches!(value, "pending" | "executing" | "applied" | "failed"))
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"unknown recovery execution status"})),
+        ));
+    }
+    let limit = query.limit.unwrap_or(100);
+    let offset = query.offset.unwrap_or(0);
+    if !(1..=500).contains(&limit) || !(0..=100_000).contains(&offset) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"bounded recovery execution pagination required"})),
+        ));
+    }
+    let rows: Vec<Value> = sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+                 'id',outbox.id,
+                 'company_id',outbox.company_id,
+                 'proposal_task_id',outbox.proposal_task_id,
+                 'failed_task_id',outbox.failed_task_id,
+                 'action',outbox.action,
+                 'approval_event_seq',outbox.approval_event_seq,
+                 'status',outbox.status,
+                 'attempt_count',outbox.attempt_count,
+                 'next_attempt_at',outbox.next_attempt_at,
+                 'lease_generation',outbox.lease_generation,
+                 'lease_expires_at',outbox.lease_expires_at,
+                 'last_error',outbox.last_error,
+                 'created_at',outbox.created_at,
+                 'updated_at',outbox.updated_at,
+                 'applied_at',outbox.applied_at)
+           FROM company_recovery_execution_outbox outbox
+           WHERE outbox.company_id=$1
+             AND ($2::text IS NULL OR outbox.status=$2)
+             AND ($3::uuid IS NULL OR outbox.proposal_task_id=$3)
+           ORDER BY outbox.created_at DESC,outbox.id DESC
+           LIMIT $4 OFFSET $5"#,
+    )
+    .bind(company_id)
+    .bind(status)
+    .bind(query.proposal_task_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await
+    .map_err(task_db_err)?;
+    let next_offset = (rows.len() == limit as usize).then_some(offset + limit);
+    Ok(Json(redact_value(&json!({
+        "company_id":company_id,
+        "executions":rows,
+        "limit":limit,
+        "offset":offset,
+        "next_offset":next_offset,
+    }))))
 }
 
 #[derive(Deserialize, Default)]
@@ -5952,5 +6039,96 @@ mod governance_adoption_tests {
             "secret leaked: {}",
             payload.0
         );
+    }
+
+    async fn seed_pending_recovery_execution(pool: &PgPool, slug: &str) -> (Uuid, Uuid, Uuid) {
+        let (company_id, failed_task_id) = test_company_and_task(pool, slug).await;
+        let proposal_task_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO tasks(
+                   company_id,title,state,display_number,parent_task_id,requires_human,capability_refs
+               ) VALUES(
+                   $1,'Recovery proposal','in_progress',2,$2,false,
+                   '[{"kind":"replanner","ref":"replan_proposal"}]'::jsonb
+               ) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(failed_task_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed recovery proposal");
+        let approval = super::super::execution_log::append(
+            pool,
+            proposal_task_id,
+            company_id,
+            "recovery_proposal_approved",
+            "owner",
+            json!({
+                "failed_task_id":failed_task_id,
+                "proposal_task_id":proposal_task_id,
+                "recovery":"retry",
+            }),
+        )
+        .await
+        .expect("seed recovery approval");
+        let execution_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_recovery_execution_outbox(
+                   company_id,proposal_task_id,failed_task_id,action,approval_event_seq
+               ) VALUES($1,$2,$3,'retry',$4) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(proposal_task_id)
+        .bind(failed_task_id)
+        .bind(approval.seq)
+        .fetch_one(pool)
+        .await
+        .expect("seed recovery execution");
+        (company_id, proposal_task_id, execution_id)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn recovery_execution_reads_are_bounded_stable_and_tenant_scoped(pool: PgPool) {
+        let (company_id, proposal_task_id, execution_id) =
+            seed_pending_recovery_execution(&pool, "recovery-read-owner").await;
+        let (other_company_id, _, other_execution_id) =
+            seed_pending_recovery_execution(&pool, "recovery-read-other").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-recovery-read"),
+            Some(pool),
+        );
+
+        let page = list_recovery_executions(
+            State(state.clone()),
+            Path(company_id),
+            Query(ListRecoveryExecutionsQuery {
+                status: Some("pending".into()),
+                proposal_task_id: Some(proposal_task_id),
+                limit: Some(1),
+                offset: Some(0),
+            }),
+        )
+        .await
+        .expect("owner recovery page")
+        .0;
+        assert_eq!(page["company_id"], company_id.to_string());
+        assert_eq!(page["executions"].as_array().map(Vec::len), Some(1));
+        assert_eq!(page["executions"][0]["id"], execution_id.to_string());
+        assert_eq!(page["executions"][0]["status"], "pending");
+        assert_eq!(page["executions"][0]["attempt_count"], 0);
+
+        let foreign_page = list_recovery_executions(
+            State(state),
+            Path(other_company_id),
+            Query(ListRecoveryExecutionsQuery {
+                status: None,
+                proposal_task_id: Some(proposal_task_id),
+                limit: Some(10),
+                offset: Some(0),
+            }),
+        )
+        .await
+        .expect("foreign filter is an empty page")
+        .0;
+        assert_eq!(foreign_page["executions"].as_array().map(Vec::len), Some(0));
+        assert_ne!(execution_id, other_execution_id);
     }
 }

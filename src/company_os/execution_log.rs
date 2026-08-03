@@ -379,6 +379,10 @@ impl From<sqlx::Error> for ForkError {
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
+            "/api/company/companies/:company_id/tasks/:task_id/events",
+            axum::routing::get(get_company_execution_events_handler),
+        )
+        .route(
             "/api/company/tasks/:task_id/execution-events",
             axum::routing::post(post_append_execution_event),
         )
@@ -386,6 +390,60 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/tasks/:task_id/fork",
             axum::routing::post(post_fork_task),
         )
+}
+
+pub async fn get_company_execution_events_handler(
+    Path((company_id, task_id)): Path<(Uuid, Uuid)>,
+    Query(q): Query<EventsQuery>,
+    State(st): State<ConsoleState>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let limit = q.limit.clamp(1, 2000);
+    let after_seq = q.after_seq.unwrap_or(0).max(0);
+    let task_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE company_id=$1 AND id=$2)")
+            .bind(company_id)
+            .bind(task_id)
+            .fetch_one(pool)
+            .await
+            .map_err(db_err)?;
+    if !task_exists {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"task not found in company"})),
+        ));
+    }
+    let mut rows = sqlx::query_as::<_, ExecutionEventRow>(
+        r#"SELECT id,seq,event_type,actor,payload,created_at
+           FROM task_events
+           WHERE company_id=$1 AND task_id=$2 AND seq>$3
+           ORDER BY seq ASC LIMIT $4"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .bind(after_seq)
+    .bind(limit + 1)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    let has_more = rows.len() > limit as usize;
+    if has_more {
+        rows.truncate(limit as usize);
+    }
+    let last_seq = rows.last().map(|row| row.seq);
+    let items = rows.iter().map(row_to_json).collect::<Vec<_>>();
+    Ok(Json(json!({
+        "company_id":company_id,
+        "task_id":task_id,
+        "events":items,
+        "after_seq":after_seq,
+        "last_seq":last_seq,
+        "next_after_seq":has_more.then_some(last_seq).flatten(),
+        "has_more":has_more,
+        "limit":limit,
+    })))
 }
 
 async fn post_append_execution_event(
@@ -1012,6 +1070,83 @@ mod tests {
                 .expect("task parent counter must exist");
         assert_eq!(owner_event_count, 0);
         assert_eq!(parent_counter, 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn company_event_read_is_tenant_scoped_and_monotonically_paginated(pool: PgPool) {
+        let (company_id, task_id) = seed_task(&pool, "event-read-owner").await;
+        let (other_company_id, other_task_id) = seed_task(&pool, "event-read-other").await;
+        for index in 1..=3 {
+            append(
+                &pool,
+                task_id,
+                company_id,
+                "proof_event",
+                "test",
+                json!({"index": index}),
+            )
+            .await
+            .expect("append owner event");
+        }
+        append(
+            &pool,
+            other_task_id,
+            other_company_id,
+            "other_event",
+            "test",
+            json!({}),
+        )
+        .await
+        .expect("append other event");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-company-event-read"),
+            Some(pool),
+        );
+
+        let first = get_company_execution_events_handler(
+            Path((company_id, task_id)),
+            Query(EventsQuery {
+                after_seq: None,
+                limit: 2,
+            }),
+            State(state.clone()),
+        )
+        .await
+        .expect("first page")
+        .0;
+        assert_eq!(first["events"].as_array().map(Vec::len), Some(2));
+        assert_eq!(first["events"][0]["seq"], 1);
+        assert_eq!(first["events"][1]["seq"], 2);
+        assert_eq!(first["has_more"], true);
+        assert_eq!(first["next_after_seq"], 2);
+
+        let second = get_company_execution_events_handler(
+            Path((company_id, task_id)),
+            Query(EventsQuery {
+                after_seq: first["next_after_seq"].as_i64(),
+                limit: 2,
+            }),
+            State(state.clone()),
+        )
+        .await
+        .expect("second page")
+        .0;
+        assert_eq!(second["events"].as_array().map(Vec::len), Some(1));
+        assert_eq!(second["events"][0]["seq"], 3);
+        assert_eq!(second["has_more"], false);
+        assert!(second["next_after_seq"].is_null());
+
+        let cross_tenant = get_company_execution_events_handler(
+            Path((other_company_id, task_id)),
+            Query(EventsQuery {
+                after_seq: None,
+                limit: 10,
+            }),
+            State(state),
+        )
+        .await
+        .expect_err("foreign task must not be readable through another company");
+        assert_eq!(cross_tenant.0, StatusCode::NOT_FOUND);
     }
 
     #[sqlx::test(migrations = "./migrations")]

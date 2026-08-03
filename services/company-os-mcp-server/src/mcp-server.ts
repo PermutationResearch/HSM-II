@@ -91,21 +91,97 @@ tool(
 
 tool(
   "company_os_list_tasks",
-  "List Company OS tasks with optional state, agent, and limit filters.",
+  "List Company OS tasks with validated state/agent filters and bounded deterministic pagination.",
   {
     company_id: companyId,
     state: z.string().optional(),
     agent: z.string().optional(),
     limit: z.number().int().min(1).max(500).optional(),
+    offset: z.number().int().min(0).max(100_000).optional(),
   },
   (input) => tools.company_os_list_tasks(input),
 );
 
 tool(
   "company_os_list_task_events",
-  "List immutable audit/task events for one task.",
-  { task_id: z.string().describe("Task UUID.") },
+  "List company-scoped immutable task events with monotonic catch-up pagination.",
+  {
+    company_id: companyId,
+    task_id: z.string().uuid().describe("Task UUID."),
+    after_seq: z.number().int().min(0).optional(),
+    limit: z.number().int().min(1).max(2000).optional(),
+  },
   (input) => tools.company_os_list_task_events(input),
+);
+
+tool(
+  "company_os_list_agent_runs",
+  "List Company OS agent runs, including native session, lease generation, heartbeat, expiry, and recovery count.",
+  {
+    company_id: companyId,
+    task_id: z.string().uuid().optional(),
+    status: z.string().optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+    offset: z.number().int().min(0).max(100_000).optional(),
+  },
+  (input) => tools.company_os_list_agent_runs(input),
+);
+
+tool(
+  "company_os_get_agent_run",
+  "Get one Company OS agent run with lease/recovery projection and feedback timeline.",
+  { company_id: companyId, run_id: z.string().uuid() },
+  (input) => tools.company_os_get_agent_run(input),
+);
+
+tool(
+  "company_os_projection_health",
+  "Read durable Beads projection reconciliation health, revision, failure, and zero-drift evidence.",
+  { company_id: companyId },
+  (input) => tools.company_os_projection_health(input),
+);
+
+tool(
+  "company_os_list_beads_projection_proofs",
+  "Scan every company-scoped Bead-to-task link with exact canonical status, immutable evidence/source digests, freshness, and stable snapshot-bound keyset pagination. Follow next_cursor until complete=true.",
+  {
+    company_id: companyId,
+    limit: z.number().int().min(1).max(500).optional(),
+    cursor: z.string().min(1).max(2048).optional(),
+  },
+  (input) => tools.company_os_list_beads_projection_proofs(input),
+);
+
+tool(
+  "company_os_list_beads_outbox",
+  "List durable Company OS → Beads claim/close intents and their terminal settlement state.",
+  {
+    company_id: companyId,
+    status: z.enum(["prepared", "executing", "applied", "reconciliation_required", "refused"]).optional(),
+    operation: z.enum(["claim", "close"]).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  },
+  (input) => tools.company_os_list_beads_outbox(input),
+);
+
+tool(
+  "company_os_get_beads_outbox_operation",
+  "Read one durable Beads outbox operation with attempts, immutable results, and ordered lifecycle events.",
+  { company_id: companyId, operation_id: z.string().uuid() },
+  (input) => tools.company_os_get_beads_outbox_operation(input),
+);
+
+tool(
+  "company_os_list_recovery_executions",
+  "List durable approved-recovery executions with action, approval identity, lease generation, attempts, and terminal status.",
+  {
+    company_id: companyId,
+    status: z.enum(["pending", "executing", "applied", "failed"]).optional(),
+    proposal_task_id: z.string().uuid().optional(),
+    limit: z.number().int().min(1).max(500).optional(),
+    offset: z.number().int().min(0).max(100_000).optional(),
+  },
+  (input) => tools.company_os_list_recovery_executions(input),
 );
 
 tool(
