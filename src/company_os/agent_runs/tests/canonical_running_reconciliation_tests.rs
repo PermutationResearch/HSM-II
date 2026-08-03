@@ -15,7 +15,7 @@ async fn exact_trace_and_no_evidence_receive_distinct_receipted_dispositions(poo
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("ALTER TABLE agent_runs DISABLE TRIGGER agent_runs_single_canonical_running_task")
+    sqlx::query("ALTER TABLE agent_runs_stored DISABLE TRIGGER agent_runs_single_canonical_running_task")
         .execute(&pool)
         .await
         .unwrap();
@@ -25,7 +25,7 @@ async fn exact_trace_and_no_evidence_receive_distinct_receipted_dispositions(poo
     let unknown: Uuid = sqlx::query_scalar(
         "INSERT INTO agent_runs(company_id,task_id,external_system,status,started_at) VALUES($1,$2,'hsm','running',now()-interval '7 days') RETURNING id",
     ).bind(company).bind(task).fetch_one(&pool).await.unwrap();
-    sqlx::query("ALTER TABLE agent_runs ENABLE TRIGGER agent_runs_single_canonical_running_task")
+    sqlx::query("ALTER TABLE agent_runs_stored ENABLE TRIGGER agent_runs_single_canonical_running_task")
         .execute(&pool)
         .await
         .unwrap();
@@ -52,7 +52,7 @@ async fn exact_trace_and_no_evidence_receive_distinct_receipted_dispositions(poo
     assert_eq!(unknown_receipt.2 .0["trace_count"], 0);
 
     sqlx::query(
-        "CREATE UNIQUE INDEX uq_agent_runs_one_canonical_running_per_task ON agent_runs(company_id,task_id) WHERE status='running' AND task_id IS NOT NULL AND external_system IN ('hsm','hsm_auto','external_adapter') AND COALESCE(meta->>'task_lifecycle_authority','canonical')<>'none'",
+        "CREATE UNIQUE INDEX uq_agent_runs_one_canonical_running_per_task ON agent_runs_stored(company_id,task_id) WHERE status='running' AND task_id IS NOT NULL AND external_system IN ('hsm','hsm_auto','external_adapter') AND COALESCE(meta->>'task_lifecycle_authority','canonical')<>'none'",
     ).execute(&pool).await.unwrap();
     let replay: (i64, i64) =
         sqlx::query_as("SELECT * FROM company_reconcile_stale_canonical_running_agent_runs()")

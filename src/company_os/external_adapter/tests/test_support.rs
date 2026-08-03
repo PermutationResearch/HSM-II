@@ -24,7 +24,7 @@ pub(super) async fn reject_external_governance_action(pool: &PgPool, action: &st
         "test governance action must be safe to embed in DDL"
     );
     sqlx::query(&format!(
-        "ALTER TABLE governance_events ADD CONSTRAINT reject_selected_external_governance CHECK (action <> '{action}')"
+        "ALTER TABLE governance_events_stored ADD CONSTRAINT reject_selected_external_governance CHECK (action <> '{action}')"
     ))
     .execute(pool)
     .await

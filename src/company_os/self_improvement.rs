@@ -3128,7 +3128,7 @@ mod tests {
             r#"CREATE FUNCTION fail_weekly_platform_child_receipt() RETURNS trigger AS $$
                BEGIN IF NEW.action='self_improvement_weekly_nudge' THEN
                    RAISE EXCEPTION 'forced child receipt failure'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql;
-               CREATE TRIGGER fail_weekly_platform_child_receipt_trg BEFORE INSERT ON governance_events
+               CREATE TRIGGER fail_weekly_platform_child_receipt_trg BEFORE INSERT ON governance_events_stored
                FOR EACH ROW EXECUTE FUNCTION fail_weekly_platform_child_receipt();"#,
         ).execute(&pool).await.expect("install child receipt failure");
         assert!(commit_weekly_nudge_effect(
@@ -3668,7 +3668,7 @@ mod tests {
         sqlx::raw_sql(
             r#"CREATE FUNCTION fail_canary_operation_finalize() RETURNS trigger AS $$
                BEGIN IF NEW.action='global_weekly_nudge_completed' THEN RAISE EXCEPTION 'forced finalize'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql;
-               CREATE TRIGGER fail_canary_operation_finalize_trg BEFORE INSERT ON governance_events
+               CREATE TRIGGER fail_canary_operation_finalize_trg BEFORE INSERT ON governance_events_stored
                FOR EACH ROW EXECUTE FUNCTION fail_canary_operation_finalize();"#,
         ).execute(&pool).await.expect("install canary finalize failure");
         assert!(
@@ -3676,7 +3676,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        sqlx::raw_sql("DROP TRIGGER fail_canary_operation_finalize_trg ON governance_events; DROP FUNCTION fail_canary_operation_finalize()")
+        sqlx::raw_sql("DROP TRIGGER fail_canary_operation_finalize_trg ON governance_events_stored; DROP FUNCTION fail_canary_operation_finalize()")
             .execute(&pool).await.expect("drop canary finalize failure");
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         let (generation_two, _) = claim_weekly_platform_operation_for(&pool, operation.id, 30.0)
@@ -3736,7 +3736,7 @@ mod tests {
             r#"CREATE FUNCTION fail_weekly_platform_finalize() RETURNS trigger AS $$
                BEGIN IF NEW.action='global_weekly_nudge_completed' THEN
                    RAISE EXCEPTION 'forced finalize failure'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql;
-               CREATE TRIGGER fail_weekly_platform_finalize_trg BEFORE INSERT ON governance_events
+               CREATE TRIGGER fail_weekly_platform_finalize_trg BEFORE INSERT ON governance_events_stored
                FOR EACH ROW EXECUTE FUNCTION fail_weekly_platform_finalize();"#,
         ).execute(&pool).await.expect("install finalize failure");
         assert!(
@@ -3751,7 +3751,7 @@ mod tests {
             persisted_before_retry, 1,
             "child commit survives finalize rollback"
         );
-        sqlx::raw_sql("DROP TRIGGER fail_weekly_platform_finalize_trg ON governance_events; DROP FUNCTION fail_weekly_platform_finalize()")
+        sqlx::raw_sql("DROP TRIGGER fail_weekly_platform_finalize_trg ON governance_events_stored; DROP FUNCTION fail_weekly_platform_finalize()")
             .execute(&pool).await.expect("remove finalize failure");
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         let (generation_two, _) = claim_weekly_platform_operation_for(&pool, operation.id, 30.0)
@@ -4317,7 +4317,7 @@ mod tests {
                END;
                $$ LANGUAGE plpgsql;
                CREATE TRIGGER fail_weekly_nudge_receipt
-                   BEFORE INSERT ON governance_events
+                   BEFORE INSERT ON governance_events_stored
                    FOR EACH ROW EXECUTE FUNCTION fail_weekly_nudge_receipt();"#,
         )
         .execute(&pool)
@@ -4440,7 +4440,7 @@ mod tests {
                END;
                $$ LANGUAGE plpgsql;
                CREATE TRIGGER fail_self_improvement_apply_receipt
-                   BEFORE INSERT ON governance_events
+                   BEFORE INSERT ON governance_events_stored
                    FOR EACH ROW EXECUTE FUNCTION fail_self_improvement_apply_receipt();"#,
         )
         .execute(&pool)

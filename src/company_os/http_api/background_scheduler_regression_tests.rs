@@ -38,7 +38,7 @@ async fn auto_dispatch_claim_rolls_back_when_its_receipt_fails(pool: PgPool) {
     .expect("install failure function");
     sqlx::query(
         r#"CREATE TRIGGER fail_dispatch_claim_receipt
-               BEFORE INSERT ON governance_events
+               BEFORE INSERT ON governance_events_stored
                FOR EACH ROW EXECUTE FUNCTION fail_dispatch_claim_receipt()"#,
     )
     .execute(&pool)
@@ -142,7 +142,7 @@ async fn auto_dispatch_terminal_transition_rolls_back_when_receipt_fails(pool: P
     .expect("install failure function");
     sqlx::query(
         r#"CREATE TRIGGER fail_dispatch_terminal_receipt
-               BEFORE INSERT ON governance_events
+               BEFORE INSERT ON governance_events_stored
                FOR EACH ROW EXECUTE FUNCTION fail_dispatch_terminal_receipt()"#,
     )
     .execute(&pool)
@@ -776,7 +776,7 @@ async fn goal_completion_rolls_back_when_its_governance_receipt_fails(pool: PgPo
     .expect("install failure function");
     sqlx::query(
         r#"CREATE TRIGGER fail_goal_completion_receipt
-               BEFORE INSERT ON governance_events
+               BEFORE INSERT ON governance_events_stored
                FOR EACH ROW EXECUTE FUNCTION fail_goal_completion_receipt()"#,
     )
     .execute(&pool)

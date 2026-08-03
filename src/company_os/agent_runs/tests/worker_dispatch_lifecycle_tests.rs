@@ -45,12 +45,12 @@ async fn historical_worker_dispatch_rows_are_receipted_and_never_gain_authority(
 
     // Reproduce pre-classification rows in an isolated test database. The
     // migration trigger is disabled only for fixture construction.
-    sqlx::query("ALTER TABLE agent_runs DISABLE TRIGGER agent_runs_single_canonical_running_task")
+    sqlx::query("ALTER TABLE agent_runs_stored DISABLE TRIGGER agent_runs_single_canonical_running_task")
         .execute(&pool)
         .await
         .unwrap();
     sqlx::query(
-        "ALTER TABLE agent_runs DISABLE TRIGGER agent_runs_enforce_worker_dispatch_observational",
+        "ALTER TABLE agent_runs_stored DISABLE TRIGGER agent_runs_enforce_worker_dispatch_observational",
     )
     .execute(&pool)
     .await
@@ -81,12 +81,12 @@ async fn historical_worker_dispatch_rows_are_receipted_and_never_gain_authority(
     .fetch_one(&pool)
     .await
     .unwrap();
-    sqlx::query("ALTER TABLE agent_runs ENABLE TRIGGER agent_runs_single_canonical_running_task")
+    sqlx::query("ALTER TABLE agent_runs_stored ENABLE TRIGGER agent_runs_single_canonical_running_task")
         .execute(&pool)
         .await
         .unwrap();
     sqlx::query(
-        "ALTER TABLE agent_runs ENABLE TRIGGER agent_runs_enforce_worker_dispatch_observational",
+        "ALTER TABLE agent_runs_stored ENABLE TRIGGER agent_runs_enforce_worker_dispatch_observational",
     )
     .execute(&pool)
     .await

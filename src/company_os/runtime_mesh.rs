@@ -806,7 +806,7 @@ mod tests {
         .expect("install receipt failure function");
         sqlx::query(
             r#"CREATE TRIGGER fail_mesh_dispatch_receipt
-               BEFORE INSERT ON governance_events
+               BEFORE INSERT ON governance_events_stored
                FOR EACH ROW EXECUTE FUNCTION fail_mesh_dispatch_receipt()"#,
         )
         .execute(&pool)

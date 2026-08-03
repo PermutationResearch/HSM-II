@@ -2287,6 +2287,7 @@ mod tests {
         assert!(output.contains("truncated"));
     }
 
+    #[cfg(feature = "wasm-tools")]
     #[tokio::test]
     async fn wasm_provider_executes_with_capability_sandbox() {
         let _env = approval_env_lock().lock().await;
@@ -2359,6 +2360,42 @@ mod tests {
         assert_eq!(output, "wasm ok");
         let _ = std::fs::remove_file(&wasm_path);
         let _ = std::fs::remove_dir(&workspace);
+    }
+
+    #[cfg(not(feature = "wasm-tools"))]
+    #[tokio::test]
+    async fn wasm_provider_fails_closed_when_support_is_not_compiled() {
+        let _env = approval_env_lock().lock().await;
+        let _appr = approval_allow_keys(&["tool:wasm_transform@wasm-plugin"]);
+        let mut registry = ToolRegistry::new();
+        registry.register_wasm_plugin_provider(
+            "wasm-plugin",
+            "fixture.wasm",
+            vec!["transform".into()],
+            vec![WasmCapability::ReadWorkspace],
+        );
+        registry
+            .register_external_tool(tool_schema("wasm_transform"), "wasm-plugin")
+            .expect("register wasm tool");
+        let provider = registry
+            .provider_for("wasm_transform")
+            .cloned()
+            .expect("provider should exist");
+        let executor = ToolExecutor::new();
+
+        let result = executor
+            .execute_with_provider(
+                Some(&provider),
+                "wasm_transform",
+                &json!({ "prompt": "integrate" }),
+            )
+            .await;
+
+        assert!(matches!(
+            result,
+            Err(ToolError::InvalidArguments(message))
+                if message == "wasm tool support is not compiled; enable wasm-tools"
+        ));
     }
 
     #[cfg(feature = "wasm-tools")]

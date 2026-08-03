@@ -595,10 +595,21 @@ mod tests {
         .expect("read parent-owned event sequence migration")
     }
 
+    async fn restore_pre_retention_agent_runs_table(pool: &PgPool) {
+        sqlx::raw_sql(
+            r#"DROP VIEW agent_runs;
+               ALTER TABLE agent_runs_stored RENAME TO agent_runs;"#,
+        )
+        .execute(pool)
+        .await
+        .expect("restore the physical agent_runs table used by the historical migration");
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn parent_event_sequence_migration_backfills_and_verifies_exact_definitions(
         pool: PgPool,
     ) {
+        restore_pre_retention_agent_runs_table(&pool).await;
         sqlx::raw_sql(
             r#"DROP TRIGGER IF EXISTS task_events_sync_parent_sequence_trg ON task_events;
                DROP TRIGGER IF EXISTS run_execution_events_sync_parent_sequence_trg
@@ -761,6 +772,7 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn parent_event_sequence_migration_rejects_same_named_wrong_constraints(pool: PgPool) {
+        restore_pre_retention_agent_runs_table(&pool).await;
         sqlx::raw_sql(
             r#"ALTER TABLE tasks
                    DROP CONSTRAINT IF EXISTS tasks_next_event_seq_nonnegative_chk;
@@ -788,6 +800,7 @@ mod tests {
     async fn parent_event_sequence_migration_rejects_same_named_wrong_compatibility_triggers(
         pool: PgPool,
     ) {
+        restore_pre_retention_agent_runs_table(&pool).await;
         sqlx::raw_sql(
             r#"DROP TRIGGER IF EXISTS task_events_sync_parent_sequence_trg ON task_events;
                DROP TRIGGER IF EXISTS run_execution_events_sync_parent_sequence_trg

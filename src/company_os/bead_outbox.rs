@@ -2220,7 +2220,7 @@ mod tests {
         .unwrap();
         sqlx::query(
             r#"CREATE TRIGGER reject_terminal_receipt_for_test
-               BEFORE INSERT ON governance_events
+               BEFORE INSERT ON governance_events_stored
                FOR EACH ROW EXECUTE FUNCTION reject_terminal_receipt_for_test()"#,
         )
         .execute(&pool)
