@@ -80,9 +80,11 @@ async fn prepare_guided_claim(
            ON CONFLICT DO NOTHING"#,
     )
     .bind(company_id)
-    .bind(crate::company_os::work_package_governance::hash_principal_token(
-        TEST_SELECTION_PRINCIPAL_TOKEN,
-    ))
+    .bind(
+        crate::company_os::work_package_governance::hash_principal_token(
+            TEST_SELECTION_PRINCIPAL_TOKEN,
+        ),
+    )
     .bind(operator_id)
     .execute(pool)
     .await
@@ -174,6 +176,41 @@ async fn settle_guided_claim(pool: &PgPool, company_id: Uuid, operation_id: Uuid
     )
     .await
     .unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn auto_dispatch_categorically_excludes_recovery_proposals(pool: PgPool) {
+    let (company_id, parent_id) =
+        seed_scheduler_task(&pool, "dispatch-recovery-proposal-exclusion").await;
+    let proposal_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO tasks(
+               company_id,title,state,owner_persona,display_number,parent_task_id,
+               requires_human,capability_refs)
+           VALUES($1,'Recovery proposal','open','operator',2,$2,false,
+                  '[{"kind":"replanner","ref":"replan_proposal"}]')
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(parent_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed released recovery proposal");
+
+    let claim = claim_auto_dispatch(&pool, proposal_id, company_id)
+        .await
+        .expect("claim attempt");
+    assert!(claim.is_none());
+    let projection: (String, i64) = sqlx::query_as(
+        r#"SELECT task.state,
+                  (SELECT count(*) FROM agent_runs run
+                    WHERE run.company_id=task.company_id AND run.task_id=task.id)
+             FROM tasks task WHERE task.id=$1"#,
+    )
+    .bind(proposal_id)
+    .fetch_one(&pool)
+    .await
+    .expect("proposal projection");
+    assert_eq!(projection, ("open".into(), 0));
 }
 
 #[sqlx::test(migrations = "./migrations")]

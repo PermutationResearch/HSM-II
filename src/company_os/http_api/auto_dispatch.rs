@@ -78,6 +78,8 @@ pub(super) async fn claim_auto_dispatch(
                UPDATE tasks AS t SET state='in_progress', updated_at=now()
                WHERE t.id=$1 AND t.company_id=$2 AND t.state='open'
                  AND t.requires_human=false
+                 AND NOT t.capability_refs @>
+                     '[{{"kind":"replanner","ref":"replan_proposal"}}]'::jsonb
                  AND {dependency_gate}
                  AND NOT EXISTS (
                      SELECT 1 FROM agent_runs running

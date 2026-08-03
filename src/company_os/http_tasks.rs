@@ -1869,11 +1869,6 @@ async fn post_task_decision(
             Json(json!({ "error": "decision_mode must be auto|admin_required|blocked" })),
         ));
     };
-    let next_state = match decision {
-        "blocked" => "blocked",
-        "admin_required" => "waiting_admin",
-        _ => "open",
-    };
     let reason = redact_text(body.reason.trim());
     let status_reason = if reason.is_empty() {
         format!("policy:{decision}")
@@ -1906,6 +1901,50 @@ async fn post_task_decision(
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "admin").await?;
     require_human_task_authority_tx(&mut tx, company_id, &actor, &governance).await?;
+    let task_identity: (Option<Uuid>, SqlxJson<Value>) = sqlx::query_as(
+        "SELECT parent_task_id,capability_refs FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE",
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(task_db_err)?;
+    let recovery_parent = task_identity.0.filter(|_| {
+        task_identity.1 .0.as_array().is_some_and(|refs| {
+            refs.iter().any(|reference| {
+                reference.get("kind").and_then(Value::as_str) == Some("replanner")
+                    && reference.get("ref").and_then(Value::as_str)
+                        == Some(super::replanner::PROPOSAL_MARKER)
+            })
+        })
+    });
+    let recovery_action = if recovery_parent.is_some() && decision == "auto" {
+        Some(
+            super::replanner::RecoveryAction::from_status_reason(Some(&status_reason)).ok_or_else(
+                || {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error":"approved recovery reason must select retry, re-decompose, or cancel downstream"
+                        })),
+                    )
+                },
+            )?,
+        )
+    } else {
+        None
+    };
+    // Approved recovery proposals are owned by the durable replanner outbox,
+    // never released as ordinary `open` work that generic auto-dispatch may claim.
+    let next_state = if recovery_action.is_some() {
+        "in_progress"
+    } else {
+        match decision {
+            "blocked" => "blocked",
+            "admin_required" => "waiting_admin",
+            _ => "open",
+        }
+    };
     if let Some(k) = headers
         .get("Idempotency-Key")
         .and_then(|v| v.to_str().ok())
@@ -1946,7 +1985,7 @@ async fn post_task_decision(
         }
     }
 
-    if decision == "auto" {
+    if decision == "auto" && recovery_parent.is_none() {
         if !super::task_admission::lock_task_admission_scope_tx(&mut tx, company_id, task_id)
             .await
             .map_err(task_db_err)?
@@ -1965,7 +2004,7 @@ async fn post_task_decision(
         r#"UPDATE tasks SET
             state = $2,
             status_reason = $3,
-            requires_human = CASE WHEN $2 = 'open' THEN FALSE ELSE requires_human END,
+            requires_human = CASE WHEN $2 IN ('open','in_progress') THEN FALSE ELSE requires_human END,
             updated_at = NOW()
            WHERE id = $1
            RETURNING id, company_id, primary_goal_id, project_id, goal_ancestry, title, specification, workspace_attachment_paths, capability_refs, state,
@@ -1992,7 +2031,7 @@ async fn post_task_decision(
     // work. Only the checkout boundary can move an admitted task in progress.
     // Re-use the locked readiness predicate after the controlled update so an
     // unfinished predecessor/running execution rolls back the release.
-    if decision == "auto" {
+    if decision == "auto" && recovery_parent.is_none() {
         let admission =
             super::task_admission::check_task_readiness_tx(&mut tx, company_id, task_id, &actor)
                 .await
@@ -2034,6 +2073,37 @@ async fn post_task_decision(
             .execute(&mut *tx)
             .await
             .map_err(task_db_err)?;
+    }
+    if let Some(failed_task_id) = recovery_parent {
+        let event_type = match decision {
+            "auto" => "recovery_proposal_approved",
+            "blocked" => "recovery_proposal_refused",
+            _ => "recovery_proposal_human_required",
+        };
+        let recovery = super::replanner::RecoveryAction::from_status_reason(Some(&status_reason))
+            .map(super::replanner::RecoveryAction::slug);
+        super::replanner::append_recovery_event_once_tx(
+            &mut tx,
+            company_id,
+            task_id,
+            failed_task_id,
+            event_type,
+            &actor,
+            json!({"decision_mode":decision,"recovery":recovery}),
+        )
+        .await
+        .map_err(task_db_err)?;
+        if let Some(action) = recovery_action {
+            super::replanner::enqueue_approved_recovery_tx(
+                &mut tx,
+                company_id,
+                task_id,
+                failed_task_id,
+                action,
+            )
+            .await
+            .map_err(task_db_err)?;
+        }
     }
     task_mutation_receipt_tx(
         &mut tx,
@@ -4949,6 +5019,122 @@ mod governance_adoption_tests {
                 .unwrap();
         assert_eq!(stored.0, "open");
         assert_eq!(stored.1.as_deref(), Some("policy:auto:first"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn recovery_proposal_decisions_append_atomic_lifecycle_events(pool: PgPool) {
+        let (company_id, failed_task_id) =
+            test_company_and_task(&pool, "recovery-decision-events").await;
+        let approved_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO tasks(company_id,title,state,display_number,parent_task_id,
+                                  requires_human,capability_refs)
+               VALUES($1,'Approve recovery','waiting_admin',2,$2,true,
+                      '[{"kind":"replanner","ref":"replan_proposal"}]')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(failed_task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("approved proposal");
+        let refused_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO tasks(company_id,title,state,display_number,parent_task_id,
+                                  requires_human,capability_refs)
+               VALUES($1,'Refuse recovery','waiting_admin',3,$2,true,
+                      '[{"kind":"replanner","ref":"replan_proposal"}]')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(failed_task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("refused proposal");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-recovery-decision-events"),
+            Some(pool.clone()),
+        );
+        let headers = owner_headers(&pool, company_id, "owner").await;
+
+        let approved = post_task_decision(
+            State(state.clone()),
+            headers.clone(),
+            Path(approved_id),
+            Json(PostTaskDecisionBody {
+                decision_mode: "auto".into(),
+                actor: "owner".into(),
+                reason: "retry".into(),
+            }),
+        )
+        .await
+        .expect("approve recovery");
+        assert_eq!(approved.0["task"]["state"], "in_progress");
+        assert_eq!(approved.0["task"]["requires_human"], false);
+        let _ = post_task_decision(
+            State(state),
+            headers,
+            Path(refused_id),
+            Json(PostTaskDecisionBody {
+                decision_mode: "blocked".into(),
+                actor: "owner".into(),
+                reason: "operator refused stale recovery".into(),
+            }),
+        )
+        .await
+        .expect("refuse recovery");
+
+        let events: Vec<(Uuid, String, String)> = sqlx::query_as(
+            r#"SELECT task_id,event_type,actor FROM task_events
+               WHERE task_id=ANY($1) ORDER BY task_id,event_type"#,
+        )
+        .bind(vec![approved_id, refused_id])
+        .fetch_all(&pool)
+        .await
+        .expect("decision events");
+        assert!(events.contains(&(
+            approved_id,
+            "recovery_proposal_approved".to_string(),
+            "owner".to_string()
+        )));
+        assert!(events.contains(&(
+            refused_id,
+            "recovery_proposal_refused".to_string(),
+            "owner".to_string()
+        )));
+        let queued: (String, String, i32) = sqlx::query_as(
+            "SELECT action,status,attempt_count FROM company_recovery_execution_outbox WHERE proposal_task_id=$1",
+        )
+        .bind(approved_id)
+        .fetch_one(&pool)
+        .await
+        .expect("approved recovery was enqueued atomically");
+        assert_eq!(queued, ("retry".into(), "pending".into(), 0));
+
+        super::super::replanner::replanner_tick(&pool)
+            .await
+            .expect("automatic recovery drain");
+        super::super::replanner::replanner_tick(&pool)
+            .await
+            .expect("idempotent automatic recovery drain");
+        let settled: (String, String, i32, Option<Uuid>) = sqlx::query_as(
+            r#"SELECT proposal.state,outbox.status,outbox.attempt_count,outbox.lease_generation
+                 FROM tasks proposal
+                 JOIN company_recovery_execution_outbox outbox
+                   ON outbox.proposal_task_id=proposal.id
+                WHERE proposal.id=$1"#,
+        )
+        .bind(approved_id)
+        .fetch_one(&pool)
+        .await
+        .expect("settled recovery");
+        assert_eq!(settled, ("done".into(), "applied".into(), 1, None));
+        let applied_events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM task_events WHERE task_id=$1 AND event_type='recovery_proposal_applied'",
+        )
+        .bind(approved_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(applied_events, 1);
     }
 
     #[sqlx::test(migrations = "./migrations")]
