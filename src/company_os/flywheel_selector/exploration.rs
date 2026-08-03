@@ -549,6 +549,157 @@ mod tests {
         }
     }
 
+    /// Bead `hsm-agent-flywheel-operator-rollout-bat.1.2`: "Every policy may
+    /// choose only inside an immutable slate already filtered by capability,
+    /// evidence freshness, tenancy, dependencies, holds, human gates, budgets,
+    /// capacity, model/tool allowlists, and safety policy."
+    ///
+    /// That containment is currently true by construction — every path returns
+    /// propensities built from `candidates`, and every rejection funnels into
+    /// `deterministic_shadow`, which is also built from `candidates`. Nothing
+    /// asserted it, so a future edit that computed a task id from the *policy*
+    /// rather than the slate would be a silent eligibility bypass: exploration
+    /// would nominate work the eligibility filter had already excluded, and the
+    /// existing tests would still pass because they only check the two
+    /// well-formed candidates they seeded.
+    ///
+    /// This drives every reachable outcome — the valid randomized path, each
+    /// distinct fallback reason, and the degenerate inputs — and asserts the
+    /// same containment property for all of them.
+    #[test]
+    fn exploration_can_never_nominate_a_task_outside_its_slate() {
+        let company_id = Uuid::new_v4();
+        let candidates = vec![Uuid::new_v4(), Uuid::new_v4()];
+        let slate: BTreeSet<Uuid> = candidates.iter().copied().collect();
+        let context_digest = "c".repeat(64);
+        let decision_time = Utc::now();
+        let foreign_task = Uuid::new_v4();
+
+        // A policy that names a task the eligibility filter excluded is the
+        // exact attack this invariant exists to stop.
+        //
+        // The foreign id goes in a NON-selected slot, and the rest of the
+        // proposal is left well-formed on purpose. Smuggling it into the
+        // selected slot instead would be caught by the selected-support check
+        // further down, so such a case would pass this test even if the
+        // slate binding were removed — it would prove nothing about
+        // containment. Here the only thing standing between the policy and the
+        // output is the candidate/slate comparison itself.
+        let mut smuggled = valid_proposal(company_id, &candidates, &context_digest, decision_time);
+        smuggled.propensities[0].probability = "1.000000000000000000".into();
+        smuggled.propensities[1].task_id = foreign_task;
+        smuggled.propensities[1].probability = "0.000000000000000000".into();
+
+        let mut cross_tenant =
+            valid_proposal(company_id, &candidates, &context_digest, decision_time);
+        cross_tenant.company_id = Uuid::new_v4();
+        let mut stale = valid_proposal(company_id, &candidates, &context_digest, decision_time);
+        stale.expires_at = decision_time;
+        let mut no_seed = valid_proposal(company_id, &candidates, &context_digest, decision_time);
+        no_seed.rng_seed = None;
+        let mut wrong_len = valid_proposal(company_id, &candidates, &context_digest, decision_time);
+        wrong_len.propensities.pop();
+
+        let proposals: Vec<Option<ExplorationProposal>> = vec![
+            None,
+            Some(valid_proposal(
+                company_id,
+                &candidates,
+                &context_digest,
+                decision_time,
+            )),
+            Some(smuggled),
+            Some(cross_tenant),
+            Some(stale),
+            Some(no_seed),
+            Some(wrong_len),
+        ];
+
+        for (index, proposal) in proposals.iter().enumerate() {
+            let assignment = evaluate_assignment(
+                company_id,
+                candidates[0],
+                &candidates,
+                &context_digest,
+                decision_time,
+                proposal.as_ref(),
+            );
+            let nominated: BTreeSet<Uuid> = assignment
+                .propensities
+                .iter()
+                .map(|propensity| propensity.task_id)
+                .collect();
+            assert_eq!(
+                nominated, slate,
+                "case {index}: exploration must range over exactly the slate"
+            );
+            assert!(
+                !nominated.contains(&foreign_task),
+                "case {index}: a task outside the slate reached the assignment"
+            );
+            // Whatever it selects must also be in the slate, and exactly one
+            // thing can carry the selection.
+            let selected: Vec<Uuid> = assignment
+                .propensities
+                .iter()
+                .filter(|propensity| propensity.selected)
+                .map(|propensity| propensity.task_id)
+                .collect();
+            assert_eq!(selected.len(), 1, "case {index}: exactly one selection");
+            assert!(
+                slate.contains(&selected[0]),
+                "case {index}: selected a task outside the slate"
+            );
+        }
+    }
+
+    /// Degenerate slates must fail closed rather than fabricate a choice.
+    #[test]
+    fn exploration_refuses_an_empty_or_inconsistent_slate() {
+        let company_id = Uuid::new_v4();
+        let task = Uuid::new_v4();
+        let context_digest = "c".repeat(64);
+        let decision_time = Utc::now();
+
+        // Empty slate.
+        let empty =
+            evaluate_assignment(company_id, task, &[], &context_digest, decision_time, None);
+        assert_eq!(
+            empty.fallback_reason.as_deref(),
+            Some("invalid_candidate_slate")
+        );
+        assert!(empty.propensities.is_empty(), "no slate, no nomination");
+
+        // Selected task is not in its own slate.
+        let outside = evaluate_assignment(
+            company_id,
+            task,
+            &[Uuid::new_v4()],
+            &context_digest,
+            decision_time,
+            None,
+        );
+        assert_eq!(
+            outside.fallback_reason.as_deref(),
+            Some("invalid_candidate_slate")
+        );
+
+        // Duplicated candidate: a repeated task would let one action carry two
+        // propensities and double its effective weight.
+        let duplicated = evaluate_assignment(
+            company_id,
+            task,
+            &[task, task],
+            &context_digest,
+            decision_time,
+            None,
+        );
+        assert_eq!(
+            duplicated.fallback_reason.as_deref(),
+            Some("invalid_candidate_slate")
+        );
+    }
+
     #[test]
     fn exploration_valid_shadow_policy_preserves_exact_propensities_and_rng_evidence() {
         let company_id = Uuid::new_v4();
