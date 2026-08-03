@@ -451,6 +451,10 @@ export function acquireSyncProcessLock(
   throw new Error(`could not acquire Beads projection sync lock: ${lockPath}`)
 }
 
+export function projectionSyncLockPath(selectedBindingPath) {
+  return `${resolve(selectedBindingPath)}.sync.lock`
+}
+
 async function syncOnce() {
   if (!executorToken) throw new Error('HSM_BEADS_OUTBOX_EXECUTOR_TOKEN is required')
   await request('/api/company/health')
@@ -710,7 +714,7 @@ function parseCliOptions(argv) {
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : ''
 if (invokedPath === fileURLToPath(import.meta.url)) {
   const options = parseCliOptions(process.argv.slice(2))
-  const lockPath = resolve(root, '.env.br-bv.local.sync.lock')
+  const lockPath = projectionSyncLockPath(bindingPath)
   const releaseLock = acquireSyncProcessLock(lockPath)
   try {
     const supervisedSyncOnce = async () => {

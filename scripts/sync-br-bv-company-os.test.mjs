@@ -7,6 +7,7 @@ import {
   canonicalBeadsSnapshotDigest,
   planFullSnapshotProjection,
   projectionCapabilityRefs,
+  projectionSyncLockPath,
   readStableBeadsEpoch,
   requireZeroDeferredProjectionDrift,
   runBoundedPeriodic,
@@ -37,6 +38,14 @@ test('projection script anchors runtime paths to its repository, not the caller 
   assert.match(source, /process\.env\.HSM_BR_BV_BINDING_FILE/)
   assert.match(source, /source_revision: sourceRevision,/)
   assert.doesNotMatch(source, /source_revision: `\$\{sourceRevision\};bead:/)
+})
+
+test('projection lock follows the selected binding without changing the canonical default', () => {
+  const canonical = resolve('/repo', '.env.br-bv.local')
+  const isolated = resolve('/private/tmp', 'five-loop-binding.env')
+  assert.equal(projectionSyncLockPath(canonical), `${canonical}.sync.lock`)
+  assert.equal(projectionSyncLockPath(isolated), `${isolated}.sync.lock`)
+  assert.notEqual(projectionSyncLockPath(canonical), projectionSyncLockPath(isolated))
 })
 
 function input(overrides = {}) {
