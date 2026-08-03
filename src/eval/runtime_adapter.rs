@@ -331,6 +331,7 @@ mod tests {
                 AgentEventKind::RunStarted,
                 AgentEventKind::ModelCallStarted,
                 AgentEventKind::ModelCallFailed,
+                AgentEventKind::RunError,
                 AgentEventKind::RunFailed,
             ]
         );

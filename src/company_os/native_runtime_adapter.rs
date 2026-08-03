@@ -482,7 +482,11 @@ mod tests {
         assert!(matches!(result, Err(NativeRuntimeTurnError::TimedOut(0))));
         assert_eq!(
             kinds,
-            [AgentEventKind::RunStarted, AgentEventKind::RunFailed]
+            [
+                AgentEventKind::RunStarted,
+                AgentEventKind::RunError,
+                AgentEventKind::RunFailed,
+            ]
         );
         assert_eq!(kinds.iter().filter(|kind| kind.is_terminal()).count(), 1);
     }

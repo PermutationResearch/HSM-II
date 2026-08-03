@@ -2107,6 +2107,7 @@ esac
             vec![
                 AgentEventKind::RunStarted,
                 AgentEventKind::AssistantDelta,
+                AgentEventKind::RunError,
                 AgentEventKind::RunFailed,
             ]
         );
