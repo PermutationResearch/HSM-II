@@ -9,6 +9,7 @@
   },
   "scripts": {
     "build": "tsc",
+    "proof:five-loop": "node scripts/five-loop-proof.mjs",
     "start": "node dist/mcp-server.js",
     "dev": "node --import tsx/esm src/mcp-server.ts",
     "mcp": "node --import tsx/esm src/mcp-server.ts",

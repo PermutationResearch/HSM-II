@@ -24,6 +24,33 @@ HSM_COMPANY_API_BASE=http://127.0.0.1:3847 HSM_COMPANY_ID=<company-uuid> npm run
 - `OUROBOROS_ACTOR_ID` or `HSM_COMPANY_TASK_ACTOR`: actor recorded for approval and HITL calls.
 - `HSM_COMPANY_MCP_APPROVAL_MODE`: `strict` by default. Set `permissive` only for trusted local automation.
 
+## Lifecycle convergence proof
+
+The lifecycle tools expose company-scoped task events, agent-run lease and
+recovery fields, approved recovery executions, Beads outbox settlement, durable
+projection health, and a snapshot-bound projection-proof scan. Follow each
+projection proof `next_cursor` unchanged until `complete=true`; every page is
+bound to the first page's `snapshot_as_of`, and `zero_drift=true` requires
+complete current evidence with matching source revisions and counts.
+
+`npm run proof:five-loop` is a destructive local acceptance harness: it creates
+uniquely labelled governed proof Beads, kills the verified `hsm_console`
+process once, and waits for automatic completion, recovery execution,
+projection convergence, and an unattended supervision soak. Run it only
+against a loopback, shell-supervised runtime backed by an isolated proof
+database/company, and set all three explicit gates:
+
+```bash
+HSM_FIVE_LOOP_ISOLATED_RUNTIME=1 \
+HSM_FIVE_LOOP_ALLOW_MUTATION=1 \
+HSM_FIVE_LOOP_ALLOW_PROCESS_KILL=1 \
+npm run proof:five-loop
+```
+
+The harness writes its durable readback artifact under
+`artifacts/company-os-five-loop/`; it never treats process logs as acceptance
+evidence.
+
 ## Approval Model
 
 The server does not invent a new approval ledger. It wraps existing Company OS endpoints:
