@@ -1,0 +1,42 @@
+[package]
+name = "hsm-agent-bindings"
+version = "0.1.0"
+edition = "2021"
+description = "Foreign-language adapters over the hsm-agent-core handle"
+license = "MIT"
+publish = false
+
+[dependencies]
+# Deliberately narrow: the binding chain must not drag CLI/provider machinery
+# (clap, reqwest) into a Python extension module or a WASM artifact.
+hsm-agent-core = { path = "../hsm-agent-core" }
+serde_json = "1.0"
+tokio = { version = "1.36", features = ["rt", "rt-multi-thread", "time"] }
+
+# Every language toolchain is optional and OFF by default so the default
+# workspace build stays toolchain-free (see the `python` feature below).
+pyo3 = { version = "0.28.3", features = ["auto-initialize"], optional = true }
+napi = { version = "2.16", default-features = false, features = [
+    "napi4",
+    "tokio_rt",
+], optional = true }
+napi-derive = { version = "2.16", optional = true }
+
+[build-dependencies]
+napi-build = { version = "2.1", optional = true }
+
+[lib]
+# `rlib` keeps the crate usable from Rust and testable; `cdylib` is what Node
+# loads as a `.node` addon. Both are always produced so a `node`-feature build
+# needs no manifest edit.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# Links libpython so `cargo test --features python` can drive the shell.
+python = ["dep:pyo3"]
+# What an actual importable `.so` is built with: no libpython at link time.
+python-extension = ["python", "pyo3/extension-module"]
+# Node addon. `napi-build` only runs under this feature, so a default build
+# needs no Node toolchain present.
+node = ["dep:napi", "dep:napi-derive", "dep:napi-build"]

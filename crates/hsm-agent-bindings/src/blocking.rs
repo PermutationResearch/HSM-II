@@ -55,15 +55,15 @@ impl BlockingAgent {
     ///
     /// # Errors
     ///
-    /// The kernel's [`AgentError`] rendered as a message.
-    pub fn prompt(&self, instruction: &str) -> Result<String, String> {
+    /// The kernel's [`AgentError`], returned typed so callers can distinguish
+    /// an ordinary failure from one that needs reconciliation.
+    pub fn prompt(&self, instruction: &str) -> Result<String, AgentError> {
         self.runtime
             .block_on(async {
                 let turn = self.agent.prompt(instruction).await?;
                 turn.result().await
             })
             .map(|result| result.final_message)
-            .map_err(|error: AgentError| error.to_string())
     }
 
     /// Receives the next agent event, waiting at most `timeout`.
@@ -105,14 +105,13 @@ mod tests {
     struct EchoExecutor;
 
     impl TurnExecutor for EchoExecutor {
-        fn execute(
+        async fn execute(
             &mut self,
             prompt: Prompt,
             _events: &EventSink,
             _cancellation: TurnCancellation,
-        ) -> impl std::future::Future<Output = Result<String, hsm_agent_core::AgentError>> + Send
-        {
-            async move { Ok(format!("echo:{}", prompt.instruction)) }
+        ) -> Result<String, hsm_agent_core::AgentError> {
+            Ok(format!("echo:{}", prompt.instruction))
         }
     }
 
@@ -136,11 +135,8 @@ mod tests {
         // The driver's lifecycle events for the completed turn are readable
         // synchronously, in order.
         let mut kinds = Vec::new();
-        loop {
-            match agent.next_event(Duration::from_millis(200)) {
-                BlockingEventPoll::Event(event) => kinds.push(format!("{:?}", event.kind)),
-                BlockingEventPoll::TimedOut | BlockingEventPoll::Ended => break,
-            }
+        while let BlockingEventPoll::Event(event) = agent.next_event(Duration::from_millis(200)) {
+            kinds.push(format!("{:?}", event.kind));
         }
         assert!(
             kinds.iter().any(|kind| kind.contains("RunStarted")),

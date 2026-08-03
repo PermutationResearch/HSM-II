@@ -461,6 +461,9 @@ fn write_synthetic_failure_at(
 
 /// Sans-IO Agent Client Protocol agent-side core (bead hsm-acp-server-mode-4we).
 pub mod acp;
-/// Blocking facade over the async agent handle (bead hsm-nanocodex-bindings-e5n):
-/// the thread-safe synchronous surface every language binding wraps.
-pub mod blocking;
+
+// The blocking facade moved to `crates/hsm-agent-bindings` when the language
+// shells landed (bead hsm-nanocodex-bindings-e5n). It lived here only because
+// no bindings crate existed yet, and keeping it here would have put this
+// crate's CLI dependencies (clap, reqwest) on the path of every Python
+// extension and WASM artifact that wraps it.

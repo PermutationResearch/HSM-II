@@ -1,0 +1,22 @@
+{
+  "name": "@hsm/agent-bindings",
+  "version": "0.1.0",
+  "description": "Node binding over the hsm-agent-core session handle",
+  "type": "module",
+  "main": "index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "cargo build --features node --release",
+    "test": "node node-smoke.mjs && node resolver-smoke.mjs && node exit-smoke.mjs"
+  },
+  "private": true
+}

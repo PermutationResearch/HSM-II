@@ -12,6 +12,7 @@ members = [
     "crates/company-os-core",
     "external_integrations/hermes/hermes-bridge",
     "crates/hsm-agent-adapters",
+    "crates/hsm-agent-bindings",
     "crates/hsm-agent-cli",
     "crates/hsm-agent-context",
     "crates/hsm-agent-core",

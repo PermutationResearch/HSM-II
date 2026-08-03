@@ -40,9 +40,24 @@ typed `Turn`), (b) token-budgeted context management, (c) code mode, (d) the
 | 3 | `crates/hsm-agent-context` under the LCM admission gate (`lcm::agent_context_gate::LcmCompactionGate`); executor wired onto `ContextManager` (bead `hsm-agent-executor-context-wiring-6nc`, closed) | **Done 2026-07-20** |
 | 4 | `crates/hsm-agent-tools-macros` (`#[tool]`) + `crates/hsm-agent-tools` (trait, validated registry) + `src/tools/agent_tools_facade.rs` (byte-identical schema pass-through over the existing registry) | **Done 2026-07-20** (bead `hsm-nanocodex-tool-macro-fpv`) |
 | 5 | Governed code mode (executor sandbox, per-call capability checks) | **Done for macOS 2026-07-22** — bead `hsm-nanocodex-governed-code-mode-b5l`; Linux remains fail-closed until a Landlock/seccomp launcher is implemented |
-| 6 | Deferred MCP activation + BM25 `tool_search` | Open — bead `hsm-nanocodex-mcp-tool-search-ls8` |
-| 7 | Python/Node/WASM bindings over the agent handle | Open — bead `hsm-nanocodex-bindings-e5n` |
-| 8 | Parity evals + independent security review before default-on | **In progress 2026-07-22** — bead `hsm-nanocodex-evals-review-ik2`; reproducible gate and matrix in `NANOCODEX_PARITY_AND_SECURITY_REVIEW.md` |
+| 6 | Deferred MCP activation + BM25 `tool_search` | **Done 2026-07-31** — bead `hsm-nanocodex-mcp-tool-search-ls8`. Scope was resolved by the 2026-07-25 decision: an embedder/library capability plus a flagged measurement pilot, **not** a general worker backend. `company_os::code_mode_session` composes it behind `HSM_CODE_MODE_COMPANIES` (unset = nobody; non-macOS fail-closed), and both live probes pass against a running executor — transport round-trip and the session-level executor+DB E2E that asserts the compact `exec`/`wait`/`tool_search` prompt and a persisted `code_mode_dispatch` receipt |
+| 7 | Python/Node/WASM bindings over the agent handle | Partial — bead `hsm-nanocodex-bindings-e5n`. `crates/hsm-agent-bindings` holds the toolchain-free session core, a **Python (pyo3) shell tested against real CPython**, and a **Node (napi) addon tested against real Node v22** (6 smoke tests through `index.mjs`). **WASM is blocked on kernel work, not binding work** — see below |
+| 8 | Parity evals + independent security review before default-on | **Done 2026-07-22** — bead `hsm-nanocodex-evals-review-ik2`; reproducible gate and matrix in `NANOCODEX_PARITY_AND_SECURITY_REVIEW.md` |
+
+### Phase 7: why WASM is not a thin shell
+
+Verified, not assumed. Two independent blockers sit in the kernel, so no amount
+of binding-side work reaches a browser:
+
+- `blocking::BlockingAgent` builds a `new_multi_thread` runtime and relies on
+  `block_on` and `spawn_blocking`. None exist on `wasm32-unknown-unknown`.
+- `agent::AgentBuilder::build` requires a live `tokio::runtime::Handle` and
+  `spawn`s the driver, so even a promise-returning wrapper cannot construct a
+  session there.
+
+A WASM shell therefore needs a runtime abstraction in `hsm-agent-core` plus an
+async adapter — a kernel change that should be its own bead, sequenced against
+whether an in-browser embedder is actually wanted.
 
 Related same-day work sharing the fail-closed pattern: hashline protocol core
 (`crates/hsm-hashline`, bead `hsm-io9`) + file leases
