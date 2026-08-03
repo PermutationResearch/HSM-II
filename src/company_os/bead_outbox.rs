@@ -20,7 +20,10 @@ use uuid::Uuid;
 use super::bead_correlation::close_readiness_tx;
 use super::{
     no_db,
-    work_package_governance::{resolve_principal_read_only_tx, resolve_principal_tx},
+    work_package_governance::{
+        require_company_agent_principal_tx, resolve_principal_read_only_tx, resolve_principal_tx,
+        AuthenticatedCompanyAgent,
+    },
 };
 use crate::console::ConsoleState;
 
@@ -552,7 +555,6 @@ struct PrepareBody {
 #[derive(Deserialize)]
 struct BeginBody {
     execution_key: String,
-    executor_identity: String,
     executor_version: String,
 }
 #[derive(Deserialize)]
@@ -624,6 +626,59 @@ pub(crate) fn trusted_executor(headers: &HeaderMap) -> bool {
             == 0
 }
 
+/// Bind the server-only executor credential to exactly one configured tenant.
+/// The principal token is independently resolved against that tenant below;
+/// the shared executor bearer alone is never mutation authority.
+pub(crate) fn trusted_executor_for_company(headers: &HeaderMap, company_id: Uuid) -> bool {
+    if !trusted_executor(headers) {
+        return false;
+    }
+    #[cfg(test)]
+    if headers
+        .get("x-hsm-beads-outbox-executor")
+        .and_then(|value| value.to_str().ok())
+        == Some("test-beads-executor")
+    {
+        return true;
+    }
+    std::env::var("HSM_BEADS_OUTBOX_EXECUTOR_COMPANY_ID")
+        .ok()
+        .and_then(|value| Uuid::parse_str(value.trim()).ok())
+        == Some(company_id)
+}
+
+pub(crate) async fn authenticate_executor_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<AuthenticatedCompanyAgent, (StatusCode, Json<Value>)> {
+    if !trusted_executor_for_company(headers, company_id) {
+        return Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "company-bound Beads executor credential required",
+        ));
+    }
+    require_company_agent_principal_tx(tx, company_id, headers).await
+}
+
+async fn authenticate_executor(
+    st: &ConsoleState,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<AuthenticatedCompanyAgent, (StatusCode, Json<Value>)> {
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let executor = authenticate_executor_tx(&mut tx, company_id, headers).await?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok(executor)
+}
+
 async fn post_prepare(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -685,19 +740,16 @@ async fn post_observe(
     headers: HeaderMap,
     Json(body): Json<ExecutionObservation>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if !trusted_executor(&headers) {
-        return Err(api_error(
-            StatusCode::UNAUTHORIZED,
-            "trusted Beads executor credential required",
-        ));
-    }
+    let executor = authenticate_executor(&st, company_id, &headers).await?;
     let Some(pool) = st.company_db_executor.as_ref() else {
         return Err(no_db());
     };
     let (row, recorded) = settle_execution(pool, company_id, operation_id, body)
         .await
         .map_err(|e| api_error(StatusCode::CONFLICT, e))?;
-    Ok(Json(json!({"operation":row,"recorded":recorded})))
+    Ok(Json(
+        json!({"operation":row,"recorded":recorded,"executor":executor.actor}),
+    ))
 }
 
 async fn post_reconcile(
@@ -706,12 +758,7 @@ async fn post_reconcile(
     headers: HeaderMap,
     Json(body): Json<ExecutionObservation>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if !trusted_executor(&headers) {
-        return Err(api_error(
-            StatusCode::UNAUTHORIZED,
-            "trusted Beads executor credential required",
-        ));
-    }
+    let executor = authenticate_executor(&st, company_id, &headers).await?;
     if !matches!(
         body.classification.as_str(),
         "lost_success" | "refused" | "gate_failed" | "stale_claim" | "revoked_claim"
@@ -728,7 +775,7 @@ async fn post_reconcile(
         .await
         .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
     Ok(Json(
-        json!({"operation":row,"recorded":recorded,"reconciled":true}),
+        json!({"operation":row,"recorded":recorded,"reconciled":true,"executor":executor.actor}),
     ))
 }
 
@@ -738,12 +785,7 @@ async fn post_begin(
     headers: HeaderMap,
     Json(body): Json<BeginBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if !trusted_executor(&headers) {
-        return Err(api_error(
-            StatusCode::UNAUTHORIZED,
-            "trusted Beads executor credential required",
-        ));
-    }
+    let executor = authenticate_executor(&st, company_id, &headers).await?;
     let Some(pool) = st.company_db_executor.as_ref() else {
         return Err(no_db());
     };
@@ -752,7 +794,7 @@ async fn post_begin(
         company_id,
         operation_id,
         &body.execution_key,
-        &body.executor_identity,
+        &executor.actor,
         &body.executor_version,
     )
     .await
@@ -773,7 +815,7 @@ async fn post_begin(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     Ok(Json(
-        json!({"attempt":attempt,"created":created,"operation_status":operation_status}),
+        json!({"attempt":attempt,"created":created,"operation_status":operation_status,"executor":executor.actor}),
     ))
 }
 
@@ -1517,6 +1559,346 @@ mod tests {
         assert_eq!(detail["operation"]["id"], prepared.id.to_string());
         assert_eq!(detail["events"].as_array().unwrap().len(), 1);
         assert_eq!(detail["attempts"].as_array().unwrap().len(), 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn executor_header_requires_company_principal_and_derives_attempt_identity(pool: PgPool) {
+        use crate::company_os::work_package_api::bootstrap_owner_principal;
+        use crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER;
+
+        let (company_id, task_id) = seed(&pool, "bead-outbox-executor-principal").await;
+        link_bead_to_task(
+            &pool,
+            company_id,
+            "hsm-outbox-executor-principal",
+            task_id,
+            "test",
+            "owner",
+        )
+        .await
+        .unwrap();
+        let (prepared, _) = prepare(
+            &pool,
+            PrepareRequest {
+                company_id,
+                bead_id: "hsm-outbox-executor-principal",
+                task_id,
+                run_id: None,
+                operation: Operation::Claim,
+                idempotency_key: "executor-principal-claim",
+                actor: "owner",
+            },
+        )
+        .await
+        .unwrap();
+        let state = ConsoleState::new("/tmp/hsm-outbox-executor-principal".into(), Some(pool));
+        let mut executor_only = HeaderMap::new();
+        executor_only.insert(
+            "x-hsm-beads-outbox-executor",
+            "test-beads-executor".parse().unwrap(),
+        );
+        let refused = post_begin(
+            State(state.clone()),
+            Path((company_id, prepared.id)),
+            executor_only.clone(),
+            Json(BeginBody {
+                execution_key: "executor-principal-attempt".into(),
+                executor_version: "test-v1".into(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.0, StatusCode::UNAUTHORIZED);
+
+        let bootstrap = bootstrap_owner_principal(
+            state.company_db.as_ref().expect("test database"),
+            company_id,
+            true,
+        )
+        .await
+        .unwrap();
+        executor_only.insert(
+            PRINCIPAL_TOKEN_HEADER,
+            bootstrap["principal_token"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap(),
+        );
+        let begun = post_begin(
+            State(state),
+            Path((company_id, prepared.id)),
+            executor_only,
+            Json(BeginBody {
+                execution_key: "executor-principal-attempt".into(),
+                executor_version: "test-v1".into(),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(begun["executor"], "owner");
+        assert_eq!(begun["attempt"]["executor_identity"], "owner");
+    }
+
+    /// Sets up an operation plus an authenticated executor whose identity the server derives.
+    async fn executor_lane(pool: &PgPool, slug: &str) -> (ConsoleState, Uuid, Uuid, HeaderMap) {
+        use crate::company_os::work_package_api::bootstrap_owner_principal;
+        use crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER;
+
+        let (company_id, task_id) = seed(pool, slug).await;
+        let bead = format!("hsm-{slug}");
+        link_bead_to_task(pool, company_id, &bead, task_id, "test", "owner")
+            .await
+            .unwrap();
+        let (prepared, _) = prepare(
+            pool,
+            PrepareRequest {
+                company_id,
+                bead_id: &bead,
+                task_id,
+                run_id: None,
+                operation: Operation::Claim,
+                idempotency_key: "identity-binding-claim",
+                actor: "owner",
+            },
+        )
+        .await
+        .unwrap();
+        let state = ConsoleState::new(format!("/tmp/{slug}").into(), Some(pool.clone()));
+        let bootstrap = bootstrap_owner_principal(pool, company_id, true)
+            .await
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-hsm-beads-outbox-executor",
+            "test-beads-executor".parse().unwrap(),
+        );
+        headers.insert(
+            PRINCIPAL_TOKEN_HEADER,
+            bootstrap["principal_token"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap(),
+        );
+        (state, company_id, prepared.id, headers)
+    }
+
+    /// `executor_version` is the one field on this request the caller controls. The acceptance
+    /// calls such fields untrusted display hints, which means they must not be able to rebind an
+    /// execution key already bound to a derived identity — otherwise a caller could reuse another
+    /// executor's key by varying its own label.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn caller_version_label_cannot_rebind_a_bound_execution_key(pool: PgPool) {
+        let (state, company_id, operation_id, headers) =
+            executor_lane(&pool, "bead-outbox-label-rebind").await;
+        let first = post_begin(
+            State(state.clone()),
+            Path((company_id, operation_id)),
+            headers.clone(),
+            Json(BeginBody {
+                execution_key: "identity-binding-attempt".into(),
+                executor_version: "v1".into(),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(first["attempt"]["executor_identity"], "owner");
+
+        let rebind = post_begin(
+            State(state),
+            Path((company_id, operation_id)),
+            headers,
+            Json(BeginBody {
+                execution_key: "identity-binding-attempt".into(),
+                executor_version: "v2-forged".into(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(rebind.0, StatusCode::CONFLICT);
+        assert!(
+            rebind.1 .0["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("bound to another executor identity"),
+            "unexpected refusal: {:?}",
+            rebind.1 .0
+        );
+        let identities: Vec<String> = sqlx::query_scalar(
+            "SELECT executor_identity FROM company_bead_outbox_attempts WHERE operation_id=$1",
+        )
+        .bind(operation_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            identities,
+            vec!["owner".to_string()],
+            "a refused rebind must not leave a second identity behind"
+        );
+    }
+
+    /// The acceptance covers the durable EVENT identity as well as the attempt's. Neither
+    /// `BeginBody` nor `ExecutionObservation` carries an identity field, and the event records
+    /// `attempt_id` rather than an identity string — so event identity is a server-side reference
+    /// to the derived one. This pins that binding, which a reading of the SQL alone would not.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn durable_event_identity_resolves_to_the_derived_executor(pool: PgPool) {
+        let (state, company_id, operation_id, headers) =
+            executor_lane(&pool, "bead-outbox-event-identity").await;
+        let _ = post_begin(
+            State(state.clone()),
+            Path((company_id, operation_id)),
+            headers.clone(),
+            Json(BeginBody {
+                execution_key: "event-identity-attempt".into(),
+                executor_version: "v1".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_observe(
+            State(state),
+            Path((company_id, operation_id)),
+            headers,
+            Json(ExecutionObservation {
+                classification: "refused".into(),
+                external_status: Some("open".into()),
+                exit_code: Some(1),
+                result_digest: Some(
+                    "1111111111111111111111111111111111111111111111111111111111111111".into(),
+                ),
+                gate_evidence_digest: None,
+            }),
+        )
+        .await
+        .unwrap();
+
+        // Resolve the event's attempt reference back to the identity the server derived.
+        let identity: String = sqlx::query_scalar(
+            r#"SELECT attempt.executor_identity
+                 FROM company_bead_outbox_events event
+                 JOIN company_bead_outbox_attempts attempt
+                   ON attempt.id = (event.detail->>'attempt_id')::uuid
+                WHERE event.operation_id = $1
+                ORDER BY event.sequence DESC
+                LIMIT 1"#,
+        )
+        .bind(operation_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(identity, "owner");
+
+        // The caller-supplied observation must not smuggle an identity into the event.
+        let observation: serde_json::Value = sqlx::query_scalar(
+            "SELECT detail->'observation' FROM company_bead_outbox_events WHERE operation_id=$1 ORDER BY sequence DESC LIMIT 1",
+        )
+        .bind(operation_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        for key in ["executor_identity", "executor", "actor", "principal"] {
+            assert!(
+                observation.get(key).is_none(),
+                "caller observation must not carry {key}: {observation}"
+            );
+        }
+    }
+
+    /// A legitimate retry — same credential, same key, same label — must converge on the one
+    /// registered identity rather than minting a second attempt.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn legitimate_retry_preserves_exactly_one_registered_identity(pool: PgPool) {
+        let (state, company_id, operation_id, headers) =
+            executor_lane(&pool, "bead-outbox-retry-identity").await;
+        let body = || BeginBody {
+            execution_key: "identity-retry-attempt".into(),
+            executor_version: "v1".into(),
+        };
+        let first = post_begin(
+            State(state.clone()),
+            Path((company_id, operation_id)),
+            headers.clone(),
+            Json(body()),
+        )
+        .await
+        .unwrap()
+        .0;
+        let replay = post_begin(
+            State(state),
+            Path((company_id, operation_id)),
+            headers,
+            Json(body()),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(first["attempt"]["id"], replay["attempt"]["id"]);
+        assert_eq!(replay["attempt"]["executor_identity"], "owner");
+        let attempts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_bead_outbox_attempts WHERE operation_id=$1",
+        )
+        .bind(operation_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(attempts, 1, "a retry must not mint a second attempt");
+    }
+
+    /// The executor header alone is not authority: identity comes from a registered principal, so
+    /// revoking or expiring that principal must close the lane even though the executor credential
+    /// still verifies. Both are checked, because they fail through different columns.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn revoked_principal_cannot_begin_an_attempt(pool: PgPool) {
+        for (slug, invalidate) in [
+            (
+                "bead-outbox-revoked-principal",
+                "UPDATE company_principal_tokens SET status='revoked', revoked_at=now() WHERE company_id=$1",
+            ),
+            (
+                "bead-outbox-expired-principal",
+                "UPDATE company_principal_tokens SET expires_at=now() - interval '1 hour' WHERE company_id=$1",
+            ),
+        ] {
+            revoked_or_expired_principal_is_refused(&pool, slug, invalidate).await;
+        }
+    }
+
+    async fn revoked_or_expired_principal_is_refused(pool: &PgPool, slug: &str, invalidate: &str) {
+        let (state, company_id, operation_id, headers) = executor_lane(pool, slug).await;
+        sqlx::query(invalidate)
+            .bind(company_id)
+            .execute(pool)
+            .await
+            .unwrap();
+        let refused = post_begin(
+            State(state),
+            Path((company_id, operation_id)),
+            headers,
+            Json(BeginBody {
+                execution_key: "revoked-attempt".into(),
+                executor_version: "v1".into(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            refused.0,
+            StatusCode::UNAUTHORIZED,
+            "{slug} must be refused"
+        );
+        let attempts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_bead_outbox_attempts WHERE operation_id=$1",
+        )
+        .bind(operation_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(attempts, 0, "{slug} must leave no attempt");
     }
 
     #[sqlx::test(migrations = "./migrations")]
