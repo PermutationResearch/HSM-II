@@ -439,6 +439,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         "web_search"
         | "firecrawl_scrape"
         | "company_web_search"
+        | "company_web_run"
         | "company_web_extract"
         | "company_integration_discover"
         | "company_wideband_search"
@@ -1029,6 +1030,12 @@ mod descriptor_tests {
     fn annotations_distinguish_external_reads_from_external_side_effects() {
         assert_eq!(
             ToolAnnotations::for_tool("http_request", &json!({"method": "GET"}))
+                .effect
+                .as_deref(),
+            Some("network_request")
+        );
+        assert_eq!(
+            ToolAnnotations::for_tool("company_web_run", &json!({}))
                 .effect
                 .as_deref(),
             Some("network_request")
