@@ -2479,6 +2479,18 @@ async fn checkout_task(
             Json(json!({ "error": "task not found" })),
         ));
     };
+    // Authenticate before resolving the budget identity. The budget lookup is
+    // deliberately outside the authority-lock transaction because it uses the
+    // pool; holding the lock while acquiring another connection can deadlock a
+    // bounded pool. The final mutation transaction revalidates the same
+    // principal and delegation after the budget check.
+    {
+        let mut auth_tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+            .await
+            .map_err(|error| task_db_err(sqlx::Error::Protocol(error.to_string())))?;
+        task_mutation_guard_tx(&mut auth_tx, company_id, &headers, &agent, "agent").await?;
+        auth_tx.commit().await.map_err(task_db_err)?;
+    }
     enforce_runtime_budget_stop(pool, company_id, &agent).await?;
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
@@ -4118,6 +4130,17 @@ mod governance_adoption_tests {
         (company_id, task_id)
     }
 
+    async fn seed_active_test_agent(pool: &PgPool, company_id: Uuid, name: &str) {
+        sqlx::query(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'worker','active')",
+        )
+        .bind(company_id)
+        .bind(name)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn list_tasks_honors_state_agent_and_limit_query_filters(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
@@ -4526,6 +4549,7 @@ mod governance_adoption_tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn task_mutations_require_principal_token_when_policy_requires_it(pool: PgPool) {
         let (company_id, task_id) = test_company_and_task(&pool, "task-mutation-auth").await;
+        seed_active_test_agent(&pool, company_id, "attacker").await;
         sqlx::query(
             r#"UPDATE companies
                SET metadata = jsonb_set(
@@ -5015,7 +5039,9 @@ mod governance_adoption_tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn checkout_snapshot_failure_rolls_back_checkout(pool: PgPool) {
-        let (_, task_id) = test_company_and_task(&pool, "checkout-snapshot-atomic").await;
+        let (company_id, task_id) =
+            test_company_and_task(&pool, "checkout-snapshot-atomic").await;
+        seed_active_test_agent(&pool, company_id, "worker").await;
         sqlx::query("DROP TABLE task_run_snapshots")
             .execute(&pool)
             .await
@@ -5047,6 +5073,7 @@ mod governance_adoption_tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn checkout_refuses_unfinished_dependency_and_records_reason(pool: PgPool) {
         let (company_id, task_id) = test_company_and_task(&pool, "checkout-dependency-gate").await;
+        seed_active_test_agent(&pool, company_id, "worker").await;
         let predecessor: Uuid = sqlx::query_scalar(
             "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Required predecessor','open',2) RETURNING id",
         )
@@ -5115,7 +5142,7 @@ mod governance_adoption_tests {
         assert_eq!(admitted.0["task"]["state"], "in_progress");
         assert_eq!(
             admitted.0["agent_run_profile"]["resolved"],
-            serde_json::Value::Bool(false)
+            serde_json::Value::Bool(true)
         );
     }
 

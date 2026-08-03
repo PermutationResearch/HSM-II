@@ -9921,6 +9921,10 @@ mod agent_chat_authorization_tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn agent_chat_requires_verified_principal_before_thread_or_tool_access(pool: PgPool) {
+        let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        const TRANSPORT_BEARER: &str = "agent-chat-auth-transport-bearer";
+        std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", TRANSPORT_BEARER);
+        std::env::remove_var("HSM_COMPANY_API_ALLOW_NO_AUTH");
         let company_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO companies (slug,display_name,metadata)
                VALUES ('agent-chat-auth','agent-chat-auth',
@@ -9941,6 +9945,7 @@ mod agent_chat_authorization_tests {
                 Request::builder()
                     .method("POST")
                     .uri(format!("/api/company/companies/{company_id}/agent-chat"))
+                    .header("authorization", format!("Bearer {TRANSPORT_BEARER}"))
                     .header("content-type", "application/json")
                     .body(Body::from(
                         json!({"message":"create a task","actor":"forged-owner"}).to_string(),
@@ -10027,6 +10032,7 @@ mod agent_chat_authorization_tests {
                     Request::builder()
                         .method("POST")
                         .uri(format!("/api/company/companies/{company_id}/agent-chat"))
+                        .header("authorization", format!("Bearer {TRANSPORT_BEARER}"))
                         .header("content-type", "application/json")
                         .header(
                             super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
@@ -10076,5 +10082,6 @@ mod agent_chat_authorization_tests {
                 .await
                 .unwrap();
         assert_eq!(foreign_messages, 0);
+        std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
     }
 }
