@@ -24,6 +24,8 @@
 #   HSM_SRT / HSM_TOOL_SANDBOX    — SRT is optional; set `HSM_SRT=1 HSM_TOOL_SANDBOX=srt` to enable it
 #   HSM_COMPANY_OS_ALLOW_DEGRADED=1 — allow the UI/API to start without the selected provider credential
 #   HSM_COMPANY_OS_IGNORE_ENV_FILES=1 — ignore repo .env and Console .env.local (CI/diagnostic isolation)
+#   HSM_COMPANY_OS_SKIP_BUILD=1    — launch an existing hsm_console binary without invoking Cargo
+#   HSM_SUPERVISOR_STABLE_UPTIME_SECONDS — healthy uptime before restart backoff resets (default 30)
 #   HSM_DOCKER_BASH               — default `0` for Company OS up (avoid docker-wrapped bash in worker runs)
 #                                 Default is `HSM_SRT=0 HSM_TOOL_SANDBOX=docker`.
 #   OLLAMA_URL                    — default http://127.0.0.1:11434
@@ -62,6 +64,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+_explicit_br_bv_binding_file="${HSM_BR_BV_BINDING_FILE:-}"
 
 redact_database_url() {
   local url="${1:-}"
@@ -108,6 +111,22 @@ if [[ "${HSM_COMPANY_OS_IGNORE_ENV_FILES:-0}" != "1" ]]; then
   fi
   unset _env_list
 fi
+
+# An explicit isolated binding wins over the normal repo binding loaded by the
+# shared env contract. This supports proof/recovery environments without
+# rewriting the operator's canonical `.env.br-bv.local` identity.
+export HSM_BR_BV_BINDING_FILE="${_explicit_br_bv_binding_file:-$ROOT/.env.br-bv.local}"
+if [[ -n "$_explicit_br_bv_binding_file" && -f "$HSM_BR_BV_BINDING_FILE" ]]; then
+  if [[ -L "$HSM_BR_BV_BINDING_FILE" ]]; then
+    echo "error: refusing symlink Beads binding file: $HSM_BR_BV_BINDING_FILE" >&2
+    exit 1
+  fi
+  set -a
+  # shellcheck disable=SC1090
+  . "$HSM_BR_BV_BINDING_FILE"
+  set +a
+fi
+unset _explicit_br_bv_binding_file
 
 # Parent-shell / CLI preset wins over .env.local Ollama defaults (e.g. OpenRouter :free stack).
 if [[ -n "${HSM_COMPANY_OS_CHAT_PROVIDER_PRESET:-}" ]]; then
@@ -274,6 +293,74 @@ COMPOSE="$ROOT/compose/company-os-postgres.yml"
 DOCKER_DB_URL="postgres://hsm:hsm@127.0.0.1:55432/hsm_company_os"
 CONSOLE_ORIGIN="http://127.0.0.1:${HSM_CONSOLE_PORT}"
 HEALTH_URL="${CONSOLE_ORIGIN}/api/company/health"
+
+# Own the whole local supervisor tree, not only the API port. A secondary
+# launcher using HSM_COMPANY_OS_SKIP_CONSOLE=1 used to start a second pair of
+# Beads sidecars against the existing API. Their distinct instance IDs made
+# ordinary polling look like hundreds of worker crashes and let projection
+# watchers contend for the same single-writer lock.
+COMPANY_OS_LAUNCHER_LOCK_DIR=""
+release_company_os_launcher_lock() {
+  [[ -n "${COMPANY_OS_LAUNCHER_LOCK_DIR:-}" ]] || return 0
+  local owner_file="$COMPANY_OS_LAUNCHER_LOCK_DIR/owner.pid"
+  local owner_pid=""
+  if [[ -f "$owner_file" && ! -L "$owner_file" ]]; then
+    IFS= read -r owner_pid <"$owner_file" || true
+  fi
+  if [[ "$owner_pid" == "$$" ]]; then
+    unlink "$owner_file" 2>/dev/null || true
+    rmdir "$COMPANY_OS_LAUNCHER_LOCK_DIR" 2>/dev/null || true
+  fi
+  COMPANY_OS_LAUNCHER_LOCK_DIR=""
+}
+
+acquire_company_os_launcher_lock() {
+  if [[ "${HSM_COMPANY_OS_SINGLETON:-1}" == "0" ]]; then
+    echo "warning: Company OS launcher singleton disabled explicitly." >&2
+    return 0
+  fi
+  local auth_home="${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}"
+  local lock_dir="${HSM_COMPANY_OS_LAUNCHER_LOCK_DIR_OVERRIDE:-$auth_home/company-os-${HSM_CONSOLE_PORT}.launcher.lock}"
+  local owner_file="$lock_dir/owner.pid"
+  local owner_pid=""
+  (umask 077; mkdir -p "$auth_home")
+  if [[ -L "$lock_dir" ]]; then
+    echo "error: refusing symlink Company OS launcher lock: $lock_dir" >&2
+    return 1
+  fi
+  if mkdir -m 700 "$lock_dir" 2>/dev/null; then
+    (umask 077; printf '%s\n' "$$" >"$owner_file")
+    COMPANY_OS_LAUNCHER_LOCK_DIR="$lock_dir"
+    return 0
+  fi
+  if [[ -f "$owner_file" && ! -L "$owner_file" ]]; then
+    IFS= read -r owner_pid <"$owner_file" || true
+  fi
+  if [[ -z "$owner_pid" ]]; then
+    echo "error: Company OS launcher lock has no verifiable owner: $lock_dir" >&2
+    echo "  Inspect the lock before removing it; refusing to race a starting launcher." >&2
+    return 1
+  fi
+  if [[ "$owner_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$owner_pid" 2>/dev/null; then
+    echo "error: Company OS launcher already owns port ${HSM_CONSOLE_PORT} (pid ${owner_pid})." >&2
+    echo "  Stop that launcher before starting another supervisor tree." >&2
+    return 1
+  fi
+  if [[ -n "$owner_pid" && ! "$owner_pid" =~ ^[1-9][0-9]*$ ]]; then
+    echo "error: malformed Company OS launcher lock owner in $owner_file" >&2
+    return 1
+  fi
+  unlink "$owner_file" 2>/dev/null || true
+  if ! rmdir "$lock_dir" 2>/dev/null || ! mkdir -m 700 "$lock_dir" 2>/dev/null; then
+    echo "error: could not reclaim stale Company OS launcher lock: $lock_dir" >&2
+    return 1
+  fi
+  (umask 077; printf '%s\n' "$$" >"$owner_file")
+  COMPANY_OS_LAUNCHER_LOCK_DIR="$lock_dir"
+}
+
+acquire_company_os_launcher_lock
+trap release_company_os_launcher_lock EXIT
 # Canonical default: OpenRouter free. Ollama remains an explicit local-only override.
 export HSM_AGENT_CHAT_PROVIDER="${HSM_AGENT_CHAT_PROVIDER:-openrouter}"
 # Default ON: operator turns prefer execute-worker (multi-turn tools / MCP / workspace search). Pure chit-chat still uses conversational LLM.
@@ -838,14 +925,25 @@ if [[ ! -d "$CC/node_modules" ]]; then
 fi
 
 HSM_PID=""
+HSM_STARTED_AT=0
 HARNESS_PID=""
 AGENT_CHAT_HARNESS_PID=""
 EXECUTOR_PID=""
+BEADS_SYNC_PID=""
+BEADS_SYNC_STARTED_AT=0
+BEADS_SYNC_ENABLED=0
 HSM_CONSOLE_FALLBACK_MODE="none"
+HSM_CONSOLE_START_MODE="default"
+HSM_CONSOLE_BUILD_COMPLETE=0
+HSM_CONSOLE_BINARY=""
 stop_console() {
   if [[ -n "${HSM_PID:-}" ]] && kill -0 "$HSM_PID" 2>/dev/null; then
     kill "$HSM_PID" 2>/dev/null || true
     wait "$HSM_PID" 2>/dev/null || true
+  fi
+  local console_pid_file="${HSM_CONSOLE_PID_FILE:-${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}/hsm-console.pid}"
+  if [[ -f "$console_pid_file" ]] && [[ "$(tr -d '[:space:]' < "$console_pid_file")" == "${HSM_PID:-}" ]]; then
+    rm -f "$console_pid_file"
   fi
   if [[ -n "${HARNESS_PID:-}" ]] && kill -0 "$HARNESS_PID" 2>/dev/null; then
     kill "$HARNESS_PID" 2>/dev/null || true
@@ -859,6 +957,10 @@ stop_console() {
     kill "$EXECUTOR_PID" 2>/dev/null || true
     wait "$EXECUTOR_PID" 2>/dev/null || true
   fi
+  if [[ -n "${BEADS_SYNC_PID:-}" ]] && kill -0 "$BEADS_SYNC_PID" 2>/dev/null; then
+    kill "$BEADS_SYNC_PID" 2>/dev/null || true
+    wait "$BEADS_SYNC_PID" 2>/dev/null || true
+  fi
   if [[ "${OLLAMA_STARTED_BY_SCRIPT:-0}" == "1" ]] && [[ -n "${OLLAMA_PID:-}" ]] && kill -0 "$OLLAMA_PID" 2>/dev/null; then
     kill "$OLLAMA_PID" 2>/dev/null || true
     wait "$OLLAMA_PID" 2>/dev/null || true
@@ -867,40 +969,83 @@ stop_console() {
     kill "$MEMORY_RERANK_BRIDGE_PID" 2>/dev/null || true
     wait "$MEMORY_RERANK_BRIDGE_PID" 2>/dev/null || true
   fi
+  release_company_os_launcher_lock
 }
 
 trap stop_console EXIT
 
+prepare_hsm_console_binary() {
+  if [[ "${HSM_CONSOLE_BUILD_COMPLETE:-0}" == "1" ]]; then
+    if [[ -z "${HSM_CONSOLE_BINARY:-}" || ! -x "$HSM_CONSOLE_BINARY" ]]; then
+      echo "error: the verified hsm_console binary is no longer executable: ${HSM_CONSOLE_BINARY:-<unset>}" >&2
+      return 1
+    fi
+    return 0
+  fi
+
+  local cargo_target_dir="${CARGO_TARGET_DIR:-$ROOT/target}"
+  if [[ "$cargo_target_dir" != /* ]]; then
+    cargo_target_dir="$ROOT/$cargo_target_dir"
+  fi
+  local build_mode="debug"
+  local selected_binary="$cargo_target_dir/debug/hsm_console"
+  if [[ "${HSM_COMPANY_OS_RELEASE:-0}" == "1" ]]; then
+    build_mode="release"
+    selected_binary="$cargo_target_dir/release/hsm_console"
+  fi
+
+  case "${HSM_COMPANY_OS_SKIP_BUILD:-0}" in
+    0)
+      if [[ "$build_mode" == "release" ]]; then
+        if [[ "${HSM_CARGO_NO_DEFAULT_FEATURES:-0}" == "1" ]]; then
+          cargo build --release --bin hsm_console --no-default-features || return 1
+        else
+          cargo build --release --bin hsm_console || return 1
+        fi
+      elif [[ "${HSM_CARGO_NO_DEFAULT_FEATURES:-0}" == "1" ]]; then
+        cargo build --bin hsm_console --no-default-features || return 1
+      else
+        cargo build --bin hsm_console || return 1
+      fi
+      ;;
+    1)
+      ;;
+    *)
+      echo "error: HSM_COMPANY_OS_SKIP_BUILD must be 0 or 1." >&2
+      return 1
+      ;;
+  esac
+
+  if [[ ! -x "$selected_binary" ]]; then
+    if [[ "${HSM_COMPANY_OS_SKIP_BUILD:-0}" == "1" ]]; then
+      echo "error: HSM_COMPANY_OS_SKIP_BUILD=1 requires an existing executable: $selected_binary" >&2
+    else
+      echo "error: Cargo completed without producing an executable hsm_console binary: $selected_binary" >&2
+    fi
+    return 1
+  fi
+  HSM_CONSOLE_BINARY="$selected_binary"
+  HSM_CONSOLE_BUILD_COMPLETE=1
+}
+
 start_hsm_console() {
   local sandbox_mode="$1" # "default" | "fallback_nosrt"
+  prepare_hsm_console_binary || return 1
+  local build_mode="debug"
   if [[ "${HSM_COMPANY_OS_RELEASE:-0}" == "1" ]]; then
-    if [[ "${HSM_CARGO_NO_DEFAULT_FEATURES:-0}" == "1" ]]; then
-      cargo build --release --bin hsm_console --no-default-features
-    else
-      cargo build --release --bin hsm_console
-    fi
-    if [[ "$sandbox_mode" == "fallback_nosrt" ]]; then
-      echo "Starting hsm_console (release) on ${CONSOLE_ORIGIN} with fallback sandbox mode (HSM_SRT=0)…"
-      env HSM_SRT=0 HSM_TOOL_SANDBOX=docker "$ROOT/target/release/hsm_console" --port "$HSM_CONSOLE_PORT" &
-    else
-      echo "Starting hsm_console (release) on ${CONSOLE_ORIGIN}…"
-      "$ROOT/target/release/hsm_console" --port "$HSM_CONSOLE_PORT" &
-    fi
+    build_mode="release"
+  fi
+  if [[ "$sandbox_mode" == "fallback_nosrt" ]]; then
+    echo "Starting hsm_console (${build_mode}) on ${CONSOLE_ORIGIN} with fallback sandbox mode (HSM_SRT=0)…"
+    env HSM_SRT=0 HSM_TOOL_SANDBOX=docker "$HSM_CONSOLE_BINARY" --port "$HSM_CONSOLE_PORT" &
   else
-    if [[ "${HSM_CARGO_NO_DEFAULT_FEATURES:-0}" == "1" ]]; then
-      cargo build --bin hsm_console --no-default-features
-    else
-      cargo build --bin hsm_console
-    fi
-    if [[ "$sandbox_mode" == "fallback_nosrt" ]]; then
-      echo "Starting hsm_console (debug) on ${CONSOLE_ORIGIN} with fallback sandbox mode (HSM_SRT=0)…"
-      env HSM_SRT=0 HSM_TOOL_SANDBOX=docker "$ROOT/target/debug/hsm_console" --port "$HSM_CONSOLE_PORT" &
-    else
-      echo "Starting hsm_console (debug) on ${CONSOLE_ORIGIN}…"
-      "$ROOT/target/debug/hsm_console" --port "$HSM_CONSOLE_PORT" &
-    fi
+    echo "Starting hsm_console (${build_mode}) on ${CONSOLE_ORIGIN}…"
+    "$HSM_CONSOLE_BINARY" --port "$HSM_CONSOLE_PORT" &
   fi
   HSM_PID=$!
+  HSM_STARTED_AT="$(date +%s)"
+  local console_pid_file="${HSM_CONSOLE_PID_FILE:-${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}/hsm-console.pid}"
+  (umask 077; mkdir -p "$(dirname "$console_pid_file")"; printf '%s\n' "$HSM_PID" > "$console_pid_file")
 }
 
 wait_console_health() {
@@ -934,6 +1079,108 @@ wait_console_health() {
   return 0
 }
 
+start_beads_projection_sync() {
+  BEADS_SYNC_PID=""
+  BEADS_SYNC_ENABLED=0
+  if [[ "${HSM_BEADS_PROJECTION_SYNC:-1}" == "0" ]]; then
+    return 0
+  fi
+  local binding_file="${HSM_BR_BV_BINDING_FILE:-$ROOT/.env.br-bv.local}"
+  if [[ ! -f "$binding_file" ]]; then
+    echo "   • Beads projection: off (no $binding_file control-plane binding)"
+    return 0
+  fi
+  local interval_ms="${HSM_BEADS_PROJECTION_SYNC_INTERVAL_MS:-120000}"
+  if [[ ! "$interval_ms" =~ ^[1-9][0-9]*$ ]]; then
+    echo "error: HSM_BEADS_PROJECTION_SYNC_INTERVAL_MS must be a positive integer." >&2
+    return 1
+  fi
+  local sync_home="${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}"
+  local sync_log="$sync_home/beads-projection-sync.log"
+  (umask 077; mkdir -p "$sync_home")
+  node "$ROOT/scripts/sync-br-bv-company-os.mjs" \
+    --watch --interval-ms "$interval_ms" >>"$sync_log" 2>&1 &
+  BEADS_SYNC_PID=$!
+  BEADS_SYNC_STARTED_AT="$(date +%s)"
+  BEADS_SYNC_ENABLED=1
+  echo "   • Beads projection: periodic reconciler started (log: $sync_log)"
+}
+
+supervisor_restart_policy() {
+  local current_backoff="$1"
+  local started_at="$2"
+  local now="${3:-$(date +%s)}"
+  local stable_window="${HSM_SUPERVISOR_STABLE_UPTIME_SECONDS:-30}"
+  if [[ ! "$stable_window" =~ ^[1-9][0-9]*$ ]]; then
+    stable_window=30
+  fi
+  if [[ "$started_at" =~ ^[0-9]+$ ]] \
+    && (( started_at > 0 && now >= started_at && now - started_at >= stable_window )); then
+    printf '1 1\n'
+    return 0
+  fi
+  local next_backoff=$((current_backoff * 2))
+  if (( next_backoff > 30 )); then next_backoff=30; fi
+  printf '%s %s\n' "$current_backoff" "$next_backoff"
+}
+
+supervise_company_os_children() {
+  local foreground_pid="${1:-}"
+  local console_backoff=1
+  local beads_backoff=1
+  local next_backoff=1
+  local restart_policy restart_delay
+  while true; do
+    if [[ -n "$foreground_pid" ]] && ! kill -0 "$foreground_pid" 2>/dev/null; then
+      wait "$foreground_pid" 2>/dev/null || true
+      if [[ "${NEXT_SUPERVISED:-0}" == "1" ]]; then
+        restart_policy="$(supervisor_restart_policy "$next_backoff" "${NEXT_STARTED_AT:-0}")"
+        restart_delay="${restart_policy%% *}"
+        next_backoff="${restart_policy##* }"
+        echo "warning: Company Console UI exited; restarting in ${restart_delay}s." >&2
+        sleep "$restart_delay"
+        start_next_console
+        foreground_pid="$NEXT_PID"
+      else
+        return 0
+      fi
+    fi
+
+    if [[ "${HSM_COMPANY_OS_SKIP_CONSOLE:-0}" != "1" ]] \
+      && { [[ -z "${HSM_PID:-}" ]] || ! kill -0 "$HSM_PID" 2>/dev/null; }; then
+      if [[ -n "${HSM_PID:-}" ]]; then wait "$HSM_PID" 2>/dev/null || true; fi
+      restart_policy="$(supervisor_restart_policy "$console_backoff" "${HSM_STARTED_AT:-0}")"
+      restart_delay="${restart_policy%% *}"
+      console_backoff="${restart_policy##* }"
+      echo "warning: hsm_console exited; restarting in ${restart_delay}s." >&2
+      sleep "$restart_delay"
+      if start_hsm_console "$HSM_CONSOLE_START_MODE" && wait_console_health; then
+        echo "hsm_console supervision recovered on ${CONSOLE_ORIGIN}."
+      else
+        if [[ -n "${HSM_PID:-}" ]] && kill -0 "$HSM_PID" 2>/dev/null; then
+          kill "$HSM_PID" 2>/dev/null || true
+          wait "$HSM_PID" 2>/dev/null || true
+        fi
+        # A process that stayed alive while failing its health probe did not
+        # earn the stable-uptime reset window.
+        HSM_STARTED_AT=0
+      fi
+    fi
+
+    if [[ "$BEADS_SYNC_ENABLED" == "1" ]] \
+      && { [[ -z "${BEADS_SYNC_PID:-}" ]] || ! kill -0 "$BEADS_SYNC_PID" 2>/dev/null; }; then
+      if [[ -n "${BEADS_SYNC_PID:-}" ]]; then wait "$BEADS_SYNC_PID" 2>/dev/null || true; fi
+      restart_policy="$(supervisor_restart_policy "$beads_backoff" "${BEADS_SYNC_STARTED_AT:-0}")"
+      restart_delay="${restart_policy%% *}"
+      beads_backoff="${restart_policy##* }"
+      echo "warning: Beads projection reconciler exited; restarting in ${restart_delay}s." >&2
+      sleep "$restart_delay"
+      start_beads_projection_sync
+    fi
+    sleep 2
+  done
+}
+
 if [[ "${HSM_COMPANY_OS_SKIP_CONSOLE:-0}" != "1" ]]; then
   if [[ "${HSM_COMPANY_OS_RELEASE:-0}" == "1" ]]; then
     echo "Building hsm_console (release)…"
@@ -958,12 +1205,15 @@ if [[ "${HSM_COMPANY_OS_SKIP_CONSOLE:-0}" != "1" ]]; then
         exit 1
       fi
       HSM_CONSOLE_FALLBACK_MODE="fallback-nested-sandbox"
+      HSM_CONSOLE_START_MODE="fallback_nosrt"
     else
       echo "error: hsm_console did not respond at $HEALTH_URL (see logs above)." >&2
       exit 1
     fi
   fi
 fi
+
+start_beads_projection_sync
 
 # Beads drift gate at boot: records a bv_drift gate result against the
 # committed .bv/baseline.json (scheduled invocation until a CI pipeline
@@ -1029,19 +1279,22 @@ cd "$CC"
 # Run Next in the background so this shell stays in the foreground process group and
 # receives Ctrl+C; then we stop Next and hsm_console reliably.
 NEXT_PID=""
+NEXT_STARTED_AT=0
+NEXT_SUPERVISED=0
+start_next_console() {
+  bash scripts/run-next-with-path.sh dev -H 127.0.0.1 -p "$HSM_COMPANY_CONSOLE_PORT" &
+  NEXT_PID=$!
+  NEXT_STARTED_AT="$(date +%s)"
+}
 if command -v nc &>/dev/null && nc -z 127.0.0.1 "$HSM_COMPANY_CONSOLE_PORT" 2>/dev/null; then
   echo "company-console already listening on http://127.0.0.1:${HSM_COMPANY_CONSOLE_PORT}; reusing existing UI."
   trap 'stop_console; exit 130' INT
   trap 'stop_console; exit 143' TERM
-  if [[ -n "${HSM_PID:-}" ]]; then
-    wait "$HSM_PID" || true
-  else
-    while true; do sleep 3600; done
-  fi
+  supervise_company_os_children
 else
-  bash scripts/run-next-with-path.sh dev -H 127.0.0.1 -p "$HSM_COMPANY_CONSOLE_PORT" &
-  NEXT_PID=$!
+  NEXT_SUPERVISED=1
+  start_next_console
   trap 'kill "$NEXT_PID" 2>/dev/null || true; wait "$NEXT_PID" 2>/dev/null || true; stop_console; exit 130' INT
   trap 'kill "$NEXT_PID" 2>/dev/null || true; wait "$NEXT_PID" 2>/dev/null || true; stop_console; exit 143' TERM
-  wait "$NEXT_PID" || true
+  supervise_company_os_children "$NEXT_PID"
 fi

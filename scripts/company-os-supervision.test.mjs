@@ -1,0 +1,240 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+
+const repoRoot = resolve(import.meta.dirname, "..");
+const launcher = resolve(repoRoot, "scripts/company-os-up.sh");
+const source = readFileSync(launcher, "utf8");
+
+function launcherLockFunctions() {
+  const start = source.indexOf("release_company_os_launcher_lock() {");
+  const end = source.indexOf("\n\nacquire_company_os_launcher_lock\n", start);
+  assert.notEqual(start, -1, "launcher lock release function must exist");
+  assert.notEqual(end, -1, "launcher lock functions must be independently extractable");
+  return source.slice(start, end);
+}
+
+function consoleLaunchFunctions() {
+  const start = source.indexOf("prepare_hsm_console_binary() {");
+  const end = source.indexOf("\n\nwait_console_health() {", start);
+  assert.notEqual(start, -1, "console binary preparation function must exist");
+  assert.notEqual(end, -1, "console launch functions must be independently extractable");
+  return source.slice(start, end);
+}
+
+function projectionSupervisionFunctions() {
+  const start = source.indexOf("start_beads_projection_sync() {");
+  const end = source.indexOf('\n\nif [[ "${HSM_COMPANY_OS_SKIP_CONSOLE:-0}" != "1" ]]', start);
+  assert.notEqual(start, -1, "projection start function must exist");
+  assert.notEqual(end, -1, "projection supervision functions must be independently extractable");
+  return source.slice(start, end);
+}
+
+function writeExecutable(path, body) {
+  writeFileSync(path, `#!/usr/bin/env bash\nset -euo pipefail\n${body}`);
+  chmodSync(path, 0o755);
+}
+
+function policy(backoff, startedAt, now, stableWindow = 30) {
+  const start = source.indexOf("supervisor_restart_policy() {");
+  const endMarker = "\n}\n\nsupervise_company_os_children() {";
+  const end = source.indexOf(endMarker, start);
+  assert.notEqual(start, -1, "restart policy function must exist");
+  assert.notEqual(end, -1, "restart policy function must be independently extractable");
+  const functionSource = source.slice(start, end + 2);
+  const result = spawnSync(
+    "bash",
+    ["-c", `${functionSource}\nsupervisor_restart_policy "$1" "$2" "$3"`, "probe", String(backoff), String(startedAt), String(now)],
+    {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HSM_SUPERVISOR_STABLE_UPTIME_SECONDS: String(stableWindow),
+      },
+    },
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  return result.stdout.trim();
+}
+
+test("restart policy preserves exponential backoff until stable uptime", () => {
+  assert.equal(policy(1, 995, 1000), "1 2");
+  assert.equal(policy(2, 995, 1000), "2 4");
+  assert.equal(policy(30, 995, 1000), "30 30");
+  assert.equal(policy(16, 900, 1000), "1 1");
+});
+
+test("console, UI, and projection supervision use measured child start times", () => {
+  assert.match(source, /HSM_STARTED_AT="\$\(date \+%s\)"/);
+  assert.match(source, /NEXT_STARTED_AT="\$\(date \+%s\)"/);
+  assert.match(source, /BEADS_SYNC_STARTED_AT="\$\(date \+%s\)"/);
+
+  for (const [backoff, startedAt] of [
+    ["console_backoff", "HSM_STARTED_AT"],
+    ["next_backoff", "NEXT_STARTED_AT"],
+    ["beads_backoff", "BEADS_SYNC_STARTED_AT"],
+  ]) {
+    assert.match(
+      source,
+      new RegExp(`supervisor_restart_policy "\\$${backoff}" "\\$\\{${startedAt}:-0\\}"`),
+    );
+  }
+
+  assert.doesNotMatch(source, /kill -0[^\n]+\n\s+[a-z_]+_backoff=1/);
+  assert.match(source, /A process that stayed alive while failing its health probe/);
+  assert.match(source, /HSM_STARTED_AT=0/);
+  assert.match(source, /export HSM_BR_BV_BINDING_FILE=/);
+  assert.equal((source.match(/local binding_file="\$\{HSM_BR_BV_BINDING_FILE/g) ?? []).length, 1);
+});
+
+test("projection child exit is detected and restarted by the parent supervisor", async () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-beads-projection-supervision-"));
+  const binDir = resolve(fixture, "bin");
+  const bindingFile = resolve(fixture, "binding.env");
+  const launchLog = resolve(fixture, "launch.log");
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(bindingFile, "HSM_COMPANY_ID=test\n", { mode: 0o600 });
+  writeExecutable(
+    resolve(binDir, "node"),
+    'printf "launch\\n" >> "$HSM_TEST_NODE_LOG"\nexit 7\n',
+  );
+
+  const supervisor = spawn(
+    "bash",
+    [
+      "-c",
+      `${projectionSupervisionFunctions()}\nROOT="$1"\nHSM_BR_BV_BINDING_FILE="$2"\nHSM_COMPANY_OS_AUTH_HOME="$3"\nHSM_BEADS_PROJECTION_SYNC_INTERVAL_MS=1\nHSM_COMPANY_OS_SKIP_CONSOLE=1\nBEADS_SYNC_PID=""\nBEADS_SYNC_STARTED_AT=0\nBEADS_SYNC_ENABLED=0\nsleep() { :; }\nstart_beads_projection_sync\nsupervise_company_os_children`,
+      "probe",
+      repoRoot,
+      bindingFile,
+      fixture,
+    ],
+    {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        HSM_TEST_NODE_LOG: launchLog,
+      },
+      stdio: ["ignore", "ignore", "ignore"],
+    },
+  );
+
+  const deadline = Date.now() + 2_000;
+  while (
+    Date.now() < deadline
+    && (!existsSync(launchLog) || readFileSync(launchLog, "utf8").trim().split("\n").length < 2)
+  ) {
+    await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+  }
+  supervisor.kill("SIGTERM");
+  await once(supervisor, "exit");
+  assert.equal(existsSync(launchLog), true, "projection child was never launched");
+  assert.ok(
+    readFileSync(launchLog, "utf8").trim().split("\n").length >= 2,
+    "projection child exit was not restarted",
+  );
+});
+
+test("console supervision builds once and relaunches the exact verified binary without Cargo", () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-company-os-build-once-"));
+  const binDir = resolve(fixture, "bin");
+  const targetDir = resolve(fixture, "target", "debug");
+  const authDir = resolve(fixture, "auth");
+  const cargoLog = resolve(fixture, "cargo.log");
+  const launchLog = resolve(fixture, "launch.log");
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(targetDir, { recursive: true });
+  writeExecutable(resolve(binDir, "cargo"), 'printf "cargo\\n" >> "$HSM_TEST_CARGO_LOG"\n');
+  writeExecutable(
+    resolve(targetDir, "hsm_console"),
+    'printf "%s\\n" "$0" >> "$HSM_TEST_LAUNCH_LOG"\n',
+  );
+
+  const result = spawnSync(
+    "bash",
+    [
+      "-c",
+      `${consoleLaunchFunctions()}\nROOT="$1"\nCONSOLE_ORIGIN="http://127.0.0.1:43847"\nHSM_CONSOLE_PORT=43847\nHSM_CONSOLE_BUILD_COMPLETE=0\nHSM_CONSOLE_BINARY=""\nstart_hsm_console default\nwait "$HSM_PID"\nstart_hsm_console fallback_nosrt\nwait "$HSM_PID"`,
+      "probe",
+      fixture,
+    ],
+    {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CARGO_TARGET_DIR: resolve(fixture, "target"),
+        PATH: `${binDir}:${process.env.PATH}`,
+        HSM_COMPANY_OS_AUTH_HOME: authDir,
+        HSM_TEST_CARGO_LOG: cargoLog,
+        HSM_TEST_LAUNCH_LOG: launchLog,
+      },
+    },
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(readFileSync(cargoLog, "utf8"), "cargo\n");
+  assert.deepEqual(readFileSync(launchLog, "utf8").trim().split("\n"), [
+    resolve(targetDir, "hsm_console"),
+    resolve(targetDir, "hsm_console"),
+  ]);
+});
+
+test("skip-build requires an existing executable hsm_console binary", () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-company-os-skip-build-"));
+  const result = spawnSync(
+    "bash",
+    [
+      "-c",
+      `${consoleLaunchFunctions()}\nROOT="$1"\nHSM_CONSOLE_BUILD_COMPLETE=0\nHSM_CONSOLE_BINARY=""\nHSM_COMPANY_OS_SKIP_BUILD=1\nprepare_hsm_console_binary`,
+      "probe",
+      fixture,
+    ],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /requires an existing executable/);
+});
+
+test("one launcher atomically owns the entire supervisor tree", async () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-company-os-launcher-lock-"));
+  const lockDir = resolve(fixture, "launcher.lock");
+  const functions = launcherLockFunctions();
+  const env = {
+    ...process.env,
+    HSM_CONSOLE_PORT: "43847",
+    HSM_COMPANY_OS_AUTH_HOME: fixture,
+    HSM_COMPANY_OS_LAUNCHER_LOCK_DIR_OVERRIDE: lockDir,
+  };
+  const holder = spawn(
+    "bash",
+    ["-c", `${functions}\nROOT="$PWD"\nCOMPANY_OS_LAUNCHER_LOCK_DIR=""\nacquire_company_os_launcher_lock\nprintf 'ready\\n'\nIFS= read -r _\nrelease_company_os_launcher_lock`],
+    { cwd: repoRoot, env, stdio: ["pipe", "pipe", "pipe"] },
+  );
+  const [ready] = await once(holder.stdout, "data");
+  assert.equal(ready.toString(), "ready\n");
+
+  const contender = spawnSync(
+    "bash",
+    ["-c", `${functions}\nROOT="$PWD"\nCOMPANY_OS_LAUNCHER_LOCK_DIR=""\nacquire_company_os_launcher_lock`],
+    { cwd: repoRoot, env, encoding: "utf8" },
+  );
+  assert.notEqual(contender.status, 0);
+  assert.match(contender.stderr, /launcher already owns port 43847/);
+
+  holder.stdin.end("\n");
+  const [holderStatus] = await once(holder, "exit");
+  assert.equal(holderStatus, 0);
+
+  const successor = spawnSync(
+    "bash",
+    ["-c", `${functions}\nROOT="$PWD"\nCOMPANY_OS_LAUNCHER_LOCK_DIR=""\nacquire_company_os_launcher_lock\nrelease_company_os_launcher_lock`],
+    { cwd: repoRoot, env, encoding: "utf8" },
+  );
+  assert.equal(successor.status, 0, successor.stderr || successor.stdout);
+});
