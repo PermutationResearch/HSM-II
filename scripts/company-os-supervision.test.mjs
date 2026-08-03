@@ -69,15 +69,17 @@ test("restart policy preserves exponential backoff until stable uptime", () => {
   assert.equal(policy(16, 900, 1000), "1 1");
 });
 
-test("console, UI, and projection supervision use measured child start times", () => {
+test("console, UI, projection, and Beads outbox supervision use measured child start times", () => {
   assert.match(source, /HSM_STARTED_AT="\$\(date \+%s\)"/);
   assert.match(source, /NEXT_STARTED_AT="\$\(date \+%s\)"/);
   assert.match(source, /BEADS_SYNC_STARTED_AT="\$\(date \+%s\)"/);
+  assert.match(source, /BEADS_OUTBOX_STARTED_AT="\$\(date \+%s\)"/);
 
   for (const [backoff, startedAt] of [
     ["console_backoff", "HSM_STARTED_AT"],
     ["next_backoff", "NEXT_STARTED_AT"],
     ["beads_backoff", "BEADS_SYNC_STARTED_AT"],
+    ["beads_outbox_backoff", "BEADS_OUTBOX_STARTED_AT"],
   ]) {
     assert.match(
       source,
@@ -89,7 +91,7 @@ test("console, UI, and projection supervision use measured child start times", (
   assert.match(source, /A process that stayed alive while failing its health probe/);
   assert.match(source, /HSM_STARTED_AT=0/);
   assert.match(source, /export HSM_BR_BV_BINDING_FILE=/);
-  assert.equal((source.match(/local binding_file="\$\{HSM_BR_BV_BINDING_FILE/g) ?? []).length, 1);
+  assert.equal((source.match(/local binding_file="\$\{HSM_BR_BV_BINDING_FILE/g) ?? []).length, 2);
 });
 
 test("projection child exit is detected and restarted by the parent supervisor", async () => {
@@ -138,6 +140,55 @@ test("projection child exit is detected and restarted by the parent supervisor",
   assert.ok(
     readFileSync(launchLog, "utf8").trim().split("\n").length >= 2,
     "projection child exit was not restarted",
+  );
+});
+
+test("Beads outbox child exit is detected and restarted by the parent supervisor", async () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-beads-outbox-supervision-"));
+  const binDir = resolve(fixture, "bin");
+  const bindingFile = resolve(fixture, "binding.env");
+  const launchLog = resolve(fixture, "outbox-launch.log");
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(bindingFile, "HSM_COMPANY_ID=test\n", { mode: 0o600 });
+  writeExecutable(
+    resolve(binDir, "node"),
+    'if [[ "$*" == *"--config-check"* ]]; then exit 0; fi\nprintf "launch\\n" >> "$HSM_TEST_NODE_LOG"\nexit 7\n',
+  );
+
+  const supervisor = spawn(
+    "bash",
+    [
+      "-c",
+      `${projectionSupervisionFunctions()}\nROOT="$1"\nHSM_BR_BV_BINDING_FILE="$2"\nHSM_COMPANY_OS_AUTH_HOME="$3"\nHSM_BEADS_PROJECTION_SYNC=0\nHSM_COMPANY_OS_SKIP_CONSOLE=1\nBEADS_SYNC_PID=""\nBEADS_SYNC_STARTED_AT=0\nBEADS_SYNC_ENABLED=0\nBEADS_OUTBOX_PID=""\nBEADS_OUTBOX_STARTED_AT=0\nBEADS_OUTBOX_ENABLED=0\nsleep() { :; }\nstart_beads_outbox_worker\nsupervise_company_os_children`,
+      "probe",
+      repoRoot,
+      bindingFile,
+      fixture,
+    ],
+    {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        HSM_TEST_NODE_LOG: launchLog,
+      },
+      stdio: ["ignore", "ignore", "ignore"],
+    },
+  );
+
+  const deadline = Date.now() + 2_000;
+  while (
+    Date.now() < deadline
+    && (!existsSync(launchLog) || readFileSync(launchLog, "utf8").trim().split("\n").length < 2)
+  ) {
+    await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+  }
+  supervisor.kill("SIGTERM");
+  await once(supervisor, "exit");
+  assert.equal(existsSync(launchLog), true, "Beads outbox child was never launched");
+  assert.ok(
+    readFileSync(launchLog, "utf8").trim().split("\n").length >= 2,
+    "Beads outbox child exit was not restarted",
   );
 });
 

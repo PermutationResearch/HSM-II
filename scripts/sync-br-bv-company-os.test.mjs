@@ -40,6 +40,14 @@ test('projection script anchors runtime paths to its repository, not the caller 
   assert.doesNotMatch(source, /source_revision: `\$\{sourceRevision\};bead:/)
 })
 
+test('projection requests reuse the private local API bearer', () => {
+  const source = readFileSync(resolve(import.meta.dirname, 'sync-br-bv-company-os.mjs'), 'utf8')
+  assert.match(source, /process\.env\.HSM_COMPANY_API_BEARER_FILE/)
+  assert.match(source, /resolve\(authHome, 'company-os-api\.bearer'\)/)
+  assert.match(source, /process\.env\.HSM_COMPANY_API_BEARER_TOKEN/)
+  assert.match(source, /headers\.authorization = `Bearer \$\{transportBearer\}`/)
+})
+
 test('projection lock follows the selected binding without changing the canonical default', () => {
   const canonical = resolve('/repo', '.env.br-bv.local')
   const isolated = resolve('/private/tmp', 'five-loop-binding.env')

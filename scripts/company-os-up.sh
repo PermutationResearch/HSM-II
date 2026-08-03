@@ -25,6 +25,10 @@
 #   HSM_COMPANY_OS_ALLOW_DEGRADED=1 — allow the UI/API to start without the selected provider credential
 #   HSM_COMPANY_OS_IGNORE_ENV_FILES=1 — ignore repo .env and Console .env.local (CI/diagnostic isolation)
 #   HSM_COMPANY_OS_SKIP_BUILD=1    — launch an existing hsm_console binary without invoking Cargo
+#   HSM_COMPANY_API_BEARER_FILE    — private stable local API bearer material (default: <HSMII_HOME>/company-os-api.bearer)
+#   HSM_COMPANY_OS_PLATFORM_PRINCIPAL — optional named identity for global control-plane mutations; tenant owners never qualify
+#   HSM_COMPANY_OS_PLATFORM_PRINCIPAL_FILE — private platform token material (default: <HSMII_HOME>/company-os-platform-principal.token)
+#   HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH=1 — explicit test-only opt-in to the insecure local bypass
 #   HSM_SUPERVISOR_STABLE_UPTIME_SECONDS — healthy uptime before restart backoff resets (default 30)
 #   HSM_DOCKER_BASH               — default `0` for Company OS up (avoid docker-wrapped bash in worker runs)
 #                                 Default is `HSM_SRT=0 HSM_TOOL_SANDBOX=docker`.
@@ -127,6 +131,21 @@ if [[ -n "$_explicit_br_bv_binding_file" && -f "$HSM_BR_BV_BINDING_FILE" ]]; the
   set +a
 fi
 unset _explicit_br_bv_binding_file
+
+# The executor bearer is valid for one Company OS tenant only. The explicit
+# variable wins; normal repo-local launches bind it to the canonical company
+# selected by .env.br-bv.local.
+if [[ -n "${HSM_BEADS_OUTBOX_EXECUTOR_TOKEN:-}" ]] \
+  && [[ -z "${HSM_BEADS_OUTBOX_EXECUTOR_COMPANY_ID:-}" ]] \
+  && [[ -n "${HSM_COMPANY_ID:-}" ]]; then
+  export HSM_BEADS_OUTBOX_EXECUTOR_COMPANY_ID="$HSM_COMPANY_ID"
+fi
+
+# Normal local launches fail closed even when a legacy .env requests no-auth.
+# The explicit test opt-in is isolated in the helper; child processes inherit
+# the bearer through the environment, never through command arguments.
+# shellcheck source=scripts/company-os-local-auth.sh
+source "$ROOT/scripts/company-os-local-auth.sh"
 
 # Parent-shell / CLI preset wins over .env.local Ollama defaults (e.g. OpenRouter :free stack).
 if [[ -n "${HSM_COMPANY_OS_CHAT_PROVIDER_PRESET:-}" ]]; then
@@ -293,6 +312,21 @@ COMPOSE="$ROOT/compose/company-os-postgres.yml"
 DOCKER_DB_URL="postgres://hsm:hsm@127.0.0.1:55432/hsm_company_os"
 CONSOLE_ORIGIN="http://127.0.0.1:${HSM_CONSOLE_PORT}"
 HEALTH_URL="${CONSOLE_ORIGIN}/api/company/health"
+
+# Keep the local API bearer out of process arguments. curl reads its private
+# Authorization header from stdin as config material, so process listings and
+# launcher diagnostics expose only "--config -".
+company_api_curl() {
+  if [[ "${HSM_COMPANY_API_ALLOW_NO_AUTH:-0}" == "1" ]] \
+    || [[ -z "${HSM_COMPANY_API_BEARER_TOKEN:-}" ]]; then
+    command curl "$@"
+    return
+  fi
+  local escaped_bearer="${HSM_COMPANY_API_BEARER_TOKEN//\\/\\\\}"
+  escaped_bearer="${escaped_bearer//\"/\\\"}"
+  printf 'header = "Authorization: Bearer %s"\n' "$escaped_bearer" \
+    | command curl --config - "$@"
+}
 
 # Own the whole local supervisor tree, not only the API port. A secondary
 # launcher using HSM_COMPANY_OS_SKIP_CONSOLE=1 used to start a second pair of
@@ -856,7 +890,7 @@ ensure_company_os_database_url
 
 # True if something is already accepting connections on the console port (avoids bind(48) + false-positive health).
 console_api_reachable() {
-  if command -v curl &>/dev/null && curl -sfS -m 1 "$HEALTH_URL" &>/dev/null; then
+  if command -v curl &>/dev/null && company_api_curl -sfS -m 1 "$HEALTH_URL" &>/dev/null; then
     return 0
   fi
   if command -v nc &>/dev/null && nc -z 127.0.0.1 "$HSM_CONSOLE_PORT" 2>/dev/null; then
@@ -932,6 +966,9 @@ EXECUTOR_PID=""
 BEADS_SYNC_PID=""
 BEADS_SYNC_STARTED_AT=0
 BEADS_SYNC_ENABLED=0
+BEADS_OUTBOX_PID=""
+BEADS_OUTBOX_STARTED_AT=0
+BEADS_OUTBOX_ENABLED=0
 HSM_CONSOLE_FALLBACK_MODE="none"
 HSM_CONSOLE_START_MODE="default"
 HSM_CONSOLE_BUILD_COMPLETE=0
@@ -960,6 +997,10 @@ stop_console() {
   if [[ -n "${BEADS_SYNC_PID:-}" ]] && kill -0 "$BEADS_SYNC_PID" 2>/dev/null; then
     kill "$BEADS_SYNC_PID" 2>/dev/null || true
     wait "$BEADS_SYNC_PID" 2>/dev/null || true
+  fi
+  if [[ -n "${BEADS_OUTBOX_PID:-}" ]] && kill -0 "$BEADS_OUTBOX_PID" 2>/dev/null; then
+    kill "$BEADS_OUTBOX_PID" 2>/dev/null || true
+    wait "$BEADS_OUTBOX_PID" 2>/dev/null || true
   fi
   if [[ "${OLLAMA_STARTED_BY_SCRIPT:-0}" == "1" ]] && [[ -n "${OLLAMA_PID:-}" ]] && kill -0 "$OLLAMA_PID" 2>/dev/null; then
     kill "$OLLAMA_PID" 2>/dev/null || true
@@ -1059,7 +1100,7 @@ wait_console_health() {
   echo "Waiting for hsm_console health…"
   for _ in $(seq 1 120); do
     if command -v curl &>/dev/null; then
-      if curl -sfS -m 2 "$HEALTH_URL" &>/dev/null; then
+      if company_api_curl -sfS -m 2 "$HEALTH_URL" &>/dev/null; then
         break
       fi
     elif command -v nc &>/dev/null; then
@@ -1073,7 +1114,7 @@ wait_console_health() {
     sleep 0.5
   done
 
-  if command -v curl &>/dev/null && ! curl -sfS -m 2 "$HEALTH_URL" &>/dev/null; then
+  if command -v curl &>/dev/null && ! company_api_curl -sfS -m 2 "$HEALTH_URL" &>/dev/null; then
     return 1
   fi
   return 0
@@ -1106,6 +1147,31 @@ start_beads_projection_sync() {
   echo "   • Beads projection: periodic reconciler started (log: $sync_log)"
 }
 
+start_beads_outbox_worker() {
+  BEADS_OUTBOX_PID=""
+  BEADS_OUTBOX_ENABLED=0
+  if [[ "${HSM_BEADS_OUTBOX_WORKER:-1}" == "0" ]]; then
+    return 0
+  fi
+  local binding_file="${HSM_BR_BV_BINDING_FILE:-$ROOT/.env.br-bv.local}"
+  if [[ ! -f "$binding_file" ]]; then
+    echo "   • Beads outbox: off (no $binding_file company/executor binding)"
+    return 0
+  fi
+  if ! node "$ROOT/scripts/company-os-beads-outbox-worker.mjs" --config-check >/dev/null; then
+    echo "warning: Beads outbox worker is not configured; automatic Company OS → Beads settlement is off." >&2
+    return 0
+  fi
+  local worker_home="${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}"
+  local worker_log="$worker_home/beads-outbox-worker.log"
+  (umask 077; mkdir -p "$worker_home")
+  node "$ROOT/scripts/company-os-beads-outbox-worker.mjs" --watch >>"$worker_log" 2>&1 &
+  BEADS_OUTBOX_PID=$!
+  BEADS_OUTBOX_STARTED_AT="$(date +%s)"
+  BEADS_OUTBOX_ENABLED=1
+  echo "   • Beads outbox: unattended governed executor started (log: $worker_log)"
+}
+
 supervisor_restart_policy() {
   local current_backoff="$1"
   local started_at="$2"
@@ -1128,6 +1194,7 @@ supervise_company_os_children() {
   local foreground_pid="${1:-}"
   local console_backoff=1
   local beads_backoff=1
+  local beads_outbox_backoff=1
   local next_backoff=1
   local restart_policy restart_delay
   while true; do
@@ -1177,6 +1244,16 @@ supervise_company_os_children() {
       sleep "$restart_delay"
       start_beads_projection_sync
     fi
+    if [[ "$BEADS_OUTBOX_ENABLED" == "1" ]] \
+      && { [[ -z "${BEADS_OUTBOX_PID:-}" ]] || ! kill -0 "$BEADS_OUTBOX_PID" 2>/dev/null; }; then
+      if [[ -n "${BEADS_OUTBOX_PID:-}" ]]; then wait "$BEADS_OUTBOX_PID" 2>/dev/null || true; fi
+      restart_policy="$(supervisor_restart_policy "$beads_outbox_backoff" "${BEADS_OUTBOX_STARTED_AT:-0}")"
+      restart_delay="${restart_policy%% *}"
+      beads_outbox_backoff="${restart_policy##* }"
+      echo "warning: Beads outbox executor exited; restarting in ${restart_delay}s." >&2
+      sleep "$restart_delay"
+      start_beads_outbox_worker
+    fi
     sleep 2
   done
 }
@@ -1214,6 +1291,7 @@ if [[ "${HSM_COMPANY_OS_SKIP_CONSOLE:-0}" != "1" ]]; then
 fi
 
 start_beads_projection_sync
+start_beads_outbox_worker
 
 # Beads drift gate at boot: records a bv_drift gate result against the
 # committed .bv/baseline.json (scheduled invocation until a CI pipeline

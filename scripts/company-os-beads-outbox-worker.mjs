@@ -1,0 +1,351 @@
+#!/usr/bin/env node
+
+import { createHash, randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(SCRIPT_DIR, "..");
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const BEAD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const TERMINAL_STATUSES = new Set(["closed", "tombstone"]);
+
+function first(values) {
+  return values.find((value) => typeof value === "string" && value.trim())?.trim() ?? "";
+}
+
+function parseBinding(path) {
+  if (!path || !existsSync(path)) return {};
+  const values = {};
+  for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+    const match = /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(line.trim());
+    if (match) values[match[1]] = match[2].trim();
+  }
+  return values;
+}
+
+export function resolveWorkerConfig(env = process.env, repoRoot = REPO_ROOT) {
+  const bindingPath = first([env.HSM_BR_BV_BINDING_FILE, resolve(repoRoot, ".env.br-bv.local")]);
+  const binding = parseBinding(bindingPath);
+  const bearerPath = first([
+    env.HSM_COMPANY_API_BEARER_FILE,
+    resolve(env.HSM_COMPANY_OS_AUTH_HOME || env.HSMII_HOME || resolve(homedir(), ".hsmii"), "company-os-api.bearer"),
+  ]);
+  const companyId = first([env.HSM_BEADS_OUTBOX_EXECUTOR_COMPANY_ID, env.HSM_COMPANY_ID, binding.HSM_COMPANY_ID]);
+  const principalToken = first([
+    env.HSM_BEADS_OUTBOX_EXECUTOR_PRINCIPAL_TOKEN,
+    env.HSM_PRINCIPAL_TOKEN,
+    binding.HSM_PRINCIPAL_TOKEN,
+  ]);
+  const executorToken = first([env.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN, binding.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN]);
+  const bearerToken = first([
+    env.HSM_COMPANY_API_BEARER_TOKEN,
+    env.HSM_COMPANY_API_TOKEN,
+    existsSync(bearerPath) ? readFileSync(bearerPath, "utf8") : "",
+  ]);
+  const intervalMs = Number.parseInt(env.HSM_BEADS_OUTBOX_WORKER_INTERVAL_MS || "2000", 10);
+  const limit = Number.parseInt(env.HSM_BEADS_OUTBOX_WORKER_BATCH_SIZE || "25", 10);
+  const reconcileGraceMs = Number.parseInt(env.HSM_BEADS_OUTBOX_RECONCILE_GRACE_MS || "10000", 10);
+  if (!UUID_RE.test(companyId)) throw new Error("a valid company-bound Beads executor company id is required");
+  if (!principalToken) throw new Error("a company-bound Beads executor principal token is required");
+  if (!executorToken) throw new Error("HSM_BEADS_OUTBOX_EXECUTOR_TOKEN is required");
+  if (!Number.isInteger(intervalMs) || intervalMs < 250 || intervalMs > 300_000) {
+    throw new Error("HSM_BEADS_OUTBOX_WORKER_INTERVAL_MS must be between 250 and 300000");
+  }
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+    throw new Error("HSM_BEADS_OUTBOX_WORKER_BATCH_SIZE must be between 1 and 100");
+  }
+  if (!Number.isInteger(reconcileGraceMs) || reconcileGraceMs < 1_000 || reconcileGraceMs > 300_000) {
+    throw new Error("HSM_BEADS_OUTBOX_RECONCILE_GRACE_MS must be between 1000 and 300000");
+  }
+  return {
+    repoRoot,
+    apiBase: first([env.HSM_CONSOLE_URL, env.HSM_COMPANY_API_BASE, "http://127.0.0.1:3847"]).replace(/\/+$/, ""),
+    companyId,
+    principalToken,
+    executorToken,
+    bearerToken,
+    actor: first([env.HSM_BEADS_OUTBOX_EXECUTOR_ACTOR, "company-os-beads-executor"]),
+    version: first([env.HSM_BEADS_OUTBOX_EXECUTOR_VERSION, "v1"]),
+    instanceId: first([env.HSM_BEADS_OUTBOX_WORKER_INSTANCE_ID, randomUUID()]),
+    intervalMs,
+    limit,
+    reconcileGraceMs,
+  };
+}
+
+function digest(value) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+function normalizeIssue(payload) {
+  if (Array.isArray(payload)) return payload[0] ?? null;
+  if (payload && typeof payload === "object" && payload.issue && typeof payload.issue === "object") {
+    return payload.issue;
+  }
+  return payload && typeof payload === "object" ? payload : null;
+}
+
+function parseCommandJson(result) {
+  if (result.status !== 0) return null;
+  try {
+    return JSON.parse(result.stdout || "null");
+  } catch {
+    return null;
+  }
+}
+
+export function runGoverned(config, args, spawn = spawnSync) {
+  const result = spawn(process.execPath, [resolve(config.repoRoot, "scripts/br-governed.mjs"), ...args], {
+    cwd: config.repoRoot,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+    env: process.env,
+  });
+  return {
+    status: Number.isInteger(result.status) ? result.status : null,
+    stdout: result.stdout || "",
+    stderr: result.stderr || "",
+    error: result.error ? String(result.error.message || result.error) : null,
+  };
+}
+
+function expectedApplied(operation, status) {
+  return operation.operation === "claim" ? status === "in_progress" : TERMINAL_STATUSES.has(status);
+}
+
+function canonicalRead(config, operation, command) {
+  const firstRead = command(config, ["show", operation.bead_id, "--json"]);
+  const secondRead = command(config, ["show", operation.bead_id, "--json"]);
+  const firstIssue = normalizeIssue(parseCommandJson(firstRead));
+  const secondIssue = normalizeIssue(parseCommandJson(secondRead));
+  const firstStatus = typeof firstIssue?.status === "string" ? firstIssue.status : null;
+  const secondStatus = typeof secondIssue?.status === "string" ? secondIssue.status : null;
+  return {
+    stable: firstRead.status === 0 && secondRead.status === 0 && firstStatus != null && firstStatus === secondStatus,
+    status: firstStatus === secondStatus ? firstStatus : null,
+    resultDigest: digest({
+      schema: "company_os.bead_outbox_readback.v1",
+      bead_id: operation.bead_id,
+      first_status: firstStatus,
+      second_status: secondStatus,
+      first_exit: firstRead.status,
+      second_exit: secondRead.status,
+    }),
+  };
+}
+
+export async function apiRequest(config, path, { method = "GET", body, fetchImpl = fetch } = {}) {
+  const prefix = `/api/company/companies/${encodeURIComponent(config.companyId)}/`;
+  if (!path.startsWith(prefix)) throw new Error("refused cross-company Beads executor request");
+  const headers = {
+    accept: "application/json",
+    "x-hsm-principal-token": config.principalToken,
+    "x-hsm-beads-outbox-executor": config.executorToken,
+  };
+  if (config.bearerToken) headers.authorization = `Bearer ${config.bearerToken}`;
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const response = await fetchImpl(`${config.apiBase}${path}`, {
+    method,
+    headers,
+    redirect: "error",
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const text = await response.text();
+  let value = null;
+  try { value = text ? JSON.parse(text) : null; } catch { value = { error: text }; }
+  if (!response.ok) throw new Error(`${method} ${path} returned HTTP ${response.status}: ${value?.error ?? text}`);
+  return value;
+}
+
+function operationPath(config, operation, suffix) {
+  if (operation.company_id !== config.companyId || !UUID_RE.test(operation.id) || !BEAD_ID_RE.test(operation.bead_id)) {
+    throw new Error("refused malformed or cross-company Beads outbox operation");
+  }
+  return `/api/company/companies/${encodeURIComponent(config.companyId)}/beads/outbox/${encodeURIComponent(operation.id)}/${suffix}`;
+}
+
+function operationDetailPath(config, operation) {
+  if (operation.company_id !== config.companyId || !UUID_RE.test(operation.id) || !BEAD_ID_RE.test(operation.bead_id)) {
+    throw new Error("refused malformed or cross-company Beads outbox operation");
+  }
+  return `/api/company/companies/${encodeURIComponent(config.companyId)}/beads/outbox/${encodeURIComponent(operation.id)}`;
+}
+
+async function observe(config, operation, observation, request, suffix = "observe") {
+  return request(config, operationPath(config, operation, suffix), { method: "POST", body: observation });
+}
+
+async function settleFromReadback(config, operation, request, command, suffix) {
+  const readback = canonicalRead(config, operation, command);
+  if (!readback.stable) {
+    if (suffix === "observe") {
+      await observe(config, operation, {
+        classification: "ambiguous",
+        external_status: "unknown",
+        exit_code: null,
+        result_digest: readback.resultDigest,
+      }, request, suffix);
+    }
+    return { operation_id: operation.id, outcome: "reconciliation_required" };
+  }
+  const applied = expectedApplied(operation, readback.status);
+  if (!applied && suffix === "observe") {
+    await observe(config, operation, {
+      classification: "ambiguous",
+      external_status: readback.status,
+      exit_code: null,
+      result_digest: readback.resultDigest,
+    }, request, suffix);
+    return { operation_id: operation.id, outcome: "reconciliation_required" };
+  }
+  if (!applied && suffix === "reconcile") {
+    const detail = await request(config, operationDetailPath(config, operation));
+    const attempts = Array.isArray(detail?.attempts) ? detail.attempts : [];
+    const startedAt = attempts.at(-1)?.started_at;
+    const ageMs = typeof startedAt === "string" ? Date.now() - Date.parse(startedAt) : Number.NaN;
+    if (!Number.isFinite(ageMs) || ageMs < config.reconcileGraceMs) {
+      return { operation_id: operation.id, outcome: "reconciliation_waiting_for_grace" };
+    }
+  }
+  await observe(config, operation, {
+    classification: applied ? "lost_success" : "refused",
+    external_status: readback.status,
+    exit_code: null,
+    result_digest: readback.resultDigest,
+  }, request, suffix);
+  return { operation_id: operation.id, outcome: applied ? "applied_from_readback" : "refused_from_readback" };
+}
+
+function failingGates(payload) {
+  const rows = Array.isArray(payload?.results) ? payload.results : Array.isArray(payload) ? payload : [];
+  return rows.filter((row) => row && typeof row === "object" && !["pass", "passed", "success"].includes(String(row.status || row.verdict || "").toLowerCase()));
+}
+
+async function executePrepared(config, operation, request, command) {
+  const executionKey = digest({ schema: "company_os.bead_outbox.execution_key.v1", operation_id: operation.id, request_hash: operation.request_hash });
+  const begun = await request(config, operationPath(config, operation, "begin"), {
+    method: "POST",
+    body: { execution_key: executionKey, executor_version: config.version },
+  });
+  if (begun?.created !== true) {
+    if (begun?.operation_status === "applied" || begun?.operation_status === "refused") {
+      return { operation_id: operation.id, outcome: `already_${begun.operation_status}` };
+    }
+    return settleFromReadback(config, operation, request, command, "observe");
+  }
+
+  let gateDigest = null;
+  if (operation.operation === "close") {
+    const gates = command(config, ["gate", "list", operation.bead_id, "--robot", "--actor", config.actor]);
+    const gatePayload = parseCommandJson(gates);
+    gateDigest = digest({ exit: gates.status, payload: gatePayload });
+    const failing = gates.status === 0 ? failingGates(gatePayload) : [{ name: "gate-ledger-unreadable" }];
+    if (failing.length > 0) {
+      await observe(config, operation, {
+        classification: "gate_failed",
+        external_status: "unknown",
+        exit_code: gates.status,
+        result_digest: digest({ kind: "gate_failure", failing }),
+        gate_evidence_digest: gateDigest,
+      }, request);
+      return { operation_id: operation.id, outcome: "gate_failed" };
+    }
+  }
+
+  const args = operation.operation === "claim"
+    ? ["update", operation.bead_id, "--claim", "--actor", config.actor, "--json"]
+    : ["close", operation.bead_id, "--actor", config.actor, "--json", "--reason", `Company OS terminal settlement ${operation.id}`];
+  const result = command(config, args);
+  const readback = canonicalRead(config, operation, command);
+  const applied = readback.stable && expectedApplied(operation, readback.status);
+  const classification = applied ? "applied" : result.status == null || !readback.stable ? "ambiguous" : "command_failed";
+  await observe(config, operation, {
+    classification,
+    external_status: readback.stable ? readback.status : "unknown",
+    exit_code: result.status,
+    result_digest: digest({
+      schema: "company_os.bead_outbox_command_result.v1",
+      exit: result.status,
+      stdout_sha256: digest(result.stdout),
+      stderr_sha256: digest(result.stderr),
+      readback_digest: readback.resultDigest,
+    }),
+    ...(gateDigest ? { gate_evidence_digest: gateDigest } : {}),
+  }, request);
+  return { operation_id: operation.id, outcome: classification };
+}
+
+async function listOperations(config, status, request) {
+  const path = `/api/company/companies/${encodeURIComponent(config.companyId)}/beads/outbox?status=${encodeURIComponent(status)}&limit=${config.limit}`;
+  const body = await request(config, path);
+  return Array.isArray(body?.operations) ? body.operations : [];
+}
+
+export async function drainOnce(config, dependencies = {}) {
+  const request = dependencies.request ?? apiRequest;
+  const command = dependencies.command ?? runGoverned;
+  const results = [];
+  await request(
+    config,
+    `/api/company/companies/${encodeURIComponent(config.companyId)}/beads/outbox/heartbeat`,
+    { method: "POST", body: { instance_id: config.instanceId } },
+  );
+  for (const status of ["executing", "reconciliation_required", "prepared"]) {
+    const operations = await listOperations(config, status, request);
+    for (const operation of operations) {
+      try {
+        if (status === "prepared") results.push(await executePrepared(config, operation, request, command));
+        else results.push(await settleFromReadback(config, operation, request, command, status === "executing" ? "observe" : "reconcile"));
+      } catch (error) {
+        results.push({ operation_id: operation?.id ?? null, outcome: "worker_error", error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  }
+  return results;
+}
+
+export async function watch(config, dependencies = {}) {
+  const delay = dependencies.delay ?? ((ms) => new Promise((resolveDelay) => setTimeout(resolveDelay, ms)));
+  for (;;) {
+    const results = await drainOnce(config, dependencies);
+    for (const result of results) process.stdout.write(`${JSON.stringify({ schema: "company_os.bead_outbox_worker.v1", ...result })}\n`);
+    await delay(config.intervalMs);
+  }
+}
+
+async function main() {
+  const config = resolveWorkerConfig();
+  if (process.argv.includes("--config-check")) {
+    process.stdout.write(`${JSON.stringify({
+      schema: "company_os.bead_outbox_worker.config.v1",
+      company_id: config.companyId,
+      api_base: config.apiBase,
+      actor: config.actor,
+      interval_ms: config.intervalMs,
+      batch_size: config.limit,
+      reconcile_grace_ms: config.reconcileGraceMs,
+      principal_token_present: true,
+      executor_token_present: true,
+      bearer_token_present: Boolean(config.bearerToken),
+    })}\n`);
+    return;
+  }
+  if (process.argv.includes("--once")) {
+    const results = await drainOnce(config);
+    process.stdout.write(`${JSON.stringify({ schema: "company_os.bead_outbox_worker.once.v1", results })}\n`);
+    return;
+  }
+  await watch(config);
+}
+
+if (resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    process.stderr.write(`company-os-beads-outbox-worker: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  });
+}

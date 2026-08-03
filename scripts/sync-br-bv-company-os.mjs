@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { dirname, resolve } from 'node:path'
+import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -163,6 +164,14 @@ let binding = readBinding()
 let companyId = process.env.HSM_COMPANY_ID || binding.HSM_COMPANY_ID || ''
 let principalToken = process.env.HSM_PRINCIPAL_TOKEN || binding.HSM_PRINCIPAL_TOKEN || ''
 const executorToken = process.env.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN || binding.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN || ''
+const authHome = process.env.HSM_COMPANY_OS_AUTH_HOME || process.env.HSMII_HOME || resolve(homedir(), '.hsmii')
+const bearerPath = process.env.HSM_COMPANY_API_BEARER_FILE
+  || resolve(authHome, 'company-os-api.bearer')
+const transportBearer = (
+  process.env.HSM_COMPANY_API_BEARER_TOKEN
+  || process.env.HSM_COMPANY_API_TOKEN
+  || (existsSync(bearerPath) ? readFileSync(bearerPath, 'utf8') : '')
+).trim()
 
 function safeBindingValue(name, value, required = true) {
   if ((!value && required) || (value && !/^[A-Za-z0-9._-]+$/.test(value))) {
@@ -188,6 +197,7 @@ async function request(path, { method = 'GET', body, evidence = false } = {}) {
   const headers = { accept: 'application/json' }
   if (body !== undefined) headers['content-type'] = 'application/json'
   if (principalToken) headers['x-hsm-principal-token'] = principalToken
+  if (transportBearer) headers.authorization = `Bearer ${transportBearer}`
   if (evidence) headers['x-hsm-beads-outbox-executor'] = executorToken
   const response = await fetch(`${base}${path}`, {
     method,
