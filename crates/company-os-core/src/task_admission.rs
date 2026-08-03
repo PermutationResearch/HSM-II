@@ -28,6 +28,13 @@ pub const FRONTIER_DEPENDENCY_GATE_SQL: &str = r#"
     )
 "#;
 
+/// Exact external-claim prerequisite shared by advisory execution frontiers
+/// and the transactional admission check. Alias `t` must identify the task.
+/// The sealed predicate exposes only a boolean so the cross-tenant scheduler
+/// can evaluate the gate without receiving raw RLS-protected outbox rows.
+pub const EXTERNAL_CLAIM_SETTLED_GATE_SQL: &str =
+    "company_task_external_claims_settled(t.company_id,t.id)";
+
 /// Effective operator override per task. This is the canonical derivation used
 /// by both admission enforcement and operator projections.
 pub const EFFECTIVE_OPERATOR_OVERRIDE_SQL: &str = r#"SELECT DISTINCT ON (o.task_id)
@@ -351,47 +358,14 @@ async fn check_task_admission_tx(
         // latest exact claim as definitively applied. Reconciliation mutates
         // external_observation on the operation, so that is the authoritative
         // observation rather than an attempt-result join.
-        let external_claims_settled: bool = sqlx::query_scalar(
-            r#"SELECT NOT EXISTS (
-                   SELECT 1
-                   FROM bead_task_correlations correlation
-                   WHERE correlation.company_id=$1
-                     AND correlation.task_id=$2
-                     AND correlation.phase='linked'
-                     AND NOT EXISTS (
-                         SELECT 1
-                         FROM company_bead_outbox_operations operation
-                         WHERE operation.company_id=correlation.company_id
-                           AND operation.task_id=correlation.task_id
-                           AND operation.bead_id=correlation.bead_id
-                           AND operation.operation='claim'
-                           AND operation.id=(
-                               SELECT latest.id
-                               FROM company_bead_outbox_operations latest
-                               WHERE latest.company_id=correlation.company_id
-                                 AND latest.task_id=correlation.task_id
-                                 AND latest.bead_id=correlation.bead_id
-                                 AND latest.operation='claim'
-                               ORDER BY latest.ledger_sequence DESC
-                               LIMIT 1
-                           )
-                           AND operation.status='applied'
-                           AND operation.external_observation->>'classification'
-                               IN ('applied','lost_success')
-                           AND operation.external_observation->>'external_status'='in_progress'
-                           AND EXISTS (
-                               SELECT 1
-                               FROM company_bead_outbox_events event
-                               WHERE event.operation_id=operation.id
-                                 AND event.kind IN ('applied','reconciled_applied')
-                           )
-                     )
-               )"#,
-        )
-        .bind(company_id)
-        .bind(task_id)
-        .fetch_one(&mut **tx)
-        .await?;
+        let claim_gate_sql = format!(
+            "SELECT ({EXTERNAL_CLAIM_SETTLED_GATE_SQL}) FROM tasks t WHERE t.company_id=$1 AND t.id=$2"
+        );
+        let external_claims_settled: bool = sqlx::query_scalar(&claim_gate_sql)
+            .bind(company_id)
+            .bind(task_id)
+            .fetch_one(&mut **tx)
+            .await?;
         if !external_claims_settled {
             return Ok(Err(TaskAdmissionRefusal::ExternalClaimUnsettled));
         }

@@ -531,6 +531,96 @@ fn native_worker_has_no_post_settlement_checkout_release() {
     assert!(!production.contains("http_tasks::release_task("));
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn runtime_role_starts_native_worker_after_applied_external_claim(pool: PgPool) {
+    let (company_id, task_id) =
+        seed_native_receipt_task(&pool, "native-runtime-applied-claim").await;
+    sqlx::query(
+        "INSERT INTO company_autonomy_policies(company_id,autonomy_enabled,kill_switch,max_concurrent_runs,daily_budget_usd) VALUES($1,true,false,2,100)",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let bead_id = "bead-native-runtime-applied-claim";
+    super::super::bead_correlation::link_bead_to_task(
+        &pool,
+        company_id,
+        bead_id,
+        task_id,
+        "native_runtime_test",
+        "worker-test",
+    )
+    .await
+    .unwrap();
+    let (operation, _) = super::super::bead_outbox::prepare(
+        &pool,
+        super::super::bead_outbox::PrepareRequest {
+            company_id,
+            bead_id,
+            task_id,
+            run_id: None,
+            operation: super::super::bead_outbox::Operation::Claim,
+            idempotency_key: "native-runtime-applied-claim",
+            actor: "worker-test",
+        },
+    )
+    .await
+    .unwrap();
+    super::super::bead_outbox::begin_execution(
+        &pool,
+        company_id,
+        operation.id,
+        "native-runtime-applied-claim-execution",
+        "test-executor",
+        "v1",
+    )
+    .await
+    .unwrap();
+    super::super::bead_outbox::settle_execution(
+        &pool,
+        company_id,
+        operation.id,
+        super::super::bead_outbox::ExecutionObservation {
+            classification: "applied".into(),
+            external_status: Some("in_progress".into()),
+            exit_code: Some(0),
+            result_digest: Some("a".repeat(64)),
+            gate_evidence_digest: None,
+        },
+    )
+    .await
+    .unwrap();
+    let runtime_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE hsm_company_runtime")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+
+    begin_native_worker_dispatch_for_test(&runtime_pool, task_id, company_id, "worker-test")
+        .await
+        .expect("runtime role starts native execution after the applied claim");
+
+    let persisted: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2 \
+         AND external_system='hsm' AND status='running'",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(persisted, 1);
+}
+
 #[test]
 fn native_terminal_settlement_locks_task_before_run_and_receipt() {
     assert!(NATIVE_WORKER_TERMINAL_TASK_LOCK_SQL.contains("FOR UPDATE OF task"));

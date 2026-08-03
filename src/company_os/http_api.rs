@@ -2122,9 +2122,11 @@ async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleSt
                  AND failed.status='error'
              ) < $2
              AND {dependency_gate}
+             AND {external_claim_gate}
            ORDER BY t.priority DESC, t.updated_at ASC, t.id ASC
            LIMIT $1"#,
         dependency_gate = super::task_admission::FRONTIER_DEPENDENCY_GATE_SQL,
+        external_claim_gate = super::task_admission::EXTERNAL_CLAIM_SETTLED_GATE_SQL,
     );
     let candidates = match sqlx::query_as::<_, CanonicalAutomaticWorkerCandidate>(&sql)
         .bind(dispatch_cap)

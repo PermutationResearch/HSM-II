@@ -47,6 +47,22 @@ async fn seed_scheduler_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
     (company_id, task_id)
 }
 
+async fn runtime_role_pool(pool: &PgPool) -> PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE hsm_company_runtime")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .expect("connect runtime-role pool")
+}
+
 async fn prepare_guided_claim(
     pool: &PgPool,
     company_id: Uuid,
@@ -225,10 +241,19 @@ async fn auto_dispatch_categorically_excludes_recovery_proposals(pool: PgPool) {
 async fn unattended_scheduler_starts_canonical_leased_native_run_not_hsm_auto(pool: PgPool) {
     let (company_id, task_id) =
         seed_scheduler_task(&pool, "canonical-unattended-native-dispatch").await;
+    let runtime_pool = runtime_role_pool(&pool).await;
     let home = tempfile::tempdir().expect("isolated worker home");
-    let state = crate::console::ConsoleState::new(home.path().to_path_buf(), Some(pool.clone()));
+    let state =
+        crate::console::ConsoleState::new(home.path().to_path_buf(), Some(runtime_pool.clone()));
+    let claim_gate: bool = sqlx::query_scalar("SELECT company_task_external_claims_settled($1,$2)")
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&runtime_pool)
+        .await
+        .expect("runtime scheduler can evaluate the sealed claim predicate");
+    assert!(claim_gate);
 
-    super::super::canonical_auto_dispatch_eligible_tasks(&pool, &state).await;
+    super::super::canonical_auto_dispatch_eligible_tasks(&runtime_pool, &state).await;
 
     let native_runs: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND external_system='hsm'",
@@ -276,6 +301,81 @@ async fn unattended_scheduler_starts_canonical_leased_native_run_not_hsm_auto(po
     .await
     .expect("count canonical execution-start receipt");
     assert_eq!(starts, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unsettled_frontier_rows_cannot_starve_a_claimed_unattended_task(pool: PgPool) {
+    let mut unsettled = Vec::new();
+    for index in 0..3 {
+        let (company_id, task_id) =
+            seed_scheduler_task(&pool, &format!("unsettled-frontier-{index}")).await;
+        super::super::super::bead_correlation::link_bead_to_task(
+            &pool,
+            company_id,
+            &format!("bead-unsettled-frontier-{index}"),
+            task_id,
+            "auto_dispatch_test",
+            "operator",
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE tasks SET updated_at=NOW()-INTERVAL '2 hours' WHERE id=$1")
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        unsettled.push((company_id, task_id));
+    }
+    let (company_id, task_id) = seed_scheduler_task(&pool, "claimed-frontier-after-three").await;
+    let operation =
+        prepare_guided_claim(&pool, company_id, task_id, "claimed-frontier-after-three").await;
+    settle_guided_claim(&pool, company_id, operation.id).await;
+    sqlx::query("UPDATE tasks SET updated_at=NOW()-INTERVAL '1 hour' WHERE id=$1")
+        .bind(task_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let runtime_pool = runtime_role_pool(&pool).await;
+    let home = tempfile::tempdir().expect("isolated worker home");
+    let state =
+        crate::console::ConsoleState::new(home.path().to_path_buf(), Some(runtime_pool.clone()));
+    let claim_gate: bool = sqlx::query_scalar("SELECT company_task_external_claims_settled($1,$2)")
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&runtime_pool)
+        .await
+        .expect("runtime scheduler sees the applied external claim");
+    assert!(claim_gate);
+    let raw_operation_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM company_bead_outbox_operations WHERE id=$1")
+            .bind(operation.id)
+            .fetch_one(&runtime_pool)
+            .await
+            .expect("runtime raw outbox read remains RLS-filtered");
+    assert_eq!(raw_operation_rows, 0);
+
+    super::super::canonical_auto_dispatch_eligible_tasks(&runtime_pool, &state).await;
+
+    let claimed_runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND external_system='hsm' AND status='running'",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(claimed_runs, 1);
+    for (unsettled_company, unsettled_task) in unsettled {
+        let runs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2",
+        )
+        .bind(unsettled_company)
+        .bind(unsettled_task)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(runs, 0);
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
