@@ -103,6 +103,8 @@ struct ListRunsQuery {
     #[serde(default)]
     limit: Option<i64>,
     #[serde(default)]
+    offset: Option<i64>,
+    #[serde(default)]
     status: Option<String>,
     #[serde(default)]
     needs_human: Option<bool>,
@@ -246,7 +248,20 @@ async fn list_agent_runs(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let limit = q.limit.unwrap_or(50);
+    if !(1..=200).contains(&limit) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"limit must be between 1 and 200"})),
+        ));
+    }
+    let offset = q.offset.unwrap_or(0);
+    if !(0..=100_000).contains(&offset) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"offset must be between 0 and 100000"})),
+        ));
+    }
 
     let status_filter = q
         .status
@@ -285,7 +300,7 @@ async fn list_agent_runs(
                OR ar.status IN ('waiting', 'error', 'cancelled')
                OR COALESCE(ar.meta->>'needs_human', '') = 'true'
              )
-           ORDER BY ar.started_at DESC LIMIT $8"#;
+           ORDER BY ar.started_at DESC,ar.id DESC LIMIT $8 OFFSET $9"#;
             sqlx::query_as::<_, AgentRunRow>(sql)
                 .bind(company_id)
                 .bind(t)
@@ -295,6 +310,7 @@ async fn list_agent_runs(
                 .bind(execution_mode_filter.as_deref())
                 .bind(inbox_only)
                 .bind(limit)
+                .bind(offset)
                 .fetch_all(pool)
                 .await
         }
@@ -313,7 +329,7 @@ async fn list_agent_runs(
                OR ar.status IN ('waiting', 'error', 'cancelled')
                OR COALESCE(ar.meta->>'needs_human', '') = 'true'
              )
-           ORDER BY ar.started_at DESC LIMIT $7"#;
+           ORDER BY ar.started_at DESC,ar.id DESC LIMIT $7 OFFSET $8"#;
             sqlx::query_as::<_, AgentRunRow>(sql)
                 .bind(company_id)
                 .bind(t)
@@ -322,6 +338,7 @@ async fn list_agent_runs(
                 .bind(execution_mode_filter.as_deref())
                 .bind(inbox_only)
                 .bind(limit)
+                .bind(offset)
                 .fetch_all(pool)
                 .await
         }
@@ -340,7 +357,7 @@ async fn list_agent_runs(
                OR ar.status IN ('waiting', 'error', 'cancelled')
                OR COALESCE(ar.meta->>'needs_human', '') = 'true'
              )
-           ORDER BY ar.started_at DESC LIMIT $7"#;
+           ORDER BY ar.started_at DESC,ar.id DESC LIMIT $7 OFFSET $8"#;
             sqlx::query_as::<_, AgentRunRow>(sql)
                 .bind(company_id)
                 .bind(a)
@@ -349,6 +366,7 @@ async fn list_agent_runs(
                 .bind(execution_mode_filter.as_deref())
                 .bind(inbox_only)
                 .bind(limit)
+                .bind(offset)
                 .fetch_all(pool)
                 .await
         }
@@ -367,7 +385,7 @@ async fn list_agent_runs(
                OR ar.status IN ('waiting', 'error', 'cancelled')
                OR COALESCE(ar.meta->>'needs_human', '') = 'true'
              )
-           ORDER BY ar.started_at DESC LIMIT $6"#;
+           ORDER BY ar.started_at DESC,ar.id DESC LIMIT $6 OFFSET $7"#;
             sqlx::query_as::<_, AgentRunRow>(sql)
                 .bind(company_id)
                 .bind(status_filter.as_deref())
@@ -375,6 +393,7 @@ async fn list_agent_runs(
                 .bind(execution_mode_filter.as_deref())
                 .bind(inbox_only)
                 .bind(limit)
+                .bind(offset)
                 .fetch_all(pool)
                 .await
         }
@@ -390,7 +409,9 @@ async fn list_agent_runs(
         .into_iter()
         .map(AgentRunRow::public_projection)
         .collect();
-    Ok(Json(json!({ "runs": rows })))
+    Ok(Json(
+        json!({ "runs": rows, "limit": limit, "offset": offset }),
+    ))
 }
 
 async fn post_agent_run(
@@ -1428,6 +1449,57 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn agent_run_list_paginates_in_stable_order(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('agent-run-pagination','Agent run pagination') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        for (external_run_id, started_at) in [
+            ("run-old", "2026-07-30T00:00:00Z"),
+            ("run-middle", "2026-07-30T01:00:00Z"),
+            ("run-new", "2026-07-30T02:00:00Z"),
+        ] {
+            sqlx::query(
+                "INSERT INTO agent_runs(company_id,external_run_id,status,started_at) VALUES($1,$2,'running',$3::timestamptz)",
+            )
+            .bind(company_id)
+            .bind(external_run_id)
+            .bind(started_at)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-agent-run-pagination"),
+            Some(pool),
+        );
+        let list = |offset| {
+            list_agent_runs(
+                State(state.clone()),
+                Path(company_id),
+                Query(ListRunsQuery {
+                    task_id: None,
+                    company_agent_id: None,
+                    limit: Some(1),
+                    offset: Some(offset),
+                    status: None,
+                    needs_human: None,
+                    execution_mode: None,
+                    operator_inbox: None,
+                }),
+            )
+        };
+        let first = list(0).await.expect("first page");
+        let second = list(1).await.expect("second page");
+        assert_eq!(first.0["runs"][0]["external_run_id"], "run-new");
+        assert_eq!(second.0["runs"][0]["external_run_id"], "run-middle");
+        assert_eq!(second.0["limit"], 1);
+        assert_eq!(second.0["offset"], 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn settlement_pending_is_masked_on_every_public_agent_run_response(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('pending-public-projection','Pending public projection') RETURNING id",
@@ -1481,6 +1553,7 @@ mod tests {
                 task_id: Some(task_id),
                 company_agent_id: None,
                 limit: Some(10),
+                offset: None,
                 status: Some("settlement_pending".into()),
                 needs_human: None,
                 execution_mode: None,

@@ -862,19 +862,97 @@ async fn post_task_harness_overlay(
     Ok(Json(json!({ "ok": true, "context_notes": new_notes })))
 }
 
+#[derive(Deserialize, Default)]
+struct ListTasksQuery {
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    offset: Option<i64>,
+}
+
+fn normalize_list_tasks_query(
+    query: ListTasksQuery,
+) -> Result<(Option<String>, Option<String>, i64, i64), ApiError> {
+    let state = query
+        .state
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if state.as_deref().is_some_and(|state| {
+        !matches!(
+            state,
+            "open"
+                | "in_progress"
+                | "blocked"
+                | "waiting_admin"
+                | "close_pending"
+                | "done"
+                | "closed"
+                | "cancelled"
+        )
+    }) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"unknown task state filter","state":state})),
+        ));
+    }
+    let agent = query
+        .agent
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if agent
+        .as_ref()
+        .is_some_and(|value| value.len() > 256 || value.chars().any(char::is_control))
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"agent filter exceeds identity bounds"})),
+        ));
+    }
+    let limit = query.limit.unwrap_or(500);
+    if !(1..=500).contains(&limit) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"limit must be between 1 and 500"})),
+        ));
+    }
+    let offset = query.offset.unwrap_or(0);
+    if !(0..=100_000).contains(&offset) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"offset must be between 0 and 100000"})),
+        ));
+    }
+    Ok((state, agent, limit, offset))
+}
+
 async fn list_tasks(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    Query(query): Query<ListTasksQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let (state, agent, limit, offset) = normalize_list_tasks_query(query)?;
     let rows = sqlx::query_as::<_, TaskRow>(
         r#"SELECT id, company_id, primary_goal_id, project_id, goal_ancestry, title, specification, workspace_attachment_paths, capability_refs, state,
                   owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, due_at, blocked_by_task_id, created_at::text
-           FROM tasks WHERE company_id = $1 ORDER BY priority DESC, created_at"#,
+           FROM tasks
+           WHERE company_id = $1
+             AND ($2::text IS NULL OR state = $2)
+             AND ($3::text IS NULL OR checked_out_by = $3 OR owner_persona = $3)
+           ORDER BY priority DESC, created_at, id
+           LIMIT $4 OFFSET $5"#,
     )
     .bind(company_id)
+    .bind(state)
+    .bind(agent)
+    .bind(limit)
+    .bind(offset)
     .fetch_all(pool)
     .await
     .map_err(|e| {
@@ -883,6 +961,7 @@ async fn list_tasks(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    let task_ids = rows.iter().map(|task| task.id).collect::<Vec<_>>();
     let snaps = sqlx::query_as::<_, TaskRunSnapRow>(
         r#"SELECT snapshot.task_id, snapshot.run_id, snapshot.dispatch_generation,
                   snapshot.run_status, snapshot.tool_calls,
@@ -892,12 +971,14 @@ async fn list_tasks(
              ON task.company_id=snapshot.company_id
             AND task.id=snapshot.task_id
            WHERE snapshot.company_id = $1
+             AND snapshot.task_id=ANY($2)
              AND (
                  task.state NOT IN ('done','closed')
                  OR snapshot.run_id=task.terminal_run_id
              )"#,
     )
     .bind(company_id)
+    .bind(&task_ids)
     .fetch_all(pool)
     .await
     .map_err(|e| {
@@ -933,7 +1014,13 @@ async fn list_tasks(
             Some(v)
         })
         .collect();
-    Ok(Json(redact_value(&json!({ "tasks": tasks }))))
+    let next_offset = (tasks.len() == limit as usize).then_some(offset + limit);
+    Ok(Json(redact_value(&json!({
+        "tasks":tasks,
+        "limit":limit,
+        "offset":offset,
+        "next_offset":next_offset,
+    }))))
 }
 
 #[derive(Deserialize)]
@@ -3748,7 +3835,7 @@ async fn review_task_handoff(
 #[cfg(test)]
 mod governance_adoption_tests {
     use super::*;
-    use axum::body::Body;
+    use axum::body::{to_bytes, Body};
     use axum::http::{Method, Request};
     use chrono::DateTime;
     use tower::ServiceExt;
@@ -3771,6 +3858,135 @@ mod governance_adoption_tests {
         .await
         .unwrap();
         (company_id, task_id)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn list_tasks_honors_state_agent_and_limit_query_filters(pool: PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('task-list-filters', 'task-list-filters') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        for (title, task_state, owner, checkout, priority, display_number) in [
+            ("done-owner", "done", Some("worker-a"), None, 9, 1),
+            ("done-checkout", "done", None, Some("worker-a"), 8, 2),
+            ("done-other", "done", Some("worker-b"), None, 10, 3),
+            ("open-owner", "open", Some("worker-a"), None, 20, 4),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO tasks
+                   (company_id,title,state,owner_persona,checked_out_by,priority,display_number)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7)"#,
+            )
+            .bind(company_id)
+            .bind(title)
+            .bind(task_state)
+            .bind(owner)
+            .bind(checkout)
+            .bind(priority)
+            .bind(display_number)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-task-list-filters"),
+            Some(pool),
+        );
+        let list = |query: &'static str| {
+            let state = state.clone();
+            async move {
+                let response = router()
+                    .with_state(state)
+                    .oneshot(
+                        Request::builder()
+                            .uri(format!("/api/company/companies/{company_id}/tasks?{query}"))
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                (status, body)
+            }
+        };
+
+        let (status, body) = list("state=done&agent=worker-a&limit=10").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|task| task["title"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["done-owner", "done-checkout"]
+        );
+
+        let (_, body) = list("state=done&agent=worker-a&limit=1").await;
+        assert_eq!(
+            body["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|task| task["title"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["done-owner"]
+        );
+
+        let (_, body) = list("state=done&agent=worker-a&limit=1&offset=1").await;
+        assert_eq!(
+            body["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|task| task["title"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["done-checkout"]
+        );
+
+        let (_, body) = list("state=open&agent=worker-a&limit=10").await;
+        assert_eq!(
+            body["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|task| task["title"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["open-owner"]
+        );
+
+        let (_, body) = list("state=done&agent=worker-b&limit=10").await;
+        assert_eq!(
+            body["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|task| task["title"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["done-other"]
+        );
+
+        let (status, body) = list("state=not-a-task-state").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "unknown task state filter");
+
+        for query in ["limit=0", "limit=501", "offset=-1", "offset=100001"] {
+            let (status, _) = list(query).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "query={query}");
+        }
+        assert_eq!(
+            normalize_list_tasks_query(ListTasksQuery {
+                agent: Some("x".repeat(257)),
+                ..Default::default()
+            })
+            .unwrap_err()
+            .0,
+            StatusCode::BAD_REQUEST
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

@@ -605,6 +605,10 @@ struct ListQuery {
     bead_id: Option<String>,
     #[serde(default)]
     task_id: Option<Uuid>,
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    offset: Option<i64>,
 }
 
 async fn list_correlations(
@@ -615,21 +619,27 @@ async fn list_correlations(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let limit = query.limit.unwrap_or(500).clamp(1, 500);
+    let offset = query.offset.unwrap_or(0).clamp(0, 100_000);
     let rows: Vec<BeadCorrelation> = sqlx::query_as(
         r#"SELECT * FROM bead_task_correlations
            WHERE company_id = $1
              AND ($2::TEXT IS NULL OR bead_id = $2)
              AND ($3::UUID IS NULL OR task_id = $3)
-           ORDER BY created_at DESC
-           LIMIT 500"#,
+           ORDER BY created_at DESC,id DESC
+           LIMIT $4 OFFSET $5"#,
     )
     .bind(company_id)
     .bind(query.bead_id.as_deref())
     .bind(query.task_id)
+    .bind(limit)
+    .bind(offset)
     .fetch_all(pool)
     .await
     .map_err(internal)?;
-    Ok(Json(json!({ "correlations": rows })))
+    Ok(Json(
+        json!({ "correlations": rows, "limit": limit, "offset": offset }),
+    ))
 }
 
 async fn get_close_readiness(
@@ -716,6 +726,40 @@ mod tests {
         .fetch_one(pool)
         .await
         .expect("count")
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn correlation_list_paginates_without_dropping_links(pool: PgPool) {
+        let company_id = company(&pool).await;
+        for bead_id in ["hsm-page-a", "hsm-page-b", "hsm-page-c"] {
+            let task_id = task(&pool, company_id).await;
+            link_bead_to_task(&pool, company_id, bead_id, task_id, "test", "alice")
+                .await
+                .expect("link");
+        }
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-correlation-pagination"),
+            Some(pool),
+        );
+        let list = |limit, offset| {
+            list_correlations(
+                State(state.clone()),
+                Path(company_id),
+                Query(ListQuery {
+                    bead_id: None,
+                    task_id: None,
+                    limit: Some(limit),
+                    offset: Some(offset),
+                }),
+            )
+        };
+        let all = list(3, 0).await.expect("all links");
+        let first = list(1, 0).await.expect("first page");
+        let second = list(1, 1).await.expect("second page");
+        assert_eq!(first.0["correlations"][0], all.0["correlations"][0]);
+        assert_eq!(second.0["correlations"][0], all.0["correlations"][1]);
+        assert_eq!(second.0["limit"], 1);
+        assert_eq!(second.0["offset"], 1);
     }
 
     #[sqlx::test(migrations = "./migrations")]
