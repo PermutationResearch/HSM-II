@@ -1529,6 +1529,157 @@ pub async fn fetch_agent_memory_addon(
 }
 
 #[cfg(test)]
+mod retention_substitution_tests {
+    use super::*;
+
+    async fn seed_company(pool: &PgPool, slug: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO companies (slug, display_name) VALUES ($1,$1) RETURNING id")
+            .bind(slug)
+            .fetch_one(pool)
+            .await
+            .expect("seed company")
+    }
+
+    async fn seed_memory(pool: &PgPool, company_id: Uuid, title: &str, age_days: i32) {
+        // Deliberately written against the view, the way ordinary callers do,
+        // to prove the substituted view stays insertable.
+        sqlx::query(
+            r#"INSERT INTO company_memory_entries (company_id, scope, title, body, created_at)
+               VALUES ($1,'shared',$2,'body', now() - make_interval(days => $3))"#,
+        )
+        .bind(company_id)
+        .bind(title)
+        .bind(age_days)
+        .execute(pool)
+        .await
+        .expect("seed memory entry");
+    }
+
+    async fn visible_titles(pool: &PgPool, company_id: Uuid) -> Vec<String> {
+        let mut titles: Vec<String> = sqlx::query_scalar(
+            "SELECT title FROM company_memory_entries WHERE company_id=$1 ORDER BY title",
+        )
+        .bind(company_id)
+        .fetch_all(pool)
+        .await
+        .expect("read memory through the view");
+        titles.sort();
+        titles
+    }
+
+    /// The base table must keep every column the view exposes. `SELECT *` froze
+    /// the view's column list when it was created, so a later migration that
+    /// adds a column to `company_memory_entries_stored` without recreating the
+    /// view would silently drop it from every read. The migration's own guard
+    /// cannot catch that — it only runs at its own point in the sequence — so
+    /// this test is the standing check.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn memory_view_columns_stay_in_step_with_the_base_table(pool: PgPool) {
+        let relkind: String = sqlx::query_scalar(
+            "SELECT relkind::text FROM pg_class WHERE oid='public.company_memory_entries'::regclass",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("resolve company_memory_entries");
+        assert_eq!(
+            relkind, "v",
+            "company_memory_entries must remain the retention-filtered view"
+        );
+
+        let drifted: Vec<String> = sqlx::query_scalar(
+            r#"SELECT column_name::text FROM information_schema.columns
+                WHERE table_schema='public' AND table_name='company_memory_entries_stored'
+               EXCEPT
+               SELECT column_name::text FROM information_schema.columns
+                WHERE table_schema='public' AND table_name='company_memory_entries'
+               ORDER BY 1"#,
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("compare view and base columns");
+        assert!(
+            drifted.is_empty(),
+            "base table columns missing from the view (recreate it in a migration): {drifted:?}"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn memory_reads_respect_the_retention_boundary(pool: PgPool) {
+        let company_id = seed_company(&pool, "memory-retention").await;
+        seed_memory(&pool, company_id, "fresh", 5).await;
+        seed_memory(&pool, company_id, "stale", 60).await;
+
+        assert_eq!(
+            visible_titles(&pool, company_id).await,
+            vec!["fresh".to_string(), "stale".to_string()],
+            "absent policy must fall open to full retention"
+        );
+
+        sqlx::query(
+            r#"INSERT INTO company_retention_policies
+                 (company_id, policy_key, subject_type, retention_days)
+               VALUES ($1,'memory-default','memory',30)"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("set memory retention policy");
+
+        assert_eq!(
+            visible_titles(&pool, company_id).await,
+            vec!["fresh".to_string()],
+            "memory past the retention boundary must not be eligible for active reads"
+        );
+
+        // Read-time expiry, not deletion: the row is still there underneath.
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_memory_entries_stored WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count stored memory");
+        assert_eq!(stored, 2, "expiry must hide rows, not destroy them");
+
+        sqlx::query("UPDATE company_retention_policies SET legal_hold=true WHERE company_id=$1")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .expect("apply legal hold");
+        assert_eq!(
+            visible_titles(&pool, company_id).await,
+            vec!["fresh".to_string(), "stale".to_string()],
+            "a legal hold must suppress read expiry"
+        );
+    }
+
+    /// The 26 existing write sites address the view by name and were not edited,
+    /// so the view has to stay auto-updatable.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn memory_view_remains_writable_for_existing_call_sites(pool: PgPool) {
+        let company_id = seed_company(&pool, "memory-view-writable").await;
+        seed_memory(&pool, company_id, "entry", 1).await;
+
+        let updated =
+            sqlx::query("UPDATE company_memory_entries SET is_latest=false WHERE company_id=$1")
+                .bind(company_id)
+                .execute(&pool)
+                .await
+                .expect("update through the view")
+                .rows_affected();
+        assert_eq!(updated, 1, "update through the view must reach the row");
+
+        let deleted = sqlx::query("DELETE FROM company_memory_entries WHERE company_id=$1")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .expect("delete through the view")
+            .rows_affected();
+        assert_eq!(deleted, 1, "delete through the view must reach the row");
+    }
+}
+
+#[cfg(test)]
 mod governance_adoption_tests {
     use super::*;
     use axum::http::HeaderMap;
