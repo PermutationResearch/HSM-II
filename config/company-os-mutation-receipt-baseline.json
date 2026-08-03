@@ -1,0 +1,6 @@
+{
+  "note": "Static observability ratchet for handler-owned mutation routes with no transaction-shaped call chain to a governance receipt writer. Measured by scripts/company-os-mutation-receipt-coverage.mjs --check. This does not prove control-flow completeness or authenticated actor provenance. All three counts are pinned so equal changes to the route universe and credited writers cannot hide behind an unchanged missing count. Missing coverage may only fall; review every count change and update the baselines together. Tracked by hsm-verified-local-identity-ledger-convergence-tbh.1.2.5.4.",
+  "handler_owned_routes_baseline": 125,
+  "receipt_writer_baseline": 42,
+  "missing_receipt_baseline": 83
+}
