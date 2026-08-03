@@ -2762,6 +2762,10 @@ async fn apply_runner_event(
     body: RunnerEventBody,
 ) -> Result<ExternalRunRow, ExternalMutationError> {
     let mut tx = pool.begin().await?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await?;
     let (updated, event_body) =
         apply_runner_event_tx(&mut tx, company_id, run_id, kind, body).await?;
     tx.commit().await?;

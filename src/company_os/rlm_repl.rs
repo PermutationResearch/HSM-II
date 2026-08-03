@@ -283,6 +283,10 @@ async fn settle_rlm_worker_run(
         _ => "error",
     };
     let mut tx = pool.begin().await?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await?;
     // Beads linking and outbox settlement serialize on the Company task row.
     // Acquire that shared authority row before fencing the run so terminal
     // staging cannot invert the canonical task -> run lock order.
