@@ -921,6 +921,11 @@ async fn list_projection_proofs(
                   count(*) FILTER (
                     WHERE evidence_id IS NOT NULL
                       AND latest_success.source_revision IS NOT NULL
+                      AND snapshot_links.source_revision <> latest_success.source_revision
+                      -- Evidence written before the complete-snapshot watcher
+                      -- stopped adding per-Bead timestamps remains valid when
+                      -- its exact epoch prefix still matches. Current writers
+                      -- persist the semantic epoch revision without a suffix.
                       AND snapshot_links.source_revision
                           NOT LIKE latest_success.source_revision || ';bead:%'
                   ) AS source_revision_mismatch,
@@ -1801,7 +1806,9 @@ mod tests {
         let source_revision = format!(
             "beads-snapshot-sha256:{source_snapshot_digest};epoch-sha256:{source_epoch_digest}"
         );
-        let evidence_source_revision = format!("{source_revision};bead:2026-07-30T12:00:00Z");
+        let evidence_source_revision = source_revision.clone();
+        let legacy_evidence_source_revision =
+            format!("{source_revision};bead:2026-07-30T12:00:00Z");
         sqlx::query(
             r#"INSERT INTO company_flywheel_bead_evidence
                (company_id,bead_id,task_id,canonical_status,snapshot_digest,captured_at,
@@ -1812,7 +1819,7 @@ mod tests {
         .bind(company_id)
         .bind(task_a)
         .bind("c".repeat(64))
-        .bind(&evidence_source_revision)
+        .bind(&legacy_evidence_source_revision)
         .bind(link_a.receipt_id.expect("link receipt"))
         .execute(&pool)
         .await

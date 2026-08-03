@@ -1644,6 +1644,9 @@ async fn projection_reconciliation_health(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("begin projection reconciliation health read", error))?;
     let latest = sqlx::query_as::<_, ProjectionReconciliationEventRow>(
         r#"SELECT id,company_id,reconciliation_id,event_type,source_revision,summary,error_class,created_at
            FROM company_beads_projection_reconciliation_events
@@ -1651,7 +1654,7 @@ async fn projection_reconciliation_health(
            ORDER BY created_at DESC,id DESC LIMIT 1"#,
     )
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|error| db_err("read projection reconciliation health", error))?;
     let last_success = sqlx::query_as::<_, ProjectionReconciliationEventRow>(
@@ -1663,9 +1666,12 @@ async fn projection_reconciliation_health(
            ORDER BY created_at DESC,id DESC LIMIT 1"#,
     )
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|error| db_err("read last successful projection reconciliation", error))?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("commit projection reconciliation health read", error))?;
     let now = Utc::now();
     let status = match latest.as_ref() {
         None => "never_run",

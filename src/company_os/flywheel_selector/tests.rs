@@ -822,6 +822,53 @@ async fn projection_reconciliation_health_preserves_failure_and_recovery(pool: P
         0
     );
 
+    let foreign_company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name) VALUES('projection-health-foreign','Projection Health Foreign') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO company_beads_projection_reconciliation_events
+           (company_id,reconciliation_id,event_type,source_revision,summary,error_class)
+           VALUES($1,$2,'failed',NULL,'{}'::jsonb,'ForeignFailure')"#,
+    )
+    .bind(foreign_company_id)
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let runtime_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE hsm_company_runtime")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let runtime_health = projection_health_request(
+        ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-projection-health-runtime-role"),
+            Some(runtime_pool),
+        ),
+        company_id,
+    )
+    .await;
+    assert_eq!(runtime_health["status"], "healthy");
+    assert_eq!(
+        runtime_health["latest_event"]["company_id"],
+        company_id.to_string()
+    );
+    assert_ne!(
+        runtime_health["latest_event"]["company_id"],
+        foreign_company_id.to_string()
+    );
+
     assert!(sqlx::query(
         "UPDATE company_beads_projection_reconciliation_events SET error_class='forged' WHERE company_id=$1"
     )
