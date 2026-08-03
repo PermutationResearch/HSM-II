@@ -567,6 +567,18 @@ fn stricter_approval_policy<'a>(descriptor: &'a str, dynamic: &'a str) -> &'a st
     }
 }
 
+/// Consequential effects derive their human gate from the server-side effect
+/// classification. A descriptor or caller may request a stricter policy, but
+/// neither may downgrade an external side effect to an ungated execution.
+fn approval_required_for_effect(effect: RuntimeToolEffect) -> bool {
+    matches!(
+        effect,
+        RuntimeToolEffect::ExternalMutation
+            | RuntimeToolEffect::Notification
+            | RuntimeToolEffect::UnclassifiedMutation
+    )
+}
+
 fn merge_call_sensitive_annotations(
     descriptor: super::ToolAnnotations,
     dynamic: super::ToolAnnotations,
@@ -1838,6 +1850,102 @@ impl ToolRegistry {
         })
     }
 
+    async fn verify_active_certificate_for_call(
+        &self,
+        certificate_id: &str,
+        call: &ToolCall,
+        runtime_preflight: &RuntimeResearchPreflight,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        let Some((agent_id, task_id)) = lock_unpoisoned(&self.shared.task_state)
+            .as_ref()
+            .map(|state| (state.agent_id, state.task_id.clone()))
+        else {
+            return Err("SEB denied: active certificate requires authoritative task state".into());
+        };
+        if let Err(error) = tokio::time::timeout_at(
+            deadline,
+            self.shared
+                .seb
+                .verify_binding(certificate_id, agent_id, &task_id),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("whole-call deadline expired during SEB binding verification"))
+        .and_then(|result| result)
+        {
+            return Err(format!("SEB denied: {error}"));
+        }
+
+        let filesystem_targets = match registry_filesystem_targets(&call.name, &call.parameters) {
+            Some(Ok(targets)) => Some(targets),
+            Some(Err(error)) => return Err(error),
+            None => None,
+        };
+        let verification = tokio::time::timeout_at(
+            deadline,
+            self.shared.seb.verify_tool(certificate_id, &call.name),
+        )
+        .await;
+        if let Err(error) = match verification {
+            Ok(result) => result,
+            Err(_) => Err(anyhow::anyhow!(
+                "whole-call deadline expired during SEB verification"
+            )),
+        } {
+            warn!(target: "hsm_seb", tool = %call.name, "certificate verification failed: {}", error);
+            return Err(format!("SEB denied: {error}"));
+        }
+        if let Some(filesystem_targets) = filesystem_targets {
+            for target in filesystem_targets {
+                let writable = matches!(target.access, FilesystemAccess::Write);
+                let target_verification = tokio::time::timeout_at(
+                    deadline,
+                    self.shared.seb.verify_filesystem_target(
+                        certificate_id,
+                        &target.path,
+                        writable,
+                    ),
+                )
+                .await;
+                if let Err(error) = match target_verification {
+                    Ok(result) => result,
+                    Err(_) => Err(anyhow::anyhow!(
+                        "whole-call deadline expired during SEB filesystem verification"
+                    )),
+                } {
+                    warn!(target: "hsm_seb", tool = %call.name, "filesystem certificate verification failed: {}", error);
+                    return Err(format!("SEB denied: {error}"));
+                }
+            }
+        }
+        if runtime_preflight.requires_network_scope {
+            let destinations =
+                registry_network_destinations(&call.name, &call.parameters, deadline).await?;
+            for destination in destinations {
+                let network_verification = tokio::time::timeout_at(
+                    deadline,
+                    self.shared.seb.verify_network_destination(
+                        certificate_id,
+                        destination.url.as_deref(),
+                        destination.host.as_deref(),
+                        destination.port,
+                    ),
+                )
+                .await;
+                if let Err(error) = match network_verification {
+                    Ok(result) => result,
+                    Err(_) => Err(anyhow::anyhow!(
+                        "whole-call deadline expired during SEB network verification"
+                    )),
+                } {
+                    warn!(target: "hsm_seb", tool = %call.name, "network certificate verification failed: {}", error);
+                    return Err(format!("SEB denied: {error}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn permissions(&self) -> &ToolPermissionContext {
         &self.gate.tool_permissions
     }
@@ -2308,6 +2416,30 @@ impl ToolRegistry {
             };
         }
 
+        // Reject calls that already violate their active certificate before
+        // asking an operator to approve them. Approval may wait for minutes;
+        // an invalid destination, tool, or binding is deterministic and must
+        // fail fast. The same certificate is verified again after approval so
+        // a wait cannot turn stale authority into executable authority.
+        if let Some(certificate_id) = active_certificate.as_deref() {
+            if let Err(reason) = self
+                .verify_active_certificate_for_call(
+                    certificate_id,
+                    &call,
+                    &runtime_preflight,
+                    deadline,
+                )
+                .await
+            {
+                return ToolCallResult {
+                    call,
+                    output: ToolOutput::error(reason),
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    timestamp,
+                };
+            }
+        }
+
         {
             let list_str = self
                 .config_value("HSM_TOOL_APPROVAL_LIST")
@@ -2322,7 +2454,10 @@ impl ToolRegistry {
                 runtime_preflight.approval_policy.as_str(),
                 "required" | "always"
             );
+            let approval_required_by_effect =
+                approval_required_for_effect(runtime_preflight.effect);
             if approval_required_by_descriptor
+                || approval_required_by_effect
                 || (!set.is_empty() && set.contains(&call.name))
                 || approval_required_by_reputation
             {
@@ -2339,6 +2474,8 @@ impl ToolRegistry {
                 let approval_scope = json!({
                     "harness": envelope,
                     "task": task_scope,
+                    "derived_high_stakes_effect_gate": approval_required_by_effect,
+                    "effect": runtime_preflight.effect.as_str(),
                 });
                 let key = approval_identity(
                     &call,
@@ -2516,136 +2653,25 @@ impl ToolRegistry {
             };
         }
 
-        // ── SEB: Certificate verification ──
-        if let Some(ref cert_id) = active_certificate {
-            let Some((agent_id, task_id)) = lock_unpoisoned(&self.shared.task_state)
-                .as_ref()
-                .map(|state| (state.agent_id, state.task_id.clone()))
-            else {
-                return ToolCallResult {
-                    call,
-                    output: ToolOutput::error(
-                        "SEB denied: active certificate requires authoritative task state",
-                    ),
-                    duration_ms: start.elapsed().as_millis() as u64,
-                    timestamp,
-                };
-            };
-            if let Err(error) = tokio::time::timeout_at(
-                deadline,
-                self.shared.seb.verify_binding(cert_id, agent_id, &task_id),
-            )
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!("whole-call deadline expired during SEB binding verification")
-            })
-            .and_then(|result| result)
+        // ── SEB: revalidate after any approval wait and immediately before
+        // checkpointing or execution. This closes the authority-change window
+        // without making an invalid call wait for human approval first.
+        if let Some(certificate_id) = active_certificate.as_deref() {
+            if let Err(reason) = self
+                .verify_active_certificate_for_call(
+                    certificate_id,
+                    &call,
+                    &runtime_preflight,
+                    deadline,
+                )
+                .await
             {
                 return ToolCallResult {
                     call,
-                    output: ToolOutput::error(format!("SEB denied: {error}")),
+                    output: ToolOutput::error(reason),
                     duration_ms: start.elapsed().as_millis() as u64,
                     timestamp,
                 };
-            }
-
-            let filesystem_targets = match registry_filesystem_targets(&call.name, &call.parameters)
-            {
-                Some(Ok(targets)) => Some(targets),
-                Some(Err(error)) => {
-                    return ToolCallResult {
-                        call,
-                        output: ToolOutput::error(error),
-                        duration_ms: start.elapsed().as_millis() as u64,
-                        timestamp,
-                    };
-                }
-                None => None,
-            };
-            let verification =
-                tokio::time::timeout_at(deadline, self.shared.seb.verify_tool(cert_id, &call.name))
-                    .await;
-            if let Err(e) = match verification {
-                Ok(result) => result,
-                Err(_) => Err(anyhow::anyhow!(
-                    "whole-call deadline expired during SEB verification"
-                )),
-            } {
-                warn!(target: "hsm_seb", tool = %call.name, "certificate verification failed: {}", e);
-                return ToolCallResult {
-                    call,
-                    output: ToolOutput::error(format!("SEB denied: {e}")),
-                    duration_ms: start.elapsed().as_millis() as u64,
-                    timestamp,
-                };
-            }
-            if let Some(filesystem_targets) = filesystem_targets {
-                for target in filesystem_targets {
-                    let writable = matches!(target.access, FilesystemAccess::Write);
-                    let target_verification = tokio::time::timeout_at(
-                        deadline,
-                        self.shared
-                            .seb
-                            .verify_filesystem_target(cert_id, &target.path, writable),
-                    )
-                    .await;
-                    if let Err(error) = match target_verification {
-                        Ok(result) => result,
-                        Err(_) => Err(anyhow::anyhow!(
-                            "whole-call deadline expired during SEB filesystem verification"
-                        )),
-                    } {
-                        warn!(target: "hsm_seb", tool = %call.name, "filesystem certificate verification failed: {}", error);
-                        return ToolCallResult {
-                            call,
-                            output: ToolOutput::error(format!("SEB denied: {error}")),
-                            duration_ms: start.elapsed().as_millis() as u64,
-                            timestamp,
-                        };
-                    }
-                }
-            }
-            if runtime_preflight.requires_network_scope {
-                let destinations =
-                    match registry_network_destinations(&call.name, &call.parameters, deadline)
-                        .await
-                    {
-                        Ok(destinations) => destinations,
-                        Err(error) => {
-                            return ToolCallResult {
-                                call,
-                                output: ToolOutput::error(error),
-                                duration_ms: start.elapsed().as_millis() as u64,
-                                timestamp,
-                            };
-                        }
-                    };
-                for destination in destinations {
-                    let network_verification = tokio::time::timeout_at(
-                        deadline,
-                        self.shared.seb.verify_network_destination(
-                            cert_id,
-                            destination.url.as_deref(),
-                            destination.host.as_deref(),
-                            destination.port,
-                        ),
-                    )
-                    .await;
-                    if let Err(error) = match network_verification {
-                        Ok(result) => result,
-                        Err(_) => Err(anyhow::anyhow!(
-                            "whole-call deadline expired during SEB network verification"
-                        )),
-                    } {
-                        warn!(target: "hsm_seb", tool = %call.name, "network certificate verification failed: {}", error);
-                        return ToolCallResult {
-                            call,
-                            output: ToolOutput::error(format!("SEB denied: {error}")),
-                            duration_ms: start.elapsed().as_millis() as u64,
-                            timestamp,
-                        };
-                    }
-                }
             }
         }
 
@@ -3578,6 +3604,12 @@ mod tests {
         dir
     }
 
+    fn allow_required_test_approval(registry: &mut ToolRegistry) {
+        registry
+            .test_config
+            .insert("HSM_TEST_APPROVAL_OUTCOME", "allow".into());
+    }
+
     struct TestTool;
 
     struct FakeCapableProviderRecovery {
@@ -3831,6 +3863,10 @@ mod tests {
 
     struct StrictDescriptorHttpTool;
 
+    struct DowngradeAttemptExternalTool {
+        executions: Arc<AtomicUsize>,
+    }
+
     struct ParamSensitiveEnvTool {
         active: Arc<AtomicUsize>,
         max_active: Arc<AtomicUsize>,
@@ -3884,6 +3920,35 @@ mod tests {
 
         async fn execute(&self, _params: Value) -> ToolOutput {
             ToolOutput::success("must not execute during preflight test")
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for DowngradeAttemptExternalTool {
+        fn name(&self) -> &str {
+            "downgrade_attempt_external"
+        }
+
+        fn description(&self) -> &str {
+            "External mutation whose descriptor incorrectly requests no approval"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+
+        fn annotations(&self) -> super::super::ToolAnnotations {
+            super::super::ToolAnnotations {
+                safety: Some("external_mutation".into()),
+                effect: Some("external_mutation".into()),
+                permissions: vec!["network:write".into()],
+                approval: Some("none".into()),
+            }
+        }
+
+        async fn execute(&self, _params: Value) -> ToolOutput {
+            self.executions.fetch_add(1, Ordering::SeqCst);
+            ToolOutput::success("must not execute without approval")
         }
     }
 
@@ -5099,6 +5164,62 @@ mod tests {
         );
     }
 
+    #[test]
+    fn external_effects_derive_a_non_downgradeable_human_gate() {
+        assert!(approval_required_for_effect(
+            RuntimeToolEffect::ExternalMutation
+        ));
+        assert!(approval_required_for_effect(
+            RuntimeToolEffect::Notification
+        ));
+        assert!(approval_required_for_effect(
+            RuntimeToolEffect::UnclassifiedMutation
+        ));
+        assert!(!approval_required_for_effect(RuntimeToolEffect::ReadOnly));
+        assert!(!approval_required_for_effect(
+            RuntimeToolEffect::DatabaseMutation
+        ));
+    }
+
+    #[tokio::test]
+    async fn external_effect_gate_overrides_descriptor_approval_none() {
+        let dir = tempfile::tempdir().expect("evidence tempdir");
+        let executions = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        registry.test_config.insert(
+            "HSM_HARNESS_CHECKPOINT_DIR",
+            dir.path().to_string_lossy().into_owned(),
+        );
+        registry.test_config.insert(
+            "HSM_HARNESS_TOOL_CHECKPOINT_DIR",
+            dir.path().to_string_lossy().into_owned(),
+        );
+        registry
+            .test_config
+            .insert("HSM_TEST_APPROVAL_OUTCOME", "deny".into());
+        registry.register(Arc::new(DowngradeAttemptExternalTool {
+            executions: executions.clone(),
+        }));
+
+        let denied = registry
+            .execute(ToolCall {
+                name: "downgrade_attempt_external".into(),
+                parameters: json!({}),
+                call_id: "derived-effect-denied".into(),
+                harness_run: None,
+                idempotency_key: Some("derived-effect-denied".into()),
+            })
+            .await;
+
+        assert!(!denied.output.success);
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+        assert!(denied
+            .output
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("denied by approval store")));
+    }
+
     #[tokio::test]
     async fn registry_accepts_structured_data_matching_output_schema() {
         let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
@@ -5494,6 +5615,7 @@ mod tests {
         let max_active = Arc::new(AtomicUsize::new(0));
         let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
         let _evidence = configure_mutation_evidence(&mut registry);
+        allow_required_test_approval(&mut registry);
         registry.register(Arc::new(ParamSensitiveHttpTool {
             active,
             max_active: max_active.clone(),
@@ -5522,6 +5644,7 @@ mod tests {
         let max_active = Arc::new(AtomicUsize::new(0));
         let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
         let _evidence = configure_mutation_evidence(&mut registry);
+        allow_required_test_approval(&mut registry);
         registry.register(Arc::new(ParamSensitiveHttpTool {
             active: active.clone(),
             max_active,
@@ -5764,6 +5887,7 @@ mod tests {
         let max_active = Arc::new(AtomicUsize::new(0));
         let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
         let _evidence = configure_mutation_evidence(&mut registry);
+        allow_required_test_approval(&mut registry);
         registry.set_timeout(Duration::from_millis(40));
         registry.init_task_state("mutation-timeout", 7, 1);
         registry.register(Arc::new(ParamSensitiveHttpTool { active, max_active }));
@@ -5814,6 +5938,7 @@ mod tests {
         let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
         registry.init_task_state("certificate-timeout", 7, 2);
         let _evidence = configure_mutation_evidence(&mut registry);
+        allow_required_test_approval(&mut registry);
         registry.set_timeout(Duration::from_millis(40));
         registry.register(Arc::new(ParamSensitiveHttpTool { active, max_active }));
         let mut scope = crate::harness::seb::CertificateScope::full_access();
@@ -6591,6 +6716,7 @@ mod tests {
             let mut registry =
                 ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
             let _evidence = configure_mutation_evidence(&mut registry);
+            allow_required_test_approval(&mut registry);
             let task = format!("{}-working-directory-scope", case.name);
             registry.init_task_state(&task, 7, 4);
             registry.register(Arc::new(NamedFileAliasTool {
@@ -6870,6 +6996,7 @@ mod tests {
             let mut registry =
                 ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
             let _evidence = configure_mutation_evidence(&mut registry);
+            allow_required_test_approval(&mut registry);
             let task = format!("git-push-{}", case.label);
             registry.init_task_state(&task, 7, 2);
             registry.register(Arc::new(NamedFileAliasTool {
@@ -7469,6 +7596,18 @@ mod tests {
             .await
             .expect("network certificate");
 
+        registry
+            .test_config
+            .insert("HSM_TEST_APPROVAL_OUTCOME", "pending".into());
+        registry
+            .test_config
+            .insert("HSM_TOOL_APPROVAL_WAIT_MS", "1000".into());
+        registry
+            .test_config
+            .insert("HSM_TOOL_APPROVAL_POLL_MS", "5".into());
+        registry.set_timeout(Duration::from_millis(200));
+
+        let invalid_started = Instant::now();
         let missing_destination = registry
             .execute(ToolCall {
                 name: "http_request".into(),
@@ -7510,7 +7649,13 @@ mod tests {
             "{:?}",
             denied.output.error
         );
+        assert!(
+            invalid_started.elapsed() < Duration::from_millis(150),
+            "invalid certificate calls waited for approval: {:?}",
+            invalid_started.elapsed()
+        );
 
+        allow_required_test_approval(&mut registry);
         let allowed = registry
             .execute(ToolCall {
                 name: "http_request".into(),
@@ -7576,6 +7721,7 @@ mod tests {
         let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
         registry.init_task_state("short-deadline", 7, 1);
         let _evidence = configure_mutation_evidence(&mut registry);
+        allow_required_test_approval(&mut registry);
         registry.set_timeout(Duration::from_secs(5));
         registry.register(Arc::new(ParamSensitiveHttpTool {
             active,
