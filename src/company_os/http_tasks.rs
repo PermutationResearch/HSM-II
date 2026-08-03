@@ -2469,11 +2469,17 @@ async fn delete_task(
     Ok(Json(json!({ "deleted": true })))
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Default)]
 struct PatchTaskStateBody {
     state: String,
     #[serde(default)]
     actor: String,
+    #[serde(default)]
+    expected_state: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    source_revision: Option<String>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -2530,6 +2536,43 @@ async fn patch_task_state(
             .fetch_one(&mut *tx)
             .await
             .map_err(task_db_err)?;
+    if let Some(expected_state) = body
+        .expected_state
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if current_state != expected_state {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"task state changed after the caller snapshot",
+                    "code":"task_state_snapshot_stale",
+                    "expected_state":expected_state,
+                    "current_state":current_state,
+                })),
+            ));
+        }
+    }
+    let reason = body
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(redact_text);
+    let source_revision = body
+        .source_revision
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if reason.as_ref().is_some_and(|value| value.len() > 1024)
+        || source_revision.is_some_and(|value| value.len() > 512)
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"state transition evidence exceeds bounds"})),
+        ));
+    }
     if current_state == "close_pending" && !matches!(state.as_str(), "done" | "closed") {
         return Err((
             StatusCode::CONFLICT,
@@ -2617,23 +2660,32 @@ async fn patch_task_state(
             "task_state_changed",
             "task",
             &task_id.to_string(),
-            json!({"to":state}),
+            json!({
+                "from":current_state,
+                "to":state,
+                "reason":reason.clone(),
+                "source_revision":source_revision,
+            }),
             &governance,
         )
         .await?;
-    }
-    tx.commit().await.map_err(task_db_err)?;
-    if state_changed {
-        emit_task_event(
-            pool,
+        super::execution_log::append_tx(
+            &mut tx,
             task_id,
             t.company_id,
             "state_change",
             &actor,
-            json!({ "to": state }),
+            json!({
+                "from":current_state,
+                "to":state,
+                "reason":reason,
+                "source_revision":source_revision,
+            }),
         )
-        .await;
+        .await
+        .map_err(task_db_err)?;
     }
+    tx.commit().await.map_err(task_db_err)?;
     Ok(Json(json!({ "task": t, "idempotent": !state_changed })))
 }
 
@@ -5026,6 +5078,7 @@ mod governance_adoption_tests {
             Json(PatchTaskStateBody {
                 state: "in_progress".into(),
                 actor: "operator".into(),
+                ..Default::default()
             }),
         )
         .await
@@ -5072,6 +5125,7 @@ mod governance_adoption_tests {
             Json(PatchTaskStateBody {
                 state: "done".into(),
                 actor: "worker".into(),
+                ..Default::default()
             }),
         )
         .await
@@ -5085,11 +5139,125 @@ mod governance_adoption_tests {
             Json(PatchTaskStateBody {
                 state: "done".into(),
                 actor: "owner".into(),
+                ..Default::default()
             }),
         )
         .await
         .unwrap();
         assert_eq!(closed.0["task"]["state"], "done");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn projection_state_patch_is_snapshot_cas_revisioned_and_atomic(pool: PgPool) {
+        let (company_id, task_id) = test_company_and_task(&pool, "projection-state-cas").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-projection-state-cas"),
+            Some(pool.clone()),
+        );
+        let headers = owner_headers(&pool, company_id, "owner").await;
+        let stale = patch_task_state(
+            State(state.clone()),
+            Path(task_id),
+            headers.clone(),
+            Json(PatchTaskStateBody {
+                state: "blocked".into(),
+                actor: "owner".into(),
+                expected_state: Some("waiting_admin".into()),
+                reason: Some("stale projection".into()),
+                source_revision: Some("git:stale;bead:stale".into()),
+            }),
+        )
+        .await
+        .expect_err("stale snapshot must not mutate task state");
+        assert_eq!(stale.0, StatusCode::CONFLICT);
+        assert_eq!(stale.1 .0["code"], "task_state_snapshot_stale");
+
+        let revision = "git:0123456789abcdef0123456789abcdef01234567;bead:2026-07-30T12:00:00Z";
+        let _ = patch_task_state(
+            State(state.clone()),
+            Path(task_id),
+            headers.clone(),
+            Json(PatchTaskStateBody {
+                state: "blocked".into(),
+                actor: "owner".into(),
+                expected_state: Some("open".into()),
+                reason: Some("canonical full-snapshot projection".into()),
+                source_revision: Some(revision.into()),
+            }),
+        )
+        .await
+        .expect("fresh projection transition");
+
+        let receipt_payload: SqlxJson<Value> = sqlx::query_scalar(
+            r#"SELECT payload FROM governance_events
+               WHERE company_id=$1 AND subject_id=$2 AND action='task_state_changed'
+               ORDER BY created_at DESC LIMIT 1"#,
+        )
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("projection receipt");
+        let event_payload: SqlxJson<Value> = sqlx::query_scalar(
+            r#"SELECT payload FROM task_events
+               WHERE company_id=$1 AND task_id=$2 AND event_type='state_change'
+               ORDER BY seq DESC LIMIT 1"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("projection task event");
+        for payload in [&receipt_payload.0, &event_payload.0] {
+            assert_eq!(payload["from"], "open");
+            assert_eq!(payload["to"], "blocked");
+            assert_eq!(payload["source_revision"], revision);
+        }
+
+        sqlx::raw_sql(
+            r#"CREATE FUNCTION fail_projection_state_event() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN
+                   RAISE EXCEPTION 'forced projection state event failure';
+               END
+               $$;
+               CREATE TRIGGER fail_projection_state_event
+                   BEFORE INSERT ON task_events
+                   FOR EACH ROW EXECUTE FUNCTION fail_projection_state_event();"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("install failing task-event trigger");
+        let failed = patch_task_state(
+            State(state),
+            Path(task_id),
+            headers,
+            Json(PatchTaskStateBody {
+                state: "cancelled".into(),
+                actor: "owner".into(),
+                expected_state: Some("blocked".into()),
+                reason: Some("must roll back".into()),
+                source_revision: Some("git:rollback;bead:rollback".into()),
+            }),
+        )
+        .await
+        .expect_err("event failure must abort the whole transition");
+        assert_eq!(failed.0, StatusCode::INTERNAL_SERVER_ERROR);
+
+        let persisted_state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("load task after rollback");
+        let receipt_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action='task_state_changed'",
+        )
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("count transition receipts");
+        assert_eq!(persisted_state, "blocked");
+        assert_eq!(receipt_count, 1, "failed transition receipt must roll back");
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -5103,6 +5271,7 @@ mod governance_adoption_tests {
         let request = || PatchTaskStateBody {
             state: "done".into(),
             actor: "owner".into(),
+            ..Default::default()
         };
         let first = patch_task_state(
             State(state.clone()),
@@ -5147,6 +5316,7 @@ mod governance_adoption_tests {
             Json(PatchTaskStateBody {
                 state: "closed".into(),
                 actor: "owner".into(),
+                ..Default::default()
             }),
         )
         .await
@@ -5182,6 +5352,7 @@ mod governance_adoption_tests {
             Json(PatchTaskStateBody {
                 state: "done".into(),
                 actor: "owner".into(),
+                ..Default::default()
             }),
         )
         .await

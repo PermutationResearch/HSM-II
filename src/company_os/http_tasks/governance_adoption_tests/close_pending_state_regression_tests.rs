@@ -47,6 +47,9 @@ async fn generic_state_writers_cannot_orphan_close_pending_projections(pool: PgP
             Json(PatchTaskStateBody {
                 state: target.into(),
                 actor: "owner".into(),
+                expected_state: None,
+                reason: None,
+                source_revision: None,
             }),
         )
         .await
