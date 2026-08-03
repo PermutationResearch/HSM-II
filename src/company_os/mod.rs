@@ -124,6 +124,7 @@ pub mod region_runtime;
 pub mod replanner;
 pub mod reputation;
 pub mod review_annotation_store;
+pub mod review_artifacts;
 mod rlm_repl;
 mod rlm_tools_bridge;
 pub mod run_execution_events;

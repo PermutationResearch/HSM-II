@@ -158,6 +158,7 @@ async fn governed_edit_response(
     workspace_root: &FsPath,
     company_id: Uuid,
     task_id: Uuid,
+    run_id: Option<Uuid>,
     name: &str,
     params: &Value,
 ) -> Json<Value> {
@@ -176,11 +177,12 @@ async fn governed_edit_response(
     let result: Result<Value, String> = match name {
         "write" => {
             let content = params.get("content").and_then(Value::as_str).unwrap_or("");
-            workspace_hashline::governed_write(
+            workspace_hashline::governed_write_for_run(
                 pool,
                 workspace_root,
                 company_id,
                 Some(task_id),
+                run_id,
                 AGENT_ID,
                 path,
                 content,
@@ -218,11 +220,12 @@ async fn governed_edit_response(
             if old_string.is_empty() {
                 return rlm_mcp_error("old_string parameter is required");
             }
-            workspace_hashline::governed_edit(
+            workspace_hashline::governed_edit_for_run(
                 pool,
                 workspace_root,
                 company_id,
                 Some(task_id),
+                run_id,
                 AGENT_ID,
                 path,
                 old_string,
@@ -579,6 +582,7 @@ async fn dispatch_bridge_tool(
             &capability.workspace_root,
             company_id,
             task_id,
+            capability.run_id,
             name,
             &params,
         )
@@ -952,6 +956,7 @@ mod tests {
         .await
         .expect("company");
         let task_id = Uuid::new_v4();
+        let run_id = Uuid::new_v4();
         let root = tempfile::tempdir().unwrap();
 
         let params = json!({
@@ -969,6 +974,7 @@ mod tests {
             root.path(),
             company_id,
             task_id,
+            Some(run_id),
             "write",
             &params,
         )
@@ -988,6 +994,19 @@ mod tests {
             std::fs::read_to_string(root.path().join("hello.rs")).unwrap(),
             "fn hello() {}\n"
         );
+        let (stored_task_id, stored_run_id, released): (Option<Uuid>, Option<Uuid>, bool) =
+            sqlx::query_as(
+                r#"SELECT task_id,run_id,released_at IS NOT NULL
+                     FROM company_os_agent_file_leases
+                    WHERE company_id=$1 AND path='hello.rs'"#,
+            )
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored_task_id, Some(task_id));
+        assert_eq!(stored_run_id, Some(run_id));
+        assert!(released, "historical edit authority survives lease release");
     }
 
     // A missing-path write is refused with an error envelope, not a panic.
@@ -1002,6 +1021,7 @@ mod tests {
             root.path(),
             company_id,
             task_id,
+            None,
             "write",
             &params,
         )

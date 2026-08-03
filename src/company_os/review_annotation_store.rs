@@ -33,7 +33,7 @@ use uuid::Uuid;
 
 #[cfg(test)]
 use super::agent_channel::MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER;
-use super::agent_channel::{send_message_tx, EnvelopeScope};
+use super::agent_channel::{acknowledge, send_message_tx, EnvelopeScope};
 use super::agent_file_leases::active_lease_tx;
 use super::governed_diff_review::{
     file_lease_fence_digest, AnnotationRefusal, GovernedAnnotation, ReviewProvenance, ReviewScope,
@@ -82,6 +82,7 @@ impl AnnotationLifecycle {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredAnnotation {
     pub id: Uuid,
+    pub review_artifact_id: Option<Uuid>,
     pub idempotency_key: String,
     pub principal: String,
     pub lifecycle: AnnotationLifecycle,
@@ -123,6 +124,7 @@ pub struct DeliveryOutcome {
 #[derive(sqlx::FromRow)]
 struct AnnotationRow {
     id: Uuid,
+    review_artifact_id: Option<Uuid>,
     company_id: Uuid,
     task_id: Option<Uuid>,
     run_id: Option<Uuid>,
@@ -213,6 +215,7 @@ impl TryFrom<AnnotationRow> for StoredAnnotation {
         };
         Ok(Self {
             id: row.id,
+            review_artifact_id: row.review_artifact_id,
             idempotency_key: row.idempotency_key,
             principal: row.principal,
             lifecycle: AnnotationLifecycle::parse(&row.lifecycle_state)?,
@@ -275,7 +278,7 @@ async fn load_by_idempotency_key(
     idempotency_key: &str,
 ) -> Result<Option<StoredAnnotation>> {
     let row = sqlx::query_as::<_, AnnotationRow>(
-        "SELECT r.id, r.company_id, r.task_id, r.run_id, r.attempt_id, r.agent_id, r.bead_id,
+        "SELECT r.id, r.review_artifact_id, r.company_id, r.task_id, r.run_id, r.attempt_id, r.agent_id, r.bead_id,
                 r.workspace_generation, r.file_lease_generation, r.file_lease_fence_digest,
                 r.backend, r.vcs_commit_id, r.vcs_change_id,
                 r.path, r.file_digest, r.start_line, r.start_anchor, r.end_line, r.end_anchor,
@@ -299,12 +302,63 @@ async fn load_by_idempotency_key(
     row.map(TryInto::try_into).transpose()
 }
 
+/// Loads one exact annotation inside a tenant. This is inert readback only;
+/// callers remain responsible for authenticating the author, intended
+/// recipient, or a separately governed reviewer before returning it.
+pub async fn get_annotation(
+    pool: &PgPool,
+    company_id: Uuid,
+    annotation_id: Uuid,
+) -> Result<Option<StoredAnnotation>> {
+    let row = sqlx::query_as::<_, AnnotationRow>(
+        "SELECT r.id, r.review_artifact_id, r.company_id, r.task_id, r.run_id, r.attempt_id, r.agent_id, r.bead_id,
+                r.workspace_generation, r.file_lease_generation, r.file_lease_fence_digest,
+                r.backend, r.vcs_commit_id, r.vcs_change_id,
+                r.path, r.file_digest, r.start_line, r.start_anchor, r.end_line, r.end_anchor,
+                r.body, r.idempotency_key, r.principal, r.lifecycle_state,
+                r.submission_idempotency_key, r.submitted_at,
+                r.delivery_channel_id, r.delivery_message_id, r.delivery_recipient,
+                r.delivery_idempotency_key, r.delivered_at,
+                (SELECT a.acked_at FROM agent_channel_acks a
+                 WHERE a.company_id=r.company_id
+                   AND a.channel_id=r.delivery_channel_id
+                   AND a.message_id=r.delivery_message_id
+                   AND a.principal=r.delivery_recipient
+                 LIMIT 1) AS delivery_acknowledged_at
+         FROM company_os_review_annotations r
+         WHERE r.company_id=$1 AND r.id=$2",
+    )
+    .bind(company_id)
+    .bind(annotation_id)
+    .fetch_optional(pool)
+    .await?;
+    row.map(TryInto::try_into).transpose()
+}
+
 fn replay_matches(
     existing: &StoredAnnotation,
+    review_artifact_id: Option<Uuid>,
     principal: &str,
     annotation: &GovernedAnnotation,
 ) -> bool {
-    existing.principal == principal && existing.annotation == *annotation
+    existing.review_artifact_id == review_artifact_id
+        && existing.principal == principal
+        && existing.annotation == *annotation
+}
+
+#[derive(Clone, Copy)]
+enum PersistenceAuthority {
+    LiveFileLease,
+    ReviewArtifact { artifact_id: Uuid },
+}
+
+impl PersistenceAuthority {
+    fn artifact_id(self) -> Option<Uuid> {
+        match self {
+            Self::LiveFileLease => None,
+            Self::ReviewArtifact { artifact_id } => Some(artifact_id),
+        }
+    }
 }
 
 /// A live-lease revalidation outcome that separates infrastructure failures
@@ -378,6 +432,91 @@ async fn revalidate_live_lease_tx(
     Ok(())
 }
 
+async fn review_artifact_authorized_tx(
+    conn: &mut sqlx::PgConnection,
+    artifact_id: Uuid,
+    annotation: &GovernedAnnotation,
+) -> Result<bool> {
+    let provenance = &annotation.provenance;
+    let scope = &provenance.scope;
+    let workspace_generation = i64::try_from(provenance.workspace_generation)
+        .map_err(|_| anyhow!("workspace generation exceeds PostgreSQL BIGINT"))?;
+    let file_lease_generation = i64::try_from(provenance.file_lease_generation)
+        .map_err(|_| anyhow!("file-lease generation exceeds PostgreSQL BIGINT"))?;
+    sqlx::query_scalar(
+        "SELECT company_vcs_review_artifact_annotation_authorized(
+             $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+    )
+    .bind(scope.company_id)
+    .bind(artifact_id)
+    .bind(scope.task_id)
+    .bind(scope.run_id)
+    .bind(workspace_generation)
+    .bind(&provenance.backend)
+    .bind(&provenance.vcs_commit_id)
+    .bind(provenance.vcs_change_id.as_deref())
+    .bind(&annotation.path)
+    .bind(&annotation.file_digest)
+    .bind(&scope.agent_id)
+    .bind(file_lease_generation)
+    .bind(&provenance.file_lease_fence_digest)
+    .fetch_one(conn)
+    .await
+    .map_err(Into::into)
+}
+
+enum AuthorityRevalidationError {
+    Db(anyhow::Error),
+    LeaseRefused(AnnotationRefusal),
+    ArtifactRefused { artifact_id: Uuid },
+}
+
+impl From<AuthorityRevalidationError> for anyhow::Error {
+    fn from(error: AuthorityRevalidationError) -> Self {
+        match error {
+            AuthorityRevalidationError::Db(error) => error,
+            AuthorityRevalidationError::LeaseRefused(refusal) => anyhow::Error::new(refusal),
+            AuthorityRevalidationError::ArtifactRefused { artifact_id } => anyhow!(
+                "review artifact {artifact_id} capability is revoked, expired, or no longer matches the immutable artifact; reconciliation required"
+            ),
+        }
+    }
+}
+
+async fn revalidate_persistence_authority_tx(
+    conn: &mut sqlx::PgConnection,
+    authority: PersistenceAuthority,
+    annotation: &GovernedAnnotation,
+) -> std::result::Result<(), AuthorityRevalidationError> {
+    match authority {
+        PersistenceAuthority::LiveFileLease => revalidate_live_lease_tx(
+            conn,
+            annotation.provenance.scope.company_id,
+            &annotation.provenance.scope.agent_id,
+            &annotation.path,
+            annotation.provenance.file_lease_generation,
+            &annotation.provenance.file_lease_fence_digest,
+        )
+        .await
+        .map_err(|error| match error {
+            LeaseRevalidationError::Db(error) => AuthorityRevalidationError::Db(error),
+            LeaseRevalidationError::Refused(refusal) => {
+                AuthorityRevalidationError::LeaseRefused(refusal)
+            }
+        }),
+        PersistenceAuthority::ReviewArtifact { artifact_id } => {
+            if review_artifact_authorized_tx(conn, artifact_id, annotation)
+                .await
+                .map_err(AuthorityRevalidationError::Db)?
+            {
+                Ok(())
+            } else {
+                Err(AuthorityRevalidationError::ArtifactRefused { artifact_id })
+            }
+        }
+    }
+}
+
 /// Authors the spec-required reconciliation receipt for a governed live-lease
 /// refusal, in its own committed transaction. The reviewed annotation/content is
 /// never mutated — the caller has already rolled its mutation back — so this is
@@ -425,6 +564,62 @@ async fn author_reconciliation_receipt(
     Ok(())
 }
 
+async fn author_artifact_reconciliation_receipt(
+    pool: &PgPool,
+    acting_principal: &str,
+    artifact_id: Uuid,
+    annotation: &GovernedAnnotation,
+) -> Result<()> {
+    let provenance = &annotation.provenance;
+    let scope = &provenance.scope;
+    sqlx::query(
+        "INSERT INTO governance_events
+             (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+         VALUES ($1, $2, 'review_annotation_reconciliation_required', 'review_artifact', $3, $4, 'warning', 'system')",
+    )
+    .bind(scope.company_id)
+    .bind(acting_principal)
+    .bind(artifact_id.to_string())
+    .bind(sqlx::types::Json(json!({
+        "schema": "company_os.review_annotation_reconciliation.v1",
+        "refusal": "revoked_review_capability",
+        "reason": "the exact VCS workspace capability that produced this immutable review artifact is no longer active or matching",
+        "review_artifact_id": artifact_id,
+        "path": annotation.path,
+        "file_digest": annotation.file_digest,
+        "backend": provenance.backend,
+        "vcs_commit_id": provenance.vcs_commit_id,
+        "vcs_change_id": provenance.vcs_change_id,
+        "workspace_generation": provenance.workspace_generation,
+        "file_lease_generation": provenance.file_lease_generation,
+        "bead_id": scope.bead_id,
+        "agent_id": scope.agent_id,
+        "principal": acting_principal,
+    })))
+    .execute(pool)
+    .await
+    .map_err(|error| anyhow!("authoring review-artifact reconciliation receipt: {error}"))?;
+    Ok(())
+}
+
+async fn author_authority_reconciliation_receipt(
+    pool: &PgPool,
+    acting_principal: &str,
+    annotation: &GovernedAnnotation,
+    error: &AuthorityRevalidationError,
+) -> Result<()> {
+    match error {
+        AuthorityRevalidationError::Db(_) => Ok(()),
+        AuthorityRevalidationError::LeaseRefused(refusal) => {
+            author_reconciliation_receipt(pool, acting_principal, annotation, refusal).await
+        }
+        AuthorityRevalidationError::ArtifactRefused { artifact_id } => {
+            author_artifact_reconciliation_receipt(pool, acting_principal, *artifact_id, annotation)
+                .await
+        }
+    }
+}
+
 /// Persists a redacted draft annotation, idempotently, and receipts a new one.
 ///
 /// # Errors
@@ -437,21 +632,47 @@ pub async fn persist_annotation(
     principal: &str,
     annotation: &GovernedAnnotation,
 ) -> Result<PersistOutcome> {
+    persist_annotation_with_authority(
+        pool,
+        idempotency_key,
+        principal,
+        annotation,
+        PersistenceAuthority::LiveFileLease,
+    )
+    .await
+}
+
+/// Persists an inert annotation against the exact immutable review artifact.
+/// The artifact's producing workspace capability, rather than a released
+/// worker file lease, is revalidated for author and every later transition.
+pub async fn persist_artifact_annotation(
+    pool: &PgPool,
+    artifact_id: Uuid,
+    idempotency_key: &str,
+    principal: &str,
+    annotation: &GovernedAnnotation,
+) -> Result<PersistOutcome> {
+    persist_annotation_with_authority(
+        pool,
+        idempotency_key,
+        principal,
+        annotation,
+        PersistenceAuthority::ReviewArtifact { artifact_id },
+    )
+    .await
+}
+
+async fn persist_annotation_with_authority(
+    pool: &PgPool,
+    idempotency_key: &str,
+    principal: &str,
+    annotation: &GovernedAnnotation,
+    authority: PersistenceAuthority,
+) -> Result<PersistOutcome> {
     let idempotency_key = validate_idempotency_key(idempotency_key)?;
     let principal = validate_principal(principal)?;
     let annotation = normalized_annotation(annotation)?;
     let scope = &annotation.provenance.scope;
-
-    if let Some(existing) = load_by_idempotency_key(pool, scope.company_id, idempotency_key).await?
-    {
-        if replay_matches(&existing, principal, &annotation) {
-            return Ok(PersistOutcome {
-                id: existing.id,
-                created: false,
-            });
-        }
-        bail!("idempotency key is already bound to a different annotation request");
-    }
 
     let workspace_generation = i64::try_from(annotation.provenance.workspace_generation)
         .map_err(|_| anyhow!("workspace generation exceeds PostgreSQL BIGINT"))?;
@@ -463,34 +684,25 @@ pub async fn persist_annotation(
         .map_err(|_| anyhow!("annotation end line exceeds PostgreSQL INTEGER"))?;
 
     let mut tx = pool.begin().await?;
-    if let Err(error) = revalidate_live_lease_tx(
-        &mut *tx,
-        scope.company_id,
-        &scope.agent_id,
-        &annotation.path,
-        annotation.provenance.file_lease_generation,
-        &annotation.provenance.file_lease_fence_digest,
-    )
-    .await
+    if let Err(error) = revalidate_persistence_authority_tx(&mut *tx, authority, &annotation).await
     {
         tx.rollback().await?;
-        if let LeaseRevalidationError::Refused(refusal) = &error {
-            author_reconciliation_receipt(pool, principal, &annotation, refusal).await?;
-        }
+        author_authority_reconciliation_receipt(pool, principal, &annotation, &error).await?;
         return Err(error.into());
     }
     let inserted = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO company_os_review_annotations
-             (company_id, task_id, run_id, attempt_id, agent_id, bead_id,
+             (company_id, review_artifact_id, task_id, run_id, attempt_id, agent_id, bead_id,
               workspace_generation, file_lease_generation, file_lease_fence_digest,
               backend, vcs_commit_id, vcs_change_id,
               path, file_digest,
               start_line, start_anchor, end_line, end_anchor, body,
               idempotency_key, principal, lifecycle_state)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,'draft')
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,'draft')
          RETURNING id",
     )
     .bind(scope.company_id)
+    .bind(authority.artifact_id())
     .bind(scope.task_id)
     .bind(scope.run_id)
     .bind(scope.attempt_id)
@@ -529,7 +741,7 @@ pub async fn persist_annotation(
             let existing = load_by_idempotency_key(pool, scope.company_id, idempotency_key)
                 .await?
                 .ok_or_else(|| anyhow!("concurrent annotation replay was not observable"))?;
-            if replay_matches(&existing, principal, &annotation) {
+            if replay_matches(&existing, authority.artifact_id(), principal, &annotation) {
                 return Ok(PersistOutcome {
                     id: existing.id,
                     created: false,
@@ -562,6 +774,7 @@ pub async fn persist_annotation(
             "bead_id": scope.bead_id,
             "agent_id": scope.agent_id,
             "principal": principal,
+            "review_artifact_id": authority.artifact_id(),
             "lifecycle": "draft",
         })))
         .execute(&mut *tx)
@@ -587,7 +800,7 @@ pub async fn submit_annotation(
     let submission_idempotency_key = validate_idempotency_key(submission_idempotency_key)?;
     let mut tx = pool.begin().await?;
     let row = sqlx::query_as::<_, AnnotationRow>(
-        "SELECT r.id, r.company_id, r.task_id, r.run_id, r.attempt_id, r.agent_id, r.bead_id,
+        "SELECT r.id, r.review_artifact_id, r.company_id, r.task_id, r.run_id, r.attempt_id, r.agent_id, r.bead_id,
                 r.workspace_generation, r.file_lease_generation, r.file_lease_fence_digest,
                 r.backend, r.vcs_commit_id, r.vcs_change_id,
                 r.path, r.file_digest, r.start_line, r.start_anchor, r.end_line, r.end_anchor,
@@ -616,6 +829,20 @@ pub async fn submit_annotation(
         bail!("acting principal does not own this review annotation");
     }
 
+    let authority = stored
+        .review_artifact_id
+        .map_or(PersistenceAuthority::LiveFileLease, |artifact_id| {
+            PersistenceAuthority::ReviewArtifact { artifact_id }
+        });
+    if let Err(error) =
+        revalidate_persistence_authority_tx(&mut *tx, authority, &stored.annotation).await
+    {
+        tx.rollback().await?;
+        author_authority_reconciliation_receipt(pool, acting_principal, &stored.annotation, &error)
+            .await?;
+        return Err(error.into());
+    }
+
     if stored.lifecycle == AnnotationLifecycle::Submitted {
         tx.rollback().await?;
         if stored.submission_idempotency_key.as_deref() == Some(submission_idempotency_key) {
@@ -625,24 +852,6 @@ pub async fn submit_annotation(
             });
         }
         bail!("annotation was already bound to a different submission request");
-    }
-
-    if let Err(error) = revalidate_live_lease_tx(
-        &mut *tx,
-        company_id,
-        &stored.annotation.provenance.scope.agent_id,
-        &stored.annotation.path,
-        stored.annotation.provenance.file_lease_generation,
-        &stored.annotation.provenance.file_lease_fence_digest,
-    )
-    .await
-    {
-        tx.rollback().await?;
-        if let LeaseRevalidationError::Refused(refusal) = &error {
-            author_reconciliation_receipt(pool, acting_principal, &stored.annotation, refusal)
-                .await?;
-        }
-        return Err(error.into());
     }
 
     let update = sqlx::query(
@@ -721,7 +930,7 @@ pub async fn deliver_annotation(
     let delivery_idempotency_key = validate_idempotency_key(delivery_idempotency_key)?;
     let mut tx = pool.begin().await?;
     let row = sqlx::query_as::<_, AnnotationRow>(
-        "SELECT r.id, r.company_id, r.task_id, r.run_id, r.attempt_id, r.agent_id, r.bead_id,
+        "SELECT r.id, r.review_artifact_id, r.company_id, r.task_id, r.run_id, r.attempt_id, r.agent_id, r.bead_id,
                 r.workspace_generation, r.file_lease_generation, r.file_lease_fence_digest,
                 r.backend, r.vcs_commit_id, r.vcs_change_id,
                 r.path, r.file_digest, r.start_line, r.start_anchor, r.end_line, r.end_anchor,
@@ -748,6 +957,20 @@ pub async fn deliver_annotation(
     if stored.principal != acting_principal {
         tx.rollback().await?;
         bail!("acting principal does not own this review annotation");
+    }
+
+    let authority = stored
+        .review_artifact_id
+        .map_or(PersistenceAuthority::LiveFileLease, |artifact_id| {
+            PersistenceAuthority::ReviewArtifact { artifact_id }
+        });
+    if let Err(error) =
+        revalidate_persistence_authority_tx(&mut *tx, authority, &stored.annotation).await
+    {
+        tx.rollback().await?;
+        author_authority_reconciliation_receipt(pool, acting_principal, &stored.annotation, &error)
+            .await?;
+        return Err(error.into());
     }
 
     match &stored.delivery {
@@ -782,24 +1005,6 @@ pub async fn deliver_annotation(
     if stored.lifecycle != AnnotationLifecycle::Submitted {
         tx.rollback().await?;
         bail!("review annotation must be submitted before delivery");
-    }
-
-    if let Err(error) = revalidate_live_lease_tx(
-        &mut *tx,
-        company_id,
-        &stored.annotation.provenance.scope.agent_id,
-        &stored.annotation.path,
-        stored.annotation.provenance.file_lease_generation,
-        &stored.annotation.provenance.file_lease_fence_digest,
-    )
-    .await
-    {
-        tx.rollback().await?;
-        if let LeaseRevalidationError::Refused(refusal) = &error {
-            author_reconciliation_receipt(pool, acting_principal, &stored.annotation, refusal)
-                .await?;
-        }
-        return Err(error.into());
     }
 
     #[cfg(test)]
@@ -933,6 +1138,81 @@ pub async fn deliver_annotation(
     })
 }
 
+/// Records the acknowledgement that satisfies an annotation delivery.
+///
+/// The generic channel acknowledgement API intentionally permits any channel
+/// member to acknowledge an ordinary message. Review delivery is narrower:
+/// only the exact immutable `delivery_recipient` can satisfy it. The delivery
+/// binding is append-only, so after this recipient check the canonical channel
+/// acknowledgement remains the single source of truth and exact retries
+/// collapse through its existing idempotency rule.
+pub async fn acknowledge_annotation_delivery(
+    pool: &PgPool,
+    company_id: Uuid,
+    annotation_id: Uuid,
+    acting_principal: &str,
+) -> Result<bool> {
+    let acting_principal = validate_principal(acting_principal)?;
+    let stored = get_annotation(pool, company_id, annotation_id)
+        .await?
+        .ok_or_else(|| anyhow!("review annotation was not found in this company"))?;
+    let (message_id, recipient) = match &stored.delivery {
+        AnnotationDelivery::NotDelivered => {
+            bail!("review annotation has not been delivered")
+        }
+        AnnotationDelivery::Delivered {
+            message_id,
+            recipient,
+            ..
+        }
+        | AnnotationDelivery::Acknowledged {
+            message_id,
+            recipient,
+            ..
+        } => (*message_id, recipient.as_str()),
+    };
+    if recipient != acting_principal {
+        bail!("only the intended annotation recipient can acknowledge delivery");
+    }
+    acknowledge(pool, company_id, message_id, acting_principal)
+        .await
+        .map_err(|error| anyhow!(error.to_string()))
+}
+
+/// Lists every annotation bound to one immutable broker artifact in stable
+/// line/creation order. Unlike the legacy file/digest projection, this cannot
+/// merge comments from another artifact that happens to contain equal bytes.
+pub async fn list_annotations_for_artifact(
+    pool: &PgPool,
+    company_id: Uuid,
+    review_artifact_id: Uuid,
+) -> Result<Vec<StoredAnnotation>> {
+    let rows = sqlx::query_as::<_, AnnotationRow>(
+        "SELECT r.id, r.review_artifact_id, r.company_id, r.task_id, r.run_id, r.attempt_id, r.agent_id, r.bead_id,
+                r.workspace_generation, r.file_lease_generation, r.file_lease_fence_digest,
+                r.backend, r.vcs_commit_id, r.vcs_change_id,
+                r.path, r.file_digest, r.start_line, r.start_anchor, r.end_line, r.end_anchor,
+                r.body, r.idempotency_key, r.principal, r.lifecycle_state,
+                r.submission_idempotency_key, r.submitted_at,
+                r.delivery_channel_id, r.delivery_message_id, r.delivery_recipient,
+                r.delivery_idempotency_key, r.delivered_at,
+                (SELECT a.acked_at FROM agent_channel_acks a
+                 WHERE a.company_id=r.company_id
+                   AND a.channel_id=r.delivery_channel_id
+                   AND a.message_id=r.delivery_message_id
+                   AND a.principal=r.delivery_recipient
+                 LIMIT 1) AS delivery_acknowledged_at
+         FROM company_os_review_annotations r
+         WHERE r.company_id=$1 AND r.review_artifact_id=$2
+         ORDER BY r.path, r.start_line, r.created_at, r.id",
+    )
+    .bind(company_id)
+    .bind(review_artifact_id)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(TryInto::try_into).collect()
+}
+
 /// Lists annotations for one file at one exact revision, for one tenant.
 ///
 /// Filtering on `file_digest` is the point: annotations bound to a DIFFERENT
@@ -950,7 +1230,7 @@ pub async fn list_annotations_for_file(
     file_digest: &str,
 ) -> Result<Vec<StoredAnnotation>> {
     let rows = sqlx::query_as::<_, AnnotationRow>(
-        "SELECT r.id, r.company_id, r.task_id, r.run_id, r.attempt_id, r.agent_id, r.bead_id,
+        "SELECT r.id, r.review_artifact_id, r.company_id, r.task_id, r.run_id, r.attempt_id, r.agent_id, r.bead_id,
                 r.workspace_generation, r.file_lease_generation, r.file_lease_fence_digest,
                 r.backend, r.vcs_commit_id, r.vcs_change_id,
                 r.path, r.file_digest, r.start_line, r.start_anchor, r.end_line, r.end_anchor,

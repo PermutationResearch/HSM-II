@@ -51,6 +51,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(agent_runs::router())
         .merge(run_execution_events::router())
         .merge(vcs_rewind::router())
+        .merge(review_artifacts::router())
         .merge(snapshot_service::router())
         .merge(eval_packs::router())
         .merge(gepa_service::router())

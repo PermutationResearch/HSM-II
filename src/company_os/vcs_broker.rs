@@ -216,50 +216,81 @@ impl VcsBrokerServer {
         self.serve_connection(pool, provisioner, stream).await
     }
 
-    // Blocking I/O note: verify_broker_peer, receive_one_shot_broker_stream,
-    // receive_authorized_broker_request_for_peer (read path), and the ack/response
-    // writes are synchronous socket operations. They run directly on tokio worker
-    // threads rather than under spawn_blocking. This is bounded by:
-    //   1. VCS_BROKER_MAX_CONCURRENT_CONNECTIONS (32 admission slots)
-    //   2. Per-call timeouts: peer verification (fast getpeereid), recvmsg (30s),
-    //      frame read (5s), ack/response writes (5s each)
-    //   3. The async Postgres authorization query in receive_authorized_broker_request_for_peer
-    //      runs on a separate tokio task via sqlx
-    // Future defense-in-depth: isolate the recvmsg+read_until path under
-    // spawn_blocking using fd reconstruction if the 32-slot cap is raised.
+    // Blocking I/O note (hsm-vcs-broker-hardening-followups-mdo item 2):
+    // verify_broker_peer, receive_one_shot_broker_stream, the frame read, and
+    // the ack/response writes are synchronous socket operations with their own
+    // socket-level deadlines (fast getpeereid; recvmsg 30s; frame read 5s;
+    // ack/response writes 5s each). They run on the tokio *blocking* pool via
+    // spawn_blocking so a stalled or slow peer occupies one of the 32
+    // admission slots but never pins an async worker thread; the accept
+    // reactor and the sqlx authorization/provision futures keep fair
+    // scheduling under internal load. The streams are moved into and back out
+    // of each blocking phase, so the one-shot protocol's ordering and the
+    // control connection's lifetime (held open until the response is written)
+    // are unchanged.
     async fn serve_connection(
         &self,
         pool: &sqlx::PgPool,
         provisioner: &VcsBrokerProvisioner,
-        mut control_stream: UnixStream,
+        control_stream: UnixStream,
     ) -> Result<(), String> {
-        let peer = verify_broker_peer(&control_stream, &self.peer_policy)?;
-        let mut response_stream = receive_one_shot_broker_stream(&control_stream)?;
-        let envelope =
-            receive_authorized_broker_request_for_peer(pool, &mut control_stream, peer).await?;
-        write_broker_control_ack(&mut control_stream)?;
+        let peer_policy = self.peer_policy;
+        let (mut control_stream, response_stream, peer, request) =
+            tokio::task::spawn_blocking(move || -> Result<_, String> {
+                let peer = verify_broker_peer(&control_stream, &peer_policy)?;
+                let response_stream = receive_one_shot_broker_stream(&control_stream)?;
+                let mut control_stream = control_stream;
+                let request = receive_broker_request_frame(&mut control_stream)?;
+                Ok((control_stream, response_stream, peer, request))
+            })
+            .await
+            .map_err(|error| format!("VCS broker connection intake worker failed: {error}"))??;
+        let authorization = authorize_broker_request(pool, &request, peer).await?;
+        let envelope = AuthorizedVcsBrokerEnvelope {
+            request,
+            authorization,
+        };
+        let control_stream = tokio::task::spawn_blocking(move || -> Result<_, String> {
+            write_broker_control_ack(&mut control_stream)?;
+            Ok(control_stream)
+        })
+        .await
+        .map_err(|error| format!("VCS broker acknowledgement worker failed: {error}"))??;
         let request_id = envelope.request.request_id;
-        match provisioner.provision(pool, envelope).await {
-            Ok(response) => write_broker_response(&mut response_stream, &response),
-            Err(error) => {
-                let error_class = if error.contains("active shared-workspace lease") {
-                    "active_leases"
-                } else if error.contains("generation drifted") {
-                    "generation_drift"
-                } else if error.contains("rewind point is unavailable") {
-                    "not_found"
-                } else if error.contains("Jujutsu executable is not configured") {
-                    "backend_unavailable"
-                } else {
-                    "provision_failed"
-                };
-                let response = VcsBrokerResponse::error(request_id, error_class)?;
-                write_broker_response(&mut response_stream, &response).map_err(|write_error| {
-                    format!("{error}; VCS broker sanitized error response failed: {write_error}")
-                })?;
-                Err(error)
+        let provision_result = provisioner.provision(pool, envelope).await;
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            // Hold the control connection open until the response write
+            // completes, matching the pre-refactor connection lifetime.
+            let _control_stream = control_stream;
+            let mut response_stream = response_stream;
+            match provision_result {
+                Ok(response) => write_broker_response(&mut response_stream, &response),
+                Err(error) => {
+                    let error_class = if error.contains("active shared-workspace lease") {
+                        "active_leases"
+                    } else if error.contains("generation drifted") {
+                        "generation_drift"
+                    } else if error.contains("rewind point is unavailable") {
+                        "not_found"
+                    } else if error.contains("Jujutsu executable is not configured") {
+                        "backend_unavailable"
+                    } else {
+                        "provision_failed"
+                    };
+                    let response = VcsBrokerResponse::error(request_id, error_class)?;
+                    write_broker_response(&mut response_stream, &response).map_err(
+                        |write_error| {
+                            format!(
+                                "{error}; VCS broker sanitized error response failed: {write_error}"
+                            )
+                        },
+                    )?;
+                    Err(error)
+                }
             }
-        }
+        })
+        .await
+        .map_err(|error| format!("VCS broker response worker failed: {error}"))?
     }
 }
 
@@ -392,6 +423,11 @@ impl VcsBrokerClient {
         let operation = match request.operation() {
             VcsBrokerOperation::ProvisionWorkspace => WireOperation {
                 kind: "provision_workspace",
+                snapshot_id: None,
+                phase_boundary: None,
+            },
+            VcsBrokerOperation::PublishWorkspaceReview => WireOperation {
+                kind: "publish_workspace_review",
                 snapshot_id: None,
                 phase_boundary: None,
             },
@@ -1168,6 +1204,9 @@ impl VcsBrokerProvisioner {
             VcsBrokerOperation::ProvisionWorkspace => {
                 self.provision_workspace(pool, envelope).await
             }
+            VcsBrokerOperation::PublishWorkspaceReview => {
+                self.publish_workspace_review(pool, envelope).await
+            }
             VcsBrokerOperation::CheckpointRewind {
                 snapshot_id,
                 phase_boundary,
@@ -1269,6 +1308,153 @@ impl VcsBrokerProvisioner {
             receipt.content_digest(),
             receipt.vcs_commit_id(),
             receipt.vcs_change_id(),
+        )
+    }
+
+    async fn publish_workspace_review(
+        &self,
+        pool: &sqlx::PgPool,
+        envelope: AuthorizedVcsBrokerEnvelope,
+    ) -> Result<VcsBrokerResponse, String> {
+        if envelope.authorization.request_id != envelope.request.request_id {
+            return Err("VCS broker authorization does not match the request".to_string());
+        }
+        if envelope.request.authorization().backend != VcsBackendKind::Git {
+            return Err(
+                "VCS broker review materialization currently requires the pinned Git backend"
+                    .to_string(),
+            );
+        }
+        let _workspace_lock = acquire_broker_workspace_lock(pool, &envelope).await?;
+        let authorization = envelope.request.authorization();
+        let repository = crate::company_os::vcs_backend::RepositoryIdentity::new(
+            authorization.company_id,
+            authorization.repository_id,
+        );
+        let workspace_identity = crate::company_os::vcs_backend::WorkspaceIdentity::new(
+            repository,
+            authorization.task_id,
+            authorization.run_id,
+            &authorization.agent_id,
+            authorization.workspace_generation,
+        )?;
+        let repository_generation =
+            i64::try_from(authorization.repository_generation).map_err(|_| {
+                "VCS broker repository generation exceeds the database range".to_string()
+            })?;
+        let workspace_generation =
+            i64::try_from(authorization.workspace_generation).map_err(|_| {
+                "VCS broker workspace generation exceeds the database range".to_string()
+            })?;
+        let mut transaction = pool
+            .begin()
+            .await
+            .map_err(|error| format!("VCS broker review predecessor lookup failed: {error}"))?;
+        sqlx::query("SET LOCAL ROLE hsm_vcs_broker")
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| format!("VCS broker database role is unavailable: {error}"))?;
+        let previous: (Uuid, i64, i64, String, Option<String>) = sqlx::query_as(
+            r#"SELECT request_id,successor_device,successor_inode,vcs_commit_id,vcs_change_id
+                 FROM company_vcs_broker_resolve_review_predecessor(
+                      $1,$2,$3,$4,$5,$6,$7,$8,'git',$9)"#,
+        )
+        .bind(authorization.capability_hash.as_str())
+        .bind(authorization.company_id)
+        .bind(authorization.repository_id)
+        .bind(repository_generation)
+        .bind(authorization.task_id)
+        .bind(authorization.run_id)
+        .bind(&authorization.agent_id)
+        .bind(workspace_generation)
+        .bind(workspace_identity.slug())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|error| format!("VCS broker review predecessor lookup failed: {error}"))?
+        .ok_or_else(|| {
+            "VCS broker review requires a completed predecessor publication".to_string()
+        })?;
+        transaction.commit().await.map_err(|error| {
+            format!("VCS broker review predecessor lookup was ambiguous: {error}")
+        })?;
+        if previous.4.is_some() {
+            return Err("VCS broker Git predecessor carried a change ID".to_string());
+        }
+        let expected_device = u64::try_from(previous.1)
+            .map_err(|_| "VCS broker review predecessor device is invalid".to_string())?;
+        let expected_inode = u64::try_from(previous.2)
+            .map_err(|_| "VCS broker review predecessor inode is invalid".to_string())?;
+        let workspace = self.vault.stage_published_content_for_review(
+            &envelope,
+            expected_device,
+            expected_inode,
+        )?;
+        let draft = match build_git_review_artifact_draft(
+            pool,
+            &self.git,
+            &envelope,
+            &workspace,
+            previous.0,
+            &previous.3,
+        )
+        .await
+        {
+            Ok(draft) => draft,
+            Err(error) => {
+                self.vault.remove_completed_stage(&workspace)?;
+                return Err(error);
+            }
+        };
+        crate::company_os::review_artifacts::validate_draft(&draft)?;
+        let snapshot = VcsBrokerVerifiedSnapshot {
+            backend: VcsBackendKind::Git,
+            commit_id: previous.3,
+            change_id: None,
+        };
+        let receipt = match publish_successor_content_for_review(
+            pool,
+            &self.vault,
+            &envelope,
+            &workspace,
+            &snapshot,
+        )
+        .await
+        {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                if classify_broker_provision(pool, &envelope).await?.is_none() {
+                    self.vault.remove_completed_stage(&workspace)?;
+                }
+                return Err(error);
+            }
+        };
+        let artifact_id = match crate::company_os::review_artifacts::record_review_artifact(
+            pool,
+            &authorization.capability_hash,
+            &draft,
+        )
+        .await
+        {
+            Ok(id) => id,
+            Err(error) => {
+                mark_broker_publication_reconciliation(
+                    pool,
+                    &envelope,
+                    "review_artifact_persistence_failed",
+                )
+                .await?;
+                return Err(error);
+            }
+        };
+        complete_broker_publication_ledger(pool, &envelope).await?;
+        self.vault.remove_completed_stage(&workspace)?;
+        VcsBrokerResponse::review_success(
+            envelope.request.request_id,
+            workspace_identity.slug(),
+            receipt.content_digest(),
+            receipt.vcs_commit_id(),
+            receipt.vcs_change_id(),
+            artifact_id,
         )
     }
 
@@ -2018,6 +2204,61 @@ impl VcsBrokerVault {
         Ok(workspace)
     }
 
+    /// Freeze the worker-visible publication into broker-private staging.
+    /// Three matching digests (source before, frozen copy, source after) plus
+    /// a stable directory identity make a concurrent or unreceipted late write
+    /// fail closed before review evidence is derived.
+    fn stage_published_content_for_review(
+        &self,
+        envelope: &AuthorizedVcsBrokerEnvelope,
+        expected_device: u64,
+        expected_inode: u64,
+    ) -> Result<VcsBrokerPrivateWorkspace, String> {
+        let paths = self.private_workspace_paths(envelope)?;
+        validate_private_broker_directory(
+            &paths.published_root,
+            self.broker_uid,
+            self.broker_gid,
+            "review publication source",
+        )?;
+        let before = std::fs::symlink_metadata(&paths.published_root)
+            .map_err(|error| format!("VCS broker review source is unavailable: {error}"))?;
+        if before.dev() != expected_device || before.ino() != expected_inode {
+            return Err("VCS broker review source identity drifted".to_string());
+        }
+        let before_digest = digest_broker_content_root(&paths.published_root)?;
+        let workspace = self.prepare_private_workspace(envelope)?;
+        let freeze_result = (|| {
+            let mut budget = BrokerContentBudget::default();
+            copy_broker_content_tree(
+                &workspace.published_root,
+                &workspace.published_root,
+                &workspace.worktree_root,
+                &mut budget,
+            )?;
+            sync_directory(&workspace.worktree_root)?;
+            let frozen_digest = digest_broker_content_root(&workspace.worktree_root)?;
+            let after_digest = digest_broker_content_root(&workspace.published_root)?;
+            let after = std::fs::symlink_metadata(&workspace.published_root)
+                .map_err(|error| format!("VCS broker review source recheck failed: {error}"))?;
+            if before.dev() != after.dev()
+                || before.ino() != after.ino()
+                || before_digest != frozen_digest
+                || before_digest != after_digest
+            {
+                return Err(
+                    "VCS broker review source changed while it was being frozen".to_string()
+                );
+            }
+            Ok(())
+        })();
+        if let Err(error) = freeze_result {
+            let _ = self.remove_completed_stage(&workspace);
+            return Err(error);
+        }
+        Ok(workspace)
+    }
+
     fn private_workspace_paths(
         &self,
         envelope: &AuthorizedVcsBrokerEnvelope,
@@ -2704,9 +2945,10 @@ impl VcsBrokerVault {
                 )?;
                 let repository_digest = digest_broker_content_root(&workspace.repository_root)?;
                 if repository_digest != source.source_content_digest {
-                    return Err(
-                        format!("VCS broker repository generation content drifted; a new generation is required (expected {}, observed {repository_digest})", source.source_content_digest),
-                    );
+                    return Err(format!(
+                        "VCS broker repository generation content drifted; a new generation is required (expected {}, observed {repository_digest})",
+                        source.source_content_digest
+                    ));
                 }
                 std::fs::remove_dir_all(&prepared).map_err(|error| {
                     format!("VCS broker duplicate import cleanup failed: {error}")
@@ -3638,6 +3880,12 @@ async fn run_pinned_git_command(
         .env("GIT_INDEX_FILE", index_file)
         .args(arguments)
         .current_dir(&workspace.worktree_root);
+    let review_object_store = workspace.metadata_root.join("review-git-objects");
+    if review_object_store.is_dir() {
+        command
+            .env("GIT_OBJECT_DIRECTORY", &review_object_store)
+            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", git_dir.join("objects"));
+    }
     let (stdout, stderr, code) = crate::harness::run_owned_command(
         command,
         VCS_BROKER_COMMAND_TIMEOUT,
@@ -3652,6 +3900,265 @@ async fn run_pinned_git_command(
         ));
     }
     Ok(stdout)
+}
+
+fn parse_broker_review_paths(output: &str) -> Result<Vec<String>, String> {
+    if output.contains('\u{fffd}') || (!output.is_empty() && !output.ends_with('\0')) {
+        return Err("VCS broker changed-path output is not exact UTF-8 NUL data".to_string());
+    }
+    output
+        .split_terminator('\0')
+        .map(|path| {
+            if path.is_empty() {
+                return Err("VCS broker changed-path output contains an empty path".to_string());
+            }
+            Ok(path.to_string())
+        })
+        .collect()
+}
+
+async fn resolve_review_edit_publish(
+    pool: &sqlx::PgPool,
+    capability: &VcsWorkspaceMutationCapability,
+    company_id: Uuid,
+    publication_request_id: Uuid,
+    path: &str,
+    file_digest: &str,
+) -> Result<(String, u64, String), String> {
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|error| format!("VCS broker edit receipt lookup failed: {error}"))?;
+    sqlx::query("SET LOCAL ROLE hsm_vcs_broker")
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| format!("VCS broker database role is unavailable: {error}"))?;
+    let row: Option<(String, i64, String)> = sqlx::query_as(
+        r#"SELECT agent_id,lease_generation,lease_fence
+             FROM company_vcs_broker_resolve_edit_publish($1,$2,$3,$4,$5)"#,
+    )
+    .bind(capability.as_str())
+    .bind(company_id)
+    .bind(publication_request_id)
+    .bind(path)
+    .bind(file_digest)
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(|error| format!("VCS broker edit receipt lookup failed: {error}"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| format!("VCS broker edit receipt lookup was ambiguous: {error}"))?;
+    let (agent_id, generation, fence) =
+        row.ok_or_else(|| format!("VCS broker review refused unreceipted final bytes for {path}"))?;
+    let generation = u64::try_from(generation)
+        .map_err(|_| "VCS broker edit receipt generation is invalid".to_string())?;
+    Ok((agent_id, generation, fence))
+}
+
+async fn build_git_review_artifact_draft(
+    pool: &sqlx::PgPool,
+    executable: &VcsBrokerPinnedExecutable,
+    envelope: &AuthorizedVcsBrokerEnvelope,
+    workspace: &VcsBrokerPrivateWorkspace,
+    predecessor_request_id: Uuid,
+    head_id: &str,
+) -> Result<crate::company_os::review_artifacts::ReviewArtifactDraft, String> {
+    let authorization = envelope.request.authorization();
+    if authorization.backend != VcsBackendKind::Git {
+        return Err(
+            "VCS broker review materialization currently requires the pinned Git backend"
+                .to_string(),
+        );
+    }
+    let git_dir = workspace.repository_root.join(".git");
+    let command_temp = workspace.metadata_root.join("review-tmp");
+    create_private_broker_directory(
+        &command_temp,
+        executable.broker_uid,
+        executable.broker_gid,
+        "review Git command temp",
+    )?;
+    let object_store = workspace.metadata_root.join("review-git-objects");
+    create_private_broker_directory(
+        &object_store,
+        executable.broker_uid,
+        executable.broker_gid,
+        "review Git object store",
+    )?;
+    let index_file = workspace.metadata_root.join("review-git-index");
+    let observed_head = run_pinned_git_command(
+        executable,
+        workspace,
+        &git_dir,
+        &index_file,
+        &command_temp,
+        &["rev-parse", "--verify", "HEAD^{commit}"],
+    )
+    .await?
+    .trim()
+    .to_string();
+    if observed_head != head_id {
+        return Err("VCS broker review repository HEAD drifted".to_string());
+    }
+    run_pinned_git_command(
+        executable,
+        workspace,
+        &git_dir,
+        &index_file,
+        &command_temp,
+        &["read-tree", "HEAD"],
+    )
+    .await?;
+    run_pinned_git_command(
+        executable,
+        workspace,
+        &git_dir,
+        &index_file,
+        &command_temp,
+        &["add", "-A", "-f", "--", "."],
+    )
+    .await?;
+    let changed_output = run_pinned_git_command(
+        executable,
+        workspace,
+        &git_dir,
+        &index_file,
+        &command_temp,
+        &[
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "HEAD",
+            "--",
+        ],
+    )
+    .await?;
+    let changed_paths = parse_broker_review_paths(&changed_output)?;
+    if changed_paths.is_empty() {
+        return Err("VCS broker review requires at least one changed path".to_string());
+    }
+    let patch = run_pinned_git_command(
+        executable,
+        workspace,
+        &git_dir,
+        &index_file,
+        &command_temp,
+        &[
+            "diff",
+            "--cached",
+            "--binary",
+            "--full-index",
+            "--no-ext-diff",
+            "--no-renames",
+            "HEAD",
+            "--",
+        ],
+    )
+    .await?;
+    let repository = crate::company_os::vcs_backend::RepositoryIdentity::new(
+        authorization.company_id,
+        authorization.repository_id,
+    );
+    let workspace_identity = crate::company_os::vcs_backend::WorkspaceIdentity::new(
+        repository.clone(),
+        authorization.task_id,
+        authorization.run_id,
+        &authorization.agent_id,
+        authorization.workspace_generation,
+    )?;
+    let snapshot = crate::company_os::vcs_backend::VcsSnapshot::new(
+        VcsBackendKind::Git,
+        repository,
+        workspace_identity,
+        head_id,
+        None,
+    )?;
+    let changed_file_proof =
+        crate::company_os::vcs_backend::ChangedFileProof::new(snapshot, &changed_paths)?;
+    let mut files = Vec::with_capacity(changed_file_proof.paths.len());
+    for path in &changed_file_proof.paths {
+        let absolute = workspace.worktree_root.join(path);
+        let (disposition, file_digest, anchor_len, line_anchors) =
+            match std::fs::symlink_metadata(&absolute) {
+                Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                    let bytes = std::fs::read(&absolute).map_err(|error| {
+                        format!("VCS broker review file {path} cannot be read: {error}")
+                    })?;
+                    match hsm_hashline::take_snapshot(
+                        path,
+                        &bytes,
+                        1,
+                        "broker-review-shape-only",
+                        &hsm_hashline::SnapshotPolicy::default(),
+                    ) {
+                        Ok(snapshot) => (
+                            crate::company_os::review_artifacts::ReviewFileDisposition::Text,
+                            snapshot.file_digest,
+                            snapshot.anchor_len,
+                            snapshot.lines.into_iter().map(|line| line.anchor).collect(),
+                        ),
+                        Err(hsm_hashline::HashlineError::InvalidUtf8 { .. }) => (
+                            crate::company_os::review_artifacts::ReviewFileDisposition::Binary,
+                            hsm_hashline::file_digest(&bytes),
+                            0,
+                            Vec::new(),
+                        ),
+                        Err(error) => {
+                            return Err(format!(
+                                "VCS broker review file {path} exceeds Hashline bounds: {error}"
+                            ));
+                        }
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (
+                    crate::company_os::review_artifacts::ReviewFileDisposition::Deleted,
+                    hsm_hashline::file_digest(&[]),
+                    0,
+                    Vec::new(),
+                ),
+                Ok(_) => {
+                    return Err(format!(
+                        "VCS broker review refuses non-regular changed path {path}"
+                    ));
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "VCS broker review path {path} cannot be inspected: {error}"
+                    ));
+                }
+            };
+        let (file_lease_agent_id, file_lease_generation, lease_fence) =
+            resolve_review_edit_publish(
+                pool,
+                &authorization.capability_hash,
+                authorization.company_id,
+                predecessor_request_id,
+                path,
+                &file_digest,
+            )
+            .await?;
+        files.push(crate::company_os::review_artifacts::ReviewFileProof {
+            path: path.clone(),
+            file_lease_agent_id,
+            disposition,
+            file_digest,
+            file_lease_generation,
+            file_lease_fence_digest:
+                crate::company_os::governed_diff_review::file_lease_fence_digest(&lease_fence),
+            anchor_len,
+            line_anchors,
+        });
+    }
+    Ok(crate::company_os::review_artifacts::ReviewArtifactDraft {
+        company_id: authorization.company_id,
+        publication_request_id: envelope.request.request_id,
+        patch,
+        changed_file_proof,
+        files,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -4835,6 +5342,28 @@ pub async fn publish_successor_content_governed(
     workspace: &VcsBrokerPrivateWorkspace,
     snapshot: &VcsBrokerVerifiedSnapshot,
 ) -> Result<VcsBrokerPublicationReceipt, String> {
+    publish_successor_content_governed_inner(pool, vault, envelope, workspace, snapshot, true).await
+}
+
+async fn publish_successor_content_for_review(
+    pool: &sqlx::PgPool,
+    vault: &VcsBrokerVault,
+    envelope: &AuthorizedVcsBrokerEnvelope,
+    workspace: &VcsBrokerPrivateWorkspace,
+    snapshot: &VcsBrokerVerifiedSnapshot,
+) -> Result<VcsBrokerPublicationReceipt, String> {
+    publish_successor_content_governed_inner(pool, vault, envelope, workspace, snapshot, false)
+        .await
+}
+
+async fn publish_successor_content_governed_inner(
+    pool: &sqlx::PgPool,
+    vault: &VcsBrokerVault,
+    envelope: &AuthorizedVcsBrokerEnvelope,
+    workspace: &VcsBrokerPrivateWorkspace,
+    snapshot: &VcsBrokerVerifiedSnapshot,
+    complete: bool,
+) -> Result<VcsBrokerPublicationReceipt, String> {
     if envelope.authorization.request_id != envelope.request.request_id
         || workspace.request_id != envelope.request.request_id
     {
@@ -4873,7 +5402,9 @@ pub async fn publish_successor_content_governed(
         },
     };
     record_broker_publication_published(pool, envelope).await?;
-    complete_broker_publication_ledger(pool, envelope).await?;
+    if complete {
+        complete_broker_publication_ledger(pool, envelope).await?;
+    }
     Ok(receipt)
 }
 
@@ -6339,6 +6870,18 @@ async fn receive_authorized_broker_request_for_peer(
     stream: &mut UnixStream,
     peer: VerifiedVcsBrokerPeer,
 ) -> Result<AuthorizedVcsBrokerEnvelope, String> {
+    let request = receive_broker_request_frame(stream)?;
+    let authorization = authorize_broker_request(pool, &request, peer).await?;
+    Ok(AuthorizedVcsBrokerEnvelope {
+        request,
+        authorization,
+    })
+}
+
+/// Blocking read of the single request frame from a one-shot control
+/// connection. Split from the authorization step so the daemon path can run
+/// it on the blocking pool while the sqlx authorization stays async.
+fn receive_broker_request_frame(stream: &mut UnixStream) -> Result<VcsBrokerRequest, String> {
     let mut restore_blocking = false;
     if let Err(error) = stream.set_read_timeout(Some(std::time::Duration::from_secs(5))) {
         // macOS returns EINVAL from setsockopt(SO_RCVTIMEO) once the peer's
@@ -6392,12 +6935,7 @@ async fn receive_authorized_broker_request_for_peer(
     frame.pop();
     let value = serde_json::from_slice(&frame)
         .map_err(|error| format!("VCS broker frame is invalid JSON: {error}"))?;
-    let request = VcsBrokerRequest::from_json(value)?;
-    let authorization = authorize_broker_request(pool, &request, peer).await?;
-    Ok(AuthorizedVcsBrokerEnvelope {
-        request,
-        authorization,
-    })
+    VcsBrokerRequest::from_json(value)
 }
 
 #[cfg(any(
@@ -6649,6 +7187,10 @@ impl std::fmt::Debug for VcsBrokerAuthorization {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VcsBrokerOperation {
     ProvisionWorkspace,
+    /// Freeze the edited published worktree, derive an authoritative bounded
+    /// diff from broker-private repository metadata, publish the frozen bytes,
+    /// and persist the review artifact before completing the publication.
+    PublishWorkspaceReview,
     CheckpointRewind {
         snapshot_id: Uuid,
         phase_boundary: VcsRewindPhaseBoundary,
@@ -6677,6 +7219,7 @@ impl<'de> Deserialize<'de> for VcsBrokerOperation {
         #[serde(rename_all = "snake_case")]
         enum OperationKind {
             ProvisionWorkspace,
+            PublishWorkspaceReview,
             CheckpointRewind,
             RestoreRewind,
         }
@@ -6687,6 +7230,11 @@ impl<'de> Deserialize<'de> for VcsBrokerOperation {
                 if wire.snapshot_id.is_none() && wire.phase_boundary.is_none() =>
             {
                 Ok(Self::ProvisionWorkspace)
+            }
+            OperationKind::PublishWorkspaceReview
+                if wire.snapshot_id.is_none() && wire.phase_boundary.is_none() =>
+            {
+                Ok(Self::PublishWorkspaceReview)
             }
             OperationKind::CheckpointRewind => match (wire.snapshot_id, wire.phase_boundary) {
                 (Some(snapshot_id), Some(phase_boundary)) if !snapshot_id.is_nil() => {
@@ -6707,9 +7255,11 @@ impl<'de> Deserialize<'de> for VcsBrokerOperation {
                     "restore_rewind requires only a non-nil snapshot_id",
                 )),
             },
-            OperationKind::ProvisionWorkspace => Err(serde::de::Error::custom(
-                "provision_workspace does not accept rewind fields",
-            )),
+            OperationKind::ProvisionWorkspace | OperationKind::PublishWorkspaceReview => {
+                Err(serde::de::Error::custom(
+                    "workspace publication operations do not accept rewind fields",
+                ))
+            }
         }
     }
 }
@@ -6793,6 +7343,14 @@ mod tests {
             VcsBrokerOperation::ProvisionWorkspace
         ));
         assert_eq!(request.authorization().agent_id(), "codex-worker-01");
+
+        let mut review = request_json();
+        review["operation"] = json!({ "kind": "publish_workspace_review" });
+        let review = VcsBrokerRequest::from_json(review).unwrap();
+        assert!(matches!(
+            review.operation(),
+            VcsBrokerOperation::PublishWorkspaceReview
+        ));
     }
 
     #[test]
@@ -10914,6 +11472,121 @@ int main(int argc, char **argv) {
         assert_eq!(response.request_id(), request_id);
         assert_eq!(response.vcs_commit_id(), Some(expected_head.as_str()));
         assert_eq!(response.error_class(), None);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn broker_materializes_receipted_worker_edit_into_review_artifact(pool: PgPool) {
+        let source_parent = tempfile::tempdir().unwrap();
+        let source = source_parent.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        run_fixture_git(&source, &["init", "--quiet"]);
+        run_fixture_git(&source, &["config", "user.email", "broker@example.invalid"]);
+        run_fixture_git(&source, &["config", "user.name", "Broker Fixture"]);
+        std::fs::write(source.join("payload.txt"), "before\n").unwrap();
+        run_fixture_git(&source, &["add", "--", "payload.txt"]);
+        run_fixture_git(&source, &["commit", "--quiet", "-m", "fixture"]);
+        let mut request_json =
+            issued_request_for_source(&pool, "vcs-broker-review-artifact", &source).await;
+        let company_id: Uuid =
+            serde_json::from_value(request_json["authorization"]["company_id"].clone()).unwrap();
+        let task_id: Uuid =
+            serde_json::from_value(request_json["authorization"]["task_id"].clone()).unwrap();
+        let run_id: Uuid =
+            serde_json::from_value(request_json["authorization"]["run_id"].clone()).unwrap();
+        let vault_root = broker_vault_fixture();
+        let vault_identity = std::fs::metadata(vault_root.path()).unwrap();
+        let vault = VcsBrokerVault::open(
+            vault_root.path(),
+            vault_identity.uid(),
+            vault_identity.gid(),
+        )
+        .unwrap();
+        let published_parent = vault.published_root().to_path_buf();
+        let git = vault
+            .pin_executable(
+                super::VcsBrokerExecutableKind::Git,
+                actual_git_path(),
+                &file_sha256(actual_git_path()),
+            )
+            .unwrap();
+        let provisioner = super::VcsBrokerProvisioner::new(vault, git, None).unwrap();
+
+        let provision_request = VcsBrokerRequest::from_json(request_json.clone()).unwrap();
+        let provision_authorization =
+            authorize_broker_request(&pool, &provision_request, verified_test_peer())
+                .await
+                .unwrap();
+        let provision_response = provisioner
+            .provision(
+                &pool,
+                super::AuthorizedVcsBrokerEnvelope {
+                    request: provision_request,
+                    authorization: provision_authorization,
+                },
+            )
+            .await
+            .unwrap();
+        let published = published_parent.join(provision_response.workspace_slug().unwrap());
+        crate::company_os::workspace_hashline::governed_write_for_run(
+            &pool,
+            &published,
+            company_id,
+            Some(task_id),
+            Some(run_id),
+            "rlm_repl",
+            "payload.txt",
+            "after\n",
+        )
+        .await
+        .unwrap();
+
+        request_json["request_id"] = json!(Uuid::new_v4());
+        request_json["operation"] = json!({ "kind": "publish_workspace_review" });
+        let review_request = VcsBrokerRequest::from_json(request_json).unwrap();
+        let review_authorization =
+            authorize_broker_request(&pool, &review_request, verified_test_peer())
+                .await
+                .unwrap();
+        let review_response = provisioner
+            .provision(
+                &pool,
+                super::AuthorizedVcsBrokerEnvelope {
+                    request: review_request,
+                    authorization: review_authorization,
+                },
+            )
+            .await
+            .unwrap();
+        let artifact_id = review_response
+            .review_artifact_id()
+            .expect("review operation returns the durable artifact identity");
+        let artifact: (String, String, String) = sqlx::query_as(
+            r#"SELECT patch,patch_digest,changed_file_proof->>'paths'
+                 FROM company_vcs_review_artifacts
+                WHERE company_id=$1 AND id=$2"#,
+        )
+        .bind(company_id)
+        .bind(artifact_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(artifact.0.contains("-before"));
+        assert!(artifact.0.contains("+after"));
+        assert_eq!(artifact.1.len(), 64);
+        assert_eq!(artifact.2, "[\"payload.txt\"]");
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_vcs_broker_publications WHERE company_id=$1 AND request_id=$2",
+        )
+        .bind(company_id)
+        .bind(review_response.request_id())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "completed");
+        assert_eq!(
+            std::fs::read_to_string(published.join("payload.txt")).unwrap(),
+            "after\n"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

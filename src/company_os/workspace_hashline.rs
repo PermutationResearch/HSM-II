@@ -321,6 +321,7 @@ async fn acquire_governed_lease(
     workspace_root: &Path,
     company_id: Uuid,
     task_id: Option<Uuid>,
+    run_id: Option<Uuid>,
     agent_id: &str,
     path: &str,
 ) -> Result<Lease> {
@@ -347,7 +348,7 @@ async fn acquire_governed_lease(
         AcquireRequest {
             company_id,
             task_id,
-            run_id: None,
+            run_id,
             agent_id,
             path,
             mode: LeaseMode::Exclusive,
@@ -382,6 +383,34 @@ pub async fn governed_write(
     path: &str,
     content: &str,
 ) -> Result<GovernedEditResult> {
+    governed_write_for_run(
+        pool,
+        workspace_root,
+        company_id,
+        task_id,
+        None,
+        agent_id,
+        path,
+        content,
+    )
+    .await
+}
+
+/// Run-scoped governed whole-file write used by the canonical worker bridge.
+/// The run identity is persisted on the short-lived lease before the edit is
+/// published, so a later broker review can prove historical edit authority
+/// after the lease has been intentionally released.
+#[allow(clippy::too_many_arguments)]
+pub async fn governed_write_for_run(
+    pool: &PgPool,
+    workspace_root: &Path,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    run_id: Option<Uuid>,
+    agent_id: &str,
+    path: &str,
+    content: &str,
+) -> Result<GovernedEditResult> {
     // Create any missing parent directories BEFORE acquiring the lease: a new
     // file in a new subtree cannot be leased otherwise, because containment
     // resolution requires the parent to exist. This matches the retired
@@ -401,8 +430,16 @@ pub async fn governed_write(
         .ok();
         return Err(error);
     }
-    let lease =
-        acquire_governed_lease(pool, workspace_root, company_id, task_id, agent_id, path).await?;
+    let lease = acquire_governed_lease(
+        pool,
+        workspace_root,
+        company_id,
+        task_id,
+        run_id,
+        agent_id,
+        path,
+    )
+    .await?;
     let outcome = governed_write_locked(
         pool,
         workspace_root,
@@ -465,6 +502,14 @@ async fn governed_write_locked(
             // Empty content into an empty (typically just-created) file: nothing
             // for the protocol to apply, but still a governed publish worth
             // receipting.
+            let proof = ChangedFileProof {
+                path: path.to_owned(),
+                old_file_digest: snapshot.file_digest.clone(),
+                new_file_digest: snapshot.file_digest,
+                old_line_count: 0,
+                new_line_count: 0,
+                ops_applied: 0,
+            };
             edit_receipt(
                 pool,
                 company_id,
@@ -472,20 +517,10 @@ async fn governed_write_locked(
                 path,
                 agent_id,
                 "edit_publish",
-                json!({ "ops_applied": 0, "created": created, "note": "empty file" }),
+                serde_json::to_value(&proof)?,
             )
             .await?;
-            return Ok(GovernedEditResult {
-                proof: ChangedFileProof {
-                    path: path.to_owned(),
-                    old_file_digest: snapshot.file_digest.clone(),
-                    new_file_digest: snapshot.file_digest,
-                    old_line_count: 0,
-                    new_line_count: 0,
-                    ops_applied: 0,
-                },
-                created,
-            });
+            return Ok(GovernedEditResult { proof, created });
         }
 
         let request = EditRequest {
@@ -526,8 +561,43 @@ pub async fn governed_edit(
     old_string: &str,
     new_string: &str,
 ) -> Result<ChangedFileProof> {
-    let lease =
-        acquire_governed_lease(pool, workspace_root, company_id, task_id, agent_id, path).await?;
+    governed_edit_for_run(
+        pool,
+        workspace_root,
+        company_id,
+        task_id,
+        None,
+        agent_id,
+        path,
+        old_string,
+        new_string,
+    )
+    .await
+}
+
+/// Run-scoped governed substring edit used by the canonical worker bridge.
+#[allow(clippy::too_many_arguments)]
+pub async fn governed_edit_for_run(
+    pool: &PgPool,
+    workspace_root: &Path,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    run_id: Option<Uuid>,
+    agent_id: &str,
+    path: &str,
+    old_string: &str,
+    new_string: &str,
+) -> Result<ChangedFileProof> {
+    let lease = acquire_governed_lease(
+        pool,
+        workspace_root,
+        company_id,
+        task_id,
+        run_id,
+        agent_id,
+        path,
+    )
+    .await?;
     let outcome = governed_edit_locked(
         pool,
         workspace_root,

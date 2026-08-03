@@ -114,17 +114,14 @@ test('gate fails closed when required evidence survives only in test code', () =
 test('gate fails closed on an ungoverned route composed by string interpolation', () => {
   withFixture(({ fixture, patch }) => {
     // A route built with format! rather than written literally must still be resolved and scoped.
-    patch('src/company_os/http_worker.rs', (source) =>
+    patch('src/company_os/review_artifacts.rs', (source) =>
       source.replace(
-        '    Router::new()\n'
-        + '        .route(\n'
-        + '            company_os_api::http::EXECUTE_WORKER_PATH,',
+        '    Router::new()\n        .route(artifact_path, get(get_review_artifact_http))',
         '    let rogue_base = "/api/rogue/probe";\n'
         + '    let rogue_path = format!("{rogue_base}/sneak");\n'
         + '    Router::new()\n'
-        + '        .route(&rogue_path, post(post_execute_task_worker_admitted))\n'
-        + '        .route(\n'
-        + '            company_os_api::http::EXECUTE_WORKER_PATH,',
+        + '        .route(&rogue_path, post(deliver_review_artifact_annotation_http))\n'
+        + '        .route(artifact_path, get(get_review_artifact_http))',
       ))
     assertGateRejects(fixture, '/api/rogue/probe/sneak')
   })

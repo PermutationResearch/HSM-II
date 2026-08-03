@@ -20,6 +20,7 @@ pub struct VcsBrokerResponse {
     content_digest: Option<String>,
     vcs_commit_id: Option<String>,
     vcs_change_id: Option<String>,
+    review_artifact_id: Option<Uuid>,
     error_class: Option<String>,
 }
 
@@ -46,6 +47,7 @@ impl VcsBrokerResponse {
             content_digest: Some(content_digest.to_string()),
             vcs_commit_id: Some(vcs_commit_id.to_string()),
             vcs_change_id: vcs_change_id.map(str::to_string),
+            review_artifact_id: None,
             error_class: None,
         };
         response.validate()?;
@@ -61,8 +63,29 @@ impl VcsBrokerResponse {
             content_digest: None,
             vcs_commit_id: None,
             vcs_change_id: None,
+            review_artifact_id: None,
             error_class: Some(error_class.to_string()),
         };
+        response.validate()?;
+        Ok(response)
+    }
+
+    pub(super) fn review_success(
+        request_id: Uuid,
+        workspace_slug: &str,
+        content_digest: &str,
+        vcs_commit_id: &str,
+        vcs_change_id: Option<&str>,
+        review_artifact_id: Uuid,
+    ) -> Result<Self, String> {
+        let mut response = Self::success(
+            request_id,
+            workspace_slug,
+            content_digest,
+            vcs_commit_id,
+            vcs_change_id,
+        )?;
+        response.review_artifact_id = Some(review_artifact_id);
         response.validate()?;
         Ok(response)
     }
@@ -109,6 +132,7 @@ impl VcsBrokerResponse {
                         .vcs_change_id
                         .as_ref()
                         .is_some_and(|change| change.is_empty() || change.len() > 128)
+                    || self.review_artifact_id.is_some_and(|id| id.is_nil())
                     || self.error_class.is_some()
                 {
                     return Err("VCS broker success response is invalid".to_string());
@@ -120,6 +144,7 @@ impl VcsBrokerResponse {
                     || self.content_digest.is_some()
                     || self.vcs_commit_id.is_some()
                     || self.vcs_change_id.is_some()
+                    || self.review_artifact_id.is_some()
                     || error_class.is_empty()
                     || error_class.len() > 64
                     || !error_class.bytes().all(|byte| {
@@ -155,6 +180,10 @@ impl VcsBrokerResponse {
 
     pub fn vcs_change_id(&self) -> Option<&str> {
         self.vcs_change_id.as_deref()
+    }
+
+    pub fn review_artifact_id(&self) -> Option<Uuid> {
+        self.review_artifact_id
     }
 
     pub fn error_class(&self) -> Option<&str> {
