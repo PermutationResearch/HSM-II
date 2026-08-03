@@ -173,13 +173,13 @@ pub mod work_package_governance;
 pub mod work_packages;
 pub mod worker_kill_switch;
 pub mod worker_lane;
+pub mod worker_supervisor;
 pub mod workflow_contract;
 pub mod workflow_economics;
 mod workflow_state;
 mod workspace_catalog;
 mod workspace_files;
 pub mod workspace_hashline;
-pub mod worker_supervisor;
 
 use axum::{
     extract::{Path, Query, Request, State},
@@ -235,7 +235,9 @@ pub use daemon_scheduler::start_daemon_scheduler;
 pub use execution_controller::start_execution_controller_supervisor;
 pub(crate) use http_api::require_company_mutation_admission;
 pub(super) use http_api::{build_llm_vision_alignment_addon, derive_issue_key_prefix};
-pub use http_api::{router, start_automation_worker, start_oauth_refresh_worker};
+pub use http_api::{
+    router, start_automation_worker, start_native_worker_reclaimer, start_oauth_refresh_worker,
+};
 pub(super) use http_goals::compute_goal_ancestry_tx;
 pub(super) use http_helpers::{bad_request, db_err, no_db, not_found, verify_company};
 pub(super) use http_tasks::{

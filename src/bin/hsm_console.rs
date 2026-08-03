@@ -45,6 +45,35 @@ struct Args {
     config_check: bool,
 }
 
+#[cfg(unix)]
+async fn shutdown_signal() {
+    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(mut terminate) => {
+            tokio::select! {
+                result = tokio::signal::ctrl_c() => {
+                    if let Err(error) = result {
+                        tracing::error!(%error, "failed to receive Company OS SIGINT");
+                    }
+                }
+                _ = terminate.recv() => {}
+            }
+        }
+        Err(error) => {
+            tracing::error!(%error, "failed to install Company OS SIGTERM handler");
+            if let Err(error) = tokio::signal::ctrl_c().await {
+                tracing::error!(%error, "failed to receive Company OS SIGINT");
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+async fn shutdown_signal() {
+    if let Err(error) = tokio::signal::ctrl_c().await {
+        tracing::error!(%error, "failed to receive Company OS shutdown signal");
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -141,18 +170,31 @@ async fn main() -> anyhow::Result<()> {
     hyper_stigmergy::company_os::start_paperclip_reconcile_worker(state.clone());
     tracing::info!("Company OS Paperclip reconcile worker started");
     hyper_stigmergy::company_os::start_execution_controller_supervisor(state.clone());
+    let mut unattended_workers =
+        hyper_stigmergy::company_os::worker_supervisor::WorkerSupervisor::new();
     if let Some(pool) = state.company_db.clone() {
-        hyper_stigmergy::company_os::start_automation_worker(pool.clone(), home.clone());
+        unattended_workers.retain(hyper_stigmergy::company_os::start_automation_worker(
+            pool.clone(),
+            home.clone(),
+        ));
         tracing::info!("Company OS automation worker started");
+        unattended_workers.retain(hyper_stigmergy::company_os::start_native_worker_reclaimer(
+            state.clone(),
+        ));
+        tracing::info!("Company OS native worker reclaimer started");
         hyper_stigmergy::company_os::start_oauth_refresh_worker(pool.clone());
         tracing::info!("Company OS OAuth token refresh worker started (2-min interval)");
         hyper_stigmergy::company_os::start_daemon_scheduler(pool.clone());
         tracing::info!(
             "Company OS daemon scheduler started (60-s interval; HSM_DAEMON_SCHEDULER=0 disables)"
         );
-        hyper_stigmergy::company_os::replanner::start_replanner(pool.clone());
+        unattended_workers.retain(hyper_stigmergy::company_os::replanner::start_replanner(
+            pool.clone(),
+        ));
         tracing::info!("Company OS replanner started (120-s interval; HSM_REPLANNER=0 disables)");
-        hyper_stigmergy::company_os::wait_poller::start_wait_poller(pool.clone());
+        unattended_workers.retain(hyper_stigmergy::company_os::wait_poller::start_wait_poller(
+            pool.clone(),
+        ));
         tracing::info!(
             "Company OS sensor poller started (15-s interval; HSM_WAIT_POLLER=0 disables)"
         );
@@ -160,19 +202,27 @@ async fn main() -> anyhow::Result<()> {
             .company_db_reconciliation
             .clone()
             .unwrap_or_else(|| pool.clone());
-        hyper_stigmergy::company_os::external_adapter::start_external_adapter_reconciler(
-            reconciliation_pool.clone(),
+        unattended_workers.retain(
+            hyper_stigmergy::company_os::external_adapter::start_external_adapter_reconciler(
+                reconciliation_pool.clone(),
+            ),
         );
         tracing::info!(
             "External adapter reconciler started (30-s interval; HSM_EXTERNAL_ADAPTER_RECONCILE=0 disables)"
         );
-        hyper_stigmergy::company_os::bead_correlation::start_correlation_reconciler(
-            reconciliation_pool,
+        unattended_workers.retain(
+            hyper_stigmergy::company_os::bead_correlation::start_correlation_reconciler(
+                reconciliation_pool,
+            ),
         );
         tracing::info!(
             "Bead correlation reconciler started (120-s interval; HSM_BEAD_CORRELATION_RECONCILE=0 disables)"
         );
     }
+    tracing::info!(
+        retained_workers = unattended_workers.retained_workers(),
+        "Company OS unattended worker supervisors retained for process lifetime"
+    );
     let metrics = Arc::new(hyper_stigmergy::observability::MetricsRegistry::new()?);
     let mut health = hyper_stigmergy::observability::HealthChecker::new();
     health.add_check(Box::new(
@@ -200,6 +250,14 @@ async fn main() -> anyhow::Result<()> {
                 args.listen_port, args.listen_port
             )
         })?;
-    axum::serve(listener, app).await?;
+    let server_result = axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await;
+    let stopped_workers = unattended_workers.shutdown().await;
+    tracing::info!(
+        stopped_workers,
+        "Company OS unattended worker supervisors stopped cleanly"
+    );
+    server_result?;
     Ok(())
 }

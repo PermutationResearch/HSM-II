@@ -2318,32 +2318,48 @@ fn external_reconciler_enabled() -> bool {
 
 /// Start the fail-soft stale bridged-run reconciler. Runs immediately and then
 /// every 30 seconds; set `HSM_EXTERNAL_ADAPTER_RECONCILE=0` to disable it.
-pub fn start_external_adapter_reconciler(pool: PgPool) {
+pub fn start_external_adapter_reconciler(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
     if !external_reconciler_enabled() {
         tracing::info!(
             target: "hsm.external_adapter",
             "external adapter reconciler disabled via HSM_EXTERNAL_ADAPTER_RECONCILE=0"
         );
-        return;
+        return None;
     }
-    tokio::spawn(async move {
-        loop {
-            match reconcile_all_bridged_runs(&pool).await {
-                Ok(count) if count > 0 => tracing::info!(
-                    target: "hsm.external_adapter",
-                    count,
-                    "scheduled external adapter reconciliation settled stale run(s)"
-                ),
-                Ok(_) => {}
-                Err(error) => tracing::warn!(
-                    target: "hsm.external_adapter",
-                    %error,
-                    "scheduled external adapter reconciliation tick failed"
-                ),
+    Some(super::worker_supervisor::spawn_supervised_loop(
+        "external-adapter-reconciler",
+        move || {
+            let pool = pool.clone();
+            async move {
+                loop {
+                    match reconcile_all_bridged_runs(&pool).await {
+                        Ok(count) => {
+                            super::worker_supervisor::heartbeat("external-adapter-reconciler");
+                            if count > 0 {
+                                tracing::info!(
+                                    target: "hsm.external_adapter",
+                                    count,
+                                    "scheduled external adapter reconciliation settled stale run(s)"
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            super::worker_supervisor::tick_failed(
+                                "external-adapter-reconciler",
+                                "external_adapter_reconcile_tick_failed",
+                            );
+                            tracing::warn!(
+                                target: "hsm.external_adapter",
+                                %error,
+                                "scheduled external adapter reconciliation tick failed"
+                            );
+                        }
+                    }
+                    tokio::time::sleep(EXTERNAL_RECONCILE_INTERVAL).await;
+                }
             }
-            tokio::time::sleep(EXTERNAL_RECONCILE_INTERVAL).await;
-        }
-    });
+        },
+    ))
 }
 
 async fn post_wake(

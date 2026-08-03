@@ -1230,15 +1230,163 @@ pub(crate) async fn register_idempotency(
     Ok(inserted.is_some())
 }
 
-pub fn start_automation_worker(pool: PgPool, home: std::path::PathBuf) {
-    tokio::spawn(async move {
-        loop {
-            if let Err(e) = automation_tick(&pool, &home).await {
-                tracing::warn!(target: "hsm_company_automation", "automation tick failed: {e}");
+pub fn start_automation_worker(
+    pool: PgPool,
+    home: std::path::PathBuf,
+) -> Option<tokio::task::JoinHandle<()>> {
+    Some(super::worker_supervisor::spawn_supervised_loop(
+        "company-automation",
+        move || {
+            let pool = pool.clone();
+            let home = home.clone();
+            async move {
+                loop {
+                    match automation_tick(&pool, &home).await {
+                        Ok(()) => super::worker_supervisor::heartbeat("company-automation"),
+                        Err(error) => {
+                            super::worker_supervisor::tick_failed(
+                                "company-automation",
+                                "automation_tick_failed",
+                            );
+                            tracing::warn!(target: "hsm_company_automation", "automation tick failed: {error}");
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                }
             }
-            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        },
+    ))
+}
+
+#[derive(sqlx::FromRow)]
+struct ExpiredNativeWorkerCandidate {
+    task_id: Uuid,
+    company_id: Uuid,
+    actor: String,
+}
+
+async fn expired_native_worker_candidates(
+    pool: &PgPool,
+    limit: i64,
+) -> Result<Vec<ExpiredNativeWorkerCandidate>, sqlx::Error> {
+    sqlx::query_as::<_, ExpiredNativeWorkerCandidate>(
+        r#"SELECT task.id AS task_id,
+                  task.company_id,
+                  COALESCE(
+                    NULLIF(btrim(start_event.actor), ''),
+                    NULLIF(btrim(task.checked_out_by), ''),
+                    NULLIF(btrim(task.owner_persona), ''),
+                    'native-worker-reconciler'
+                  ) AS actor
+           FROM agent_runs run
+           JOIN tasks task
+             ON task.id=run.task_id AND task.company_id=run.company_id
+           LEFT JOIN LATERAL (
+             SELECT event.actor
+             FROM task_events event
+             WHERE event.company_id=run.company_id
+               AND event.task_id=run.task_id
+               AND event.event_type='execution_start'
+               AND event.payload->>'run_id'=run.id::text
+             ORDER BY event.seq ASC
+             LIMIT 1
+           ) start_event ON TRUE
+           WHERE run.external_system='hsm'
+             AND run.status='running'
+             AND run.worker_lease_generation IS NOT NULL
+             AND run.worker_lease_expires_at <= NOW()
+             AND task.state='in_progress'
+           ORDER BY run.worker_lease_expires_at ASC, run.id ASC
+           LIMIT $1"#,
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// Re-enter expired authoritative native runs through the same leased worker
+/// entry point used by operator dispatch. The canonical admission transaction
+/// performs stale-only generation rotation, so concurrent scans remain safe.
+async fn reclaim_expired_native_worker_runs(
+    pool: &PgPool,
+    state: &ConsoleState,
+) -> Result<u64, sqlx::Error> {
+    let limit = std::env::var("HSM_NATIVE_WORKER_RECLAIM_MAX")
+        .ok()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .map(|value| value.clamp(1, 32))
+        .unwrap_or(8);
+    let candidates = expired_native_worker_candidates(pool, limit).await?;
+
+    let mut recovered = 0_u64;
+    for candidate in candidates {
+        let body = super::http_worker::ExecuteTaskWorkerBody {
+            actor: Some(candidate.actor.clone()),
+            risk_level: Some("high".to_string()),
+            resume_if_stale: true,
+            ..Default::default()
+        };
+        match super::http_worker::execute_worker_inner(state, candidate.task_id, body).await {
+            Ok(Json(response)) if response["recovered"].as_bool() == Some(true) => {
+                recovered += 1;
+            }
+            Ok(_) => {
+                // A heartbeat or another reconciler won the race. The canonical
+                // lease transaction decides; this advisory scan does not retry.
+            }
+            Err((status, Json(error))) => tracing::warn!(
+                target: "hsm_company_automation",
+                task_id = %candidate.task_id,
+                company_id = %candidate.company_id,
+                actor = %candidate.actor,
+                http_status = %status,
+                error = %error,
+                "expired native-worker reclaim was refused"
+            ),
         }
-    });
+    }
+    if recovered > 0 {
+        tracing::info!(
+            target: "hsm_company_automation",
+            count = recovered,
+            "reclaimed expired native-worker runs"
+        );
+    }
+    Ok(recovered)
+}
+
+/// Independently supervise expired native-run reclaim so an unrelated
+/// automation failure cannot delay crash recovery or hide its health signal.
+pub fn start_native_worker_reclaimer(state: ConsoleState) -> Option<tokio::task::JoinHandle<()>> {
+    let Some(pool) = state.company_db.clone() else {
+        tracing::warn!(
+            target: "hsm_company_automation",
+            "native worker reclaimer not started because Company OS database is disabled"
+        );
+        return None;
+    };
+    Some(super::worker_supervisor::spawn_supervised_loop(
+        "native-worker-reclaimer",
+        move || {
+            let pool = pool.clone();
+            let state = state.clone();
+            async move {
+                loop {
+                    match reclaim_expired_native_worker_runs(&pool, &state).await {
+                        Ok(_) => super::worker_supervisor::heartbeat("native-worker-reclaimer"),
+                        Err(error) => {
+                            super::worker_supervisor::tick_failed(
+                                "native-worker-reclaimer",
+                                "native_worker_reclaim_tick_failed",
+                            );
+                            tracing::warn!(target: "hsm_company_automation", "native worker reclaim tick failed: {error}");
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                }
+            }
+        },
+    ))
 }
 
 /// Spawn a background task that proactively refreshes OAuth tokens expiring within 10 minutes.
@@ -2502,6 +2650,7 @@ async fn company_health(State(st): State<ConsoleState>) -> Json<Value> {
             "postgres_ok": false,
             "model_gateway": self::model_gateway::gateway_status_json(),
             "agent_runtime": agent_runtime::agent_runtime_status_json(),
+            "worker_supervision": super::worker_supervisor::health_json(),
         }));
     };
     let ok = sqlx::query_scalar::<_, i32>("SELECT 1")
@@ -2514,6 +2663,7 @@ async fn company_health(State(st): State<ConsoleState>) -> Json<Value> {
         "postgres_ok": ok,
         "model_gateway": self::model_gateway::gateway_status_json(),
         "agent_runtime": agent_runtime::agent_runtime_status_json(),
+        "worker_supervision": super::worker_supervisor::health_json(),
     }))
 }
 
@@ -7733,6 +7883,77 @@ async fn post_agent_chat(
             Json(json!({ "error": e, "thread_id": thread_id })),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod company_health_supervision_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn company_health_exposes_worker_supervision_without_postgres() {
+        let home = tempfile::tempdir().expect("health test home");
+        let state = ConsoleState::new(home.path().to_path_buf(), None);
+        let Json(health) = company_health(State(state)).await;
+        assert_eq!(health["postgres_configured"], false);
+        assert_eq!(
+            health["worker_supervision"]["schema"],
+            "hsm.worker_supervision.v1"
+        );
+        assert!(health["worker_supervision"]["workers"].is_object());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn native_reclaimer_selects_only_expired_leased_native_runs(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('native-reclaimer-selection','Native reclaimer') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        let expired_task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number,checked_out_by) VALUES($1,'Expired','in_progress',1,'original-worker') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed expired task");
+        let live_task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number,checked_out_by) VALUES($1,'Live','in_progress',2,'live-worker') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed live task");
+        for (task_id, session, lease_offset) in [
+            (expired_task_id, "expired-session", "-1 second"),
+            (live_task_id, "live-session", "5 minutes"),
+        ] {
+            let generation = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO agent_runs(
+                     company_id,task_id,external_system,status,meta,native_session_id,
+                     worker_lease_generation,worker_lease_expires_at,worker_lease_heartbeat_at)
+                   VALUES($1,$2,'hsm','running',jsonb_build_object('dispatch_generation',$3::text),
+                          $4,$3,now()+$5::interval,now())"#,
+            )
+            .bind(company_id)
+            .bind(task_id)
+            .bind(generation)
+            .bind(session)
+            .bind(lease_offset)
+            .execute(&pool)
+            .await
+            .expect("seed leased run");
+        }
+
+        let candidates = expired_native_worker_candidates(&pool, 8)
+            .await
+            .expect("scan expired native workers");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].task_id, expired_task_id);
+        assert_eq!(candidates[0].company_id, company_id);
+        assert_eq!(candidates[0].actor, "original-worker");
     }
 }
 

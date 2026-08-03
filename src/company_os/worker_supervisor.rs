@@ -5,12 +5,28 @@
 //! process-local health projection used by `/api/company/health`.
 
 use chrono::{DateTime, Utc};
+use futures::FutureExt;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+
+struct SupervisorHealthGuard {
+    name: &'static str,
+}
+
+impl Drop for SupervisorHealthGuard {
+    fn drop(&mut self) {
+        with_worker(self.name, |worker| {
+            worker.state = "stopped".into();
+            worker.last_exit_at = Some(Utc::now());
+            worker.last_exit = Some("worker supervisor stopped".into());
+        });
+    }
+}
 
 #[derive(Clone, Debug, Serialize)]
 struct WorkerHealth {
@@ -129,6 +145,7 @@ where
         worker.state = "starting".into();
     });
     tokio::spawn(async move {
+        let _health_guard = SupervisorHealthGuard { name };
         let mut backoff = Duration::from_secs(1);
         loop {
             with_worker(name, |worker| {
@@ -140,11 +157,13 @@ where
                 worker.last_started_at = Utc::now();
             });
             let started = std::time::Instant::now();
-            let child = tokio::spawn((factory)());
-            let exit = match child.await {
+            // Poll the worker inside its owner rather than spawning a nested
+            // task. This still catches a panicking loop, while cancellation of
+            // the supervisor now drops the worker future synchronously—there
+            // is no child JoinHandle that Tokio could silently detach.
+            let exit = match AssertUnwindSafe((factory)()).catch_unwind().await {
                 Ok(()) => "worker loop returned unexpectedly".to_string(),
-                Err(error) if error.is_panic() => "worker loop panicked".to_string(),
-                Err(error) => format!("worker loop join failed: {error}"),
+                Err(_) => "worker loop panicked".to_string(),
             };
             with_worker(name, |worker| {
                 worker.state = "restarting".into();
@@ -191,12 +210,43 @@ impl WorkerSupervisor {
     pub fn retained_workers(&self) -> usize {
         self.handles.len()
     }
+
+    /// Stop every owned supervisor and await cancellation. Worker futures run
+    /// inside their supervisor future, so a completed join proves the loop was
+    /// dropped instead of detached.
+    pub async fn shutdown(&mut self) -> usize {
+        let handles = std::mem::take(&mut self.handles);
+        let stopped = handles.len();
+        for handle in &handles {
+            handle.abort();
+        }
+        for handle in handles {
+            let _ = handle.await;
+        }
+        stopped
+    }
+}
+
+impl Drop for WorkerSupervisor {
+    fn drop(&mut self) {
+        for handle in &self.handles {
+            handle.abort();
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct DropSignal(Arc<AtomicBool>);
+
+    impl Drop for DropSignal {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
 
     #[tokio::test]
     async fn supervisor_restarts_a_panicked_worker_and_reports_health() {
@@ -251,6 +301,49 @@ mod tests {
             "running"
         );
         assert!(recovered["workers"]["supervisor-degraded-test"]["health"]["last_error"].is_null());
+    }
+
+    #[tokio::test]
+    async fn owned_shutdown_drops_worker_future_before_returning() {
+        let started = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicBool::new(false));
+        let factory_started = started.clone();
+        let factory_dropped = dropped.clone();
+        let mut supervisor = WorkerSupervisor::new();
+        supervisor.retain(Some(spawn_supervised_loop(
+            "supervisor-shutdown-test",
+            move || {
+                let started = factory_started.clone();
+                let dropped = factory_dropped.clone();
+                async move {
+                    let _drop_signal = DropSignal(dropped);
+                    started.store(true, Ordering::SeqCst);
+                    heartbeat("supervisor-shutdown-test");
+                    std::future::pending::<()>().await;
+                }
+            },
+        )));
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !started.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("worker future started");
+
+        assert_eq!(supervisor.shutdown().await, 1);
+        assert_eq!(supervisor.retained_workers(), 0);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !dropped.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("worker future was cancelled");
+        assert_eq!(
+            health_json()["workers"]["supervisor-shutdown-test"]["health"]["state"],
+            "stopped"
+        );
     }
 
     #[test]

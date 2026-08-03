@@ -420,34 +420,46 @@ const RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1
 
 /// Background auto-stamp loop (120-s interval; HSM_BEAD_CORRELATION_RECONCILE=0
 /// disables), same fail-soft shape as the replanner.
-pub fn start_correlation_reconciler(pool: PgPool) {
+pub fn start_correlation_reconciler(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
     if !reconciler_enabled() {
         tracing::info!(
             target: "hsm_bead_correlation",
             "correlation reconciler disabled via HSM_BEAD_CORRELATION_RECONCILE=0"
         );
-        return;
+        return None;
     }
-    tokio::spawn(async move {
-        loop {
-            match reconcile_pending_completions(&pool).await {
-                Ok(stamped) if stamped > 0 => {
-                    tracing::info!(
-                        target: "hsm_bead_correlation",
-                        "reconciler stamped {stamped} bead completion(s)"
-                    );
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    tracing::warn!(
-                        target: "hsm_bead_correlation",
-                        "reconcile tick failed: {e}"
-                    );
+    Some(super::worker_supervisor::spawn_supervised_loop(
+        "bead-correlation-reconciler",
+        move || {
+            let pool = pool.clone();
+            async move {
+                loop {
+                    match reconcile_pending_completions(&pool).await {
+                        Ok(stamped) => {
+                            super::worker_supervisor::heartbeat("bead-correlation-reconciler");
+                            if stamped > 0 {
+                                tracing::info!(
+                                    target: "hsm_bead_correlation",
+                                    "reconciler stamped {stamped} bead completion(s)"
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            super::worker_supervisor::tick_failed(
+                                "bead-correlation-reconciler",
+                                "bead_correlation_reconcile_tick_failed",
+                            );
+                            tracing::warn!(
+                                target: "hsm_bead_correlation",
+                                "reconcile tick failed: {error}"
+                            );
+                        }
+                    }
+                    tokio::time::sleep(RECONCILE_INTERVAL).await;
                 }
             }
-            tokio::time::sleep(RECONCILE_INTERVAL).await;
-        }
-    });
+        },
+    ))
 }
 
 // ── HTTP surface ─────────────────────────────────────────────────────────────

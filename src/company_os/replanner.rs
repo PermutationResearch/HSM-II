@@ -173,19 +173,32 @@ fn replanner_enabled() -> bool {
         .unwrap_or(true)
 }
 
-pub fn start_replanner(pool: PgPool) {
+pub fn start_replanner(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
     if !replanner_enabled() {
         tracing::info!(target: "hsm_replanner", "replanner disabled via HSM_REPLANNER=0");
-        return;
+        return None;
     }
-    tokio::spawn(async move {
-        loop {
-            if let Err(error) = replanner_tick(&pool).await {
-                tracing::warn!(target: "hsm_replanner", "replanner tick failed: {error}");
+    Some(super::worker_supervisor::spawn_supervised_loop(
+        "replanner",
+        move || {
+            let pool = pool.clone();
+            async move {
+                loop {
+                    match replanner_tick(&pool).await {
+                        Ok(()) => super::worker_supervisor::heartbeat("replanner"),
+                        Err(error) => {
+                            super::worker_supervisor::tick_failed(
+                                "replanner",
+                                "replanner_tick_failed",
+                            );
+                            tracing::warn!(target: "hsm_replanner", "replanner tick failed: {error}");
+                        }
+                    }
+                    tokio::time::sleep(TICK_INTERVAL).await;
+                }
             }
-            tokio::time::sleep(TICK_INTERVAL).await;
-        }
-    });
+        },
+    ))
 }
 
 #[derive(sqlx::FromRow)]
