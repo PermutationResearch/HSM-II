@@ -48,9 +48,11 @@ async fn concurrent_two_task_claim_offers_reserve_one_company_slot(pool: PgPool)
             company_id,
             json!({
                 "bead_id":bead_id,"task_id":task_id,
+                "canonical_status":"in_progress",
                 "captured_at":now,"expires_at":now + chrono::Duration::hours(1),
                 "gate_summary":{"all_required_passed":true,"critical":0},
-                "capacity_summary":{"agents":1},"source_revision":format!("capacity:{bead_id}")
+                "capacity_summary":{"agents":1},
+                "source_revision":super::super::tests::test_beads_source_revision(&format!("capacity:{bead_id}"))
             }),
             true,
         )
@@ -226,9 +228,11 @@ async fn eligibility_evaluation_has_no_outbox_or_refusal_effects(pool: PgPool) {
         company_id,
         json!({
             "bead_id":"hsm-eligibility-pure","task_id":task_id,
+            "canonical_status":"in_progress",
             "captured_at":now,"expires_at":now + chrono::Duration::hours(1),
             "gate_summary":{"all_required_passed":true,"critical":0},
-            "capacity_summary":{"agents":1},"source_revision":"eligibility:pure"
+            "capacity_summary":{"agents":1},
+            "source_revision":super::super::tests::test_beads_source_revision("eligibility:pure")
         }),
         true,
     )
@@ -358,9 +362,11 @@ async fn ready_claim_fence_fixture(
         company_id,
         json!({
             "bead_id":bead_id,"task_id":task_id,
+            "canonical_status":"in_progress",
             "captured_at":now,"expires_at":now + chrono::Duration::hours(1),
             "gate_summary":{"all_required_passed":true,"critical":0},
-            "capacity_summary":{"agents":1},"source_revision":format!("claim-fence:{slug}")
+            "capacity_summary":{"agents":1},
+            "source_revision":super::super::tests::test_beads_source_revision(&format!("claim-fence:{slug}"))
         }),
         true,
     )

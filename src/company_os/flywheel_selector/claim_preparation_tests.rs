@@ -48,11 +48,12 @@ async fn selected_claim_reenters_admission_and_prepares_one_outbox_intent(pool: 
         json!({
             "bead_id":"hsm-claim-handoff",
             "task_id":task_id,
+            "canonical_status":"in_progress",
             "captured_at":now,
             "expires_at":now + chrono::Duration::hours(1),
             "gate_summary":{"all_required_passed":true,"critical":0,"bv_drift":"pass"},
             "capacity_summary":{"agents":2,"estimated_days":1.0},
-            "source_revision":"beads-history:claim-ready"
+            "source_revision":super::tests::test_beads_source_revision("beads-history:claim-ready")
         }),
         true,
     )
@@ -85,11 +86,12 @@ async fn selected_claim_reenters_admission_and_prepares_one_outbox_intent(pool: 
         json!({
             "bead_id":"hsm-claim-handoff-later",
             "task_id":task_id,
+            "canonical_status":"in_progress",
             "captured_at":later,
             "expires_at":later + chrono::Duration::hours(1),
             "gate_summary":{"all_required_passed":true,"critical":0},
             "capacity_summary":{"agents":2},
-            "source_revision":"beads-history:linked-after-decision"
+            "source_revision":super::tests::test_beads_source_revision("beads-history:linked-after-decision")
         }),
         true,
     )
@@ -180,9 +182,11 @@ async fn selected_claim_reenters_admission_and_prepares_one_outbox_intent(pool: 
         company_id,
         json!({
             "bead_id":"hsm-claim-superseded","task_id":superseded_task,
+            "canonical_status":"in_progress",
             "captured_at":evidence_time,"expires_at":evidence_time + chrono::Duration::hours(1),
             "gate_summary":{"all_required_passed":true,"critical":0},
-            "capacity_summary":{"agents":2},"source_revision":"supersession:old"
+            "capacity_summary":{"agents":2},
+            "source_revision":super::tests::test_beads_source_revision("supersession:old")
         }),
         true,
     )
@@ -209,9 +213,11 @@ async fn selected_claim_reenters_admission_and_prepares_one_outbox_intent(pool: 
         company_id,
         json!({
             "bead_id":"hsm-claim-superseded","task_id":superseded_task,
+            "canonical_status":"in_progress",
             "captured_at":newer_time,"expires_at":newer_time + chrono::Duration::hours(1),
             "gate_summary":{"all_required_passed":false,"critical":1},
-            "capacity_summary":{"agents":2},"source_revision":"supersession:new"
+            "capacity_summary":{"agents":2},
+            "source_revision":super::tests::test_beads_source_revision("supersession:new")
         }),
         true,
     )
@@ -332,9 +338,11 @@ async fn direct_claim_offer_is_selector_free_and_only_prepares_outbox(pool: PgPo
         company_id,
         json!({
             "bead_id":"hsm-direct-claim","task_id":task_id,
+            "canonical_status":"in_progress",
             "captured_at":now,"expires_at":now + chrono::Duration::hours(1),
             "gate_summary":{"all_required_passed":true,"critical":0},
-            "capacity_summary":{"agents":1},"source_revision":"direct:red"
+            "capacity_summary":{"agents":1},
+            "source_revision":super::tests::test_beads_source_revision("direct:red")
         }),
         true,
     )
@@ -701,9 +709,10 @@ async fn direct_claim_offer_enforces_hold_capability_and_current_evidence(pool: 
             company_id,
             json!({
                 "bead_id":bead_id,"task_id":task_id,
+                "canonical_status":"in_progress",
                 "captured_at":now,"expires_at":now + chrono::Duration::hours(1),
                 "gate_summary":gates,"capacity_summary":{"agents":1},
-                "source_revision":format!("refusal:{bead_id}"),
+                "source_revision":super::tests::test_beads_source_revision(&format!("refusal:{bead_id}")),
             }),
             true,
         )

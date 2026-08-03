@@ -105,11 +105,12 @@ async fn seed_selection_identity(
         json!({
             "bead_id":bead_id,
             "task_id":task_id,
+            "canonical_status":"in_progress",
             "captured_at":now,
             "expires_at":now + chrono::Duration::hours(1),
             "gate_summary":{"all_required_passed":true,"critical":0},
             "capacity_summary":{"agents":1},
-            "source_revision":format!("identity:{bead_id}"),
+            "source_revision":super::tests::test_beads_source_revision(&format!("identity:{bead_id}")),
         }),
         true,
     )

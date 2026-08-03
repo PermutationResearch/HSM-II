@@ -94,6 +94,17 @@ pub(crate) async fn seed_selection_test_author(
     }
 }
 
+pub(super) fn test_beads_source_revision(label: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let snapshot = format!(
+        "{:x}",
+        Sha256::digest(format!("snapshot:{label}").as_bytes())
+    );
+    let epoch = format!("{:x}", Sha256::digest(format!("epoch:{label}").as_bytes()));
+    format!("beads-snapshot-sha256:{snapshot};epoch-sha256:{epoch}")
+}
+
 pub(super) async fn selection_request(
     state: ConsoleState,
     company_id: Uuid,
@@ -1236,7 +1247,7 @@ async fn selection_decision_receipt_failure_rolls_back_the_decision(pool: PgPool
                END;
                $$ LANGUAGE plpgsql;
                CREATE TRIGGER fail_flywheel_selection_receipt
-               BEFORE INSERT ON governance_events
+               BEFORE INSERT ON governance_events_stored
                FOR EACH ROW EXECUTE FUNCTION fail_flywheel_selection_receipt();"#,
     )
     .execute(&pool)
