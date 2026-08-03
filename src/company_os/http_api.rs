@@ -1316,18 +1316,22 @@ pub(crate) async fn register_idempotency(
     Ok(inserted.is_some())
 }
 
-pub fn start_automation_worker(
-    pool: PgPool,
-    home: std::path::PathBuf,
-) -> Option<tokio::task::JoinHandle<()>> {
+pub fn start_automation_worker(state: ConsoleState) -> Option<tokio::task::JoinHandle<()>> {
+    let Some(pool) = state.company_db.clone() else {
+        tracing::warn!(
+            target: "hsm_company_automation",
+            "automation worker not started because Company OS database is disabled"
+        );
+        return None;
+    };
     Some(super::worker_supervisor::spawn_supervised_loop(
         "company-automation",
         move || {
             let pool = pool.clone();
-            let home = home.clone();
+            let state = state.clone();
             async move {
                 loop {
-                    match automation_tick(&pool, &home).await {
+                    match automation_tick(&pool, &state).await {
                         Ok(()) => super::worker_supervisor::heartbeat("company-automation"),
                         Err(error) => {
                             super::worker_supervisor::tick_failed(
@@ -1344,105 +1348,9 @@ pub fn start_automation_worker(
     ))
 }
 
-#[derive(sqlx::FromRow)]
-struct ExpiredNativeWorkerCandidate {
-    task_id: Uuid,
-    company_id: Uuid,
-    actor: String,
-}
-
-async fn expired_native_worker_candidates(
-    pool: &PgPool,
-    limit: i64,
-) -> Result<Vec<ExpiredNativeWorkerCandidate>, sqlx::Error> {
-    sqlx::query_as::<_, ExpiredNativeWorkerCandidate>(
-        r#"SELECT task.id AS task_id,
-                  task.company_id,
-                  COALESCE(
-                    NULLIF(btrim(start_event.actor), ''),
-                    NULLIF(btrim(task.checked_out_by), ''),
-                    NULLIF(btrim(task.owner_persona), ''),
-                    'native-worker-reconciler'
-                  ) AS actor
-           FROM agent_runs run
-           JOIN tasks task
-             ON task.id=run.task_id AND task.company_id=run.company_id
-           LEFT JOIN LATERAL (
-             SELECT event.actor
-             FROM task_events event
-             WHERE event.company_id=run.company_id
-               AND event.task_id=run.task_id
-               AND event.event_type='execution_start'
-               AND event.payload->>'run_id'=run.id::text
-             ORDER BY event.seq ASC
-             LIMIT 1
-           ) start_event ON TRUE
-           WHERE run.external_system='hsm'
-             AND run.status='running'
-             AND run.worker_lease_generation IS NOT NULL
-             AND run.worker_lease_expires_at <= NOW()
-             AND task.state='in_progress'
-           ORDER BY run.worker_lease_expires_at ASC, run.id ASC
-           LIMIT $1"#,
-    )
-    .bind(limit)
-    .fetch_all(pool)
-    .await
-}
-
-/// Re-enter expired authoritative native runs through the same leased worker
-/// entry point used by operator dispatch. The canonical admission transaction
-/// performs stale-only generation rotation, so concurrent scans remain safe.
-async fn reclaim_expired_native_worker_runs(
-    pool: &PgPool,
-    state: &ConsoleState,
-) -> Result<u64, sqlx::Error> {
-    let limit = std::env::var("HSM_NATIVE_WORKER_RECLAIM_MAX")
-        .ok()
-        .and_then(|value| value.trim().parse::<i64>().ok())
-        .map(|value| value.clamp(1, 32))
-        .unwrap_or(8);
-    let candidates = expired_native_worker_candidates(pool, limit).await?;
-
-    let mut recovered = 0_u64;
-    for candidate in candidates {
-        let body = super::http_worker::ExecuteTaskWorkerBody {
-            actor: Some(candidate.actor.clone()),
-            risk_level: Some("high".to_string()),
-            resume_if_stale: true,
-            ..Default::default()
-        };
-        match super::http_worker::execute_worker_inner(state, candidate.task_id, body).await {
-            Ok(Json(response)) if response["recovered"].as_bool() == Some(true) => {
-                recovered += 1;
-            }
-            Ok(_) => {
-                // A heartbeat or another reconciler won the race. The canonical
-                // lease transaction decides; this advisory scan does not retry.
-            }
-            Err((status, Json(error))) => tracing::warn!(
-                target: "hsm_company_automation",
-                task_id = %candidate.task_id,
-                company_id = %candidate.company_id,
-                actor = %candidate.actor,
-                http_status = %status,
-                error = %error,
-                "expired native-worker reclaim was refused"
-            ),
-        }
-    }
-    if recovered > 0 {
-        tracing::info!(
-            target: "hsm_company_automation",
-            count = recovered,
-            "reclaimed expired native-worker runs"
-        );
-    }
-    Ok(recovered)
-}
-
-/// Independently supervise expired native-run reclaim so an unrelated
-/// automation failure cannot delay crash recovery or hide its health signal.
+/// Independently supervise expired native-run reclaim. Keeping this outside
+/// the broad automation tick prevents an unrelated automation failure from
+/// delaying crash recovery and gives operators a distinct health signal.
 pub fn start_native_worker_reclaimer(state: ConsoleState) -> Option<tokio::task::JoinHandle<()>> {
     let Some(pool) = state.company_db.clone() else {
         tracing::warn!(
@@ -1623,7 +1531,7 @@ pub(crate) async fn upsert_goal_coverage(
     Ok(())
 }
 
-async fn automation_tick(pool: &PgPool, home: &std::path::Path) -> Result<(), sqlx::Error> {
+async fn automation_tick(pool: &PgPool, state: &ConsoleState) -> Result<(), sqlx::Error> {
     if let Err(e) =
         trace_derivation_reconciler::reconcile_published_trace_derivations(pool, 20).await
     {
@@ -1650,7 +1558,7 @@ async fn automation_tick(pool: &PgPool, home: &std::path::Path) -> Result<(), sq
     if let Err(e) = recover_stale_in_progress_tasks(pool).await {
         tracing::warn!(target: "hsm_company_automation", "stale task recovery failed: {e}");
     }
-    auto_dispatch_eligible_tasks(pool, home).await;
+    canonical_auto_dispatch_eligible_tasks(pool, state).await;
     if let Err(e) = auto_complete_finished_goals(pool).await {
         tracing::warn!(target: "hsm_company_automation", "goal auto-completion failed: {e}");
     }
@@ -2065,7 +1973,207 @@ async fn reconcile_stale_auto_dispatch_runs(pool: &PgPool) -> Result<u64, sqlx::
     Ok(reconciled)
 }
 
-async fn auto_dispatch_eligible_tasks(pool: &PgPool, home: &std::path::Path) {
+#[derive(sqlx::FromRow)]
+struct CanonicalAutomaticWorkerCandidate {
+    task_id: Uuid,
+    company_id: Uuid,
+    actor: String,
+}
+
+async fn expired_native_worker_candidates(
+    pool: &PgPool,
+    limit: i64,
+) -> Result<Vec<CanonicalAutomaticWorkerCandidate>, sqlx::Error> {
+    sqlx::query_as::<_, CanonicalAutomaticWorkerCandidate>(
+        r#"SELECT task.id AS task_id,
+                  task.company_id,
+                  COALESCE(
+                    NULLIF(btrim(start_event.actor), ''),
+                    NULLIF(btrim(task.checked_out_by), ''),
+                    NULLIF(btrim(task.owner_persona), ''),
+                    'native-worker-reconciler'
+                  ) AS actor
+           FROM agent_runs run
+           JOIN tasks task
+             ON task.id=run.task_id AND task.company_id=run.company_id
+           LEFT JOIN LATERAL (
+             SELECT event.actor
+             FROM task_events event
+             WHERE event.company_id=run.company_id
+               AND event.task_id=run.task_id
+               AND event.event_type='execution_start'
+               AND event.payload->>'run_id'=run.id::text
+             ORDER BY event.seq ASC
+             LIMIT 1
+           ) start_event ON TRUE
+           WHERE run.external_system='hsm'
+             AND run.status='running'
+             AND run.worker_lease_generation IS NOT NULL
+             AND run.worker_lease_expires_at <= NOW()
+             AND task.state='in_progress'
+           ORDER BY run.worker_lease_expires_at ASC, run.id ASC
+           LIMIT $1"#,
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// Re-enter expired authoritative native runs through the same leased worker
+/// entry point used by an operator dispatch. Admission performs the atomic
+/// stale-only generation rotation; this scan is advisory and safe to race.
+async fn reclaim_expired_native_worker_runs(
+    pool: &PgPool,
+    state: &ConsoleState,
+) -> Result<u64, sqlx::Error> {
+    let limit = std::env::var("HSM_NATIVE_WORKER_RECLAIM_MAX")
+        .ok()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .map(|value| value.clamp(1, 32))
+        .unwrap_or(8);
+    let candidates = expired_native_worker_candidates(pool, limit).await?;
+
+    let mut recovered = 0_u64;
+    for candidate in candidates {
+        let body = super::http_worker::ExecuteTaskWorkerBody {
+            actor: Some(candidate.actor.clone()),
+            risk_level: Some("high".to_string()),
+            resume_if_stale: true,
+            ..Default::default()
+        };
+        match super::http_worker::execute_worker_inner(state, candidate.task_id, body).await {
+            Ok(Json(response)) if response["recovered"].as_bool() == Some(true) => {
+                recovered += 1;
+            }
+            Ok(_) => {
+                // A heartbeat or another reconciler won the race. The canonical
+                // lease transaction decides; the advisory scan does not retry.
+            }
+            Err((status, Json(error))) => tracing::warn!(
+                target: "hsm_company_automation",
+                task_id = %candidate.task_id,
+                company_id = %candidate.company_id,
+                actor = %candidate.actor,
+                http_status = %status,
+                error = %error,
+                "expired native-worker reclaim was refused"
+            ),
+        }
+    }
+    if recovered > 0 {
+        tracing::info!(
+            target: "hsm_company_automation",
+            count = recovered,
+            "reclaimed expired native-worker runs"
+        );
+    }
+    Ok(recovered)
+}
+
+/// Dispatch newly eligible unattended work through the canonical native
+/// execute-worker lane. This creates a renewable lease, stable run/session,
+/// generation-fenced receipts, and the private recovery journal. Historical
+/// `hsm_auto` rows remain reconciled above, but no new row is created here.
+async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleState) {
+    let dispatch_cap = std::env::var("HSM_FRONTIER_MAX_DISPATCH")
+        .ok()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .map(|value| value.clamp(0, 32))
+        .unwrap_or(3);
+    if dispatch_cap == 0 {
+        return;
+    }
+    let max_attempts = std::env::var("HSM_TASK_MAX_ATTEMPTS")
+        .ok()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .map(|value| value.clamp(1, 20))
+        .unwrap_or(3);
+    let sql = format!(
+        r#"SELECT t.id AS task_id,
+                  t.company_id,
+                  COALESCE(NULLIF(btrim(t.checked_out_by),''), NULLIF(btrim(t.owner_persona),'')) AS actor
+           FROM tasks t
+           WHERE t.state='open'
+             AND COALESCE(NULLIF(btrim(t.checked_out_by),''), NULLIF(btrim(t.owner_persona),'')) IS NOT NULL
+             AND t.updated_at < NOW() - INTERVAL '10 seconds'
+             AND t.requires_human=false
+             AND NOT t.capability_refs @>
+                 '[{{"kind":"replanner","ref":"replan_proposal"}}]'::jsonb
+             AND (
+               NOT EXISTS (
+                 SELECT 1 FROM jsonb_array_elements(t.capability_refs) capability
+                 WHERE capability->>'kind'='ticket'
+               )
+               OR t.capability_refs @>
+                  '[{{"kind":"mode","ref":"unattended"}}]'::jsonb
+             )
+             -- 'deferred' counts as a live run here: it is parked on a sensor
+             -- predicate and intends to resume. Treating it as absent would
+             -- dispatch a second run competing with the parked one.
+             AND NOT EXISTS (
+               SELECT 1 FROM agent_runs ar
+               WHERE ar.company_id=t.company_id AND ar.task_id=t.id
+                 AND ar.status IN ('running','deferred')
+             )
+             AND (
+               SELECT count(*) FROM agent_runs failed
+               WHERE failed.company_id=t.company_id
+                 AND failed.task_id=t.id
+                 AND failed.status='error'
+             ) < $2
+             AND {dependency_gate}
+           ORDER BY t.priority DESC, t.updated_at ASC, t.id ASC
+           LIMIT $1"#,
+        dependency_gate = super::task_admission::FRONTIER_DEPENDENCY_GATE_SQL,
+    );
+    let candidates = match sqlx::query_as::<_, CanonicalAutomaticWorkerCandidate>(&sql)
+        .bind(dispatch_cap)
+        .bind(max_attempts)
+        .fetch_all(pool)
+        .await
+    {
+        Ok(candidates) => candidates,
+        Err(error) => {
+            tracing::warn!(target: "hsm_company_automation", %error, "failed to query canonical automatic worker candidates");
+            return;
+        }
+    };
+
+    for candidate in candidates {
+        let body = super::http_worker::ExecuteTaskWorkerBody {
+            actor: Some(candidate.actor.clone()),
+            skill_slug: Some("operator-chat".to_string()),
+            risk_level: Some("high".to_string()),
+            resume_if_stale: false,
+            ..Default::default()
+        };
+        match super::http_worker::execute_worker_inner(state, candidate.task_id, body).await {
+            Ok(Json(response)) if response["started"].as_bool() == Some(true) => tracing::info!(
+                target: "hsm_company_automation",
+                task_id = %candidate.task_id,
+                company_id = %candidate.company_id,
+                actor = %candidate.actor,
+                run_id = %response["run_id"],
+                "automatically claimed task through leased native worker"
+            ),
+            Ok(_) => {}
+            Err((status, Json(error))) => tracing::warn!(
+                target: "hsm_company_automation",
+                task_id = %candidate.task_id,
+                company_id = %candidate.company_id,
+                actor = %candidate.actor,
+                http_status = %status,
+                error = %error,
+                "canonical automatic worker dispatch was refused"
+            ),
+        }
+    }
+}
+
+// Historical implementation retained temporarily for source-level comparison
+// and old-row reconciliation tests. It is not called by the live scheduler.
+#[allow(dead_code)]
+async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Path) {
     #[derive(sqlx::FromRow)]
     struct EligibleTask {
         id: Uuid,
@@ -2247,7 +2355,8 @@ async fn auto_dispatch_eligible_tasks(pool: &PgPool, home: &std::path::Path) {
                 None
             };
 
-            let (run_status, agent_reply) = match EnhancedPersonalAgent::initialize(&home_bg).await
+            let (run_status, agent_reply) = match EnhancedPersonalAgent::initialize(&home_bg)
+                .await
             {
                 Ok(mut agent) => {
                     // Attach capture handle before execution

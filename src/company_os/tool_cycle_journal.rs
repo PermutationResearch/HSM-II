@@ -25,6 +25,7 @@ pub struct ToolCycleJournalRunScope {
     task_id: Option<Uuid>,
     run_id: Uuid,
     session_id: String,
+    lease_generation: Option<Uuid>,
 }
 
 /// One deterministic agent-loop turn inside a [`ToolCycleJournalRunScope`].
@@ -56,7 +57,16 @@ impl ToolCycleJournalRunScope {
             task_id,
             run_id,
             session_id,
+            lease_generation: None,
         })
+    }
+
+    /// Bind journal writes to the currently admitted native-worker lease.
+    /// Reads intentionally remain available after reclaim, but every new
+    /// provider/tool boundary must still own this exact unexpired generation.
+    pub fn with_lease_generation(mut self, generation: Uuid) -> Self {
+        self.lease_generation = Some(generation);
+        self
     }
 
     pub fn call(&self, turn: u64) -> ToolCycleJournalCallScope {
@@ -79,11 +89,12 @@ impl ToolCycleJournalCallScope {
         if record.key() != &self.key {
             return Err(anyhow!("private tool-cycle record escaped its bound cycle"));
         }
-        append(
+        append_with_lease_generation(
             &self.run.pool,
             self.run.company_id,
             self.run.run_id,
             self.run.task_id,
+            self.run.lease_generation,
             record,
         )
         .await
@@ -217,9 +228,45 @@ pub async fn append(
     task_id: Option<Uuid>,
     record: &CheckpointRecord,
 ) -> Result<StoredCheckpoint> {
+    append_with_lease_generation(pool, company_id, run_id, task_id, None, record).await
+}
+
+async fn append_with_lease_generation(
+    pool: &PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    task_id: Option<Uuid>,
+    lease_generation: Option<Uuid>,
+    record: &CheckpointRecord,
+) -> Result<StoredCheckpoint> {
     let key = record.key();
     let digest = digest(record)?;
     let mut tx = pool.begin().await.context("begin checkpoint transaction")?;
+    if let Some(generation) = lease_generation {
+        let authoritative: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT id
+               FROM agent_runs
+               WHERE id=$1 AND company_id=$2
+                 AND external_system='hsm' AND status='running'
+                 AND worker_lease_generation=$3
+                 AND meta->>'dispatch_generation'=$3::text
+                 AND ($4::uuid IS NULL OR task_id=$4)
+                 AND worker_lease_expires_at > NOW()
+               FOR UPDATE"#,
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(generation)
+        .bind(task_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .context("verify private checkpoint lease generation")?;
+        if authoritative != Some(run_id) {
+            return Err(anyhow!(
+                "private checkpoint refused: native worker lease generation is stale or expired"
+            ));
+        }
+    }
     if let Some(existing) = sqlx::query_as::<_, (i64, Value)>(
         r#"SELECT sequence, public_metadata FROM company_tool_cycle_checkpoints
            WHERE company_id=$1 AND run_id=$2 AND cycle_session_id=$3 AND cycle_turn=$4 AND record_digest=$5"#,

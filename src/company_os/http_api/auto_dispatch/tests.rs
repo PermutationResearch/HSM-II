@@ -36,6 +36,14 @@ async fn seed_scheduler_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
     .fetch_one(pool)
     .await
     .expect("seed task");
+    sqlx::query(
+        "INSERT INTO company_agents(company_id,name,role,status) \
+         VALUES($1,'operator','worker','active')",
+    )
+    .bind(company_id)
+    .execute(pool)
+    .await
+    .expect("seed active scheduler agent");
     (company_id, task_id)
 }
 
@@ -211,6 +219,122 @@ async fn auto_dispatch_categorically_excludes_recovery_proposals(pool: PgPool) {
     .await
     .expect("proposal projection");
     assert_eq!(projection, ("open".into(), 0));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unattended_scheduler_starts_canonical_leased_native_run_not_hsm_auto(pool: PgPool) {
+    let (company_id, task_id) =
+        seed_scheduler_task(&pool, "canonical-unattended-native-dispatch").await;
+    let home = tempfile::tempdir().expect("isolated worker home");
+    let state = crate::console::ConsoleState::new(home.path().to_path_buf(), Some(pool.clone()));
+
+    super::super::canonical_auto_dispatch_eligible_tasks(&pool, &state).await;
+
+    let native_runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND external_system='hsm'",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count canonical native runs");
+    let legacy_runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND external_system='hsm_auto'",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count legacy auto runs");
+    let lease: Option<(Uuid, String, Uuid)> = sqlx::query_as(
+        r#"SELECT ar.id, ar.native_session_id, ar.worker_lease_generation
+           FROM agent_runs ar
+           WHERE ar.company_id=$1 AND ar.task_id=$2 AND ar.external_system='hsm'
+           ORDER BY ar.started_at DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("load canonical lease identity");
+    assert_eq!(native_runs, 1);
+    assert_eq!(legacy_runs, 0);
+    let (run_id, session_id, generation) = lease.expect("leased native run exists");
+    assert_eq!(session_id, format!("native-worker:{run_id}"));
+    assert_ne!(generation, Uuid::nil());
+    let starts: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM task_events
+           WHERE company_id=$1 AND task_id=$2 AND event_type='execution_start'
+             AND payload->>'run_id'=$3
+             AND payload->>'dispatch_generation'=$4"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .bind(run_id.to_string())
+    .bind(generation.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("count canonical execution-start receipt");
+    assert_eq!(starts, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn periodic_reclaimer_reenters_expired_native_run_with_same_session(pool: PgPool) {
+    let (company_id, task_id) = seed_scheduler_task(&pool, "periodic-native-reclaimer").await;
+    crate::company_os::http_worker::begin_native_worker_dispatch_for_test(
+        &pool, task_id, company_id, "operator",
+    )
+    .await
+    .expect("start original leased worker");
+    let original: (Uuid, String, Uuid) = sqlx::query_as(
+        r#"SELECT id,native_session_id,worker_lease_generation
+           FROM agent_runs
+           WHERE company_id=$1 AND task_id=$2 AND external_system='hsm' AND status='running'"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("load original lease");
+    sqlx::query(
+        "UPDATE agent_runs SET worker_lease_expires_at=NOW()-INTERVAL '1 second' WHERE id=$1",
+    )
+    .bind(original.0)
+    .execute(&pool)
+    .await
+    .expect("expire original lease");
+
+    let home = tempfile::tempdir().expect("isolated recovery home");
+    let state = crate::console::ConsoleState::new(home.path().to_path_buf(), Some(pool.clone()));
+    let recovered = super::super::reclaim_expired_native_worker_runs(&pool, &state)
+        .await
+        .expect("run periodic native reclaimer");
+    assert_eq!(recovered, 1);
+
+    let current: (Uuid, String, Uuid) = sqlx::query_as(
+        "SELECT id,native_session_id,worker_lease_generation FROM agent_runs WHERE id=$1",
+    )
+    .bind(original.0)
+    .fetch_one(&pool)
+    .await
+    .expect("load reclaimed lease");
+    assert_eq!(current.0, original.0, "reclaim must preserve run id");
+    assert_eq!(current.1, original.1, "reclaim must preserve session id");
+    assert_ne!(current.2, original.2, "reclaim must rotate generation");
+    let recoveries: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM task_events
+           WHERE company_id=$1 AND task_id=$2 AND event_type='execution_recovered'
+             AND payload->>'run_id'=$3
+             AND payload->>'dispatch_generation'=$4"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .bind(original.0.to_string())
+    .bind(current.2.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("count recovery receipt");
+    assert_eq!(recoveries, 1);
 }
 
 #[sqlx::test(migrations = "./migrations")]

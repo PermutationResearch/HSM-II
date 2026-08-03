@@ -1,12 +1,45 @@
 use super::*;
 use crate::tools::{Tool, ToolCall, ToolOutput};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 mod personal_recovery_tests;
 mod settlement_projection_regression_tests;
 mod snapshot_tenant_regression_tests;
 mod task_authority_trigger_tests;
+
+#[tokio::test]
+async fn native_lease_loss_signal_preempts_and_drops_the_active_worker_future() {
+    struct DropProbe(Arc<AtomicBool>);
+    impl Drop for DropProbe {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let lost = Arc::new(AtomicBool::new(false));
+    let (lost_tx, lost_rx) = tokio::sync::watch::channel(false);
+    let heartbeat = NativeWorkerLeaseHeartbeat {
+        lost,
+        lost_tx,
+        lost_rx,
+        handle: tokio::spawn(std::future::pending()),
+    };
+    let dropped = Arc::new(AtomicBool::new(false));
+    let work_dropped = dropped.clone();
+    let probe = DropProbe(work_dropped);
+    let mut work = Box::pin(async move {
+        let _probe = probe;
+        std::future::pending::<()>().await;
+    });
+    heartbeat.signal_loss_for_test();
+    tokio::select! {
+        _ = heartbeat.cancelled() => {}
+        _ = &mut work => panic!("pending worker unexpectedly completed"),
+    }
+    drop(work);
+    assert!(dropped.load(Ordering::SeqCst));
+}
 
 struct RecoveredJournalTool {
     executions: Arc<AtomicUsize>,
@@ -1558,6 +1591,180 @@ async fn native_expired_lease_reclaim_preserves_run_and_session_rotates_generati
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corruption(
+    pool: PgPool,
+) {
+    let (company_id, task_id) =
+        seed_native_receipt_task(&pool, "native-dispatch-envelope-reclaim").await;
+    let context_prefix = "custom persisted context".to_string();
+    let prompt_raw = "custom persisted recovery prompt".to_string();
+    let envelope = NativeWorkerExecutionEnvelope {
+        schema: NativeWorkerExecutionEnvelope::SCHEMA.into(),
+        runtime_surface: RuntimeSurface::Console,
+        actor: "envelope-worker".into(),
+        base_task: "custom base task".into(),
+        skill_slug: "custom-recovery-skill".into(),
+        ralph_iterations: 7,
+        risk_level: Some("critical".into()),
+        worker_lane: super::super::worker_lane::WorkerLane::Full.as_str().into(),
+        execution_backend: "coding_worker".into(),
+        task_spec_for_ralph: "custom Ralph task".into(),
+        high_risk: true,
+        context_digest: format!("sha256:{:x}", Sha256::digest(context_prefix.as_bytes())),
+        context_prefix,
+        skill_instruction_block: "custom skill evidence".into(),
+        prompt_digest: format!("sha256:{:x}", Sha256::digest(prompt_raw.as_bytes())),
+        prompt_raw: prompt_raw.clone(),
+        budget_agent_id: Uuid::new_v4(),
+        budget_agent_name: "envelope-worker".into(),
+        budget_agent_role: "recovery-specialist".into(),
+        budget_monthly_cents: Some(12_345),
+    };
+    let expected_digest = envelope.digest().expect("digest custom envelope");
+    let first_identity = NativeWorkerDispatchIdentity::new();
+    let first = begin_native_worker_dispatch_with_resume_and_envelope(
+        &pool,
+        task_id,
+        company_id,
+        first_identity,
+        "envelope-worker",
+        "coding_worker",
+        super::super::worker_lane::WorkerLane::Full,
+        false,
+        &envelope,
+    )
+    .await
+    .expect("start custom-envelope dispatch");
+    assert!(first.started());
+    assert_eq!(first.execution_envelope(), &envelope);
+    assert_eq!(first.execution_envelope_digest(), expected_digest);
+    let original_session = first.native_session_id().to_string();
+
+    sqlx::query(
+        "UPDATE agent_runs SET worker_lease_expires_at=now()-interval '1 second' WHERE id=$1",
+    )
+    .bind(first_identity.run_id)
+    .execute(&pool)
+    .await
+    .expect("expire custom-envelope dispatch");
+    let reclaim_identity = NativeWorkerDispatchIdentity::new();
+    let reclaimed = begin_native_worker_dispatch_with_resume_and_envelope(
+        &pool,
+        task_id,
+        company_id,
+        reclaim_identity,
+        "envelope-worker",
+        "coding_worker",
+        super::super::worker_lane::WorkerLane::Full,
+        true,
+        &envelope,
+    )
+    .await
+    .expect("reclaim custom-envelope dispatch");
+
+    assert!(reclaimed.reclaimed());
+    assert_eq!(reclaimed.identity().run_id, first_identity.run_id);
+    assert_eq!(
+        reclaimed.identity().dispatch_generation,
+        reclaim_identity.dispatch_generation
+    );
+    assert_ne!(
+        reclaimed.identity().dispatch_generation,
+        first_identity.dispatch_generation
+    );
+    assert_eq!(reclaimed.native_session_id(), original_session);
+    assert_eq!(reclaimed.execution_backend(), "coding_worker");
+    assert_eq!(reclaimed.execution_envelope(), &envelope);
+    assert_eq!(reclaimed.execution_envelope_digest(), expected_digest);
+    assert_eq!(reclaimed.execution_envelope().prompt_raw, prompt_raw);
+    assert_eq!(
+        reclaimed.execution_envelope().skill_slug,
+        "custom-recovery-skill"
+    );
+    assert_eq!(reclaimed.execution_envelope().ralph_iterations, 7);
+    assert_eq!(
+        reclaimed.execution_envelope().risk_level.as_deref(),
+        Some("critical")
+    );
+    assert_eq!(
+        reclaimed.execution_envelope().worker_lane,
+        super::super::worker_lane::WorkerLane::Full.as_str()
+    );
+
+    let persisted: (SqlxJson<Value>, String) = sqlx::query_as(
+        "SELECT meta->'execution_envelope',meta->>'execution_envelope_digest' FROM agent_runs WHERE id=$1",
+    )
+    .bind(first_identity.run_id)
+    .fetch_one(&pool)
+    .await
+    .expect("read persisted execution envelope");
+    assert_eq!(
+        serde_json::from_value::<NativeWorkerExecutionEnvelope>(persisted.0 .0)
+            .expect("decode persisted envelope"),
+        envelope
+    );
+    assert_eq!(persisted.1, expected_digest);
+
+    sqlx::query(
+        r#"UPDATE agent_runs
+              SET meta=jsonb_set(meta,'{execution_envelope,prompt_raw}',
+                                 to_jsonb('tampered prompt'::text),false)
+            WHERE id=$1"#,
+    )
+    .bind(first_identity.run_id)
+    .execute(&pool)
+    .await
+    .expect("tamper persisted envelope");
+    let tampered = begin_native_worker_dispatch_with_resume_and_envelope(
+        &pool,
+        task_id,
+        company_id,
+        NativeWorkerDispatchIdentity::new(),
+        "envelope-worker",
+        "coding_worker",
+        super::super::worker_lane::WorkerLane::Full,
+        true,
+        &envelope,
+    )
+    .await;
+    assert!(
+        matches!(&tampered, Err(sqlx::Error::Protocol(message)) if message.contains("execution envelope failed integrity validation")),
+        "tampered persisted envelope must fail closed: {tampered:?}"
+    );
+
+    sqlx::query("UPDATE agent_runs SET meta=meta-'execution_envelope' WHERE id=$1")
+        .bind(first_identity.run_id)
+        .execute(&pool)
+        .await
+        .expect("remove persisted envelope");
+    let missing = begin_native_worker_dispatch_with_resume_and_envelope(
+        &pool,
+        task_id,
+        company_id,
+        NativeWorkerDispatchIdentity::new(),
+        "envelope-worker",
+        "coding_worker",
+        super::super::worker_lane::WorkerLane::Full,
+        true,
+        &envelope,
+    )
+    .await;
+    assert!(
+        matches!(missing, Err(sqlx::Error::RowNotFound)),
+        "missing persisted envelope must fail closed: {missing:?}"
+    );
+    let native_runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND external_system='hsm'",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count authoritative native runs");
+    assert_eq!(native_runs, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn native_reclaim_rejects_prior_generation_heartbeat_receipts_and_terminal(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-dispatch-zombie-fence").await;
@@ -1573,6 +1780,14 @@ async fn native_reclaim_rejects_prior_generation_heartbeat_receipts_and_terminal
     .await
     .expect("start original dispatch");
     let old_identity = first.identity();
+    let old_scope = native_worker_private_tool_cycle_scope(
+        pool.clone(),
+        company_id,
+        task_id,
+        old_identity,
+        first.native_session_id().to_string(),
+    )
+    .expect("construct original lease-bound journal scope");
     sqlx::query(
         "UPDATE agent_runs SET worker_lease_expires_at=NOW()-interval '1 second' WHERE id=$1",
     )
@@ -1624,10 +1839,40 @@ async fn native_reclaim_rejects_prior_generation_heartbeat_receipts_and_terminal
     )
     .await
     .is_err());
+    let stale_cycle = old_scope.call(99);
+    let stale_checkpoint = stale_cycle
+        .append(
+            &crate::company_os::tool_cycle_resume::CheckpointRecord::AssistantToolCall {
+                key: stale_cycle.key().clone(),
+                call_id: "zombie-tool-boundary".to_string(),
+                tool_name: "bash".to_string(),
+                arguments: json!({"command":"must-not-run"}),
+            },
+        )
+        .await
+        .expect_err("prior generation cannot admit another tool boundary");
+    assert!(stale_checkpoint
+        .to_string()
+        .contains("lease generation is stale"));
 
     renew_native_worker_lease(&pool, task_id, company_id, reclaimed.identity())
         .await
         .expect("current owner can heartbeat");
+    let heartbeats: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM task_events
+           WHERE task_id=$1 AND company_id=$2
+             AND event_type='execution_heartbeat'
+             AND payload->>'run_id'=$3
+             AND payload->>'dispatch_generation'=$4"#,
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .bind(reclaimed.identity().run_id.to_string())
+    .bind(reclaimed.identity().dispatch_generation.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("count immutable heartbeat receipts");
+    assert_eq!(heartbeats, 1);
     settle_native_worker_run(
         &pool,
         task_id,

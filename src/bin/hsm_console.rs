@@ -174,8 +174,7 @@ async fn main() -> anyhow::Result<()> {
         hyper_stigmergy::company_os::worker_supervisor::WorkerSupervisor::new();
     if let Some(pool) = state.company_db.clone() {
         unattended_workers.retain(hyper_stigmergy::company_os::start_automation_worker(
-            pool.clone(),
-            home.clone(),
+            state.clone(),
         ));
         tracing::info!("Company OS automation worker started");
         unattended_workers.retain(hyper_stigmergy::company_os::start_native_worker_reclaimer(
