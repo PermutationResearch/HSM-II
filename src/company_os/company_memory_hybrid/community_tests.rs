@@ -69,30 +69,62 @@ async fn lazy_community_summary_ignores_matching_foreign_tenant_artifact(pool: P
     .await;
     let expected = expected_singleton(&pool, target_company, target_memory).await;
 
+    // The runtime role writes under RLS scaffolding: without the tenant GUC
+    // the company_isolation policy must refuse the row, and with it set the
+    // write must succeed. This pins that the summaries table is actually in
+    // the RLS coverage set, not just granted.
     let mut runtime_tx = pool.begin().await.unwrap();
     sqlx::query("SET LOCAL ROLE hsm_company_runtime")
         .execute(&mut *runtime_tx)
         .await
         .unwrap();
-    sqlx::query(
-        r#"INSERT INTO memory_community_summaries(
+    let insert_summary = r#"INSERT INTO memory_community_summaries(
                company_id,community_id,policy_version,graph_version,source_version,
                summary_text,member_ids,citations)
-           VALUES($1,$2,$3,$4,$5,'FOREIGN TENANT SENTINEL',$6,$7)"#,
-    )
-    .bind(foreign_company)
-    .bind(&expected.community_id)
-    .bind(COMMUNITY_POLICY_VERSION)
-    .bind(&expected.graph_version)
-    .bind(&expected.source_version)
-    .bind(vec![foreign_memory])
-    .bind(json!([{
-        "memory_id": foreign_memory,
-        "source_version": "foreign-revision"
-    }]))
-    .execute(&mut *runtime_tx)
-    .await
-    .unwrap();
+           VALUES($1,$2,$3,$4,$5,'FOREIGN TENANT SENTINEL',$6,$7)"#;
+    let ungoverned = sqlx::query(insert_summary)
+        .bind(foreign_company)
+        .bind(&expected.community_id)
+        .bind(COMMUNITY_POLICY_VERSION)
+        .bind(&expected.graph_version)
+        .bind(&expected.source_version)
+        .bind(vec![foreign_memory])
+        .bind(json!([{
+            "memory_id": foreign_memory,
+            "source_version": "foreign-revision"
+        }]))
+        .execute(&mut *runtime_tx)
+        .await;
+    assert!(
+        ungoverned.is_err(),
+        "a runtime-role write without the tenant GUC must be refused by RLS"
+    );
+    drop(runtime_tx);
+
+    let mut runtime_tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE hsm_company_runtime")
+        .execute(&mut *runtime_tx)
+        .await
+        .unwrap();
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(foreign_company)
+        .execute(&mut *runtime_tx)
+        .await
+        .unwrap();
+    sqlx::query(insert_summary)
+        .bind(foreign_company)
+        .bind(&expected.community_id)
+        .bind(COMMUNITY_POLICY_VERSION)
+        .bind(&expected.graph_version)
+        .bind(&expected.source_version)
+        .bind(vec![foreign_memory])
+        .bind(json!([{
+            "memory_id": foreign_memory,
+            "source_version": "foreign-revision"
+        }]))
+        .execute(&mut *runtime_tx)
+        .await
+        .unwrap();
     runtime_tx.commit().await.unwrap();
 
     let poisoning_attempt = sqlx::query(
@@ -223,6 +255,73 @@ async fn lazy_community_summary_reuses_current_and_appends_on_source_change(pool
     assert_ne!(after[0].1, after[1].1, "source version must invalidate");
     assert!(after.iter().any(|row| row.2.contains("pending")));
     assert!(after.iter().any(|row| row.2.contains("approved")));
+}
+
+/// Every member edit mints a new summary version; retention must prune
+/// superseded versions past the newest four while the current one survives,
+/// and the trigger must refuse deleting the current version directly.
+#[sqlx::test(migrations = "./migrations")]
+async fn summary_retention_prunes_superseded_versions_only(pool: PgPool) {
+    let company_id = company(&pool, "community-summary-retention").await;
+    let memory_id = shared_memory(&pool, company_id, "Renewal status", "revision zero").await;
+    let options = HybridSearchOptions::for_scope("shared", Uuid::nil());
+
+    for revision in 1..=6 {
+        sqlx::query(
+            r#"UPDATE company_memory_entries
+               SET body=$3, updated_at=updated_at + interval '1 second'
+               WHERE company_id=$1 AND id=$2"#,
+        )
+        .bind(company_id)
+        .bind(memory_id)
+        .bind(format!("renewal revision {revision}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let ranked = lazy_community_ranked_ids(&pool, company_id, "renewal", &options, 8, 8)
+            .await
+            .unwrap();
+        assert_eq!(ranked, vec![memory_id]);
+    }
+
+    let versions: Vec<(Uuid, String)> = sqlx::query_as(
+        r#"SELECT id, summary_text FROM memory_community_summaries
+           WHERE company_id=$1 ORDER BY created_at DESC, id DESC"#,
+    )
+    .bind(company_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        versions.len(),
+        4,
+        "superseded versions past the newest four must be pruned"
+    );
+    assert!(
+        versions[0].1.contains("revision 6"),
+        "the current version must survive retention"
+    );
+
+    let current_delete = sqlx::query(
+        "DELETE FROM memory_community_summaries WHERE company_id=$1 AND id=$2",
+    )
+    .bind(company_id)
+    .bind(versions[0].0)
+    .execute(&pool)
+    .await;
+    assert!(
+        current_delete.is_err(),
+        "the newest version must not be deletable while the company exists"
+    );
+    let superseded_delete = sqlx::query(
+        "DELETE FROM memory_community_summaries WHERE company_id=$1 AND id=$2",
+    )
+    .bind(company_id)
+    .bind(versions[3].0)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(superseded_delete.rows_affected(), 1);
 }
 
 /// A cross-cutting theme lives in three connected memories, each carrying one

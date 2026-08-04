@@ -802,7 +802,8 @@ async fn bm25_corpus_fingerprint(
         r#"SELECT count(*)::bigint,
                   max(GREATEST(e.updated_at, COALESCE(a.updated_at, e.updated_at)))
            FROM company_memory_entries e
-           LEFT JOIN memory_artifacts a ON a.id = e.primary_artifact_id
+           LEFT JOIN memory_artifacts a
+                  ON a.id = e.primary_artifact_id AND a.company_id = e.company_id
            WHERE e.company_id = $1
              AND CASE $2::text
                WHEN 'all' THEN true
@@ -863,7 +864,8 @@ async fn load_bm25_corpus(
                   e.entity_type, e.entity_id,
                   COALESCE(a.redacted_text, a.extracted_text)
            FROM company_memory_entries e
-           LEFT JOIN memory_artifacts a ON a.id = e.primary_artifact_id
+           LEFT JOIN memory_artifacts a
+                  ON a.id = e.primary_artifact_id AND a.company_id = e.company_id
            WHERE e.company_id = $1
              AND CASE $2::text
                WHEN 'all' THEN true
@@ -2030,6 +2032,29 @@ async fn lazy_community_ranked_ids(
             .bind(citations)
             .execute(pool)
             .await?;
+            // Bounded retention: every member edit mints a new version, so
+            // prune superseded rows beyond the newest few. Best-effort — a
+            // prune failure must not fail the search.
+            if let Err(error) = sqlx::query(
+                r#"DELETE FROM memory_community_summaries
+                   WHERE company_id = $1 AND community_id = $2
+                     AND id NOT IN (
+                         SELECT id FROM memory_community_summaries
+                          WHERE company_id = $1 AND community_id = $2
+                          ORDER BY created_at DESC, id DESC
+                          LIMIT 4)"#,
+            )
+            .bind(company_id)
+            .bind(&community.community_id)
+            .execute(pool)
+            .await
+            {
+                tracing::debug!(
+                    target: "hsm.company_memory",
+                    ?error,
+                    "community summary retention prune failed"
+                );
+            }
             (summary_text, member_ids)
         };
         let lower = summary_text.to_ascii_lowercase();
@@ -2223,7 +2248,8 @@ async fn fetch_supporting_chunks(
     let rows: Vec<(Uuid, i32, String, String, Option<String>)> = sqlx::query_as(
         r#"SELECT c.id, c.chunk_index, COALESCE(c.redacted_text, c.text), c.modality, a.source_uri
            FROM memory_chunks c
-           LEFT JOIN memory_artifacts a ON a.id = c.artifact_id
+           LEFT JOIN memory_artifacts a
+                ON a.id = c.artifact_id AND a.company_id = c.company_id
            WHERE c.company_id = $1 AND c.memory_id = $2
            ORDER BY c.chunk_index
            LIMIT 3"#,
@@ -2312,6 +2338,15 @@ pub async fn hybrid_search_memory_debug(
     q_search: &str,
     options: &HybridSearchOptions,
 ) -> Result<(Vec<HybridMatch>, HybridMeta), sqlx::Error> {
+    // list_memory caps its query at 512 chars but other callers reach this
+    // seam uncapped, and an unbounded string surfaces as a tsquery 500.
+    let bounded_query: String;
+    let q_search = if q_search.chars().count() > 512 {
+        bounded_query = q_search.chars().take(512).collect();
+        bounded_query.as_str()
+    } else {
+        q_search
+    };
     let route_plan = options.adaptive_plan(q_search);
     let mut routed_options = options.clone();
     routed_options.surface = route_plan.retrieval_surface;
@@ -2512,6 +2547,10 @@ pub async fn hybrid_search_memory_debug(
         embed_res.as_ref().map(Vec::len)
     };
     let community_ids = if route_plan.channel_enabled(RetrievalChannel::CommunitySummaries) {
+        // Availability parity with the sibling channels: community synthesis
+        // writes summary artifacts on this read path, and a write failure
+        // (grant drift, member deleted between the node scan and the insert)
+        // must degrade this one channel, not fail the whole search.
         lazy_community_ranked_ids(
             pool,
             company_id,
@@ -2520,7 +2559,11 @@ pub async fn hybrid_search_memory_debug(
             route_plan.budgets.community_summaries,
             rrf_out,
         )
-        .await?
+        .await
+        .unwrap_or_else(|e| {
+            tracing::debug!(target: "hsm.company_memory", ?e, "community channel failed");
+            vec![]
+        })
     } else {
         vec![]
     };

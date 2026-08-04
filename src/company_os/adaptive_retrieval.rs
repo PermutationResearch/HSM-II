@@ -418,7 +418,8 @@ fn budgets_for(
         community_summaries: if matches!(
             intent,
             RetrievalIntent::GlobalSynthesis | RetrievalIntent::Research
-        ) {
+        ) && !temporal_enabled
+        {
             output_limit.min(12)
         } else {
             0
@@ -452,10 +453,14 @@ fn channel_decisions(intent: RetrievalIntent, temporal_signal: bool) -> Vec<Chan
         intent,
         RetrievalIntent::Relational | RetrievalIntent::Research
     );
-    let communities = matches!(
+    let community_intent = matches!(
         intent,
         RetrievalIntent::GlobalSynthesis | RetrievalIntent::Research
     );
+    // Community summaries aggregate member text without bitemporal predicates,
+    // so admitting them under a validity/date filter would fuse results the
+    // filter is supposed to exclude. Suppress the channel and say why.
+    let communities = community_intent && !temporal_signal;
     let research = intent == RetrievalIntent::Research;
 
     vec![
@@ -489,6 +494,11 @@ fn channel_decisions(intent: RetrievalIntent, temporal_signal: bool) -> Vec<Chan
             enabled(
                 RetrievalChannel::CommunitySummaries,
                 "global_or_research_route",
+            )
+        } else if community_intent {
+            skipped(
+                RetrievalChannel::CommunitySummaries,
+                "bitemporal_filters_bypass_community_summaries",
             )
         } else {
             skipped(
@@ -615,6 +625,29 @@ mod tests {
         assert!(plan.channel_enabled(RetrievalChannel::ResearchDag));
         assert!(plan.channel_enabled(RetrievalChannel::CitationVerifier));
         assert_eq!(plan.budgets.research_workers, 4);
+    }
+
+    #[test]
+    fn explicit_filters_suppress_community_summaries_on_global_route() {
+        let plan = build_adaptive_retrieval_plan(AdaptiveRetrievalRequest {
+            query: "key themes across the company",
+            intent_override: Some(RetrievalIntent::GlobalSynthesis),
+            has_temporal_filters: true,
+            output_limit: 10,
+        });
+        assert_eq!(plan.primary_intent, RetrievalIntent::GlobalSynthesis);
+        assert!(!plan.channel_enabled(RetrievalChannel::CommunitySummaries));
+        assert_eq!(plan.budgets.community_summaries, 0);
+        let reason = plan
+            .channels
+            .iter()
+            .find(|decision| decision.channel == RetrievalChannel::CommunitySummaries)
+            .map(|decision| decision.reason_code.as_str());
+        assert_eq!(
+            reason,
+            Some("bitemporal_filters_bypass_community_summaries")
+        );
+        assert!(plan.channel_enabled(RetrievalChannel::Temporal));
     }
 
     #[test]

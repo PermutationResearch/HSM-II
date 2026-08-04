@@ -4387,6 +4387,14 @@ impl CompanyRetrievalProgramRunTool {
                 "company_retrieval_program_run research route requires company_id or task_id",
             );
         };
+        // The research path interpolates company_id into ledger and evidence
+        // reread URLs; only a UUID may reach those (memory_id/workflow_id are
+        // already validated on the same paths).
+        if uuid::Uuid::parse_str(company_id.trim()).is_err() {
+            return ToolOutput::error(
+                "company_retrieval_program_run: company_id must be a UUID for the research route",
+            );
+        }
         let mut retrieval_steps = vec![ResearchStep {
             id: "retrieve_memory".to_string(),
             kind: ResearchStepKind::Retrieval,
@@ -7318,6 +7326,26 @@ mod company_tool_scope_tests {
             .error
             .as_deref()
             .is_some_and(|error| error.contains("requires persist=true")));
+    }
+
+    /// The research route interpolates company_id into ledger and evidence
+    /// reread URLs, so a non-UUID value (path traversal shapes included) must
+    /// be refused before any request is built.
+    #[tokio::test]
+    async fn research_route_refuses_non_uuid_company_id() {
+        let output = CompanyRetrievalProgramRunTool::new()
+            .execute(json!({
+                "company_id": "acme/../../internal",
+                "goal": "Produce a cited research answer",
+                "intent": "research"
+            }))
+            .await;
+
+        assert!(!output.success);
+        assert!(output
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("must be a UUID")));
     }
 
     #[tokio::test]
