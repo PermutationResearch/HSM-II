@@ -81,6 +81,8 @@ jobs:
         run: bash scripts/check-pinned-reads.sh
       - name: Pinned reads self-tests
         run: node --test scripts/check-pinned-reads.test.mjs
+      - name: Lease heartbeat HOT eligibility
+        run: bash scripts/check-lease-hot-eligibility.sh
       - name: Infrastructure contracts
         run: bash scripts/company-os-infra-contracts.sh
       - name: Harness constitution
