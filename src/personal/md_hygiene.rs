@@ -15,7 +15,8 @@
 //!      distils every file over `HSM_HYGIENE_FILE_BYTES` (default 3 KB) using the LLM:
 //!      *"Compress to essential rules only. Remove prose explanations. Keep decision trees,
 //!      specific numbers, and code blocks verbatim."*
-//!   4. Writes the distilled content back, saves the original as `<file>.hygiene.bak`.
+//!   4. Writes a hash-bound candidate and full proposed diff under
+//!      `memory/hygiene-proposals/`; scheduled hygiene never replaces instructions.
 //!   5. Appends a record to `memory/.hygiene_log.jsonl`.
 //!
 //! ## Controls
@@ -26,6 +27,13 @@
 //! | `HSM_HYGIENE_TOTAL_BYTES` | `16384` (16 KB) | trigger threshold: total instruction bytes |
 //! | `HSM_HYGIENE_FILE_BYTES` | `3072` (3 KB) | per-file distillation threshold |
 //! | `HSM_HYGIENE_DRY_RUN` | `0` | set `1` to log without writing changes |
+
+pub mod proposal;
+
+pub use proposal::{
+    apply_approved_proposal, load_proposal, sign_proposal, CanonicalInstructionProposal,
+    HygieneApplyReceipt, HygieneApproval, TrustedHygieneVerifier, TrustedHygieneVerifiers,
+};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -114,6 +122,8 @@ pub struct HygieneLogEntry {
     pub total_bytes_before: usize,
     pub total_bytes_after: usize,
     pub dry_run: bool,
+    #[serde(default)]
+    pub files_proposed: usize,
     pub files: Vec<FileHygieneResult>,
 }
 
@@ -124,7 +134,9 @@ pub struct FileHygieneResult {
     pub bytes_after: usize,
     /// Positive = bytes saved; negative = expanded (shouldn't happen).
     pub bytes_saved: i64,
-    pub action: String, // "distilled" | "skipped" | "unchanged"
+    pub action: String, // "proposed" | "proposal_invalid" | "dry_run" | "skipped"
+    #[serde(default)]
+    pub proposal_path: Option<String>,
 }
 
 fn append_log(home: &Path, entry: &HygieneLogEntry) -> Result<()> {
@@ -349,6 +361,9 @@ pub struct HygieneReport {
     pub total_bytes_after: usize,
     pub files_scanned: usize,
     pub files_distilled: usize,
+    /// Review artifacts created. Scheduled hygiene never applies them.
+    #[serde(default)]
+    pub files_proposed: usize,
     pub bytes_saved: i64,
     pub dry_run: bool,
     pub skipped_reason: Option<String>,
@@ -396,6 +411,7 @@ pub async fn maybe_run_hygiene(
                 total_before = report.total_bytes_before,
                 total_after = report.total_bytes_after,
                 files_distilled = report.files_distilled,
+                files_proposed = report.files_proposed,
                 bytes_saved = report.bytes_saved,
                 "hygiene scan complete"
             );
@@ -444,6 +460,7 @@ async fn run_hygiene_inner(
             total_bytes_after: total_bytes_before,
             files_scanned,
             files_distilled: 0,
+            files_proposed: 0,
             bytes_saved: 0,
             dry_run: is_dry_run,
             skipped_reason: Some(format!(
@@ -465,9 +482,9 @@ async fn run_hygiene_inner(
     ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
     let mut file_results: Vec<FileHygieneResult> = Vec::new();
-    let mut total_bytes_after = total_bytes_before;
+    let total_bytes_after = total_bytes_before;
 
-    for (_score, rel, abs, content) in &ranked {
+    for (_score, rel, _abs, content) in &ranked {
         if content.len() < file_threshold {
             file_results.push(FileHygieneResult {
                 rel_path: rel.clone(),
@@ -475,6 +492,7 @@ async fn run_hygiene_inner(
                 bytes_after: content.len(),
                 bytes_saved: 0,
                 action: "skipped".to_string(),
+                proposal_path: None,
             });
             continue;
         }
@@ -489,8 +507,6 @@ async fn run_hygiene_inner(
         match distil_file(content, rel, llm).await {
             Ok(distilled) => {
                 let bytes_after = distilled.len();
-                let bytes_saved = content.len() as i64 - bytes_after as i64;
-
                 // Sanity check: reject if distillation made it larger or removed too much
                 let ratio = bytes_after as f64 / content.len() as f64;
                 if ratio > 1.1 {
@@ -505,6 +521,7 @@ async fn run_hygiene_inner(
                         bytes_after: content.len(),
                         bytes_saved: 0,
                         action: "skipped_expanded".to_string(),
+                        proposal_path: None,
                     });
                     continue;
                 }
@@ -520,42 +537,60 @@ async fn run_hygiene_inner(
                         bytes_after: content.len(),
                         bytes_saved: 0,
                         action: "skipped_too_small".to_string(),
+                        proposal_path: None,
                     });
                     continue;
                 }
 
-                if !is_dry_run {
-                    // Backup original
-                    let bak = abs.with_extension("hygiene.bak");
-                    if let Err(e) = std::fs::copy(abs, &bak) {
-                        warn!(target: "hsm_md_hygiene", "backup failed for {rel}: {e}");
+                if is_dry_run {
+                    file_results.push(FileHygieneResult {
+                        rel_path: rel.clone(),
+                        bytes_before: content.len(),
+                        bytes_after,
+                        bytes_saved: 0,
+                        action: "dry_run".to_string(),
+                        proposal_path: None,
+                    });
+                    continue;
+                }
+
+                match proposal::create_review_proposal(
+                    home,
+                    rel,
+                    content,
+                    &distilled,
+                    proposal::AUTONOMOUS_PROPOSER,
+                    now_unix,
+                ) {
+                    Ok(artifact) => {
+                        let action = if artifact.eligible_for_approval {
+                            "proposed"
+                        } else {
+                            "proposal_invalid"
+                        };
+                        file_results.push(FileHygieneResult {
+                            rel_path: rel.clone(),
+                            bytes_before: content.len(),
+                            bytes_after,
+                            bytes_saved: 0,
+                            action: action.to_string(),
+                            proposal_path: Some(
+                                artifact.manifest_path.to_string_lossy().to_string(),
+                            ),
+                        });
                     }
-                    // Write distilled
-                    if let Err(e) = std::fs::write(abs, distilled.as_bytes()) {
-                        warn!(target: "hsm_md_hygiene", "write failed for {rel}: {e}");
+                    Err(e) => {
+                        warn!(target: "hsm_md_hygiene", file = %rel, "proposal write failed: {e:#}");
                         file_results.push(FileHygieneResult {
                             rel_path: rel.clone(),
                             bytes_before: content.len(),
                             bytes_after: content.len(),
                             bytes_saved: 0,
-                            action: "write_failed".to_string(),
+                            action: "proposal_error".to_string(),
+                            proposal_path: None,
                         });
-                        continue;
                     }
                 }
-
-                total_bytes_after = (total_bytes_after as i64 - bytes_saved) as usize;
-                file_results.push(FileHygieneResult {
-                    rel_path: rel.clone(),
-                    bytes_before: content.len(),
-                    bytes_after,
-                    bytes_saved,
-                    action: if is_dry_run {
-                        "dry_run".to_string()
-                    } else {
-                        "distilled".to_string()
-                    },
-                });
             }
             Err(e) => {
                 warn!(target: "hsm_md_hygiene", file = %rel, "distillation error: {e:#}");
@@ -565,6 +600,7 @@ async fn run_hygiene_inner(
                     bytes_after: content.len(),
                     bytes_saved: 0,
                     action: "error".to_string(),
+                    proposal_path: None,
                 });
             }
         }
@@ -574,6 +610,10 @@ async fn run_hygiene_inner(
         .iter()
         .filter(|r| r.action == "distilled")
         .count();
+    let files_proposed = file_results
+        .iter()
+        .filter(|result| matches!(result.action.as_str(), "proposed" | "proposal_invalid"))
+        .count();
     let bytes_saved: i64 = file_results.iter().map(|r| r.bytes_saved).sum();
 
     // --- Phase 4: log ---
@@ -582,6 +622,7 @@ async fn run_hygiene_inner(
         total_bytes_before,
         total_bytes_after,
         dry_run: is_dry_run,
+        files_proposed,
         files: file_results,
     };
     if let Err(e) = append_log(home, &entry) {
@@ -593,6 +634,7 @@ async fn run_hygiene_inner(
         total_bytes_after,
         files_scanned,
         files_distilled,
+        files_proposed,
         bytes_saved,
         dry_run: is_dry_run,
         skipped_reason: None,
