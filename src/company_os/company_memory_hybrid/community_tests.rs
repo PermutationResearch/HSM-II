@@ -224,3 +224,101 @@ async fn lazy_community_summary_reuses_current_and_appends_on_source_change(pool
     assert!(after.iter().any(|row| row.2.contains("pending")));
     assert!(after.iter().any(|row| row.2.contains("approved")));
 }
+
+/// A cross-cutting theme lives in three connected memories, each carrying one
+/// facet of the query vocabulary, plus an unconnected decoy that repeats a
+/// single facet token. Local lexical top-k ranks per entry, so the decoy's
+/// term frequency buys it a slot and part of the theme falls out. The global
+/// route scores the aggregated community summary (all three facets), so the
+/// theme community outranks the decoy singleton and its full membership fills
+/// the same budget.
+#[sqlx::test(migrations = "./migrations")]
+async fn global_query_fixture_beats_local_lexical_top_k(pool: PgPool) {
+    let company_id = company(&pool, "community-global-vs-local-topk").await;
+
+    let checkout = shared_memory(
+        &pool,
+        company_id,
+        "Checkout latency incident",
+        "Retry storms slowed the purchase funnel during the June deploy.",
+    )
+    .await;
+    let refunds = shared_memory(
+        &pool,
+        company_id,
+        "Refunds backlog review",
+        "Manual queue clearing left customers waiting eleven days.",
+    )
+    .await;
+    let pricing = shared_memory(
+        &pool,
+        company_id,
+        "Pricing experiment rollout",
+        "The tiered plan pilot shipped to a fifth of tenants.",
+    )
+    .await;
+    let decoy = shared_memory(
+        &pool,
+        company_id,
+        "Pricing pricing pricing pricing digest",
+        "Pricing pricing pricing pricing pricing pricing pricing pricing.",
+    )
+    .await;
+
+    for (from, to) in [(checkout, refunds), (refunds, pricing)] {
+        sqlx::query(
+            r#"INSERT INTO memory_edges(company_id,from_memory_id,to_memory_id,relation_type,confidence)
+               VALUES($1,$2,$3,'related',0.9)"#,
+        )
+        .bind(company_id)
+        .bind(from)
+        .bind(to)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let query = "pricing checkout refunds";
+    let theme: std::collections::HashSet<Uuid> =
+        [checkout, refunds, pricing].into_iter().collect();
+
+    let global_top: Vec<Uuid> = lazy_community_ranked_ids(
+        &pool,
+        company_id,
+        query,
+        &HybridSearchOptions::for_scope("shared", Uuid::nil()),
+        8,
+        3,
+    )
+    .await
+    .unwrap();
+    assert_eq!(global_top.len(), 3);
+    assert_eq!(
+        global_top.iter().copied().collect::<std::collections::HashSet<_>>(),
+        theme,
+        "the aggregated community summary must place the whole theme ahead of the decoy singleton"
+    );
+
+    let mut local_options = HybridSearchOptions::for_scope("shared", Uuid::nil());
+    local_options.surface = RetrievalSurface::Full;
+    let local_top: Vec<ScoredCandidate> = fts_scored_ids(
+        &pool,
+        company_id,
+        query,
+        &local_options,
+        "%pricing checkout refunds%",
+        3,
+    )
+    .await
+    .unwrap();
+    let local_ids: std::collections::HashSet<Uuid> =
+        local_top.iter().map(|candidate| candidate.id).collect();
+    assert!(
+        local_ids.contains(&decoy),
+        "the term-frequency decoy must win a local slot for this fixture to mean anything; got {local_top:?}"
+    );
+    assert!(
+        theme.intersection(&local_ids).count() < 3,
+        "local lexical top-k must miss part of the theme the global route covers; got {local_top:?}"
+    );
+}
