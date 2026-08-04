@@ -77,6 +77,10 @@ jobs:
         run: node scripts/check-sqlx-bind-arity.mjs
       - name: sqlx bind arity self-tests
         run: node --test scripts/check-sqlx-bind-arity.test.mjs
+      - name: Pinned reads on agent-writable-file mediators
+        run: bash scripts/check-pinned-reads.sh
+      - name: Pinned reads self-tests
+        run: node --test scripts/check-pinned-reads.test.mjs
       - name: Infrastructure contracts
         run: bash scripts/company-os-infra-contracts.sh
       - name: Harness constitution

@@ -86,3 +86,42 @@ test("red-squigglies rejects incomplete browser harness evidence", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("NUL byte in a changed text file squiggles (hsm-invariant-grep-ratchets-sqeo)", () => {
+  const dir = mkdtempSync(resolve(tmpdir(), "agent-red-squigglies-nul-"));
+  const corrupted = resolve(dir, "corrupted.rs");
+  writeFileSync(corrupted, Buffer.from("fn main() {\u0000}\n", "binary"));
+  try {
+    const output = execFileSync("bash", [SCRIPT], {
+      cwd: REPO,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        AGENT_RED_SQUIGGLES_CHANGED_FILES: corrupted,
+      },
+    });
+    assert.match(output, /NUL byte \(0x00\)/);
+    assert.match(output, /1 warning/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("clean text file does not squiggle for NUL", () => {
+  const dir = mkdtempSync(resolve(tmpdir(), "agent-red-squigglies-nul-"));
+  const clean = resolve(dir, "clean.rs");
+  writeFileSync(clean, "fn main() {}\n");
+  try {
+    const output = execFileSync("bash", [SCRIPT], {
+      cwd: REPO,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        AGENT_RED_SQUIGGLES_CHANGED_FILES: clean,
+      },
+    });
+    assert.match(output, /PASS/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

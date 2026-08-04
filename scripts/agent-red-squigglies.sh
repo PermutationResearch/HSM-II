@@ -48,6 +48,21 @@ is_changed() {
   return 1
 }
 
+# --- NUL bytes in changed text files (bead hsm-invariant-grep-ratchets-sqeo) ---
+# Write/Edit tooling has intermittently emitted 0x00 where a space belongs. It
+# corrupted a SQL migration (Postgres 08P01), silently breaks content hashes,
+# and grep goes blind on the affected file, so the usual detection fails too.
+# Text files in this repo have no legitimate NUL.
+for f in "${CHANGED_FILES[@]}"; do
+  case "$f" in
+    *.rs|*.sql|*.md|*.mjs|*.js|*.ts|*.tsx|*.json|*.yml|*.yaml|*.sh|*.toml|*.txt|*.html|*.css)
+      if [[ -f "$f" ]] && ! LC_ALL=C tr -d '\0' < "$f" | cmp -s - "$f"; then
+        warn "NUL byte (0x00) in $f — Write/Edit corruption; rewrite the affected span (grep cannot see it; scan with: python3 -c \"print(open('$f','rb').read().count(0))\")."
+      fi
+      ;;
+  esac
+done
+
 nearest_package_manager() {
   local f="$1"
   local dir
