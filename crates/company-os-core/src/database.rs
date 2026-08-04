@@ -225,12 +225,62 @@ async fn connect_role_url(
         .max_connections(max_connections)
         .after_connect(move |connection, _| {
             Box::pin(async move {
-                validate_and_assume_capability(connection, capability_role, false).await
+                validate_and_assume_capability(connection, capability_role, false).await?;
+                apply_session_timeouts(connection, capability_role).await
             })
         })
         .connect(url)
         .await?;
     Ok(pool)
+}
+
+/// Session-level transaction-hygiene backstops
+/// (bead hsm-company-os-db-transaction-timeouts-zl9).
+///
+/// Why here and not a migration: role-level settings apply at CONNECTION time
+/// to the authenticated LOGIN principal, and these pools authenticate as a
+/// `*_login` principal before assuming their capability role, so
+/// `ALTER ROLE hsm_company_<capability> SET ...` is silently inert at runtime.
+/// The migration owner also deliberately lacks the privilege to ALTER the
+/// login principals. A plain session `SET` at this existing after_connect seam
+/// needs no privileges, is version-controlled, and applies on every
+/// environment regardless of how the operator provisioned the principals.
+///
+/// `idle_in_transaction_session_timeout` is the setting that matters: an idle
+/// transaction pins dead tuples DATABASE-WIDE against VACUUM. The values are
+/// deliberately generous — this is a backstop against a hung session or a
+/// future regression holding a transaction across slow work, and a timeout
+/// firing in normal operation would be worse than the problem it prevents. A
+/// running query is never "idle in transaction", so long analytical reads only
+/// need `statement_timeout` headroom: readonly keeps it disabled, and the
+/// migration owner disables both because a migration is one long
+/// actively-working transaction that may also wait on the sqlx migration lock.
+fn session_timeouts(capability_role: &str) -> (&'static str, &'static str) {
+    match capability_role {
+        "hsm_company_runtime" => ("60s", "60s"),
+        "hsm_company_executor" => ("120s", "60s"),
+        "hsm_company_reconciler" => ("300s", "120s"),
+        "hsm_company_readonly" => ("0", "120s"),
+        _ => ("0", "0"),
+    }
+}
+
+async fn apply_session_timeouts(
+    connection: &mut PgConnection,
+    capability_role: &str,
+) -> Result<(), sqlx::Error> {
+    let (statement_timeout, idle_in_transaction) = session_timeouts(capability_role);
+    // `SET` takes no bind parameters; both values come from the static table
+    // above, never from input.
+    sqlx::query(&format!("SET statement_timeout = '{statement_timeout}'"))
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query(&format!(
+        "SET idle_in_transaction_session_timeout = '{idle_in_transaction}'"
+    ))
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
 }
 
 fn validate_url(name: &str, url: &str) -> anyhow::Result<()> {
@@ -570,4 +620,40 @@ pub async fn begin_tenant_transaction<'a>(
         .execute(&mut *transaction)
         .await?;
     Ok(transaction)
+}
+
+#[cfg(test)]
+mod session_timeout_tests {
+    use super::session_timeouts;
+
+    /// Pins the backstop table (hsm-company-os-db-transaction-timeouts-zl9):
+    /// readonly must keep statement_timeout disabled so long analytical reads
+    /// survive, the migration owner must keep both disabled so a migration
+    /// waiting on the sqlx lock is never killed mid-flight, and every pooled
+    /// writer role must carry an idle-in-transaction bound, because an idle
+    /// transaction pins dead tuples database-wide against VACUUM.
+    #[test]
+    fn backstop_values_hold_their_constraints() {
+        assert_eq!(session_timeouts("hsm_company_runtime"), ("60s", "60s"));
+        assert_eq!(session_timeouts("hsm_company_executor"), ("120s", "60s"));
+        assert_eq!(session_timeouts("hsm_company_reconciler"), ("300s", "120s"));
+        assert_eq!(session_timeouts("hsm_company_readonly"), ("0", "120s"));
+        assert_eq!(
+            session_timeouts("hsm_company_migration_owner"),
+            ("0", "0"),
+            "a migration is one long actively-working transaction; killing it is worse than a pinned snapshot"
+        );
+        for role in [
+            "hsm_company_runtime",
+            "hsm_company_executor",
+            "hsm_company_reconciler",
+            "hsm_company_readonly",
+        ] {
+            assert_ne!(
+                session_timeouts(role).1,
+                "0",
+                "{role} must bound idle-in-transaction time"
+            );
+        }
+    }
 }
