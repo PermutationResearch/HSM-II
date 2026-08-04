@@ -1,10 +1,10 @@
 //! Import / export full company snapshots for backup and templates.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use sqlx::types::Json as SqlxJson;
+use serde_json::{Value, json};
 use sqlx::PgPool;
+use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 type GoalRow = (Uuid, Option<Uuid>, String, Option<String>, String, i32);
@@ -578,9 +578,25 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<(Uuid, V
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
         );
-        super::memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
+        match super::memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
             .await
-            .context("insert company_memory_entries")?;
+            .context("insert company_memory_entries")?
+        {
+            super::memory_arbitrator::MemoryWriteTxOutcome::Stored { .. } => {}
+            super::memory_arbitrator::MemoryWriteTxOutcome::Denied { receipt } => {
+                // The imported company and all of its memories are created in this
+                // transaction. With no pre-existing tenant memories, canonical
+                // bundle requests have complete synthesized provenance and can
+                // only be admitted. A denial therefore means that bootstrap and
+                // admission invariants have drifted. Returning rolls the entire
+                // import back; its company-bound receipt cannot be persisted
+                // after that rollback because the company itself never existed.
+                return Err(anyhow!(
+                    "bundle-import bootstrap admission invariant failed: {}",
+                    super::memory_arbitrator::memory_denial_error(&receipt)
+                ));
+            }
+        }
     }
 
     for t in &req.tasks {

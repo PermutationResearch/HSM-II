@@ -1,10 +1,17 @@
 //! Central memory write path with provenance and byte-budget enforcement.
 
+use sha2::{Digest, Sha256};
 use sqlx::{Executor, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::company_memory_hybrid as hybrid;
 use super::env_flags;
+use super::memory_admission::{
+    AdmissionAction, AdmissionPolicy, AdmissionProvenance, AdmissionReceipt, AdmissionRequest,
+    ConflictEvidence, ConsolidationInput, ConsolidationParent, ContentHash, EntityKey,
+    ExistingMemoryCandidate, MAX_CONSOLIDATION_PARENTS, MIN_CONSOLIDATION_PARENTS, MemoryId,
+    SourceAuthority, SourceHash, TenantId, evaluate_admission,
+};
 use super::memory_retrieval::{
     artifact_type_from_tags, context_key_from_tags, normalize_artifact_type,
 };
@@ -487,6 +494,294 @@ where
     .await
 }
 
+fn admission_hash(domain: &str, parts: &[&str]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(domain.as_bytes());
+    for part in parts {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part.as_bytes());
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+fn source_authority(source_type: &str, source: &str) -> SourceAuthority {
+    let source_type = source_type.trim().to_ascii_lowercase();
+    let source = source.trim().to_ascii_lowercase();
+    let score = match source_type.as_str() {
+        "ledger" | "database" | "policy" => 100,
+        "api" | "task_completion" | "trace" => 90,
+        "file" | "web" | "import" => 80,
+        _ if matches!(
+            source.as_str(),
+            "task_completion" | "trace2skill" | "self_improvement" | "peek_trace"
+        ) =>
+        {
+            90
+        }
+        _ => 70,
+    };
+    SourceAuthority::new(score)
+}
+
+fn parse_memory_ids(ids: &[MemoryId]) -> Result<Vec<Uuid>, sqlx::Error> {
+    ids.iter()
+        .map(|id| {
+            Uuid::parse_str(&id.0).map_err(|error| {
+                sqlx::Error::Protocol(format!(
+                    "memory admission emitted invalid target UUID '{}': {error}",
+                    id.0
+                ))
+            })
+        })
+        .collect()
+}
+
+async fn evaluate_memory_admission_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    req: &MemoryWriteRequest,
+    candidate_id: Uuid,
+    consolidation: Option<ConsolidationInput>,
+) -> Result<AdmissionReceipt, sqlx::Error> {
+    let tenant_id = TenantId::new(req.company_id.to_string());
+    let source_type = req
+        .source_type
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(&req.source)
+        .trim()
+        .to_ascii_lowercase();
+    let source_hash = admission_hash(
+        "hsm.memory-source.v1",
+        &[
+            &source_type,
+            req.source.trim(),
+            req.source_uri.as_deref().unwrap_or(""),
+        ],
+    );
+    let content_hash = admission_hash(
+        "hsm.memory-content.v1",
+        &[req.title.trim(), req.body.trim()],
+    );
+    let entity = match (req.entity_type.as_deref(), req.entity_id.as_deref()) {
+        (Some(entity_type), Some(entity_id))
+            if !entity_type.trim().is_empty() && !entity_id.trim().is_empty() =>
+        {
+            Some(EntityKey::new(
+                entity_type,
+                admission_hash("hsm.memory-entity-key.v1", &[entity_id.trim()]),
+            ))
+        }
+        _ => None,
+    };
+    let authority = source_authority(&source_type, &req.source);
+    let writer_id = req
+        .provenance
+        .written_by
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("company_os")
+        .to_string();
+    let writer_policy_version = req
+        .provenance
+        .policy_version
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("company-os-default")
+        .to_string();
+
+    type CandidateRow = (
+        Uuid,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    );
+    let rows: Vec<CandidateRow> = sqlx::query_as(
+        r#"SELECT id, entity_type, entity_id, title, body, source, source_type, source_uri
+           FROM company_memory_entries
+           WHERE company_id = $1
+             AND scope = $2
+             AND company_agent_id IS NOT DISTINCT FROM $3
+             AND is_latest = true
+             AND (
+               ($4::text IS NOT NULL AND entity_type = $4 AND entity_id = $5)
+               OR ($4::text IS NULL AND source = $6)
+             )
+           ORDER BY updated_at DESC, id
+           LIMIT 32"#,
+    )
+    .bind(req.company_id)
+    .bind(&req.scope)
+    .bind(req.company_agent_id)
+    .bind(req.entity_type.as_deref())
+    .bind(req.entity_id.as_deref())
+    .bind(&req.source)
+    .fetch_all(&mut **tx)
+    .await?;
+    let ambiguous = req
+        .tags
+        .iter()
+        .any(|tag| tag.eq_ignore_ascii_case("admission:ambiguous_contradiction"));
+    let obvious = req
+        .tags
+        .iter()
+        .any(|tag| tag.eq_ignore_ascii_case("admission:obvious_contradiction"));
+    let existing: Vec<ExistingMemoryCandidate> = rows
+        .into_iter()
+        .map(
+            |(id, entity_type, entity_id, title, body, source, row_source_type, source_uri)| {
+                let row_source_type = row_source_type
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or(&source)
+                    .trim()
+                    .to_ascii_lowercase();
+                ExistingMemoryCandidate {
+                    tenant_id: tenant_id.clone(),
+                    memory_id: MemoryId::new(id.to_string()),
+                    entity: match (entity_type.as_deref(), entity_id.as_deref()) {
+                        (Some(entity_type), Some(entity_id)) => Some(EntityKey::new(
+                            entity_type,
+                            admission_hash("hsm.memory-entity-key.v1", &[entity_id.trim()]),
+                        )),
+                        _ => None,
+                    },
+                    content_hash: ContentHash::new(admission_hash(
+                        "hsm.memory-content.v1",
+                        &[title.trim(), body.trim()],
+                    )),
+                    source_hash: SourceHash::new(admission_hash(
+                        "hsm.memory-source.v1",
+                        &[
+                            &row_source_type,
+                            source.trim(),
+                            source_uri.as_deref().unwrap_or(""),
+                        ],
+                    )),
+                    source_authority: source_authority(&row_source_type, &source),
+                    conflict_evidence: if ambiguous {
+                        ConflictEvidence::AmbiguousContradiction
+                    } else if obvious {
+                        ConflictEvidence::ObviousConflict
+                    } else {
+                        ConflictEvidence::None
+                    },
+                }
+            },
+        )
+        .collect();
+    let request = AdmissionRequest {
+        candidate_id: candidate_id.to_string(),
+        tenant_id,
+        entity,
+        content_hash: Some(ContentHash::new(content_hash)),
+        provenance: AdmissionProvenance::complete(
+            source_type,
+            SourceHash::new(source_hash),
+            writer_id,
+            writer_policy_version,
+            authority,
+        ),
+        consolidation,
+    };
+    Ok(evaluate_admission(
+        &AdmissionPolicy::default(),
+        &request,
+        &existing,
+    ))
+}
+
+async fn persist_admission_receipt_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    receipt: &AdmissionReceipt,
+) -> Result<(), sqlx::Error> {
+    let company_id = Uuid::parse_str(&receipt.tenant_id.0).map_err(|error| {
+        sqlx::Error::Protocol(format!("memory admission tenant UUID invalid: {error}"))
+    })?;
+    let candidate_id = Uuid::parse_str(&receipt.candidate_id).map_err(|error| {
+        sqlx::Error::Protocol(format!("memory admission candidate UUID invalid: {error}"))
+    })?;
+    let target_memory_ids = parse_memory_ids(&receipt.target_memory_ids)?;
+    let evaluated_candidate_ids = parse_memory_ids(&receipt.evaluated_candidate_ids)?;
+    let (consolidation_method, consolidation_parent_ids, consolidation_parent_hashes) = receipt
+        .consolidation_lineage
+        .as_ref()
+        .map(|lineage| {
+            Ok::<_, sqlx::Error>((
+                Some(lineage.method.as_str()),
+                lineage
+                    .parents
+                    .iter()
+                    .map(|parent| {
+                        Uuid::parse_str(&parent.memory_id.0).map_err(|error| {
+                            sqlx::Error::Protocol(format!(
+                                "memory consolidation parent UUID invalid: {error}"
+                            ))
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                lineage
+                    .parents
+                    .iter()
+                    .map(|parent| parent.content_hash.0.clone())
+                    .collect(),
+            ))
+        })
+        .transpose()?
+        .unwrap_or((None, vec![], vec![]));
+    sqlx::query(
+        r#"INSERT INTO company_memory_admission_receipts (
+               company_id, candidate_id, receipt_schema, decision, reason_code,
+               requires_human_review, policy_version, writer_policy_version,
+               source_type, writer_id, entity_type, entity_key_hash, content_hash,
+               source_hash, source_authority, target_memory_ids,
+               evaluated_candidate_ids, ignored_foreign_candidates,
+               consolidation_method, consolidation_parent_ids, consolidation_parent_hashes)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)"#,
+    )
+    .bind(company_id)
+    .bind(candidate_id)
+    .bind(receipt.receipt_schema)
+    .bind(receipt.action.as_str())
+    .bind(&receipt.reason_code)
+    .bind(receipt.requires_human_review)
+    .bind(&receipt.policy_version)
+    .bind(receipt.writer_policy_version.as_deref())
+    .bind(receipt.source_type.as_deref())
+    .bind(receipt.writer_id.as_deref())
+    .bind(
+        receipt
+            .entity
+            .as_ref()
+            .map(|entity| entity.entity_type.as_str()),
+    )
+    .bind(
+        receipt
+            .entity
+            .as_ref()
+            .map(|entity| entity.key_hash.as_str()),
+    )
+    .bind(receipt.content_hash.as_ref().map(|hash| hash.0.as_str()))
+    .bind(receipt.source_hash.as_ref().map(|hash| hash.0.as_str()))
+    .bind(
+        receipt
+            .source_authority
+            .map(|authority| authority.value() as i16),
+    )
+    .bind(&target_memory_ids)
+    .bind(&evaluated_candidate_ids)
+    .bind(receipt.ignored_foreign_candidates as i32)
+    .bind(consolidation_method)
+    .bind(&consolidation_parent_ids)
+    .bind(&consolidation_parent_hashes)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 async fn insert_memory<'e, E>(
     executor: E,
     req: &mut MemoryWriteRequest,
@@ -633,6 +928,185 @@ where
     .await
 }
 
+/// Result of evaluating and applying a memory write inside a borrowed
+/// transaction. A denial carries its complete body-free receipt but deliberately
+/// performs no receipt INSERT: only the transaction owner can decide whether it
+/// is safe to commit or must roll back prior outer effects first.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[must_use = "denied memory writes require an explicit durable receipt disposition"]
+pub enum MemoryWriteTxOutcome {
+    Stored { memory_id: Uuid, inserted: bool },
+    Denied { receipt: AdmissionReceipt },
+}
+
+async fn admit_and_insert_memory_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    req: &mut MemoryWriteRequest,
+    consolidation: Option<ConsolidationInput>,
+) -> Result<MemoryWriteTxOutcome, sqlx::Error> {
+    // Admission evaluates exactly the sanitized, byte-bounded payload that the
+    // canonical sink will persist.
+    minimize_memory_request(req);
+    req.body = truncate_to_byte_budget(req.body.trim(), memory_body_byte_budget());
+    let candidate_id = Uuid::new_v4();
+    let receipt = evaluate_memory_admission_tx(tx, req, candidate_id, consolidation).await?;
+
+    match receipt.action {
+        AdmissionAction::Reject | AdmissionAction::Quarantine => {
+            return Ok(MemoryWriteTxOutcome::Denied { receipt });
+        }
+        _ => {}
+    }
+
+    // Accepted receipts attest to effects in this exact transaction, so they
+    // commit and roll back atomically with those effects.
+    persist_admission_receipt_tx(tx, &receipt).await?;
+    let targets = parse_memory_ids(&receipt.target_memory_ids)?;
+    match receipt.action {
+        AdmissionAction::Merge => {
+            let memory_id = targets.first().copied().ok_or_else(|| {
+                sqlx::Error::Protocol("memory merge admission had no target".to_string())
+            })?;
+            Ok(MemoryWriteTxOutcome::Stored {
+                memory_id,
+                inserted: false,
+            })
+        }
+        AdmissionAction::Admit => {
+            let memory_id = insert_memory(&mut **tx, req).await?;
+            Ok(MemoryWriteTxOutcome::Stored {
+                memory_id,
+                inserted: true,
+            })
+        }
+        AdmissionAction::Supersede => {
+            let predecessor = targets.first().copied().ok_or_else(|| {
+                sqlx::Error::Protocol("memory supersession admission had no target".to_string())
+            })?;
+            let predecessor_version: i32 = sqlx::query_scalar(
+                r#"SELECT version FROM company_memory_entries
+                   WHERE company_id = $1 AND id = $2
+                   FOR UPDATE"#,
+            )
+            .bind(req.company_id)
+            .bind(predecessor)
+            .fetch_one(&mut **tx)
+            .await?;
+            sqlx::query(
+                r#"UPDATE company_memory_entries
+                   SET is_latest = false, updated_at = NOW()
+                   WHERE company_id = $1 AND id = ANY($2::uuid[])"#,
+            )
+            .bind(req.company_id)
+            .bind(&targets)
+            .execute(&mut **tx)
+            .await?;
+            let memory_id = insert_memory(&mut **tx, req).await?;
+            sqlx::query(
+                r#"UPDATE company_memory_entries
+                   SET supersedes_memory_id = $3, version = $4, is_latest = true,
+                       updated_at = NOW()
+                   WHERE company_id = $1 AND id = $2"#,
+            )
+            .bind(req.company_id)
+            .bind(memory_id)
+            .bind(predecessor)
+            .bind(predecessor_version.saturating_add(1))
+            .execute(&mut **tx)
+            .await?;
+            for target in targets {
+                sqlx::query(
+                    r#"INSERT INTO memory_edges (
+                           company_id, from_memory_id, to_memory_id, relation_type, confidence, metadata)
+                       VALUES ($1, $2, $3, 'supersedes', 1.0, '{"source":"memory_admission"}'::jsonb)
+                       ON CONFLICT (from_memory_id, to_memory_id, relation_type) DO NOTHING"#,
+                )
+                .bind(req.company_id)
+                .bind(memory_id)
+                .bind(target)
+                .execute(&mut **tx)
+                .await?;
+            }
+            Ok(MemoryWriteTxOutcome::Stored {
+                memory_id,
+                inserted: true,
+            })
+        }
+        AdmissionAction::Contradict => {
+            let memory_id = insert_memory(&mut **tx, req).await?;
+            for target in targets {
+                sqlx::query(
+                    r#"INSERT INTO memory_edges (
+                           company_id, from_memory_id, to_memory_id, relation_type, confidence, metadata)
+                       VALUES ($1, $2, $3, 'contradicts', 1.0, '{"source":"memory_admission"}'::jsonb)
+                       ON CONFLICT (from_memory_id, to_memory_id, relation_type) DO NOTHING"#,
+                )
+                .bind(req.company_id)
+                .bind(memory_id)
+                .bind(target)
+                .execute(&mut **tx)
+                .await?;
+            }
+            Ok(MemoryWriteTxOutcome::Stored {
+                memory_id,
+                inserted: true,
+            })
+        }
+        AdmissionAction::Reject | AdmissionAction::Quarantine => unreachable!("handled above"),
+    }
+}
+
+/// Convert a rejected or quarantined admission receipt into the stable SQLx
+/// error surfaced by memory-write callers after they have durably disposed of
+/// the receipt.
+pub fn memory_denial_error(receipt: &AdmissionReceipt) -> sqlx::Error {
+    sqlx::Error::Protocol(format!(
+        "memory admission {} candidate {}: {}",
+        receipt.action.as_str(),
+        receipt.candidate_id,
+        receipt.reason_code
+    ))
+}
+
+fn require_denial_receipt(receipt: &AdmissionReceipt) -> Result<(), sqlx::Error> {
+    if matches!(
+        receipt.action,
+        AdmissionAction::Reject | AdmissionAction::Quarantine
+    ) {
+        Ok(())
+    } else {
+        Err(sqlx::Error::Protocol(format!(
+            "memory receipt action '{}' is not a denial",
+            receipt.action.as_str()
+        )))
+    }
+}
+
+/// Persist one rejected/quarantined admission receipt in its own transaction.
+/// Call this only after any outer transaction has been rolled back.
+pub async fn persist_memory_denial_receipt(
+    pool: &PgPool,
+    receipt: &AdmissionReceipt,
+) -> Result<(), sqlx::Error> {
+    require_denial_receipt(receipt)?;
+    let mut receipt_tx = pool.begin().await?;
+    persist_admission_receipt_tx(&mut receipt_tx, receipt).await?;
+    receipt_tx.commit().await
+}
+
+/// Roll back all outer effects before independently committing denial evidence.
+/// This ordering prevents both partial workflow commits and self-deadlock on an
+/// uncommitted row that the receipt may reference.
+pub async fn rollback_and_persist_memory_denial(
+    pool: &PgPool,
+    tx: Transaction<'_, Postgres>,
+    receipt: AdmissionReceipt,
+) -> Result<(), sqlx::Error> {
+    require_denial_receipt(&receipt)?;
+    tx.rollback().await?;
+    persist_memory_denial_receipt(pool, &receipt).await
+}
+
 /// Apply secret minimization at the one persistence sink shared by HTTP,
 /// workers, imports, context snapshots, and promotion paths. Company memory is
 /// not a credential vault and currently has no typed protected-vault artifact;
@@ -669,13 +1143,28 @@ pub async fn write_memory(pool: &PgPool, mut req: MemoryWriteRequest) -> Result<
     if req.provenance.policy_version.is_none() {
         req.provenance.policy_version = active_policy_version_label(pool, req.company_id).await;
     }
-    let id = insert_memory(pool, &mut req).await?;
-    // `insert_memory` applies the central minimization pass in place. Embed the
-    // sanitized values, never the pre-minimization caller payload.
-    let title = req.title.clone();
-    let body = req.body.clone();
-    spawn_memory_embed(pool, id, title, body);
-    Ok(id)
+    let mut tx = pool.begin().await?;
+    let outcome = admit_and_insert_memory_tx(&mut tx, &mut req, None).await?;
+    match outcome {
+        MemoryWriteTxOutcome::Stored {
+            memory_id,
+            inserted,
+        } => {
+            tx.commit().await?;
+            if inserted {
+                // Embed sanitized values, never the caller's pre-minimization payload.
+                spawn_memory_embed(pool, memory_id, req.title.clone(), req.body.clone());
+            }
+            Ok(memory_id)
+        }
+        MemoryWriteTxOutcome::Denied { receipt } => {
+            // This helper owns a clean transaction, so committing the denial
+            // cannot accidentally publish unrelated outer effects.
+            persist_admission_receipt_tx(&mut tx, &receipt).await?;
+            tx.commit().await?;
+            Err(memory_denial_error(&receipt))
+        }
+    }
 }
 
 /// Fire-and-forget embedding refresh after a transactional memory insert.
@@ -686,16 +1175,147 @@ pub fn spawn_memory_embed(pool: &PgPool, id: Uuid, title: String, body: String) 
     });
 }
 
-/// Insert inside an open transaction (call `spawn_memory_embed` after commit).
+/// Evaluate and, when admitted, insert inside a borrowed open transaction.
+/// Denials are typed values whose receipts are not yet persisted; callers must
+/// either commit them intentionally or roll back and use
+/// [`rollback_and_persist_memory_denial`].
 pub async fn write_memory_tx(
     tx: &mut Transaction<'_, Postgres>,
     req: &mut MemoryWriteRequest,
-) -> Result<Uuid, sqlx::Error> {
+) -> Result<MemoryWriteTxOutcome, sqlx::Error> {
     if req.provenance.policy_version.is_none() {
         req.provenance.policy_version =
             active_policy_version_label_tx(&mut **tx, req.company_id).await?;
     }
-    insert_memory(&mut **tx, req).await
+    admit_and_insert_memory_tx(tx, req, None).await
+}
+
+/// Compatibility path for workflows that intentionally commit a failed outer
+/// attempt and its denial receipt together. Unlike [`write_memory_tx`], this
+/// inserts the denial receipt in the caller transaction before returning an
+/// error. The caller must catch that error and commit; propagating it would
+/// still roll back the receipt, so ordinary callers must use the typed API.
+pub async fn write_memory_tx_legacy_receipt_in_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    req: &mut MemoryWriteRequest,
+) -> Result<Uuid, sqlx::Error> {
+    match write_memory_tx(tx, req).await? {
+        MemoryWriteTxOutcome::Stored { memory_id, .. } => Ok(memory_id),
+        MemoryWriteTxOutcome::Denied { receipt } => {
+            persist_admission_receipt_tx(tx, &receipt).await?;
+            Err(memory_denial_error(&receipt))
+        }
+    }
+}
+
+/// A bounded canonical-memory consolidation request. Parent hashes are never
+/// accepted from callers; [`consolidate_memory`] derives them from locked,
+/// tenant-visible Postgres rows.
+#[derive(Clone, Debug)]
+pub struct ConsolidationWriteRequest {
+    pub memory: MemoryWriteRequest,
+    pub parent_memory_ids: Vec<Uuid>,
+    pub method: String,
+}
+
+/// Create one canonical memory derived from 2..=64 verified parent memories.
+///
+/// The operation owns its transaction so a rejected lineage can commit its
+/// body-free receipt without publishing partial work. Admitted memory, receipt,
+/// and `derives` edges commit atomically; parents remain independently current.
+pub async fn consolidate_memory(
+    pool: &PgPool,
+    mut request: ConsolidationWriteRequest,
+) -> Result<Uuid, sqlx::Error> {
+    if request.memory.provenance.policy_version.is_none() {
+        request.memory.provenance.policy_version =
+            active_policy_version_label(pool, request.memory.company_id).await;
+    }
+    minimize_memory_request(&mut request.memory);
+    request.memory.body =
+        truncate_to_byte_budget(request.memory.body.trim(), memory_body_byte_budget());
+
+    let mut parent_ids = request.parent_memory_ids;
+    parent_ids.sort_unstable();
+    parent_ids.dedup();
+    let expected_parent_count = parent_ids.len();
+    let count_in_bounds =
+        (MIN_CONSOLIDATION_PARENTS..=MAX_CONSOLIDATION_PARENTS).contains(&expected_parent_count);
+
+    let mut tx = pool.begin().await?;
+    let parent_rows: Vec<(Uuid, String, String)> = if count_in_bounds {
+        sqlx::query_as(
+            r#"SELECT id,title,body FROM company_memory_entries
+               WHERE company_id=$1 AND id=ANY($2::uuid[])
+               ORDER BY id
+               FOR SHARE"#,
+        )
+        .bind(request.memory.company_id)
+        .bind(&parent_ids)
+        .fetch_all(&mut *tx)
+        .await?
+    } else {
+        Vec::new()
+    };
+    let tenant = TenantId::new(request.memory.company_id.to_string());
+    let verified_parent_ids: Vec<Uuid> = parent_rows.iter().map(|row| row.0).collect();
+    let parents = parent_rows
+        .into_iter()
+        .map(|(memory_id, title, body)| {
+            ConsolidationParent::new(
+                tenant.clone(),
+                memory_id.to_string(),
+                admission_hash("hsm.memory-content.v1", &[title.trim(), body.trim()]),
+            )
+        })
+        .collect();
+    let consolidation = ConsolidationInput {
+        method: request.method.trim().to_string(),
+        expected_parent_count,
+        parents,
+    };
+    let outcome =
+        admit_and_insert_memory_tx(&mut tx, &mut request.memory, Some(consolidation)).await?;
+
+    match outcome {
+        MemoryWriteTxOutcome::Denied { receipt } => {
+            persist_admission_receipt_tx(&mut tx, &receipt).await?;
+            tx.commit().await?;
+            Err(memory_denial_error(&receipt))
+        }
+        MemoryWriteTxOutcome::Stored {
+            memory_id,
+            inserted,
+        } => {
+            for parent_id in &verified_parent_ids {
+                if *parent_id == memory_id {
+                    return Err(sqlx::Error::Protocol(
+                        "consolidated memory cannot derive from itself".to_string(),
+                    ));
+                }
+                sqlx::query(
+                    r#"INSERT INTO memory_edges(
+                           company_id,from_memory_id,to_memory_id,relation_type,confidence,metadata)
+                       VALUES($1,$2,$3,'derives',1.0,$4)
+                       ON CONFLICT(from_memory_id,to_memory_id,relation_type) DO NOTHING"#,
+                )
+                .bind(request.memory.company_id)
+                .bind(memory_id)
+                .bind(parent_id)
+                .bind(sqlx::types::Json(serde_json::json!({
+                    "source": "memory_consolidation",
+                    "method": request.method.trim(),
+                })))
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
+            if inserted {
+                spawn_memory_embed(pool, memory_id, request.memory.title, request.memory.body);
+            }
+            Ok(memory_id)
+        }
+    }
 }
 
 async fn fetch_worker_memory_entries(
@@ -818,6 +1438,87 @@ pub fn format_memory_block(
 mod tests {
     use super::*;
 
+    async fn admission_test_company(pool: &PgPool, slug: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO companies(slug, display_name) VALUES($1,$1) RETURNING id")
+            .bind(slug)
+            .fetch_one(pool)
+            .await
+            .expect("create admission test company")
+    }
+
+    fn governed_entity_request(company_id: Uuid, body: &str) -> MemoryWriteRequest {
+        MemoryWriteRequest {
+            company_id,
+            scope: "shared".to_string(),
+            company_agent_id: None,
+            title: "Canonical billing owner".to_string(),
+            body: body.to_string(),
+            tags: vec!["ctx:billing".to_string()],
+            source: "operator_api".to_string(),
+            kind: Some("general".to_string()),
+            context_key: Some("billing".to_string()),
+            artifact_type: Some("general".to_string()),
+            summary_l0: None,
+            summary_l1: None,
+            source_type: Some("api".to_string()),
+            source_uri: Some("company-os://billing/owner".to_string()),
+            entity_type: Some("policy_key".to_string()),
+            entity_id: Some("billing-owner".to_string()),
+            provenance: MemoryWriteProvenance {
+                written_by: Some("admission-test".to_string()),
+                writer_model: None,
+                policy_version: Some("test-policy-v1".to_string()),
+                run_id: None,
+            },
+            is_latest: None,
+            ingest: None,
+        }
+    }
+
+    fn consolidation_request(
+        company_id: Uuid,
+        parent_memory_ids: Vec<Uuid>,
+    ) -> ConsolidationWriteRequest {
+        ConsolidationWriteRequest {
+            memory: MemoryWriteRequest {
+                company_id,
+                scope: "shared".to_string(),
+                company_agent_id: None,
+                title: "Consolidated billing knowledge".to_string(),
+                body: "Billing ownership and escalation facts, consolidated.".to_string(),
+                tags: vec!["memory:consolidation".to_string()],
+                source: "memory_consolidation".to_string(),
+                kind: Some("general".to_string()),
+                context_key: Some("billing".to_string()),
+                artifact_type: Some("general".to_string()),
+                summary_l0: None,
+                summary_l1: None,
+                source_type: Some("system".to_string()),
+                source_uri: Some("company-os://memory/consolidation/test".to_string()),
+                entity_type: None,
+                entity_id: None,
+                provenance: MemoryWriteProvenance {
+                    written_by: Some("consolidation-test".to_string()),
+                    writer_model: None,
+                    policy_version: Some("test-policy-v1".to_string()),
+                    run_id: None,
+                },
+                is_latest: None,
+                ingest: None,
+            },
+            parent_memory_ids,
+            method: "rolling-summary-v1".to_string(),
+        }
+    }
+
+    fn distinct_parent_request(company_id: Uuid, identity: &str, body: &str) -> MemoryWriteRequest {
+        let mut request = governed_entity_request(company_id, body);
+        request.title = format!("Billing fact {identity}");
+        request.entity_id = Some(format!("billing-{identity}"));
+        request.source_uri = Some(format!("company-os://billing/{identity}"));
+        request
+    }
+
     #[test]
     fn truncates_on_char_boundary() {
         let s = "hello 🌍 world";
@@ -845,5 +1546,266 @@ mod tests {
         assert!(!format!("{request:?}").contains(secret));
         assert!(request.title.contains("Title"));
         assert!(request.body.contains("Body"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn admission_receipt_merges_exact_duplicate_without_raw_body(pool: PgPool) {
+        let company_id = admission_test_company(&pool, "memory-admission-merge").await;
+        let secret = "unique-body-that-must-not-enter-receipt";
+        let first = write_memory(&pool, governed_entity_request(company_id, secret))
+            .await
+            .expect("first memory admitted");
+        let second = write_memory(&pool, governed_entity_request(company_id, secret))
+            .await
+            .expect("duplicate memory merged");
+        assert_eq!(first, second);
+
+        let decisions: Vec<String> = sqlx::query_scalar(
+            "SELECT decision FROM company_memory_admission_receipts WHERE company_id=$1 ORDER BY created_at,id",
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .expect("read admission decisions");
+        assert_eq!(decisions, vec!["admit", "merge"]);
+        let receipt_text: Vec<String> = sqlx::query_scalar(
+            "SELECT to_jsonb(r)::text FROM company_memory_admission_receipts r WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .expect("read body-free receipts");
+        assert!(receipt_text.iter().all(|receipt| !receipt.contains(secret)));
+
+        let receipt_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_memory_admission_receipts WHERE company_id=$1 LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mutation = sqlx::query(
+            "UPDATE company_memory_admission_receipts SET reason_code='tampered' WHERE id=$1",
+        )
+        .bind(receipt_id)
+        .execute(&pool)
+        .await;
+        assert!(mutation.is_err(), "admission receipts must be append-only");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn trusted_same_key_write_atomically_supersedes_and_links(pool: PgPool) {
+        let company_id = admission_test_company(&pool, "memory-admission-supersede").await;
+        let first = write_memory(
+            &pool,
+            governed_entity_request(company_id, "Alice owns billing"),
+        )
+        .await
+        .expect("first memory admitted");
+        let second = write_memory(
+            &pool,
+            governed_entity_request(company_id, "Bob owns billing"),
+        )
+        .await
+        .expect("new fact superseded predecessor");
+        assert_ne!(first, second);
+
+        let predecessor_latest: bool = sqlx::query_scalar(
+            "SELECT is_latest FROM company_memory_entries WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(first)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!predecessor_latest);
+        let lineage: (Option<Uuid>, i32, bool) = sqlx::query_as(
+            "SELECT supersedes_memory_id, version, is_latest FROM company_memory_entries WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(second)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(lineage, (Some(first), 2, true));
+        let edge_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM memory_edges WHERE company_id=$1 AND from_memory_id=$2 AND to_memory_id=$3 AND relation_type='supersedes')",
+        )
+        .bind(company_id)
+        .bind(second)
+        .bind(first)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(edge_exists);
+        let last_decision: String = sqlx::query_scalar(
+            "SELECT decision FROM company_memory_admission_receipts WHERE company_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(last_decision, "supersede");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn borrowed_denial_rolls_back_outer_effects_but_persists_one_receipt(pool: PgPool) {
+        let company_id = admission_test_company(&pool, "memory-admission-durable-denial").await;
+        write_memory(
+            &pool,
+            governed_entity_request(company_id, "Alice owns billing"),
+        )
+        .await
+        .expect("seed memory admitted");
+
+        let mut tx = pool.begin().await.expect("begin outer transaction");
+        sqlx::query(
+            r#"INSERT INTO company_memory_entries(company_id,scope,title,body,source)
+               VALUES($1,'shared','outer sentinel','must roll back','denial-test-sentinel')"#,
+        )
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .expect("insert outer sentinel");
+        let mut denied = governed_entity_request(company_id, "Bob might own billing");
+        denied
+            .tags
+            .push("admission:ambiguous_contradiction".to_string());
+
+        let receipt = match write_memory_tx(&mut tx, &mut denied)
+            .await
+            .expect("policy evaluation succeeds")
+        {
+            MemoryWriteTxOutcome::Denied { receipt } => receipt,
+            MemoryWriteTxOutcome::Stored { .. } => panic!("ambiguous contradiction was stored"),
+        };
+        let candidate_id = Uuid::parse_str(&receipt.candidate_id).unwrap();
+        rollback_and_persist_memory_denial(&pool, tx, receipt)
+            .await
+            .expect("rollback outer work and persist denial");
+
+        let sentinel_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_memory_entries WHERE company_id=$1 AND source='denial-test-sentinel'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(sentinel_count, 0, "outer effects must roll back");
+        let decisions: Vec<String> = sqlx::query_scalar(
+            "SELECT decision FROM company_memory_admission_receipts WHERE company_id=$1 AND candidate_id=$2",
+        )
+        .bind(company_id)
+        .bind(candidate_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(decisions, vec!["quarantine"]);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn consolidation_persists_verified_lineage_and_derives_edges(pool: PgPool) {
+        let company_id = admission_test_company(&pool, "memory-consolidation-lineage").await;
+        let parent_a = write_memory(
+            &pool,
+            distinct_parent_request(company_id, "a", "Alice owns billing"),
+        )
+        .await
+        .unwrap();
+        let parent_b = write_memory(
+            &pool,
+            distinct_parent_request(company_id, "b", "Escalations go to finance"),
+        )
+        .await
+        .unwrap();
+
+        let memory_id = consolidate_memory(
+            &pool,
+            consolidation_request(company_id, vec![parent_b, parent_a, parent_a]),
+        )
+        .await
+        .expect("consolidation admitted");
+
+        let mut expected_parents = vec![parent_a, parent_b];
+        expected_parents.sort_unstable();
+        let receipt: (String, Vec<Uuid>, Vec<String>) = sqlx::query_as(
+            r#"SELECT decision,consolidation_parent_ids,consolidation_parent_hashes
+               FROM company_memory_admission_receipts
+               WHERE company_id=$1 AND consolidation_method='rolling-summary-v1'
+               ORDER BY created_at DESC,id DESC LIMIT 1"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipt.0, "admit");
+        assert_eq!(receipt.1, expected_parents);
+        assert_eq!(receipt.2.len(), 2);
+        assert!(receipt.2.iter().all(|hash| hash.len() == 64));
+        let edge_targets: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT to_memory_id FROM memory_edges
+               WHERE company_id=$1 AND from_memory_id=$2 AND relation_type='derives'
+               ORDER BY to_memory_id"#,
+        )
+        .bind(company_id)
+        .bind(memory_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(edge_targets, expected_parents);
+        let parent_latest: Vec<bool> = sqlx::query_scalar(
+            "SELECT is_latest FROM company_memory_entries WHERE company_id=$1 AND id=ANY($2) ORDER BY id",
+        )
+        .bind(company_id)
+        .bind(&expected_parents)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(parent_latest, vec![true, true]);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn consolidation_rejects_foreign_parent_and_keeps_durable_receipt(pool: PgPool) {
+        let company_id = admission_test_company(&pool, "memory-consolidation-local").await;
+        let foreign_company = admission_test_company(&pool, "memory-consolidation-foreign").await;
+        let local_parent = write_memory(
+            &pool,
+            distinct_parent_request(company_id, "local", "Local billing fact"),
+        )
+        .await
+        .unwrap();
+        let foreign_parent = write_memory(
+            &pool,
+            distinct_parent_request(foreign_company, "foreign", "Foreign billing fact"),
+        )
+        .await
+        .unwrap();
+
+        let result = consolidate_memory(
+            &pool,
+            consolidation_request(company_id, vec![local_parent, foreign_parent]),
+        )
+        .await;
+        assert!(result.is_err(), "foreign parent must reject consolidation");
+
+        let receipt: (String, String) = sqlx::query_as(
+            r#"SELECT decision,reason_code FROM company_memory_admission_receipts
+               WHERE company_id=$1 AND decision='reject'
+               ORDER BY created_at DESC,id DESC LIMIT 1"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("durable rejection receipt");
+        assert_eq!(receipt.0, "reject");
+        assert_eq!(receipt.1, "unverified_consolidation_parent");
+        let consolidated_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_memory_entries WHERE company_id=$1 AND source='memory_consolidation'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(consolidated_count, 0);
     }
 }

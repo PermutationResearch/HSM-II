@@ -7,6 +7,8 @@
 //!
 //! Enable with `HSM_COMPANY_OS_DATABASE_URL=postgres://...`. Migrations in `migrations/` run on startup.
 
+pub(crate) mod adaptive_retrieval;
+pub use adaptive_retrieval::RetrievalIntent;
 mod admission_control;
 pub mod agent_channel;
 pub mod agent_definitions;
@@ -97,9 +99,12 @@ pub mod identity;
 pub(crate) mod intelligence_operator;
 pub mod intelligence_signals;
 pub mod markdown_toc;
+pub(crate) mod memory_admission;
 pub mod memory_arbitrator;
+pub(crate) mod memory_communities;
 pub(crate) mod memory_engine;
 pub mod memory_jsonld;
+pub(crate) mod memory_ppr;
 pub(crate) mod memory_retrieval;
 pub(crate) mod memory_summaries;
 pub mod model_gateway;

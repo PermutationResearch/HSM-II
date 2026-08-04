@@ -9,13 +9,13 @@
 //! Both paths write to `store_promotions` for audit / rollback inside a single transaction.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -209,8 +209,16 @@ async fn promote_roodb_skills(
             skill.success_count,
             skill.failure_count,
             skill.status,
-            skill.role.as_deref().map(|r| format!("\n**Role:** {}", r)).unwrap_or_default(),
-            skill.task.as_deref().map(|t| format!("\n**Task:** {}", t)).unwrap_or_default(),
+            skill
+                .role
+                .as_deref()
+                .map(|r| format!("\n**Role:** {}", r))
+                .unwrap_or_default(),
+            skill
+                .task
+                .as_deref()
+                .map(|t| format!("\n**Task:** {}", t))
+                .unwrap_or_default(),
         );
 
         let tags: Vec<String> = {
@@ -229,9 +237,19 @@ async fn promote_roodb_skills(
             format!("roodb://skills/{}", skill.skill_id),
             &body.promoted_by,
         );
-        let mem_id = memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
+        let mem_id = match memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
             .await
-            .map_err(db_err)?;
+            .map_err(db_err)?
+        {
+            memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
+            memory_arbitrator::MemoryWriteTxOutcome::Denied { receipt } => {
+                let denial = memory_arbitrator::memory_denial_error(&receipt);
+                memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, receipt)
+                    .await
+                    .map_err(db_err)?;
+                return Err(db_err(denial));
+            }
+        };
         embed_after_commit.push((mem_id, mem_req.title, mem_req.body));
 
         let promo_id = sqlx::query_scalar::<_, Uuid>(
@@ -376,9 +394,19 @@ async fn import_ladybug_bundle(
             belief.overview_l1.clone(),
             &body.promoted_by,
         );
-        let mem_id = memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
+        let mem_id = match memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
             .await
-            .map_err(db_err)?;
+            .map_err(db_err)?
+        {
+            memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
+            memory_arbitrator::MemoryWriteTxOutcome::Denied { receipt } => {
+                let denial = memory_arbitrator::memory_denial_error(&receipt);
+                memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, receipt)
+                    .await
+                    .map_err(db_err)?;
+                return Err(db_err(denial));
+            }
+        };
         embed_after_commit.push((mem_id, mem_req.title, mem_req.body));
 
         let promo_id = sqlx::query_scalar::<_, Uuid>(

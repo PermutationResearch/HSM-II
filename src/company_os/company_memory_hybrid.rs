@@ -1,19 +1,34 @@
 //! Hybrid company memory search: chunk-level FTS + pgvector + graph + temporal + recency.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use reqwest::Client;
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::company_memory::expand_via_graph;
-use super::memory_retrieval::{
-    text_for_embedding_l0_l1, ResolvedRetrievalPath, RetrievalPath, RetrievalSurface,
+use super::adaptive_retrieval::{
+    AdaptiveRetrievalPlan, AdaptiveRetrievalRequest, LexicalMode, RetrievalChannel,
+    RetrievalIntent, build_adaptive_retrieval_plan,
 };
+use super::memory_communities::{
+    COMMUNITY_POLICY_VERSION, COMMUNITY_SUMMARY_SCHEMA_VERSION, CommunityBudgets,
+    CommunityEdgeInput, CommunityNodeInput, CommunitySummaryArtifact, CommunitySummaryCitation,
+    synthesize_memory_communities, validate_community_summary,
+};
+use super::memory_ppr::{
+    PprConfig, PprEdge, PprNode, PprSeed, RelationType, TenantGraph, personalized_pagerank,
+};
+use super::memory_retrieval::{
+    ResolvedRetrievalPath, RetrievalPath, RetrievalSurface, text_for_embedding_l0_l1,
+};
+use super::work_package_governance::redact_secret_text;
 
 const RRF_K: f64 = 60.0;
 fn env_bool(key: &str, default: bool) -> bool {
@@ -259,6 +274,7 @@ pub async fn store_chunk_embedding(
     emb: &[f32],
 ) -> Result<(), sqlx::Error> {
     let j = serde_json::to_value(emb).unwrap_or(json!([]));
+    let vector_embedding = normalize_embed_dims(emb.to_vec());
     sqlx::query(
         r#"UPDATE memory_chunks
            SET embedding_json = $2::jsonb,
@@ -267,7 +283,7 @@ pub async fn store_chunk_embedding(
     )
     .bind(chunk_id)
     .bind(j)
-    .bind(vector_literal(emb))
+    .bind(vector_literal(&vector_embedding))
     .execute(pool)
     .await?;
     Ok(())
@@ -355,6 +371,86 @@ pub fn reciprocal_rank_fusion_weighted(
     v.into_iter().take(out).map(|x| x.0).collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ScoredCandidate {
+    pub id: Uuid,
+    pub score: f64,
+}
+
+/// Keyword-dominant min-max fusion used for the semantic route.
+///
+/// Raw scores remain on `HybridMatch::channel_scores`; this function only
+/// calibrates channels onto a common [0, 1] range for ordering. A flat-score
+/// channel assigns every present hit 1.0, matching the measured reference;
+/// absent documents still contribute zero on that side.
+pub fn min_max_fusion_scored(
+    lexical_channels: &[Vec<ScoredCandidate>],
+    dense: &[ScoredCandidate],
+    lexical_weight: f64,
+    dense_weight: f64,
+    out: usize,
+) -> Vec<ScoredCandidate> {
+    fn normalized(channel: &[ScoredCandidate]) -> Vec<ScoredCandidate> {
+        if channel.is_empty() {
+            return vec![];
+        }
+        let min = channel
+            .iter()
+            .map(|candidate| candidate.score)
+            .fold(f64::INFINITY, f64::min);
+        let max = channel
+            .iter()
+            .map(|candidate| candidate.score)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let span = max - min;
+        channel
+            .iter()
+            .map(|candidate| ScoredCandidate {
+                id: candidate.id,
+                score: if span.is_finite() && span > f64::EPSILON {
+                    ((candidate.score - min) / span).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                },
+            })
+            .collect()
+    }
+
+    let mut lexical: HashMap<Uuid, f64> = HashMap::new();
+    for channel in lexical_channels {
+        for candidate in normalized(channel) {
+            lexical
+                .entry(candidate.id)
+                .and_modify(|score| *score = score.max(candidate.score))
+                .or_insert(candidate.score);
+        }
+    }
+    let dense: HashMap<Uuid, f64> = normalized(dense)
+        .into_iter()
+        .map(|candidate| (candidate.id, candidate.score))
+        .collect();
+    let mut fused: HashMap<Uuid, f64> = HashMap::new();
+    for (id, score) in lexical {
+        *fused.entry(id).or_default() += lexical_weight.max(0.0) * score;
+    }
+    for (id, score) in dense {
+        *fused.entry(id).or_default() += dense_weight.max(0.0) * score;
+    }
+    let mut fused: Vec<ScoredCandidate> = fused
+        .into_iter()
+        .map(|(id, score)| ScoredCandidate { id, score })
+        .collect();
+    fused.sort_by(|left, right| {
+        right
+            .score
+            .partial_cmp(&left.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    fused.truncate(out);
+    fused
+}
+
 #[derive(Debug, Clone)]
 pub struct HybridSearchOptions {
     pub mode_key: String,
@@ -366,11 +462,16 @@ pub struct HybridSearchOptions {
     pub artifact_type: Option<String>,
     pub surface: RetrievalSurface,
     pub path: RetrievalPath,
+    pub intent_override: Option<RetrievalIntent>,
     pub valid_at: Option<DateTime<Utc>>,
     pub document_date_from: Option<DateTime<Utc>>,
     pub document_date_to: Option<DateTime<Utc>>,
     pub event_date_from: Option<DateTime<Utc>>,
     pub event_date_to: Option<DateTime<Utc>>,
+    /// Optional caller-supplied embedding for deterministic/evaluation paths.
+    /// Runtime callers normally leave this unset and use the configured embedder.
+    pub query_embedding: Option<Vec<f32>>,
+    pub hydrate_evidence: bool,
     pub limit: usize,
 }
 
@@ -386,17 +487,39 @@ impl HybridSearchOptions {
             artifact_type: None,
             surface: RetrievalSurface::from_param_and_env(None),
             path: RetrievalPath::from_param_and_env(None),
+            intent_override: None,
             valid_at: None,
             document_date_from: None,
             document_date_to: None,
             event_date_from: None,
             event_date_to: None,
+            query_embedding: None,
+            hydrate_evidence: true,
             limit: 200,
         }
     }
 
     pub fn resolved_path(&self, query: &str) -> ResolvedRetrievalPath {
         self.path.resolve(query)
+    }
+
+    pub fn adaptive_plan(&self, query: &str) -> AdaptiveRetrievalPlan {
+        let compatibility_override = match (self.intent_override, self.path) {
+            (Some(intent), _) => Some(intent),
+            (None, RetrievalPath::Fast) => Some(RetrievalIntent::ExactFactual),
+            (None, RetrievalPath::Deep) => Some(RetrievalIntent::Semantic),
+            (None, RetrievalPath::Auto) => None,
+        };
+        build_adaptive_retrieval_plan(AdaptiveRetrievalRequest {
+            query,
+            intent_override: compatibility_override,
+            has_temporal_filters: self.valid_at.is_some()
+                || self.document_date_from.is_some()
+                || self.document_date_to.is_some()
+                || self.event_date_from.is_some()
+                || self.event_date_to.is_some(),
+            output_limit: self.limit,
+        })
     }
 }
 
@@ -412,6 +535,8 @@ pub struct SupportingChunk {
 #[derive(Debug, Clone, Serialize)]
 pub struct HybridMatch {
     pub id: Uuid,
+    pub fused_score: f64,
+    pub channel_scores: HashMap<String, f64>,
     pub matched_via: Vec<String>,
     pub supporting_chunks: Vec<SupportingChunk>,
     pub lineage_summary: Option<String>,
@@ -521,17 +646,712 @@ async fn query_expansion_terms(client: &Client, query: &str) -> Vec<String> {
     terms
 }
 
-async fn fts_ranked_ids(
+fn lexical_query_for(query: &str, mode: LexicalMode) -> String {
+    match mode {
+        LexicalMode::ExactPhrase => query
+            .trim_matches(|character| matches!(character, '"' | '\''))
+            .to_string(),
+        LexicalMode::WebsearchOr => query
+            .split(|character: char| !character.is_alphanumeric())
+            .filter(|token| !token.is_empty())
+            .map(|token| format!("\"{}\"", token.replace('"', "")))
+            .collect::<Vec<_>>()
+            .join(" OR "),
+        LexicalMode::Plain => query.to_string(),
+    }
+}
+
+fn bm25_rerank_candidates(
+    candidates: Vec<(Uuid, f64, String)>,
+    query: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<ScoredCandidate>> {
+    if candidates.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut connection = build_bm25_index(
+        candidates
+            .iter()
+            .map(|(memory_id, _, body)| (*memory_id, body.clone())),
+    )?;
+    let reranked = bm25_query_index(&mut connection, query, limit)?;
+    if reranked.is_empty() {
+        return Ok(candidates
+            .into_iter()
+            .map(|(id, score, _)| ScoredCandidate { id, score })
+            .collect());
+    }
+    Ok(reranked)
+}
+
+fn build_bm25_index(
+    documents: impl IntoIterator<Item = (Uuid, String)>,
+) -> rusqlite::Result<Connection> {
+    let mut connection = Connection::open_in_memory()?;
+    connection.execute_batch(
+        r#"CREATE VIRTUAL TABLE candidate_fts USING fts5(
+               memory_id UNINDEXED,
+               body,
+               tokenize = 'porter unicode61'
+           );"#,
+    )?;
+    let transaction = connection.transaction()?;
+    {
+        let mut insert =
+            transaction.prepare("INSERT INTO candidate_fts(memory_id, body) VALUES (?1, ?2)")?;
+        for (memory_id, body) in documents {
+            insert.execute(params![memory_id.to_string(), body])?;
+        }
+    }
+    transaction.commit()?;
+    Ok(connection)
+}
+
+fn sanitize_bm25_query(query: &str) -> String {
+    query
+        .split_whitespace()
+        .filter(|token| token.chars().any(char::is_alphanumeric))
+        .map(|token| format!("\"{}\"", token.replace('"', "")))
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
+fn bm25_query_index(
+    connection: &mut Connection,
+    query: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<ScoredCandidate>> {
+    let sanitized = sanitize_bm25_query(query);
+    if sanitized.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut statement = connection.prepare(
+        "SELECT memory_id, -bm25(candidate_fts) AS score
+         FROM candidate_fts
+         WHERE candidate_fts MATCH ?1
+         ORDER BY bm25(candidate_fts), memory_id
+         LIMIT ?2",
+    )?;
+    let rows = statement.query_map(params![sanitized, limit as i64], |row| {
+        let id = row.get::<_, String>(0)?;
+        let id = Uuid::parse_str(&id).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?;
+        Ok(ScoredCandidate {
+            id,
+            score: row.get(1)?,
+        })
+    })?;
+    rows.collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Bm25CorpusFingerprint {
+    document_count: i64,
+    latest_update: Option<DateTime<Utc>>,
+}
+
+struct Bm25CorpusCacheEntry {
+    fingerprint: Bm25CorpusFingerprint,
+    index: Arc<Mutex<Connection>>,
+}
+
+static BM25_CORPUS_CACHE: OnceLock<tokio::sync::Mutex<BTreeMap<String, Bm25CorpusCacheEntry>>> =
+    OnceLock::new();
+
+fn bm25_corpus_cache() -> &'static tokio::sync::Mutex<BTreeMap<String, Bm25CorpusCacheEntry>> {
+    BM25_CORPUS_CACHE.get_or_init(|| tokio::sync::Mutex::new(BTreeMap::new()))
+}
+
+fn max_cached_documents() -> usize {
+    std::env::var("HSM_MEMORY_BM25_CACHE_MAX_DOCUMENTS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(5_000)
+        .clamp(1, 50_000)
+}
+
+fn bm25_cache_key(company_id: Uuid, options: &HybridSearchOptions) -> String {
+    format!(
+        "{company_id}|{}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        options.mode_key,
+        options.agent_bind,
+        options.latest_only,
+        options.entity_type,
+        options.entity_id,
+        options.context_key,
+        options.artifact_type,
+        options.valid_at,
+        options.document_date_from,
+        options.document_date_to,
+        options.event_date_from,
+        options.event_date_to,
+    )
+}
+
+async fn bm25_corpus_fingerprint(
+    pool: &PgPool,
+    company_id: Uuid,
+    options: &HybridSearchOptions,
+) -> Result<Bm25CorpusFingerprint, sqlx::Error> {
+    let (document_count, latest_update): (i64, Option<DateTime<Utc>>) = sqlx::query_as(
+        r#"SELECT count(*)::bigint,
+                  max(GREATEST(e.updated_at, COALESCE(a.updated_at, e.updated_at)))
+           FROM company_memory_entries e
+           LEFT JOIN memory_artifacts a ON a.id = e.primary_artifact_id
+           WHERE e.company_id = $1
+             AND CASE $2::text
+               WHEN 'all' THEN true
+               WHEN 'shared' THEN e.scope = 'shared'
+               WHEN 'agent' THEN e.scope = 'agent' AND e.company_agent_id = $3
+               ELSE false
+             END
+             AND ($4::bool = false OR e.is_latest = true)
+             AND ($5::text IS NULL OR e.entity_type = $5)
+             AND ($6::text IS NULL OR e.entity_id = $6)
+             AND ($7::text IS NULL OR e.context_key = $7)
+             AND ($8::text IS NULL OR e.artifact_type = $8)
+             AND ($9::timestamptz IS NULL OR e.valid_from IS NULL OR e.valid_from <= $9)
+             AND ($9::timestamptz IS NULL OR e.valid_to IS NULL OR e.valid_to >= $9)
+             AND ($10::timestamptz IS NULL OR e.document_date >= $10)
+             AND ($11::timestamptz IS NULL OR e.document_date <= $11)
+             AND ($12::timestamptz IS NULL OR e.event_date >= $12)
+             AND ($13::timestamptz IS NULL OR e.event_date <= $13)"#,
+    )
+    .bind(company_id)
+    .bind(&options.mode_key)
+    .bind(options.agent_bind)
+    .bind(options.latest_only)
+    .bind(options.entity_type.as_deref())
+    .bind(options.entity_id.as_deref())
+    .bind(options.context_key.as_deref())
+    .bind(options.artifact_type.as_deref())
+    .bind(options.valid_at)
+    .bind(options.document_date_from)
+    .bind(options.document_date_to)
+    .bind(options.event_date_from)
+    .bind(options.event_date_to)
+    .fetch_one(pool)
+    .await?;
+    Ok(Bm25CorpusFingerprint {
+        document_count,
+        latest_update,
+    })
+}
+
+async fn load_bm25_corpus(
+    pool: &PgPool,
+    company_id: Uuid,
+    options: &HybridSearchOptions,
+    limit: i64,
+) -> Result<Vec<(Uuid, String)>, sqlx::Error> {
+    let rows: Vec<(
+        Uuid,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        r#"SELECT e.id, e.title, e.body, e.summary_l1, e.summary_l0,
+                  e.entity_type, e.entity_id,
+                  COALESCE(a.redacted_text, a.extracted_text)
+           FROM company_memory_entries e
+           LEFT JOIN memory_artifacts a ON a.id = e.primary_artifact_id
+           WHERE e.company_id = $1
+             AND CASE $2::text
+               WHEN 'all' THEN true
+               WHEN 'shared' THEN e.scope = 'shared'
+               WHEN 'agent' THEN e.scope = 'agent' AND e.company_agent_id = $3
+               ELSE false
+             END
+             AND ($4::bool = false OR e.is_latest = true)
+             AND ($5::text IS NULL OR e.entity_type = $5)
+             AND ($6::text IS NULL OR e.entity_id = $6)
+             AND ($7::text IS NULL OR e.context_key = $7)
+             AND ($8::text IS NULL OR e.artifact_type = $8)
+             AND ($9::timestamptz IS NULL OR e.valid_from IS NULL OR e.valid_from <= $9)
+             AND ($9::timestamptz IS NULL OR e.valid_to IS NULL OR e.valid_to >= $9)
+             AND ($10::timestamptz IS NULL OR e.document_date >= $10)
+             AND ($11::timestamptz IS NULL OR e.document_date <= $11)
+             AND ($12::timestamptz IS NULL OR e.event_date >= $12)
+             AND ($13::timestamptz IS NULL OR e.event_date <= $13)
+           ORDER BY e.id
+           LIMIT $14"#,
+    )
+    .bind(company_id)
+    .bind(&options.mode_key)
+    .bind(options.agent_bind)
+    .bind(options.latest_only)
+    .bind(options.entity_type.as_deref())
+    .bind(options.entity_id.as_deref())
+    .bind(options.context_key.as_deref())
+    .bind(options.artifact_type.as_deref())
+    .bind(options.valid_at)
+    .bind(options.document_date_from)
+    .bind(options.document_date_to)
+    .bind(options.event_date_from)
+    .bind(options.event_date_to)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, title, body, summary_l1, summary_l0, entity_type, entity_id, artifact_text)| {
+                (
+                    id,
+                    bm25_document_text(
+                        options.surface,
+                        &title,
+                        &body,
+                        summary_l1.as_deref(),
+                        summary_l0.as_deref(),
+                        entity_type.as_deref(),
+                        entity_id.as_deref(),
+                        artifact_text.as_deref(),
+                    ),
+                )
+            },
+        )
+        .collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bm25_document_text(
+    surface: RetrievalSurface,
+    title: &str,
+    body: &str,
+    summary_l1: Option<&str>,
+    summary_l0: Option<&str>,
+    entity_type: Option<&str>,
+    entity_id: Option<&str>,
+    artifact_text: Option<&str>,
+) -> String {
+    let fields = match surface {
+        RetrievalSurface::Full => vec![
+            title,
+            artifact_text.unwrap_or(body),
+            entity_type.unwrap_or_default(),
+            entity_id.unwrap_or_default(),
+        ],
+        RetrievalSurface::L0L1 => vec![
+            title,
+            summary_l1.unwrap_or_default(),
+            summary_l0.unwrap_or_default(),
+            entity_type.unwrap_or_default(),
+            entity_id.unwrap_or_default(),
+        ],
+    };
+    redact_secret_text(&fields.join(" "))
+}
+
+async fn full_corpus_bm25_scored_ids(
+    pool: &PgPool,
+    company_id: Uuid,
+    query: &str,
+    options: &HybridSearchOptions,
+    limit: usize,
+) -> Result<Option<Vec<ScoredCandidate>>, sqlx::Error> {
+    let max_documents = max_cached_documents();
+    let key = bm25_cache_key(company_id, options);
+    let mut cache = bm25_corpus_cache().lock().await;
+    let fingerprint = bm25_corpus_fingerprint(pool, company_id, options).await?;
+    if fingerprint.document_count > max_documents as i64 {
+        cache.remove(&key);
+        return Ok(None);
+    }
+    let score_limit =
+        if options.adaptive_plan(query).primary_intent == RetrievalIntent::ExactFactual {
+            limit
+        } else {
+            usize::try_from(fingerprint.document_count)
+                .unwrap_or(max_documents)
+                .min(max_documents)
+        };
+    let index = if let Some(entry) = cache.get(&key) {
+        if entry.fingerprint == fingerprint {
+            entry.index.clone()
+        } else {
+            let documents = load_bm25_corpus(
+                pool,
+                company_id,
+                options,
+                fingerprint.document_count.saturating_add(1),
+            )
+            .await?;
+            let connection = tokio::task::spawn_blocking(move || build_bm25_index(documents))
+                .await
+                .map_err(|error| sqlx::Error::Protocol(format!("BM25 index task failed: {error}")))?
+                .map_err(|error| sqlx::Error::Protocol(format!("BM25 index failed: {error}")))?;
+            let index = Arc::new(Mutex::new(connection));
+            cache.insert(
+                key.clone(),
+                Bm25CorpusCacheEntry {
+                    fingerprint: fingerprint.clone(),
+                    index: index.clone(),
+                },
+            );
+            index
+        }
+    } else {
+        let documents = load_bm25_corpus(
+            pool,
+            company_id,
+            options,
+            fingerprint.document_count.saturating_add(1),
+        )
+        .await?;
+        let connection = tokio::task::spawn_blocking(move || build_bm25_index(documents))
+            .await
+            .map_err(|error| sqlx::Error::Protocol(format!("BM25 index task failed: {error}")))?
+            .map_err(|error| sqlx::Error::Protocol(format!("BM25 index failed: {error}")))?;
+        let index = Arc::new(Mutex::new(connection));
+        if cache.len() >= 8 {
+            if let Some(oldest_key) = cache.keys().next().cloned() {
+                cache.remove(&oldest_key);
+            }
+        }
+        cache.insert(
+            key,
+            Bm25CorpusCacheEntry {
+                fingerprint,
+                index: index.clone(),
+            },
+        );
+        index
+    };
+    drop(cache);
+
+    let query = query.to_string();
+    let ranked = tokio::task::spawn_blocking(move || {
+        let mut connection = index
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        bm25_query_index(&mut connection, &query, score_limit)
+    })
+    .await
+    .map_err(|error| sqlx::Error::Protocol(format!("BM25 query task failed: {error}")))?
+    .map_err(|error| sqlx::Error::Protocol(format!("BM25 query failed: {error}")))?;
+    Ok(Some(ranked))
+}
+
+struct DenseCorpusCacheEntry {
+    fingerprint: Bm25CorpusFingerprint,
+    vectors: Arc<Vec<(Uuid, Vec<f32>)>>,
+}
+
+static DENSE_CORPUS_CACHE: OnceLock<tokio::sync::Mutex<BTreeMap<String, DenseCorpusCacheEntry>>> =
+    OnceLock::new();
+
+fn dense_corpus_cache() -> &'static tokio::sync::Mutex<BTreeMap<String, DenseCorpusCacheEntry>> {
+    DENSE_CORPUS_CACHE.get_or_init(|| tokio::sync::Mutex::new(BTreeMap::new()))
+}
+
+async fn load_dense_corpus(
+    pool: &PgPool,
+    company_id: Uuid,
+    options: &HybridSearchOptions,
+    limit: i64,
+) -> Result<Vec<(Uuid, Value)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT id, embedding_json
+           FROM company_memory_entries
+           WHERE company_id = $1 AND embedding_json IS NOT NULL
+             AND CASE $2::text
+               WHEN 'all' THEN true
+               WHEN 'shared' THEN scope = 'shared'
+               WHEN 'agent' THEN scope = 'agent' AND company_agent_id = $3
+               ELSE false
+             END
+             AND ($4::bool = false OR is_latest = true)
+             AND ($5::text IS NULL OR entity_type = $5)
+             AND ($6::text IS NULL OR entity_id = $6)
+             AND ($7::text IS NULL OR context_key = $7)
+             AND ($8::text IS NULL OR artifact_type = $8)
+             AND ($9::timestamptz IS NULL OR valid_from IS NULL OR valid_from <= $9)
+             AND ($9::timestamptz IS NULL OR valid_to IS NULL OR valid_to >= $9)
+             AND ($10::timestamptz IS NULL OR document_date >= $10)
+             AND ($11::timestamptz IS NULL OR document_date <= $11)
+             AND ($12::timestamptz IS NULL OR event_date >= $12)
+             AND ($13::timestamptz IS NULL OR event_date <= $13)
+           ORDER BY id
+           LIMIT $14"#,
+    )
+    .bind(company_id)
+    .bind(&options.mode_key)
+    .bind(options.agent_bind)
+    .bind(options.latest_only)
+    .bind(options.entity_type.as_deref())
+    .bind(options.entity_id.as_deref())
+    .bind(options.context_key.as_deref())
+    .bind(options.artifact_type.as_deref())
+    .bind(options.valid_at)
+    .bind(options.document_date_from)
+    .bind(options.document_date_to)
+    .bind(options.event_date_from)
+    .bind(options.event_date_to)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+fn cosine_similarity(left: &[f32], right: &[f32]) -> f64 {
+    if left.len() != right.len() || left.is_empty() {
+        return 0.0;
+    }
+    let mut dot = 0.0_f64;
+    let mut left_norm = 0.0_f64;
+    let mut right_norm = 0.0_f64;
+    for (&left, &right) in left.iter().zip(right) {
+        if !left.is_finite() || !right.is_finite() {
+            return 0.0;
+        }
+        let left = f64::from(left);
+        let right = f64::from(right);
+        dot += left * right;
+        left_norm += left * left;
+        right_norm += right * right;
+    }
+    if left_norm <= f64::EPSILON || right_norm <= f64::EPSILON {
+        0.0
+    } else {
+        (dot / (left_norm.sqrt() * right_norm.sqrt())).clamp(-1.0, 1.0)
+    }
+}
+
+async fn full_corpus_dense_scored_ids(
+    pool: &PgPool,
+    company_id: Uuid,
+    query_embedding: &[f32],
+    options: &HybridSearchOptions,
+) -> Result<Option<Vec<ScoredCandidate>>, sqlx::Error> {
+    let max_documents = max_cached_documents();
+    let key = bm25_cache_key(company_id, options);
+    let mut cache = dense_corpus_cache().lock().await;
+    let fingerprint = bm25_corpus_fingerprint(pool, company_id, options).await?;
+    if fingerprint.document_count > max_documents as i64 {
+        cache.remove(&key);
+        return Ok(None);
+    }
+    let vectors = if let Some(entry) = cache.get(&key) {
+        if entry.fingerprint == fingerprint {
+            entry.vectors.clone()
+        } else {
+            let rows = load_dense_corpus(
+                pool,
+                company_id,
+                options,
+                fingerprint.document_count.saturating_add(1),
+            )
+            .await?;
+            let vectors: Arc<Vec<(Uuid, Vec<f32>)>> = Arc::new(
+                rows.into_iter()
+                    .filter_map(|(id, value)| {
+                        serde_json::from_value::<Vec<f32>>(value)
+                            .ok()
+                            .filter(|embedding| !embedding.is_empty())
+                            .map(|embedding| (id, embedding))
+                    })
+                    .collect(),
+            );
+            cache.insert(
+                key.clone(),
+                DenseCorpusCacheEntry {
+                    fingerprint: fingerprint.clone(),
+                    vectors: vectors.clone(),
+                },
+            );
+            vectors
+        }
+    } else {
+        let rows = load_dense_corpus(
+            pool,
+            company_id,
+            options,
+            fingerprint.document_count.saturating_add(1),
+        )
+        .await?;
+        let vectors: Arc<Vec<(Uuid, Vec<f32>)>> = Arc::new(
+            rows.into_iter()
+                .filter_map(|(id, value)| {
+                    serde_json::from_value::<Vec<f32>>(value)
+                        .ok()
+                        .filter(|embedding| !embedding.is_empty())
+                        .map(|embedding| (id, embedding))
+                })
+                .collect(),
+        );
+        if cache.len() >= 8 {
+            if let Some(eviction_key) = cache.keys().next().cloned() {
+                cache.remove(&eviction_key);
+            }
+        }
+        cache.insert(
+            key,
+            DenseCorpusCacheEntry {
+                fingerprint,
+                vectors: vectors.clone(),
+            },
+        );
+        vectors
+    };
+    drop(cache);
+
+    let query_embedding = query_embedding.to_vec();
+    let mut scored = tokio::task::spawn_blocking(move || {
+        vectors
+            .iter()
+            .filter(|(_, embedding)| embedding.len() == query_embedding.len())
+            .map(|(id, embedding)| ScoredCandidate {
+                id: *id,
+                score: cosine_similarity(&query_embedding, embedding),
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|error| sqlx::Error::Protocol(format!("dense cache task failed: {error}")))?;
+    if scored.is_empty() {
+        return Ok(None);
+    }
+    scored.sort_by(|left, right| {
+        right
+            .score
+            .partial_cmp(&left.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    Ok(Some(scored))
+}
+
+fn dense_retrieval_source(
+    dense_enabled: bool,
+    full_precision_selected: bool,
+    embedding_available: bool,
+    surface: RetrievalSurface,
+) -> &'static str {
+    if !dense_enabled {
+        "disabled"
+    } else if full_precision_selected {
+        "entry_embedding_json_full_precision"
+    } else if embedding_available {
+        match surface {
+            RetrievalSurface::L0L1 => "entry_embedding_vec_pgvector",
+            RetrievalSurface::Full => "chunk_embedding_vec_pgvector",
+        }
+    } else {
+        "unavailable"
+    }
+}
+
+async fn stable_candidate_tie_keys(
+    pool: &PgPool,
+    company_id: Uuid,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, String>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(Uuid, Option<String>, Option<String>, String, String)> = sqlx::query_as(
+        r#"SELECT id, entity_type, entity_id, title, body
+           FROM company_memory_entries
+           WHERE company_id = $1 AND id = ANY($2::uuid[])"#,
+    )
+    .bind(company_id)
+    .bind(ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, entity_type, entity_id, title, body)| {
+            let key = match (entity_type, entity_id) {
+                (Some(entity_type), Some(entity_id))
+                    if !entity_type.is_empty() && !entity_id.is_empty() =>
+                {
+                    format!("entity:{entity_type}:{entity_id}")
+                }
+                _ => format!(
+                    "content:{:x}",
+                    Sha256::digest(format!("{title}\n{body}").as_bytes())
+                ),
+            };
+            (id, key)
+        })
+        .collect())
+}
+
+fn sort_fused_with_stable_ties(
+    fused: &mut [Uuid],
+    scores: &HashMap<Uuid, f64>,
+    tie_keys: &HashMap<Uuid, String>,
+) {
+    fused.sort_by(|left, right| {
+        scores
+            .get(right)
+            .copied()
+            .unwrap_or_default()
+            .partial_cmp(&scores.get(left).copied().unwrap_or_default())
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| tie_keys.get(left).cmp(&tie_keys.get(right)))
+            .then_with(|| left.cmp(right))
+    });
+}
+
+async fn fts_scored_ids(
     pool: &PgPool,
     company_id: Uuid,
     q_search: &str,
     options: &HybridSearchOptions,
     like_pat: &str,
     limit: i64,
-) -> Result<Vec<Uuid>, sqlx::Error> {
+) -> Result<Vec<ScoredCandidate>, sqlx::Error> {
+    let lexical_mode = options.adaptive_plan(q_search).lexical_mode;
+    let lexical_query = lexical_query_for(q_search, lexical_mode);
+    let lexical_mode = match lexical_mode {
+        LexicalMode::Plain => "plain",
+        LexicalMode::WebsearchOr => "websearch_or",
+        LexicalMode::ExactPhrase => "exact_phrase",
+    };
+    if lexical_mode == "websearch_or" && options.surface == RetrievalSurface::Full {
+        match full_corpus_bm25_scored_ids(
+            pool,
+            company_id,
+            q_search,
+            options,
+            limit.max(1) as usize,
+        )
+        .await
+        {
+            Ok(Some(ranked)) if !ranked.is_empty() => return Ok(ranked),
+            Ok(_) => {}
+            Err(error) => tracing::debug!(
+                target: "hsm.company_memory",
+                ?error,
+                "full-corpus BM25 cache unavailable; using PostgreSQL candidates"
+            ),
+        }
+    }
     let sql = match options.surface {
         RetrievalSurface::L0L1 => {
-            r#"SELECT c.memory_id
+            r#"SELECT c.memory_id,
+                      MAX(ts_rank_cd(
+                          to_tsvector(
+                              'english',
+                              coalesce(e.title, '') || ' ' || coalesce(c.summary_l1, '') || ' ' || coalesce(c.summary_l0, '')
+                          ),
+                          CASE $17::text
+                            WHEN 'exact_phrase' THEN phraseto_tsquery('english', trim($2::text))
+                            WHEN 'websearch_or' THEN websearch_to_tsquery('english', trim($2::text))
+                            ELSE plainto_tsquery('english', trim($2::text))
+                          END
+                      ))::float8 AS raw_score,
+                      MAX(coalesce(e.title, '') || ' ' || coalesce(c.summary_l1, '') || ' ' || coalesce(c.summary_l0, '')) AS lexical_text
            FROM memory_chunks c
            JOIN company_memory_entries e ON e.id = c.memory_id
            WHERE c.company_id = $1
@@ -552,33 +1372,45 @@ async fn fts_ranked_ids(
              AND ($13::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) <= $13)
              AND ($14::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) >= $14)
              AND ($15::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) <= $15)
-             AND (
-               to_tsvector(
+             AND to_tsvector(
                     'english',
                     coalesce(e.title, '') || ' ' || coalesce(c.summary_l1, '') || ' ' || coalesce(c.summary_l0, '')
-                  ) @@ plainto_tsquery('english', trim($2::text))
-               OR COALESCE(e.title, '') ILIKE $3 ESCAPE '\'
-               OR COALESCE(c.summary_l1, '') ILIKE $3 ESCAPE '\'
-               OR COALESCE(c.summary_l0, '') ILIKE $3 ESCAPE '\'
-             )
+                  ) @@ CASE $17::text
+                         WHEN 'exact_phrase' THEN phraseto_tsquery('english', trim($2::text))
+                         WHEN 'websearch_or' THEN websearch_to_tsquery('english', trim($2::text))
+                         ELSE plainto_tsquery('english', trim($2::text))
+                       END
            GROUP BY c.memory_id
-           ORDER BY MAX(
-               ts_rank_cd(
-                   to_tsvector(
-                       'english',
-                       coalesce(e.title, '') || ' ' || coalesce(c.summary_l1, '') || ' ' || coalesce(c.summary_l0, '')
-                   ),
-                   plainto_tsquery('english', trim($2::text))
-               )
-           ) DESC,
+           ORDER BY raw_score DESC,
            MAX(e.updated_at) DESC
            LIMIT $16"#
         }
         RetrievalSurface::Full => {
-            r#"SELECT c.memory_id
-           FROM memory_chunks c
-           JOIN company_memory_entries e ON e.id = c.memory_id
-           WHERE c.company_id = $1
+            r#"SELECT e.id,
+                      ts_rank_cd(
+                          to_tsvector(
+                              'english',
+                              coalesce(e.title, '') || ' ' ||
+                              coalesce(e.body, '') || ' ' ||
+                              coalesce(e.summary_l1, '') || ' ' ||
+                              coalesce(e.summary_l0, '') || ' ' ||
+                              coalesce(e.entity_type, '') || ' ' ||
+                              coalesce(e.entity_id, '')
+                          ),
+                          CASE $17::text
+                            WHEN 'exact_phrase' THEN phraseto_tsquery('english', trim($2::text))
+                            WHEN 'websearch_or' THEN websearch_to_tsquery('english', trim($2::text))
+                            ELSE plainto_tsquery('english', trim($2::text))
+                          END
+                      )::float8 AS raw_score,
+                      coalesce(e.title, '') || ' ' ||
+                      coalesce(e.body, '') || ' ' ||
+                      coalesce(e.summary_l1, '') || ' ' ||
+                      coalesce(e.summary_l0, '') || ' ' ||
+                      coalesce(e.entity_type, '') || ' ' ||
+                      coalesce(e.entity_id, '') AS lexical_text
+           FROM company_memory_entries e
+           WHERE e.company_id = $1
              AND CASE $4::text
                WHEN 'all' THEN true
                WHEN 'shared' THEN e.scope = 'shared'
@@ -586,42 +1418,37 @@ async fn fts_ranked_ids(
                ELSE false
              END
              AND ($6::bool = false OR e.is_latest = true)
-             AND ($7::text IS NULL OR COALESCE(c.entity_type, e.entity_type) = $7)
-             AND ($8::text IS NULL OR COALESCE(c.entity_id, e.entity_id) = $8)
-             AND ($9::text IS NULL OR COALESCE(c.context_key, e.context_key) = $9)
-             AND ($10::text IS NULL OR COALESCE(c.artifact_type, e.artifact_type) = $10)
-             AND ($11::timestamptz IS NULL OR COALESCE(c.valid_from, e.valid_from) IS NULL OR COALESCE(c.valid_from, e.valid_from) <= $11)
-             AND ($11::timestamptz IS NULL OR COALESCE(c.valid_to, e.valid_to) IS NULL OR COALESCE(c.valid_to, e.valid_to) >= $11)
-             AND ($12::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) >= $12)
-             AND ($13::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) <= $13)
-             AND ($14::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) >= $14)
-             AND ($15::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) <= $15)
-             AND (
-               to_tsvector(
+             AND ($7::text IS NULL OR e.entity_type = $7)
+             AND ($8::text IS NULL OR e.entity_id = $8)
+             AND ($9::text IS NULL OR e.context_key = $9)
+             AND ($10::text IS NULL OR e.artifact_type = $10)
+             AND ($11::timestamptz IS NULL OR e.valid_from IS NULL OR e.valid_from <= $11)
+             AND ($11::timestamptz IS NULL OR e.valid_to IS NULL OR e.valid_to >= $11)
+             AND ($12::timestamptz IS NULL OR e.document_date >= $12)
+             AND ($13::timestamptz IS NULL OR e.document_date <= $13)
+             AND ($14::timestamptz IS NULL OR e.event_date >= $14)
+             AND ($15::timestamptz IS NULL OR e.event_date <= $15)
+             AND to_tsvector(
                     'english',
-                    coalesce(c.text, '') || ' ' || coalesce(c.summary_l1, '') || ' ' || coalesce(c.summary_l0, '')
-                  ) @@ plainto_tsquery('english', trim($2::text))
-               OR c.text ILIKE $3 ESCAPE '\'
-               OR COALESCE(c.summary_l1, '') ILIKE $3 ESCAPE '\'
-               OR COALESCE(c.summary_l0, '') ILIKE $3 ESCAPE '\'
-             )
-           GROUP BY c.memory_id
-           ORDER BY MAX(
-               ts_rank_cd(
-                   to_tsvector(
-                       'english',
-                       coalesce(c.text, '') || ' ' || coalesce(c.summary_l1, '') || ' ' || coalesce(c.summary_l0, '')
-                   ),
-                   plainto_tsquery('english', trim($2::text))
-               )
-           ) DESC,
-           MAX(e.updated_at) DESC
+                    coalesce(e.title, '') || ' ' ||
+                    coalesce(e.body, '') || ' ' ||
+                    coalesce(e.summary_l1, '') || ' ' ||
+                    coalesce(e.summary_l0, '') || ' ' ||
+                    coalesce(e.entity_type, '') || ' ' ||
+                    coalesce(e.entity_id, '')
+                  ) @@ CASE $17::text
+                         WHEN 'exact_phrase' THEN phraseto_tsquery('english', trim($2::text))
+                         WHEN 'websearch_or' THEN websearch_to_tsquery('english', trim($2::text))
+                         ELSE plainto_tsquery('english', trim($2::text))
+                       END
+           ORDER BY raw_score DESC,
+           e.updated_at DESC
            LIMIT $16"#
         }
     };
-    let rows: Vec<(Uuid,)> = sqlx::query_as(sql)
+    let rows: Vec<(Uuid, f64, String)> = sqlx::query_as(sql)
         .bind(company_id)
-        .bind(q_search)
+        .bind(lexical_query)
         .bind(like_pat)
         .bind(&options.mode_key)
         .bind(options.agent_bind)
@@ -636,9 +1463,29 @@ async fn fts_ranked_ids(
         .bind(options.event_date_from)
         .bind(options.event_date_to)
         .bind(limit)
+        .bind(lexical_mode)
         .fetch_all(pool)
         .await?;
-    Ok(rows.into_iter().map(|r| r.0).collect())
+    let fallback: Vec<ScoredCandidate> = rows
+        .iter()
+        .map(|(id, score, _)| ScoredCandidate {
+            id: *id,
+            score: *score,
+        })
+        .collect();
+    if lexical_mode != "websearch_or" {
+        return Ok(fallback);
+    }
+    let query = q_search.to_string();
+    let reranked =
+        tokio::task::spawn_blocking(move || bm25_rerank_candidates(rows, &query, limit as usize))
+            .await
+            .ok()
+            .and_then(Result::ok);
+    Ok(match reranked {
+        Some(reranked) if !reranked.is_empty() => reranked,
+        _ => fallback,
+    })
 }
 
 async fn recency_ranked_ids(
@@ -747,15 +1594,16 @@ async fn temporal_ranked_ids(
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
-async fn vector_ranked_ids(
+async fn vector_scored_ids(
     pool: &PgPool,
     company_id: Uuid,
     query_emb: &[f32],
     options: &HybridSearchOptions,
     limit: usize,
-) -> Result<Vec<Uuid>, sqlx::Error> {
-    let rows: Vec<(Uuid,)> = sqlx::query_as(
-        r#"SELECT c.memory_id
+) -> Result<Vec<ScoredCandidate>, sqlx::Error> {
+    let rows: Vec<(Uuid, f64)> = sqlx::query_as(
+        r#"SELECT c.memory_id,
+                  GREATEST(0.0, 1.0 - MIN(c.embedding_vec <=> $14::vector))::float8 AS raw_score
            FROM memory_chunks c
            JOIN company_memory_entries e ON e.id = c.memory_id
            WHERE c.company_id = $1
@@ -778,7 +1626,7 @@ async fn vector_ranked_ids(
              AND ($12::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) >= $12)
              AND ($13::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) <= $13)
            GROUP BY c.memory_id
-           ORDER BY MIN(c.embedding_vec <=> $14::vector) ASC
+           ORDER BY raw_score DESC
            LIMIT $15"#,
     )
     .bind(company_id)
@@ -798,19 +1646,23 @@ async fn vector_ranked_ids(
     .bind(limit as i64)
     .fetch_all(pool)
     .await?;
-    Ok(rows.into_iter().map(|r| r.0).collect())
+    Ok(rows
+        .into_iter()
+        .map(|(id, score)| ScoredCandidate { id, score })
+        .collect())
 }
 
 /// Entry-level vector (embeds title + L0/L1 by default) for summary-surface retrieval.
-async fn entry_vector_ranked_ids(
+async fn entry_vector_scored_ids(
     pool: &PgPool,
     company_id: Uuid,
     query_emb: &[f32],
     options: &HybridSearchOptions,
     limit: usize,
-) -> Result<Vec<Uuid>, sqlx::Error> {
-    let rows: Vec<(Uuid,)> = sqlx::query_as(
-        r#"SELECT id
+) -> Result<Vec<ScoredCandidate>, sqlx::Error> {
+    let rows: Vec<(Uuid, f64)> = sqlx::query_as(
+        r#"SELECT id,
+                  GREATEST(0.0, 1.0 - (embedding_vec <=> $14::vector))::float8 AS raw_score
            FROM company_memory_entries
            WHERE company_id = $1
              AND embedding_vec IS NOT NULL
@@ -831,7 +1683,7 @@ async fn entry_vector_ranked_ids(
              AND ($11::timestamptz IS NULL OR document_date <= $11)
              AND ($12::timestamptz IS NULL OR event_date >= $12)
              AND ($13::timestamptz IS NULL OR event_date <= $13)
-           ORDER BY embedding_vec <=> $14::vector ASC
+           ORDER BY raw_score DESC
            LIMIT $15"#,
     )
     .bind(company_id)
@@ -851,7 +1703,357 @@ async fn entry_vector_ranked_ids(
     .bind(limit as i64)
     .fetch_all(pool)
     .await?;
-    Ok(rows.into_iter().map(|r| r.0).collect())
+    Ok(rows
+        .into_iter()
+        .map(|(id, score)| ScoredCandidate { id, score })
+        .collect())
+}
+
+async fn ppr_ranked_ids(
+    pool: &PgPool,
+    company_id: Uuid,
+    seeds: &[ScoredCandidate],
+    options: &HybridSearchOptions,
+    max_iterations: usize,
+    max_results: usize,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    if seeds.is_empty() || max_iterations == 0 || max_results == 0 {
+        return Ok(vec![]);
+    }
+    let node_limit = std::env::var("HSM_MEMORY_PPR_NODE_LIMIT")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(2_000)
+        .clamp(1, 10_000);
+    let node_rows: Vec<(Uuid,)> = sqlx::query_as(
+        r#"SELECT id
+           FROM company_memory_entries
+           WHERE company_id = $1
+             AND CASE $2::text
+               WHEN 'all' THEN true
+               WHEN 'shared' THEN scope = 'shared'
+               WHEN 'agent' THEN scope = 'agent' AND company_agent_id = $3
+               ELSE false
+             END
+             AND ($4::bool = false OR is_latest = true)
+             AND ($5::text IS NULL OR entity_type = $5)
+             AND ($6::text IS NULL OR entity_id = $6)
+             AND ($7::text IS NULL OR context_key = $7)
+             AND ($8::text IS NULL OR artifact_type = $8)
+             AND ($9::timestamptz IS NULL OR valid_from IS NULL OR valid_from <= $9)
+             AND ($9::timestamptz IS NULL OR valid_to IS NULL OR valid_to >= $9)
+             AND ($10::timestamptz IS NULL OR document_date >= $10)
+             AND ($11::timestamptz IS NULL OR document_date <= $11)
+             AND ($12::timestamptz IS NULL OR event_date >= $12)
+             AND ($13::timestamptz IS NULL OR event_date <= $13)
+           ORDER BY id
+           LIMIT $14"#,
+    )
+    .bind(company_id)
+    .bind(&options.mode_key)
+    .bind(options.agent_bind)
+    .bind(options.latest_only)
+    .bind(options.entity_type.as_deref())
+    .bind(options.entity_id.as_deref())
+    .bind(options.context_key.as_deref())
+    .bind(options.artifact_type.as_deref())
+    .bind(options.valid_at)
+    .bind(options.document_date_from)
+    .bind(options.document_date_to)
+    .bind(options.event_date_from)
+    .bind(options.event_date_to)
+    .bind(node_limit)
+    .fetch_all(pool)
+    .await?;
+    let node_ids: Vec<Uuid> = node_rows.into_iter().map(|row| row.0).collect();
+    if node_ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let edge_limit = std::env::var("HSM_MEMORY_PPR_EDGE_LIMIT")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(8_000)
+        .clamp(1, 50_000);
+    let edge_rows: Vec<(Uuid, Uuid, String, f32)> = sqlx::query_as(
+        r#"SELECT from_memory_id, to_memory_id, relation_type, confidence
+           FROM memory_edges
+           WHERE company_id = $1
+             AND from_memory_id = ANY($2::uuid[])
+             AND to_memory_id = ANY($2::uuid[])
+           ORDER BY from_memory_id, to_memory_id, relation_type
+           LIMIT $3"#,
+    )
+    .bind(company_id)
+    .bind(&node_ids)
+    .bind(edge_limit)
+    .fetch_all(pool)
+    .await?;
+
+    let graph = TenantGraph::new(
+        company_id.to_string(),
+        node_ids
+            .iter()
+            .map(|id| PprNode::new(id.to_string()))
+            .collect(),
+        edge_rows
+            .into_iter()
+            .map(|(from, to, relation, confidence)| {
+                PprEdge::new(from.to_string(), to.to_string(), relation)
+                    .with_weight(confidence as f64)
+                    .bidirectional()
+            })
+            .collect(),
+    );
+    let seeds: Vec<PprSeed> = seeds
+        .iter()
+        .enumerate()
+        .map(|(rank, seed)| {
+            let rank_fallback = 1.0 - rank as f64 / seeds.len().max(1) as f64;
+            PprSeed::new(
+                seed.id.to_string(),
+                seed.score.max(rank_fallback).max(0.000_001),
+            )
+        })
+        .collect();
+    let mut relation_weights = BTreeMap::new();
+    for (relation, weight) in [
+        ("supports", 1.0),
+        ("supersedes", 0.95),
+        ("extends", 0.9),
+        ("derives", 0.85),
+        ("updates", 0.8),
+        ("related", 0.65),
+        ("contradicts", 0.55),
+    ] {
+        relation_weights.insert(RelationType::new(relation), weight);
+    }
+    let config = PprConfig {
+        max_iterations: max_iterations.clamp(1, 100),
+        max_results: max_results.clamp(1, 500),
+        relation_weights,
+        ..PprConfig::default()
+    };
+    let result = personalized_pagerank(&graph, &seeds, &config)
+        .map_err(|error| sqlx::Error::Protocol(format!("memory PPR policy failed: {error}")))?;
+    Ok(result
+        .ranked
+        .into_iter()
+        .filter_map(|hit| Uuid::parse_str(&hit.node_id.0).ok())
+        .collect())
+}
+
+async fn lazy_community_ranked_ids(
+    pool: &PgPool,
+    company_id: Uuid,
+    query: &str,
+    options: &HybridSearchOptions,
+    max_communities: usize,
+    max_results: usize,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    if max_communities == 0 || max_results == 0 {
+        return Ok(vec![]);
+    }
+    let budgets = CommunityBudgets {
+        max_nodes: 2_000,
+        max_edges: 8_000,
+        max_communities: max_communities.clamp(1, 128),
+        max_members_per_community: 64,
+        max_summary_chars: 12_000,
+        max_citations_per_summary: 64,
+        minimum_merge_affinity: 0.35,
+    };
+    let node_rows: Vec<(Uuid, String, bool)> = sqlx::query_as(
+        r#"SELECT id,
+                  md5(id::text || '|' || updated_at::text || '|' || title || '|' || COALESCE(summary_l1, '') || '|' || body),
+                  is_latest
+           FROM company_memory_entries
+           WHERE company_id = $1 AND is_latest = true
+             AND CASE $2::text
+               WHEN 'all' THEN true
+               WHEN 'shared' THEN scope = 'shared'
+               WHEN 'agent' THEN scope = 'agent' AND company_agent_id = $3
+               ELSE false
+             END
+             AND ($4::text IS NULL OR entity_type = $4)
+             AND ($5::text IS NULL OR entity_id = $5)
+             AND ($6::text IS NULL OR context_key = $6)
+             AND ($7::text IS NULL OR artifact_type = $7)
+           ORDER BY id LIMIT $8"#,
+    )
+    .bind(company_id)
+    .bind(&options.mode_key)
+    .bind(options.agent_bind)
+    .bind(options.entity_type.as_deref())
+    .bind(options.entity_id.as_deref())
+    .bind(options.context_key.as_deref())
+    .bind(options.artifact_type.as_deref())
+    .bind(budgets.max_nodes as i64)
+    .fetch_all(pool)
+    .await?;
+    if node_rows.is_empty() {
+        return Ok(vec![]);
+    }
+    let node_ids: Vec<Uuid> = node_rows.iter().map(|row| row.0).collect();
+    let edge_rows: Vec<(Uuid, Uuid, String, f32, String)> = sqlx::query_as(
+        r#"SELECT from_memory_id, to_memory_id, relation_type, confidence,
+                  md5(id::text || '|' || relation_type || '|' || confidence::text || '|' || created_at::text)
+           FROM memory_edges
+           WHERE company_id = $1
+             AND from_memory_id = ANY($2::uuid[])
+             AND to_memory_id = ANY($2::uuid[])
+           ORDER BY from_memory_id, to_memory_id, relation_type LIMIT $3"#,
+    )
+    .bind(company_id)
+    .bind(&node_ids)
+    .bind(budgets.max_edges as i64)
+    .fetch_all(pool)
+    .await?;
+    let nodes: Vec<CommunityNodeInput> = node_rows
+        .into_iter()
+        .map(
+            |(memory_id, source_version, is_latest)| CommunityNodeInput {
+                company_id,
+                memory_id,
+                source_version,
+                is_latest,
+            },
+        )
+        .collect();
+    let edges: Vec<CommunityEdgeInput> = edge_rows
+        .into_iter()
+        .map(
+            |(from_memory_id, to_memory_id, relation_type, confidence, source_version)| {
+                CommunityEdgeInput {
+                    company_id,
+                    from_memory_id,
+                    to_memory_id,
+                    relation_type,
+                    weight: confidence as f64,
+                    source_version,
+                }
+            },
+        )
+        .collect();
+    let plan = synthesize_memory_communities(company_id, &nodes, &edges, &budgets)
+        .map_err(|error| sqlx::Error::Protocol(format!("community synthesis failed: {error}")))?;
+    let query_tokens: Vec<String> = query
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|token| token.len() > 2)
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let mut ranked_communities: Vec<(usize, String, Vec<Uuid>)> = Vec::new();
+    for community in plan.communities.iter().take(max_communities) {
+        let current: Option<(String, Vec<Uuid>)> = sqlx::query_as(
+            r#"SELECT summary_text, member_ids FROM memory_community_summaries
+               WHERE company_id = $1 AND community_id = $2
+                 AND policy_version = $3 AND graph_version = $4 AND source_version = $5
+               LIMIT 1"#,
+        )
+        .bind(company_id)
+        .bind(&community.community_id)
+        .bind(COMMUNITY_POLICY_VERSION)
+        .bind(&community.graph_version)
+        .bind(&community.source_version)
+        .fetch_optional(pool)
+        .await?;
+        let (summary_text, member_ids) = if let Some(current) = current {
+            current
+        } else {
+            let member_ids = community.member_ids();
+            let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+                r#"SELECT id, title,
+                          COALESCE(NULLIF(summary_l1, ''), NULLIF(summary_l0, ''), LEFT(body, 320))
+                   FROM company_memory_entries
+                   WHERE company_id = $1 AND id = ANY($2::uuid[])"#,
+            )
+            .bind(company_id)
+            .bind(&member_ids)
+            .fetch_all(pool)
+            .await?;
+            let row_map: HashMap<Uuid, (String, String)> = rows
+                .into_iter()
+                .map(|(id, title, summary)| (id, (title, summary)))
+                .collect();
+            let mut summary_text = String::new();
+            for member in &community.member_sources {
+                if let Some((title, summary)) = row_map.get(&member.memory_id) {
+                    let excerpt: String = summary.chars().take(320).collect();
+                    summary_text.push_str(&format!(
+                        "[memory:{}] {}: {}\n",
+                        member.memory_id, title, excerpt
+                    ));
+                }
+            }
+            summary_text = summary_text
+                .chars()
+                .take(budgets.max_summary_chars)
+                .collect();
+            let artifact = CommunitySummaryArtifact {
+                schema_version: COMMUNITY_SUMMARY_SCHEMA_VERSION,
+                policy_version: COMMUNITY_POLICY_VERSION.to_string(),
+                company_id,
+                community_id: community.community_id.clone(),
+                graph_version: community.graph_version.clone(),
+                source_version: community.source_version.clone(),
+                member_ids: member_ids.clone(),
+                summary_text: summary_text.clone(),
+                citations: community
+                    .member_sources
+                    .iter()
+                    .map(|member| CommunitySummaryCitation {
+                        memory_id: member.memory_id,
+                        source_version: member.source_version.clone(),
+                    })
+                    .collect(),
+            };
+            validate_community_summary(&artifact, community, &budgets).map_err(|error| {
+                sqlx::Error::Protocol(format!("community summary validation failed: {error}"))
+            })?;
+            let citations = serde_json::to_value(&artifact.citations).map_err(|error| {
+                sqlx::Error::Protocol(format!("community citation serialization failed: {error}"))
+            })?;
+            sqlx::query(
+                r#"INSERT INTO memory_community_summaries (
+                       company_id, community_id, policy_version, graph_version, source_version,
+                       summary_text, member_ids, citations)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                   ON CONFLICT (company_id, community_id, policy_version, graph_version, source_version)
+                   DO NOTHING"#,
+            )
+            .bind(company_id)
+            .bind(&artifact.community_id)
+            .bind(&artifact.policy_version)
+            .bind(&artifact.graph_version)
+            .bind(&artifact.source_version)
+            .bind(&artifact.summary_text)
+            .bind(&artifact.member_ids)
+            .bind(citations)
+            .execute(pool)
+            .await?;
+            (summary_text, member_ids)
+        };
+        let lower = summary_text.to_ascii_lowercase();
+        let score = query_tokens
+            .iter()
+            .filter(|token| lower.contains(token.as_str()))
+            .count();
+        ranked_communities.push((score, community.community_id.clone(), member_ids));
+    }
+    ranked_communities
+        .sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+    let mut seen = std::collections::HashSet::new();
+    let mut ranked = Vec::new();
+    for (_, _, member_ids) in ranked_communities {
+        for memory_id in member_ids {
+            if seen.insert(memory_id) {
+                ranked.push(memory_id);
+                if ranked.len() >= max_results {
+                    return Ok(ranked);
+                }
+            }
+        }
+    }
+    Ok(ranked)
 }
 
 #[derive(Deserialize)]
@@ -1006,6 +2208,11 @@ pub struct HybridMeta {
     pub expansion_terms: usize,
     pub retrieval_path: String,
     pub retrieval_surface: String,
+    pub route_plan: AdaptiveRetrievalPlan,
+    pub fusion_strategy: &'static str,
+    pub candidate_counts: HashMap<String, usize>,
+    pub dense_source: &'static str,
+    pub dense_dimensions: Option<usize>,
 }
 
 async fn fetch_supporting_chunks(
@@ -1071,13 +2278,14 @@ async fn fast_path_search(
     q_search: &str,
     options: &HybridSearchOptions,
     limit: i64,
-) -> Result<(Vec<Uuid>, HybridMeta), sqlx::Error> {
+    route_plan: AdaptiveRetrievalPlan,
+) -> Result<(Vec<ScoredCandidate>, HybridMeta), sqlx::Error> {
     let like_pat = if q_search.is_empty() {
         "%".to_string()
     } else {
         format!("%{}%", q_search.replace('%', "\\%").replace('_', "\\_"))
     };
-    let fts_ids = fts_ranked_ids(pool, company_id, q_search, options, &like_pat, limit).await?;
+    let fts_ids = fts_scored_ids(pool, company_id, q_search, options, &like_pat, limit).await?;
     let meta = HybridMeta {
         mode: "fast",
         channels: if fts_ids.is_empty() {
@@ -1087,8 +2295,13 @@ async fn fast_path_search(
         },
         reranked: false,
         expansion_terms: 1,
-        retrieval_path: "fast".to_string(),
+        retrieval_path: route_plan.primary_intent.as_str().to_string(),
         retrieval_surface: options.surface.as_str().to_string(),
+        route_plan,
+        fusion_strategy: "lexical_raw_score",
+        candidate_counts: HashMap::from([("lexical".to_string(), fts_ids.len())]),
+        dense_source: "disabled",
+        dense_dimensions: None,
     };
     Ok((fts_ids, meta))
 }
@@ -1099,28 +2312,49 @@ pub async fn hybrid_search_memory_debug(
     q_search: &str,
     options: &HybridSearchOptions,
 ) -> Result<(Vec<HybridMatch>, HybridMeta), sqlx::Error> {
-    let resolved_path = options.resolved_path(q_search);
+    let route_plan = options.adaptive_plan(q_search);
+    let mut routed_options = options.clone();
+    routed_options.surface = route_plan.retrieval_surface;
+    let options = &routed_options;
+    let route_candidate_limit = route_plan
+        .budgets
+        .lexical_candidates
+        .max(route_plan.budgets.dense_candidates)
+        .max(route_plan.budgets.temporal_candidates)
+        .max(options.limit.max(1));
     let rrf_out: usize = std::env::var("HSM_MEMORY_HYBRID_LIMIT")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(options.limit.max(1));
+        .unwrap_or(route_candidate_limit);
     let limit_fts: i64 = std::env::var("HSM_MEMORY_HYBRID_FTS_K")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(200)
         .min(rrf_out as i64);
 
-    if matches!(resolved_path, ResolvedRetrievalPath::Fast) {
+    if route_plan.primary_intent == RetrievalIntent::ExactFactual {
         let (fused, meta) =
-            fast_path_search(pool, company_id, q_search, options, limit_fts).await?;
+            fast_path_search(pool, company_id, q_search, options, limit_fts, route_plan).await?;
         let latest_only = options.latest_only;
         let mut matches = Vec::new();
-        for id in fused.iter().take(options.limit.max(1)) {
+        for candidate in fused.iter().take(options.limit.max(1)) {
+            let supporting_chunks = if options.hydrate_evidence {
+                fetch_supporting_chunks(pool, company_id, candidate.id).await?
+            } else {
+                vec![]
+            };
+            let lineage_summary = if options.hydrate_evidence {
+                fetch_lineage_summary(pool, company_id, candidate.id).await?
+            } else {
+                None
+            };
             matches.push(HybridMatch {
-                id: *id,
+                id: candidate.id,
+                fused_score: candidate.score,
+                channel_scores: HashMap::from([("lexical".to_string(), candidate.score)]),
                 matched_via: vec!["fts".to_string()],
-                supporting_chunks: fetch_supporting_chunks(pool, company_id, *id).await?,
-                lineage_summary: fetch_lineage_summary(pool, company_id, *id).await?,
+                supporting_chunks,
+                lineage_summary,
                 latest_version_only: latest_only,
             });
         }
@@ -1130,6 +2364,7 @@ pub async fn hybrid_search_memory_debug(
     let client = Client::new();
     let client_embed = client.clone();
     let q_owned = q_search.to_string();
+    let query_embedding = options.query_embedding.clone();
     let limit_vec: usize = std::env::var("HSM_MEMORY_HYBRID_VEC_K")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -1170,9 +2405,12 @@ pub async fn hybrid_search_memory_debug(
     let opts_fts = options.clone();
     let opts_rec = options.clone();
     let opts_temporal = options.clone();
+    let dense_enabled = route_plan.channel_enabled(RetrievalChannel::Dense);
+    let recency_enabled = route_plan.channel_enabled(RetrievalChannel::Recency);
+    let temporal_enabled = route_plan.channel_enabled(RetrievalChannel::Temporal);
 
     let fts_parallel = async move {
-        let mut channels: Vec<Vec<Uuid>> = Vec::new();
+        let mut channels: Vec<Vec<ScoredCandidate>> = Vec::new();
         for term in terms {
             let like = if term.is_empty() {
                 "%".to_string()
@@ -1180,7 +2418,7 @@ pub async fn hybrid_search_memory_debug(
                 format!("%{}%", term.replace('%', "\\%").replace('_', "\\_"))
             };
             let ids =
-                fts_ranked_ids(&pool_a, company_id, &term, &opts_fts, &like, limit_fts).await?;
+                fts_scored_ids(&pool_a, company_id, &term, &opts_fts, &like, limit_fts).await?;
             if !ids.is_empty() {
                 channels.push(ids);
             }
@@ -1189,16 +2427,29 @@ pub async fn hybrid_search_memory_debug(
     };
 
     let embed_parallel = async move {
-        if !env_bool("HSM_MEMORY_EMBED_ENABLED", true) {
+        if !dense_enabled || !env_bool("HSM_MEMORY_EMBED_ENABLED", true) {
             return None;
+        }
+        if let Some(embedding) = query_embedding {
+            return Some(normalize_embed_dims(embedding));
         }
         ollama_embed_text(&client_embed, &q_owned).await.ok()
     };
 
-    let rec_parallel =
-        async move { recency_ranked_ids(&pool_b, company_id, &opts_rec, limit_rec).await };
-    let temporal_parallel =
-        async move { temporal_ranked_ids(pool, company_id, &opts_temporal, limit_rec).await };
+    let rec_parallel = async move {
+        if recency_enabled {
+            recency_ranked_ids(&pool_b, company_id, &opts_rec, limit_rec).await
+        } else {
+            Ok(vec![])
+        }
+    };
+    let temporal_parallel = async move {
+        if temporal_enabled {
+            temporal_ranked_ids(pool, company_id, &opts_temporal, limit_rec).await
+        } else {
+            Ok(vec![])
+        }
+    };
 
     let (fts_channels_result, embed_res, rec_res, temporal_res) = tokio::join!(
         fts_parallel,
@@ -1207,7 +2458,7 @@ pub async fn hybrid_search_memory_debug(
         temporal_parallel
     );
 
-    let fts_channels: Vec<Vec<Uuid>> = fts_channels_result.unwrap_or_else(|e| {
+    let fts_scored_channels: Vec<Vec<ScoredCandidate>> = fts_channels_result.unwrap_or_else(|e| {
         tracing::debug!(target: "hsm.company_memory", ?e, "parallel fts channels failed");
         vec![]
     });
@@ -1220,15 +2471,56 @@ pub async fn hybrid_search_memory_debug(
         vec![]
     });
 
-    let vec_ids: Vec<Uuid> = if let Some(ref emb) = embed_res {
+    let full_precision_dimensions = options
+        .query_embedding
+        .as_ref()
+        .filter(|embedding| embedding.len() > embed_dim_target())
+        .map(Vec::len);
+    let full_precision_vec = if let Some(embedding) = options
+        .query_embedding
+        .as_ref()
+        .filter(|embedding| embedding.len() > embed_dim_target())
+    {
+        full_corpus_dense_scored_ids(pool, company_id, embedding, options).await?
+    } else {
+        None
+    };
+    let full_precision_selected = full_precision_vec.is_some();
+    let vec_scored: Vec<ScoredCandidate> = if let Some(scored) = full_precision_vec {
+        scored
+    } else if let Some(ref emb) = embed_res {
         match options.surface {
             RetrievalSurface::L0L1 => {
-                entry_vector_ranked_ids(pool, company_id, emb, options, limit_vec).await?
+                entry_vector_scored_ids(pool, company_id, emb, options, limit_vec).await?
             }
             RetrievalSurface::Full => {
-                vector_ranked_ids(pool, company_id, emb, options, limit_vec).await?
+                vector_scored_ids(pool, company_id, emb, options, limit_vec).await?
             }
         }
+    } else {
+        vec![]
+    };
+    let dense_source = dense_retrieval_source(
+        dense_enabled,
+        full_precision_selected,
+        embed_res.is_some(),
+        options.surface,
+    );
+    let dense_dimensions = if full_precision_selected {
+        full_precision_dimensions
+    } else {
+        embed_res.as_ref().map(Vec::len)
+    };
+    let community_ids = if route_plan.channel_enabled(RetrievalChannel::CommunitySummaries) {
+        lazy_community_ranked_ids(
+            pool,
+            company_id,
+            q_search,
+            options,
+            route_plan.budgets.community_summaries,
+            rrf_out,
+        )
+        .await?
     } else {
         vec![]
     };
@@ -1237,50 +2529,116 @@ pub async fn hybrid_search_memory_debug(
     let mut weights: Vec<f64> = Vec::new();
     let mut names: Vec<String> = Vec::new();
 
-    for (i, fts) in fts_channels.into_iter().enumerate() {
+    for (i, fts) in fts_scored_channels.iter().enumerate() {
         if !fts.is_empty() {
-            channels.push(fts);
+            channels.push(fts.iter().map(|candidate| candidate.id).collect());
             weights.push(w_fts);
             names.push(format!("fts_{}", i));
         }
     }
-    if !vec_ids.is_empty() {
-        channels.push(vec_ids);
+    if !vec_scored.is_empty() {
+        channels.push(vec_scored.iter().map(|candidate| candidate.id).collect());
         weights.push(w_vec);
         names.push("vector".to_string());
     }
+    if !community_ids.is_empty() {
+        channels.push(community_ids.clone());
+        weights.push(0.8);
+        names.push("community_summaries".to_string());
+    }
     if !recency_ids.is_empty() {
-        channels.push(recency_ids);
+        channels.push(recency_ids.clone());
         weights.push(w_rec);
         names.push("recency".to_string());
     }
     if !temporal_ids.is_empty() {
-        channels.push(temporal_ids);
+        channels.push(temporal_ids.clone());
         weights.push(w_temporal);
         names.push("temporal".to_string());
     }
 
-    let mut fused = if channels.is_empty() {
-        vec![]
-    } else {
-        reciprocal_rank_fusion_weighted(&channels, &weights, rrf_out)
-    };
+    let lexical_weight: f64 = std::env::var("HSM_MEMORY_FUSION_WEIGHT_LEXICAL")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0.70);
+    let dense_weight: f64 = std::env::var("HSM_MEMORY_FUSION_WEIGHT_DENSE")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0.30);
+    let semantic_fused = min_max_fusion_scored(
+        &fts_scored_channels,
+        &vec_scored,
+        lexical_weight,
+        dense_weight,
+        rrf_out,
+    );
+    let mut fused_scores: HashMap<Uuid, f64> = semantic_fused
+        .iter()
+        .map(|candidate| (candidate.id, candidate.score))
+        .collect();
+    let mut fused: Vec<Uuid> = semantic_fused
+        .iter()
+        .map(|candidate| candidate.id)
+        .collect();
+    let tie_keys = stable_candidate_tie_keys(pool, company_id, &fused).await?;
+    sort_fused_with_stable_ties(&mut fused, &fused_scores, &tie_keys);
+    if !community_ids.is_empty() || !recency_ids.is_empty() || !temporal_ids.is_empty() {
+        let semantic_channel = fused.clone();
+        let mut temporal_channels = vec![semantic_channel];
+        let mut temporal_weights = vec![1.0];
+        if !community_ids.is_empty() {
+            temporal_channels.push(community_ids.clone());
+            temporal_weights.push(0.8);
+        }
+        if !recency_ids.is_empty() {
+            temporal_channels.push(recency_ids.clone());
+            temporal_weights.push(w_rec);
+        }
+        if !temporal_ids.is_empty() {
+            temporal_channels.push(temporal_ids.clone());
+            temporal_weights.push(w_temporal);
+        }
+        fused = reciprocal_rank_fusion_weighted(&temporal_channels, &temporal_weights, rrf_out);
+        for (rank, id) in fused.iter().enumerate() {
+            fused_scores.insert(*id, 1.0 - rank as f64 / fused.len().max(1) as f64);
+        }
+    }
 
-    let seed_ids: Vec<Uuid> = fused.iter().take(12).copied().collect();
-    let graph_ids: Vec<Uuid> = if seed_ids.is_empty() {
-        vec![]
-    } else {
-        expand_via_graph(pool, company_id, &seed_ids, 2)
+    let graph_seeds: Vec<ScoredCandidate> = fused
+        .iter()
+        .take(route_plan.budgets.graph_seeds)
+        .enumerate()
+        .map(|(rank, id)| ScoredCandidate {
+            id: *id,
+            score: fused_scores
+                .get(id)
+                .copied()
+                .unwrap_or_else(|| 1.0 - rank as f64 / fused.len().max(1) as f64),
+        })
+        .collect();
+    let graph_ids: Vec<Uuid> =
+        if graph_seeds.is_empty() || !route_plan.channel_enabled(RetrievalChannel::GraphPpr) {
+            vec![]
+        } else {
+            ppr_ranked_ids(
+                pool,
+                company_id,
+                &graph_seeds,
+                options,
+                route_plan.budgets.graph_iterations,
+                rrf_out,
+            )
             .await?
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect()
-    };
+        };
     if !graph_ids.is_empty() {
-        channels.push(graph_ids);
+        let pre_graph = fused.clone();
+        channels.push(graph_ids.clone());
         weights.push(w_graph);
-        names.push("graph".to_string());
-        fused = reciprocal_rank_fusion_weighted(&channels, &weights, rrf_out);
+        names.push("graph_ppr".to_string());
+        fused = reciprocal_rank_fusion_weighted(&[pre_graph, graph_ids], &[1.0, w_graph], rrf_out);
+        for (rank, id) in fused.iter().enumerate() {
+            fused_scores.insert(*id, 1.0 - rank as f64 / fused.len().max(1) as f64);
+        }
     }
 
     let mut reranked = false;
@@ -1289,7 +2647,10 @@ pub async fn hybrid_search_memory_debug(
         .unwrap_or(false);
     let builtin_rerank = env_bool("HSM_MEMORY_RERANK_BUILTIN", false);
 
-    if fused.len() > 2 && (rerank_url_set || builtin_rerank) {
+    if route_plan.channel_enabled(RetrievalChannel::Rerank)
+        && fused.len() > 2
+        && (rerank_url_set || builtin_rerank)
+    {
         let take = fused.len().min(80);
         let slice: Vec<Uuid> = fused.iter().take(take).copied().collect();
         let rows: Vec<(Uuid, String, String, Option<String>, Option<String>)> = sqlx::query_as(
@@ -1329,6 +2690,21 @@ pub async fn hybrid_search_memory_debug(
     }
 
     let mut matched_via: HashMap<Uuid, Vec<String>> = HashMap::new();
+    let mut channel_scores: HashMap<Uuid, HashMap<String, f64>> = HashMap::new();
+    for (index, scored) in fts_scored_channels.iter().enumerate() {
+        for candidate in scored {
+            channel_scores
+                .entry(candidate.id)
+                .or_default()
+                .insert(format!("lexical_{index}"), candidate.score);
+        }
+    }
+    for candidate in &vec_scored {
+        channel_scores
+            .entry(candidate.id)
+            .or_default()
+            .insert("dense".to_string(), candidate.score);
+    }
     for (channel_name, ids) in names.iter().zip(channels.iter()) {
         let prefix = if channel_name.starts_with("fts_") {
             "fts".to_string()
@@ -1343,22 +2719,55 @@ pub async fn hybrid_search_memory_debug(
         }
     }
 
+    let graph_candidate_count = channels
+        .iter()
+        .zip(names.iter())
+        .find(|(_, name)| name.as_str() == "graph_ppr")
+        .map(|(ids, _)| ids.len())
+        .unwrap_or(0);
     let meta = HybridMeta {
         mode: "hybrid",
         channels: names,
         reranked,
         expansion_terms: exp_n,
-        retrieval_path: "deep".to_string(),
+        retrieval_path: route_plan.primary_intent.as_str().to_string(),
         retrieval_surface: options.surface.as_str().to_string(),
+        route_plan,
+        fusion_strategy: "keyword_dominant_min_max",
+        candidate_counts: HashMap::from([
+            (
+                "lexical".to_string(),
+                fts_scored_channels.iter().map(Vec::len).sum(),
+            ),
+            ("dense".to_string(), vec_scored.len()),
+            ("recency".to_string(), recency_ids.len()),
+            ("temporal".to_string(), temporal_ids.len()),
+            ("community_summaries".to_string(), community_ids.len()),
+            ("graph".to_string(), graph_candidate_count),
+        ]),
+        dense_source,
+        dense_dimensions,
     };
     let latest_only = options.latest_only;
     let mut matches = Vec::new();
     for id in fused.iter().take(options.limit.max(1)) {
+        let supporting_chunks = if options.hydrate_evidence {
+            fetch_supporting_chunks(pool, company_id, *id).await?
+        } else {
+            vec![]
+        };
+        let lineage_summary = if options.hydrate_evidence {
+            fetch_lineage_summary(pool, company_id, *id).await?
+        } else {
+            None
+        };
         matches.push(HybridMatch {
             id: *id,
+            fused_score: fused_scores.get(id).copied().unwrap_or_default(),
+            channel_scores: channel_scores.remove(id).unwrap_or_default(),
             matched_via: matched_via.remove(id).unwrap_or_default(),
-            supporting_chunks: fetch_supporting_chunks(pool, company_id, *id).await?,
-            lineage_summary: fetch_lineage_summary(pool, company_id, *id).await?,
+            supporting_chunks,
+            lineage_summary,
             latest_version_only: latest_only,
         });
     }
@@ -1380,13 +2789,97 @@ pub async fn hybrid_search_memory_ids_with_options(
     q_search: &str,
     options: &HybridSearchOptions,
 ) -> Result<(Vec<Uuid>, HybridMeta), sqlx::Error> {
-    let (matches, meta) = hybrid_search_memory_debug(pool, company_id, q_search, options).await?;
+    let mut ids_only_options = options.clone();
+    ids_only_options.hydrate_evidence = false;
+    let (matches, meta) =
+        hybrid_search_memory_debug(pool, company_id, q_search, &ids_only_options).await?;
     Ok((matches.into_iter().map(|m| m.id).collect(), meta))
 }
 
 #[cfg(test)]
+#[path = "company_memory_hybrid/community_tests.rs"]
+mod community_persistence_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn websearch_query_sanitizes_punctuation_into_or_tokens() {
+        let query = lexical_query_for(
+            "Which event: 'Effective Time Management'?",
+            LexicalMode::WebsearchOr,
+        );
+        assert_eq!(
+            query,
+            "\"Which\" OR \"event\" OR \"Effective\" OR \"Time\" OR \"Management\""
+        );
+    }
+
+    #[test]
+    fn exact_phrase_query_preserves_phrase_contents() {
+        assert_eq!(
+            lexical_query_for("\"refund policy\"", LexicalMode::ExactPhrase),
+            "refund policy"
+        );
+    }
+
+    #[test]
+    fn bounded_bm25_rerank_prioritizes_discriminative_candidate() {
+        let relevant = Uuid::new_v4();
+        let generic = Uuid::new_v4();
+        let ranked = bm25_rerank_candidates(
+            vec![
+                (
+                    generic,
+                    1.0,
+                    "policy policy policy general company information".to_string(),
+                ),
+                (
+                    relevant,
+                    0.5,
+                    "the refund policy permits customer reimbursement".to_string(),
+                ),
+            ],
+            "what is the refund policy",
+            10,
+        )
+        .expect("BM25 rerank");
+        assert_eq!(ranked[0].id, relevant);
+    }
+
+    #[test]
+    fn full_bm25_document_prefers_full_artifact_over_bounded_entry() {
+        let text = bm25_document_text(
+            RetrievalSurface::Full,
+            "Incident",
+            "bounded entry prefix",
+            Some("head summary"),
+            Some("short summary"),
+            None,
+            None,
+            Some("full artifact prefix and decisive tail evidence"),
+        );
+        assert!(text.contains("decisive tail evidence"));
+        assert!(!text.contains("head summary"));
+        assert!(!text.contains("bounded entry prefix"));
+    }
+
+    #[test]
+    fn l0_l1_bm25_document_excludes_full_artifact_body() {
+        let text = bm25_document_text(
+            RetrievalSurface::L0L1,
+            "Incident",
+            "bounded entry",
+            Some("head summary"),
+            Some("short summary"),
+            None,
+            None,
+            Some("full artifact decisive tail"),
+        );
+        assert!(text.contains("head summary"));
+        assert!(!text.contains("decisive tail"));
+    }
 
     #[test]
     fn rrf_intersection_boosts_both_lists() {
@@ -1398,6 +2891,64 @@ mod tests {
         let fused = reciprocal_rank_fusion_weighted(&[ch1, ch2], &[1.0, 1.0], 10);
         assert!(fused.len() >= 2);
         assert_eq!(fused[0], b);
+    }
+
+    #[test]
+    fn keyword_dominant_min_max_fusion_preserves_lexical_winner() {
+        let lexical_winner = Uuid::new_v4();
+        let dense_winner = Uuid::new_v4();
+        let shared = Uuid::new_v4();
+        let lexical = vec![vec![
+            ScoredCandidate {
+                id: lexical_winner,
+                score: 9.0,
+            },
+            ScoredCandidate {
+                id: shared,
+                score: 4.0,
+            },
+            ScoredCandidate {
+                id: dense_winner,
+                score: 1.0,
+            },
+        ]];
+        let dense = vec![
+            ScoredCandidate {
+                id: dense_winner,
+                score: 0.99,
+            },
+            ScoredCandidate {
+                id: shared,
+                score: 0.8,
+            },
+            ScoredCandidate {
+                id: lexical_winner,
+                score: 0.1,
+            },
+        ];
+        let fused = min_max_fusion_scored(&lexical, &dense, 0.75, 0.25, 10);
+        assert_eq!(fused[0].id, lexical_winner);
+        assert!(fused[0].score > fused[1].score);
+    }
+
+    #[test]
+    fn flat_raw_channel_treats_every_present_hit_as_full_match() {
+        let first = Uuid::from_u128(1);
+        let second = Uuid::from_u128(2);
+        let lexical = vec![vec![
+            ScoredCandidate {
+                id: first,
+                score: 0.0,
+            },
+            ScoredCandidate {
+                id: second,
+                score: 0.0,
+            },
+        ]];
+        let fused = min_max_fusion_scored(&lexical, &[], 1.0, 0.0, 10);
+        assert_eq!(fused[0].id, first);
+        assert_eq!(fused[0].score, 1.0);
+        assert_eq!(fused[1].score, 1.0);
     }
 
     #[test]
@@ -1423,10 +2974,109 @@ mod tests {
     }
 
     #[test]
+    fn dense_source_attribution_distinguishes_full_precision_from_pgvector() {
+        assert_eq!(
+            dense_retrieval_source(true, true, true, RetrievalSurface::Full),
+            "entry_embedding_json_full_precision"
+        );
+        assert_eq!(
+            dense_retrieval_source(true, false, true, RetrievalSurface::Full),
+            "chunk_embedding_vec_pgvector"
+        );
+        assert_eq!(
+            dense_retrieval_source(true, false, true, RetrievalSurface::L0L1),
+            "entry_embedding_vec_pgvector"
+        );
+        assert_eq!(
+            dense_retrieval_source(true, false, false, RetrievalSurface::Full),
+            "unavailable"
+        );
+        assert_eq!(
+            dense_retrieval_source(false, false, true, RetrievalSurface::Full),
+            "disabled"
+        );
+    }
+
+    #[test]
+    fn fused_score_ties_use_stable_entity_keys_instead_of_random_ids() {
+        let random_first = Uuid::from_u128(1);
+        let random_second = Uuid::from_u128(2);
+        let mut fused = vec![random_first, random_second];
+        let scores = HashMap::from([(random_first, 0.5), (random_second, 0.5)]);
+        let keys = HashMap::from([
+            (random_first, "entity:session:zeta".to_string()),
+            (random_second, "entity:session:alpha".to_string()),
+        ]);
+        sort_fused_with_stable_ties(&mut fused, &scores, &keys);
+        assert_eq!(fused, vec![random_second, random_first]);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn exact_route_executes_only_lexical_retrieval(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug, display_name) VALUES('exact-route-only', 'Exact Route Only') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let memory_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_memory_entries(company_id, scope, title, body)
+               VALUES($1, 'shared', 'Incident INC-48291', 'The exact resolution is retained here.')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let artifact_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO memory_artifacts(
+                   company_id, memory_id, media_type, source_type, source_uri, extraction_status)
+               VALUES($1, $2, 'text/plain', 'test', 'test://exact-route-only', 'indexed')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(memory_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO memory_chunks(company_id, artifact_id, memory_id, chunk_index, text)
+               VALUES($1, $2, $3, 0, 'Incident INC-48291 exact resolution evidence')"#,
+        )
+        .bind(company_id)
+        .bind(artifact_id)
+        .bind(memory_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut options = HybridSearchOptions::for_scope("shared", Uuid::nil());
+        options.intent_override = Some(RetrievalIntent::ExactFactual);
+        options.limit = 10;
+        let (matches, meta) = hybrid_search_memory_debug(&pool, company_id, "INC-48291", &options)
+            .await
+            .unwrap();
+
+        assert_eq!(matches.first().map(|matched| matched.id), Some(memory_id));
+        assert_eq!(meta.mode, "fast");
+        assert_eq!(meta.channels, vec!["fts"]);
+        assert!(!meta.reranked);
+        assert_eq!(meta.fusion_strategy, "lexical_raw_score");
+        assert_eq!(meta.candidate_counts.len(), 1);
+        assert!(meta.route_plan.channel_enabled(RetrievalChannel::Lexical));
+        assert!(!meta.route_plan.channel_enabled(RetrievalChannel::Dense));
+        assert!(!meta.route_plan.channel_enabled(RetrievalChannel::Temporal));
+        assert!(!meta.route_plan.channel_enabled(RetrievalChannel::GraphPpr));
+        assert!(!meta.route_plan.channel_enabled(RetrievalChannel::Rerank));
+    }
+
+    #[test]
     fn cache_weave_groups_hybrid_matches_by_prompt_source() {
         fn matched(source: &str, text: &str) -> HybridMatch {
             HybridMatch {
                 id: Uuid::new_v4(),
+                fused_score: 1.0,
+                channel_scores: HashMap::new(),
                 matched_via: vec!["fts".into()],
                 supporting_chunks: vec![SupportingChunk {
                     chunk_id: Uuid::new_v4(),

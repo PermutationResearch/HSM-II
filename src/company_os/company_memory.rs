@@ -1,25 +1,26 @@
 //! Company-scoped shared memory pool (`company_memory_entries`) and HTTP API.
 
 use axum::{
+    Json, Router,
     body::Body,
     extract::{Path, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::Response,
     routing::{delete, get, patch, post},
-    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use sqlx::{types::Json as SqlxJson, PgPool};
+use serde_json::{Value, json};
+use sqlx::{PgPool, types::Json as SqlxJson};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+use super::adaptive_retrieval::RetrievalIntent;
 use super::company_memory_hybrid as hybrid;
 use super::memory_retrieval::{
-    artifact_type_from_tags, context_key_from_tags, normalize_artifact_type, RetrievalPath,
-    RetrievalSurface,
+    RetrievalPath, RetrievalSurface, artifact_type_from_tags, context_key_from_tags,
+    normalize_artifact_type,
 };
 use super::memory_summaries::derive_summary_l0_l1;
 use super::no_db;
@@ -155,6 +156,9 @@ struct MemoryListQuery {
     /// `auto` | `fast` | `deep` retrieval path.
     #[serde(default)]
     path: Option<String>,
+    /// Adaptive route override; `auto` keeps deterministic classification.
+    #[serde(default)]
+    intent: Option<String>,
 }
 
 fn hybrid_search_env_enabled() -> bool {
@@ -236,6 +240,8 @@ async fn list_memory(
     }
     search_options.surface = RetrievalSurface::from_param_and_env(q.surface.as_deref());
     search_options.path = RetrievalPath::from_param_and_env(q.path.as_deref());
+    search_options.intent_override = RetrievalIntent::parse_override(q.intent.as_deref())
+        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
     search_options.limit = 200;
 
     let q_raw =
@@ -280,6 +286,9 @@ async fn list_memory(
                         "expansion_terms": meta.expansion_terms,
                         "retrieval_path": meta.retrieval_path,
                         "retrieval_surface": meta.retrieval_surface,
+                        "route_plan": meta.route_plan,
+                        "fusion_strategy": meta.fusion_strategy,
+                        "candidate_counts": meta.candidate_counts,
                         "filters": {
                             "latest_only": search_options.latest_only,
                             "entity_type": search_options.entity_type,
@@ -666,14 +675,22 @@ async fn create_memory(
         Some(actor.clone()),
     );
 
-    let memory_id = super::memory_arbitrator::write_memory_tx(&mut tx, &mut req)
+    let memory_id = match super::memory_arbitrator::write_memory_tx(&mut tx, &mut req)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
+        .map_err(db_err_json)?
+    {
+        super::memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
+        super::memory_arbitrator::MemoryWriteTxOutcome::Denied { receipt } => {
+            let denial = super::memory_arbitrator::memory_denial_error(&receipt);
+            super::memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, receipt)
+                .await
+                .map_err(db_err_json)?;
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({ "error": denial.to_string(), "code": "memory_admission_denied" })),
+            ));
+        }
+    };
 
     let row = sqlx::query_as::<_, CompanyMemoryRow>(
         r#"SELECT id, company_id, scope, company_agent_id, title, body, tags, source,

@@ -1,5 +1,7 @@
 //! Retrieval policy: L0/L1 vs full-body surface, fast vs deep paths, context + artifact filters.
 
+use serde::{Deserialize, Serialize};
+
 /// Pre-built artifact taxonomy (Nexus-style), distinct from `kind` (general/broadcast).
 pub const ARTIFACT_TYPES: &[&str] = &[
     "general",
@@ -11,7 +13,8 @@ pub const ARTIFACT_TYPES: &[&str] = &[
     "context_map",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RetrievalSurface {
     /// Index and rank on `summary_l0` + `summary_l1` (+ title at entry level). Default.
     L0L1,
@@ -113,7 +116,9 @@ pub fn normalize_artifact_type(raw: Option<&str>) -> Result<String, &'static str
     if ARTIFACT_TYPES.contains(&t.as_str()) {
         Ok(t)
     } else {
-        Err("artifact_type must be one of: general, playbook, kpi, policy_snippet, briefing, runbook, context_map")
+        Err(
+            "artifact_type must be one of: general, playbook, kpi, policy_snippet, briefing, runbook, context_map",
+        )
     }
 }
 

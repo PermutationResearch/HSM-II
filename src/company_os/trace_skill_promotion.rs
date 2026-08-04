@@ -5,13 +5,13 @@
 //! through the existing company_skills catalog read by worker context.
 
 use axum::{
+    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -20,8 +20,8 @@ use crate::console::ConsoleState;
 use super::{
     no_db,
     work_package_governance::{
-        delegation_enforced_tx, governance_context_tx, redact_secret_text, redact_value,
-        resolve_principal_tx, with_governance, SCOPE_TRACE_PROMOTION,
+        SCOPE_TRACE_PROMOTION, delegation_enforced_tx, governance_context_tx, redact_secret_text,
+        redact_value, resolve_principal_tx, with_governance,
     },
 };
 
@@ -1016,9 +1016,25 @@ async fn verify_trace_skill_promotion(
             row.proposed_memory_tags.clone(),
             &verifier,
         );
-        let id = super::memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
+        let id = match super::memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
             .await
-            .map_err(db_err)?;
+            .map_err(db_err)?
+        {
+            super::memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
+            super::memory_arbitrator::MemoryWriteTxOutcome::Denied { receipt } => {
+                let denial = super::memory_arbitrator::memory_denial_error(&receipt);
+                super::memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, receipt)
+                    .await
+                    .map_err(db_err)?;
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": "memory_admission_denied",
+                        "error": denial.to_string(),
+                    })),
+                ));
+            }
+        };
         Some((id, mem_req.title, mem_req.body))
     } else {
         None
@@ -1560,33 +1576,30 @@ mod governance_adoption_tests {
         // dependent constraint so the drifted same-named index can be seeded
         // for the drift-guard check. SQLx gives this test an isolated database,
         // so these fixture-only drops cannot escape the test database.
+        // Derive the dependent foreign keys from the catalog rather than
+        // listing them. A hand-written list silently goes stale the moment
+        // anyone adds an FK against tasks(company_id,id) — and it had, so this
+        // fixture failed with "cannot drop index ... other objects depend on
+        // it" for eleven constraints that were added after the list was
+        // written. The failure looked like a drift-guard regression and was
+        // really just fixture rot, which is the worst kind of red test.
         sqlx::raw_sql(
-            r#"ALTER TABLE company_validation_attempts
-                   DROP CONSTRAINT company_validation_attempts_task_tenant_fk;
-               ALTER TABLE company_validation_proofs
-                   DROP CONSTRAINT company_validation_proofs_source_task_tenant_fk;
-               ALTER TABLE company_vcs_workspace_intents
-                   DROP CONSTRAINT company_vcs_workspace_intents_task_tenant_fk;
-               ALTER TABLE bead_task_correlations
-                   DROP CONSTRAINT bead_task_correlations_task_tenant_fk;
-               ALTER TABLE task_run_snapshots
-                   DROP CONSTRAINT task_run_snapshots_task_tenant_fk;
-               ALTER TABLE company_tool_cycle_checkpoints
-                   DROP CONSTRAINT company_tool_cycle_checkpoints_task_tenant_fk;
-               ALTER TABLE company_flywheel_selection_decisions
-                   DROP CONSTRAINT company_flywheel_selection_decisions_task_fk;
-               ALTER TABLE company_bead_outbox_operations
-                   DROP CONSTRAINT company_bead_outbox_task_fk;
-               ALTER TABLE company_flywheel_bead_evidence
-                   DROP CONSTRAINT company_flywheel_bead_evidence_task_fk;
-               ALTER TABLE company_flywheel_admission_overrides
-                   DROP CONSTRAINT company_flywheel_admission_overrides_task_fk;
-               ALTER TABLE company_flywheel_selection_slates
-                   DROP CONSTRAINT company_flywheel_selection_slates_task_fk;
-               ALTER TABLE company_flywheel_selection_slate_candidates
-                   DROP CONSTRAINT company_flywheel_slate_candidates_task_fk;
-               ALTER TABLE company_task_terminal_break_glass
-                   DROP CONSTRAINT company_task_terminal_break_glass_task_fk;
+            r#"DO $$
+               DECLARE dependent record;
+               BEGIN
+                   FOR dependent IN
+                       SELECT c.conrelid::regclass AS table_name, c.conname
+                         FROM pg_constraint c
+                        WHERE c.contype = 'f'
+                          AND c.conindid = 'uq_tasks_company_id_id'::regclass
+                   LOOP
+                       EXECUTE format(
+                           'ALTER TABLE %s DROP CONSTRAINT %I',
+                           dependent.table_name,
+                           dependent.conname
+                       );
+                   END LOOP;
+               END $$;
                DROP INDEX uq_tasks_company_id_id;
                CREATE UNIQUE INDEX uq_tasks_company_id_id ON tasks(id,company_id);"#,
         )

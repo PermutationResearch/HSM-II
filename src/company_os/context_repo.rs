@@ -1,15 +1,15 @@
 //! Context repository HTTP API: layout contract, publish into shared memory (hybrid / “supermemory”), rollback.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
-use sqlx::types::Json as SqlxJson;
+use serde_json::{Value, json};
 use sqlx::PgPool;
+use sqlx::types::Json as SqlxJson;
 use std::path::PathBuf;
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -27,8 +27,8 @@ type PublishRow = (
 
 use crate::console::ConsoleState;
 use crate::harness::context_repo::{
-    default_manifest_for_session, ContextRepoManifest, CONTEXT_REPO_FORMAT_VERSION, INDEX_FILE,
-    MANIFEST_FILE, NOTES_DIR, SNAPSHOTS_DIR,
+    CONTEXT_REPO_FORMAT_VERSION, ContextRepoManifest, INDEX_FILE, MANIFEST_FILE, NOTES_DIR,
+    SNAPSHOTS_DIR, default_manifest_for_session,
 };
 use crate::harness::context_repo::{repo_root_for_company_home, sanitize_session_key};
 
@@ -436,9 +436,19 @@ async fn post_publish(
         s0,
         s1,
     );
-    let memory_id = super::memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
+    let memory_id = match super::memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
         .await
-        .map_err(|e| db_err("publish_insert_memory", &e))?;
+        .map_err(|e| db_err("publish_insert_memory", &e))?
+    {
+        super::memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
+        super::memory_arbitrator::MemoryWriteTxOutcome::Denied { receipt } => {
+            let denial = super::memory_arbitrator::memory_denial_error(&receipt);
+            super::memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, receipt)
+                .await
+                .map_err(|e| db_err("publish_memory_denial_receipt", &e))?;
+            return Err(db_err("publish_insert_memory", &denial));
+        }
+    };
     if let Some(old_id) = old_memory_id {
         let eid: Uuid = sqlx::query_scalar(
             r#"INSERT INTO memory_edges (company_id, from_memory_id, to_memory_id, relation_type, confidence, metadata)

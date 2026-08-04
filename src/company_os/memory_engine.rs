@@ -5,15 +5,15 @@ use std::path::{Path as StdPath, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, PgPool, Postgres, Transaction};
@@ -34,12 +34,13 @@ type MemSearchRow = (
 use crate::console::ConsoleState;
 use crate::tools::security::validate_outbound_url;
 
+use super::adaptive_retrieval::RetrievalIntent;
 use super::company_memory_hybrid::{
     self as hybrid, HybridMatch, HybridSearchOptions, SupportingChunk,
 };
 use super::memory_retrieval::{
-    artifact_type_from_tags, context_key_from_tags, normalize_artifact_type,
-    text_for_embedding_l0_l1, RetrievalPath, RetrievalSurface,
+    RetrievalPath, RetrievalSurface, artifact_type_from_tags, context_key_from_tags,
+    normalize_artifact_type, text_for_embedding_l0_l1,
 };
 use super::memory_summaries::derive_summary_l0_l1;
 use super::no_db;
@@ -393,6 +394,8 @@ struct RetrievalDebugQuery {
     surface: Option<String>,
     #[serde(default)]
     path: Option<String>,
+    #[serde(default)]
+    intent: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1118,7 +1121,14 @@ async fn persist_memory_from_artifact(
             chunk_count,
         }),
     };
-    let memory_id = super::memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req).await?;
+    let memory_id = match super::memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req).await? {
+        super::memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
+        super::memory_arbitrator::MemoryWriteTxOutcome::Denied { receipt } => {
+            let denial = super::memory_arbitrator::memory_denial_error(&receipt);
+            super::memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, receipt).await?;
+            return Err(denial.into());
+        }
+    };
 
     sqlx::query(
         r#"UPDATE memory_artifacts
@@ -1871,7 +1881,7 @@ async fn get_memory_inspect(
     })))
 }
 
-fn build_search_options(q: &RetrievalDebugQuery) -> HybridSearchOptions {
+fn build_search_options(q: &RetrievalDebugQuery) -> Result<HybridSearchOptions, &'static str> {
     let scope = q.scope.as_deref().unwrap_or("shared");
     let mut opts =
         HybridSearchOptions::for_scope(scope, q.company_agent_id.unwrap_or_else(Uuid::nil));
@@ -1896,8 +1906,9 @@ fn build_search_options(q: &RetrievalDebugQuery) -> HybridSearchOptions {
     }
     opts.surface = RetrievalSurface::from_param_and_env(q.surface.as_deref());
     opts.path = RetrievalPath::from_param_and_env(q.path.as_deref());
+    opts.intent_override = RetrievalIntent::parse_override(q.intent.as_deref())?;
     opts.limit = q.limit.unwrap_or(24).clamp(1, 100);
-    opts
+    Ok(opts)
 }
 
 pub async fn build_memory_context_addon(
@@ -1996,7 +2007,8 @@ async fn get_retrieval_debug(
             Json(json!({ "error": "q required" })),
         ));
     }
-    let options = build_search_options(&query);
+    let options = build_search_options(&query)
+        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
     let (matches, meta) = hybrid::hybrid_search_memory_debug(pool, company_id, q, &options)
         .await
         .map_err(|e| ingest_db_err("get_retrieval_debug", &e))?;
@@ -2007,6 +2019,11 @@ async fn get_retrieval_debug(
             "channels": meta.channels,
             "reranked": meta.reranked,
             "expansion_terms": meta.expansion_terms,
+            "retrieval_path": meta.retrieval_path,
+            "retrieval_surface": meta.retrieval_surface,
+            "route_plan": meta.route_plan,
+            "fusion_strategy": meta.fusion_strategy,
+            "candidate_counts": meta.candidate_counts,
         },
         "matches": matches,
     })))

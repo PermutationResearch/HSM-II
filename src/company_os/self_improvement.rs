@@ -825,7 +825,8 @@ async fn persist_apply_artifacts_tx(
         rule,
         actor,
     );
-    let memory_id = memory_arbitrator::write_memory_tx(tx, &mut mem_req).await?;
+    let memory_id =
+        memory_arbitrator::write_memory_tx_legacy_receipt_in_transaction(tx, &mut mem_req).await?;
 
     let skill_slug = format!(
         "self-improve-{}",

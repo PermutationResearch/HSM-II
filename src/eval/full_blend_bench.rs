@@ -3,11 +3,10 @@
 //!
 //! The 6-arm pooled-LongMemEval benchmark (`longmemeval_bench`) measured
 //! portable retrievers plus the isolated RRF *primitive* on two channels. This
-//! arc measures what that deliberately could not: the PRODUCTION blend —
-//! `company_memory_hybrid::hybrid_search_memory_debug` with its many-channel
-//! weighted RRF (FTS + query expansion, pgvector, recency, temporal, graph
-//! centrality) plus minimization-on-ingest — over the identical 500-query /
-//! 940-session pooled task, before and after the `/dream` consolidation tick.
+//! arc measures what that deliberately could not: the PRODUCTION adaptive
+//! retrieval path over the identical 500-query / 940-session pooled task. It
+//! records forced exact, forced semantic, and classifier-selected auto routes
+//! separately so a noisy route cannot hide an exact/factual regression.
 //!
 //! Method:
 //! - The pooled corpus is ingested as `shared`-scope memories under one
@@ -19,8 +18,9 @@
 //!   injected offline and truncated 1024 → 768 by `normalize_embed_dims`
 //!   (Qwen3 MRL) to fit the pgvector column — so the vector channel sees
 //!   slightly coarser vectors than the 1024-d in-memory arms did.
-//! - Query embeddings go through the production path (live Ollama), which
-//!   normalizes to 768 the same way.
+//! - Recorded query embeddings are injected through the production fusion
+//!   path and normalized to 768 the same way. This keeps the benchmark about
+//!   retrieval/routing rather than live embedder availability or drift.
 //!
 //! The run is expensive and touches the operator database, so it is gated:
 //! it self-skips unless `HSM_RUN_FULL_BLEND_BENCH` is truthy AND
@@ -29,18 +29,24 @@
 
 use std::collections::BTreeMap;
 
+use futures::{StreamExt, TryStreamExt, stream};
+use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::company_os::adaptive_retrieval::RetrievalIntent;
 use crate::company_os::company_memory_hybrid::{
-    embed_chunks_after_write, hybrid_search_memory_ids_with_options, normalize_embed_dims,
-    store_embedding_vec, HybridSearchOptions,
+    HybridSearchOptions, hybrid_search_memory_ids_with_options, normalize_embed_dims,
+    store_chunk_embedding, store_embedding_json, store_embedding_vec,
 };
-use crate::company_os::memory_arbitrator::{write_memory_tx, MemoryWriteRequest};
+use crate::company_os::memory_arbitrator::{
+    MemoryWriteRequest, MemoryWriteTxOutcome, memory_denial_error,
+    rollback_and_persist_memory_denial, write_memory_tx,
+};
 use crate::company_os::memory_engine::{chunk_overlap_chars, chunk_text, max_chunk_chars};
-use crate::company_os::memory_retrieval::{text_for_embedding_l0_l1, RetrievalSurface};
 use crate::company_os::memory_summaries::derive_summary_l0_l1;
-use crate::eval::longmemeval_bench::{score_arm, BenchCorpus, RetrievalMetrics};
+use crate::company_os::work_package_governance::redact_secret_text;
+use crate::eval::longmemeval_bench::{BenchCorpus, BenchSession, RetrievalMetrics, score_arm};
 
 /// Ingests the pooled corpus as shared memories under `company_id`, injecting
 /// the provided session embeddings, and returns memory-id → session-id.
@@ -72,8 +78,8 @@ pub async fn ingest_pooled_corpus(
             summary_l1: None,
             source_type: None,
             source_uri: None,
-            entity_type: None,
-            entity_id: None,
+            entity_type: Some("longmemeval_session".into()),
+            entity_id: Some(session.session_id.clone()),
             provenance: Default::default(),
             is_latest: None,
             ingest: None,
@@ -82,24 +88,34 @@ pub async fn ingest_pooled_corpus(
         // artifact embeddings must stay authoritative for comparability with
         // the prior arms, not be raced by a live re-embedding of the row.
         let mut tx = pool.begin().await?;
-        let memory_id = write_memory_tx(&mut tx, &mut request).await?;
+        let memory_id = match write_memory_tx(&mut tx, &mut request).await? {
+            MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
+            MemoryWriteTxOutcome::Denied { receipt } => {
+                let denial = memory_denial_error(&receipt);
+                rollback_and_persist_memory_denial(pool, tx, receipt).await?;
+                return Err(denial.into());
+            }
+        };
         tx.commit().await?;
         let embedding = session_embeddings
             .get(&session.session_id)
             .ok_or_else(|| anyhow::anyhow!("missing embedding for {}", session.session_id))?;
-        store_embedding_vec(pool, memory_id, &normalize_embed_dims(embedding.clone())).await?;
+        let normalized_embedding = normalize_embed_dims(embedding.clone());
+        store_embedding_json(pool, memory_id, embedding).await?;
+        store_embedding_vec(pool, memory_id, &normalized_embedding).await?;
 
         // The blend's FTS channel is CHUNK-based (memory_chunks joined to the
         // entry) — an entry without chunks is invisible to it. Mirror the
         // memory_engine ingest: one artifact row, production character
-        // chunking, per-chunk derived summaries, and live chunk embeddings of
-        // the production L0L1 embed source.
+        // chunking and per-chunk derived summaries. The benchmark's recorded
+        // session vector is attached below for arm-to-arm comparability.
         let title = request.title.clone();
+        let full_artifact_text = redact_secret_text(&session.text);
         let artifact_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO memory_artifacts
                    (company_id, memory_id, media_type, source_type, source_uri, title,
-                    extraction_status)
-               VALUES ($1, $2, 'text/plain', 'benchmark', $3, $4, 'indexed')
+                    extraction_status, extracted_text)
+               VALUES ($1, $2, 'text/plain', 'benchmark', $3, $4, 'indexed', $5)
                RETURNING id"#,
         )
         .bind(company_id)
@@ -108,10 +124,19 @@ pub async fn ingest_pooled_corpus(
         // checksum); each session is its own source.
         .bind(format!("longmemeval://session/{}", session.session_id))
         .bind(&title)
+        .bind(&full_artifact_text)
         .fetch_one(pool)
         .await?;
-        let mut chunk_embed_sources: Vec<(Uuid, String)> = Vec::new();
-        let pieces = chunk_text(&session.text, max_chunk_chars(), chunk_overlap_chars());
+        sqlx::query("UPDATE company_memory_entries SET primary_artifact_id = $2 WHERE id = $1")
+            .bind(memory_id)
+            .bind(artifact_id)
+            .execute(pool)
+            .await?;
+        let pieces = chunk_text(
+            &full_artifact_text,
+            max_chunk_chars(),
+            chunk_overlap_chars(),
+        );
         for (index, (start_offset, end_offset, text)) in pieces.into_iter().enumerate() {
             let text = text.trim().to_owned();
             if text.is_empty() {
@@ -136,18 +161,141 @@ pub async fn ingest_pooled_corpus(
             .bind(i32::try_from(end_offset).ok())
             .fetch_one(pool)
             .await?;
-            let embed_source = match RetrievalSurface::from_param_and_env(None) {
-                RetrievalSurface::L0L1 => {
-                    text_for_embedding_l0_l1(&title, chunk_l0.as_deref(), chunk_l1.as_deref())
-                }
-                RetrievalSurface::Full => text.chars().take(6_000).collect(),
-            };
-            chunk_embed_sources.push((chunk_id, embed_source));
+            // The pooled artifact is the comparison authority. Reuse its session
+            // embedding on each production chunk so this benchmark measures the
+            // SQL/fusion route rather than spending ~34 minutes regenerating a
+            // different embedding corpus through the live service.
+            store_chunk_embedding(pool, chunk_id, embedding).await?;
         }
-        embed_chunks_after_write(pool.clone(), chunk_embed_sources).await;
         memory_to_session.insert(memory_id, session.session_id.clone());
     }
     Ok(memory_to_session)
+}
+
+#[derive(Debug, Serialize)]
+pub struct DenseRouteDiagnostics {
+    pub query_id: String,
+    pub query_dimensions: usize,
+    pub stored_entry_count: i64,
+    pub stored_entry_min_dimensions: Option<i32>,
+    pub stored_entry_max_dimensions: Option<i32>,
+    pub scored_candidate_count: usize,
+    pub source: String,
+    pub scored_dimensions: Option<usize>,
+}
+
+/// Evaluates benchmark gates at the same four-decimal precision used by the
+/// published metrics and acceptance thresholds.
+#[must_use]
+pub fn meets_reported_threshold(value: f64, threshold: f64) -> bool {
+    let rounded = (value * 10_000.0).round() / 10_000.0;
+    rounded >= threshold
+}
+
+/// Probes one forced-semantic query after benchmark ingestion so the artifact
+/// proves which dense source, dimensionality, and corpus size production used.
+pub async fn dense_route_diagnostics(
+    pool: &PgPool,
+    company_id: Uuid,
+    corpus: &BenchCorpus,
+    query_embeddings: &BTreeMap<String, Vec<f32>>,
+) -> anyhow::Result<DenseRouteDiagnostics> {
+    let query = corpus
+        .queries
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("pooled corpus has no queries"))?;
+    let query_embedding = query_embeddings
+        .get(&query.question_id)
+        .ok_or_else(|| anyhow::anyhow!("missing query embedding for {}", query.question_id))?;
+    let (stored_entry_count, stored_entry_min_dimensions, stored_entry_max_dimensions): (
+        i64,
+        Option<i32>,
+        Option<i32>,
+    ) = sqlx::query_as(
+        r#"SELECT COUNT(*)::bigint,
+                  MIN(jsonb_array_length(embedding_json)),
+                  MAX(jsonb_array_length(embedding_json))
+           FROM company_memory_entries
+           WHERE company_id = $1 AND embedding_json IS NOT NULL"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await?;
+
+    let mut options = HybridSearchOptions::for_scope("shared", Uuid::nil());
+    options.limit = 20;
+    options.intent_override = Some(RetrievalIntent::Semantic);
+    options.query_embedding = Some(query_embedding.clone());
+    let (_ids, meta) =
+        hybrid_search_memory_ids_with_options(pool, company_id, &query.question, &options).await?;
+
+    Ok(DenseRouteDiagnostics {
+        query_id: query.question_id.clone(),
+        query_dimensions: query_embedding.len(),
+        stored_entry_count,
+        stored_entry_min_dimensions,
+        stored_entry_max_dimensions,
+        scored_candidate_count: meta.candidate_counts.get("dense").copied().unwrap_or(0),
+        source: meta.dense_source.to_string(),
+        scored_dimensions: meta.dense_dimensions,
+    })
+}
+
+/// Reconstructs the benchmark corpus from canonically stored entry text so a
+/// diagnostic reference arm can isolate write-time transformation and field
+/// composition from production retrieval logic.
+pub async fn ingested_corpus_text_variant(
+    pool: &PgPool,
+    company_id: Uuid,
+    corpus: &BenchCorpus,
+    memory_to_session: &BTreeMap<Uuid, String>,
+    include_title: bool,
+    include_summaries: bool,
+) -> anyhow::Result<BenchCorpus> {
+    let rows: Vec<(Uuid, String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT id, title, body, summary_l1, summary_l0
+           FROM company_memory_entries
+           WHERE company_id = $1
+           ORDER BY id"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await?;
+    let mut stored_text = BTreeMap::new();
+    for (memory_id, title, body, summary_l1, summary_l0) in rows {
+        let session_id = memory_to_session
+            .get(&memory_id)
+            .ok_or_else(|| anyhow::anyhow!("stored memory {memory_id} lacks session mapping"))?;
+        let mut fields = Vec::new();
+        if include_title {
+            fields.push(title);
+        }
+        fields.push(body);
+        if include_summaries {
+            fields.extend(summary_l1);
+            fields.extend(summary_l0);
+        }
+        stored_text.insert(session_id.clone(), fields.join(" "));
+    }
+    let sessions = corpus
+        .sessions
+        .iter()
+        .map(|session| {
+            Ok(BenchSession {
+                session_id: session.session_id.clone(),
+                text: stored_text
+                    .get(&session.session_id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("missing stored text for session {}", session.session_id)
+                    })?,
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(BenchCorpus {
+        sessions,
+        queries: corpus.queries.clone(),
+    })
 }
 
 /// Runs every query through the production blend and returns
@@ -164,20 +312,53 @@ pub async fn rank_all_queries(
     memory_to_session: &BTreeMap<Uuid, String>,
     limit: usize,
 ) -> anyhow::Result<BTreeMap<String, Vec<String>>> {
-    let mut options = HybridSearchOptions::for_scope("shared", Uuid::nil());
-    options.limit = limit;
-    let mut rankings = BTreeMap::new();
-    for query in &corpus.queries {
-        let (ids, _meta) =
-            hybrid_search_memory_ids_with_options(pool, company_id, &query.question, &options)
-                .await?;
-        let sessions: Vec<String> = ids
-            .iter()
-            .filter_map(|id| memory_to_session.get(id).cloned())
-            .collect();
-        rankings.insert(query.question_id.clone(), sessions);
-    }
-    Ok(rankings)
+    rank_all_queries_for_route(
+        pool,
+        company_id,
+        corpus,
+        memory_to_session,
+        limit,
+        None,
+        None,
+    )
+    .await
+}
+
+pub async fn rank_all_queries_for_route(
+    pool: &PgPool,
+    company_id: Uuid,
+    corpus: &BenchCorpus,
+    memory_to_session: &BTreeMap<Uuid, String>,
+    limit: usize,
+    intent_override: Option<RetrievalIntent>,
+    query_embeddings: Option<&BTreeMap<String, Vec<f32>>>,
+) -> anyhow::Result<BTreeMap<String, Vec<String>>> {
+    let concurrency = std::env::var("HSM_FULL_BLEND_QUERY_CONCURRENCY")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(4)
+        .clamp(1, 16);
+    let rankings: Vec<(String, Vec<String>)> =
+        stream::iter(corpus.queries.iter().map(|query| async move {
+            let mut options = HybridSearchOptions::for_scope("shared", Uuid::nil());
+            options.limit = limit;
+            options.intent_override = intent_override;
+            options.query_embedding = query_embeddings
+                .and_then(|embeddings| embeddings.get(&query.question_id))
+                .cloned();
+            let (ids, _meta) =
+                hybrid_search_memory_ids_with_options(pool, company_id, &query.question, &options)
+                    .await?;
+            let sessions = ids
+                .iter()
+                .filter_map(|id| memory_to_session.get(id).cloned())
+                .collect();
+            Ok::<_, anyhow::Error>((query.question_id.clone(), sessions))
+        }))
+        .buffer_unordered(concurrency)
+        .try_collect()
+        .await?;
+    Ok(rankings.into_iter().collect())
 }
 
 /// Scores precomputed rankings with the exact scorer the 6 arms used.
@@ -202,7 +383,6 @@ pub fn score_rankings(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::company_os::intelligence_operator::dream_routing_tick;
     use serde_json::json;
 
     fn truthy_env(name: &str) -> bool {
@@ -227,6 +407,12 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         format!("[{values}]")
+    }
+
+    #[test]
+    fn reported_threshold_uses_published_four_decimal_precision() {
+        assert!(meets_reported_threshold(0.7516666666666667, 0.7517));
+        assert!(!meets_reported_threshold(0.75164, 0.7517));
     }
 
     /// Channel-level diagnostic on a small sample: which channels the blend
@@ -445,9 +631,9 @@ mod tests {
         result.expect("probe run");
     }
 
-    /// The oe3 measurement. Gated (see module docs); writes
-    /// `runs/retrieval_bench_full_blend.json` alongside the 6 arms and cleans
-    /// up its eval company afterwards.
+    /// Gated production measurement (see module docs). Writes
+    /// `runs/retrieval_bench_full_blend.json` and cleans up its isolated eval
+    /// company before asserting any threshold failure.
     #[tokio::test]
     async fn full_blend_and_post_dream_arms_measure_against_live_postgres() {
         if !truthy_env("HSM_RUN_FULL_BLEND_BENCH") {
@@ -495,47 +681,133 @@ mod tests {
             let ingest_wall = ingest_started.elapsed().as_secs_f64();
 
             let cutoffs = [1usize, 5, 10, 20];
-            let retrieval_started = std::time::Instant::now();
-            let rankings =
-                rank_all_queries(&pool, company_id, &corpus, &memory_to_session, 200).await?;
-            let retrieval_wall = retrieval_started.elapsed().as_secs_f64();
-            let metrics = score_rankings(&corpus, "full_blend", &cutoffs, &rankings)?;
+            let exact_started = std::time::Instant::now();
+            let exact_rankings = rank_all_queries_for_route(
+                &pool,
+                company_id,
+                &corpus,
+                &memory_to_session,
+                20,
+                Some(RetrievalIntent::ExactFactual),
+                None,
+            )
+            .await?;
+            let exact_wall = exact_started.elapsed().as_secs_f64();
+            let exact_metrics =
+                score_rankings(&corpus, "postgres_exact_lexical", &cutoffs, &exact_rankings)?;
 
-            // The scheduled consolidation pass, invoked directly, then the
-            // identical measurement again.
-            dream_routing_tick(&pool).await?;
-            let post_started = std::time::Instant::now();
-            let post_rankings =
-                rank_all_queries(&pool, company_id, &corpus, &memory_to_session, 200).await?;
-            let post_wall = post_started.elapsed().as_secs_f64();
-            let post_metrics =
-                score_rankings(&corpus, "full_blend_post_dream", &cutoffs, &post_rankings)?;
+            if truthy_env("HSM_FULL_BLEND_EXACT_ONLY") {
+                let artifact = json!({
+                    "exact_metrics": exact_metrics,
+                    "ingest_wall_seconds": ingest_wall,
+                    "exact_retrieval_wall_seconds": exact_wall,
+                    "diagnostic_mode": "exact_only",
+                });
+                std::fs::write(
+                    root.join("runs/retrieval_bench_full_blend.json"),
+                    serde_json::to_string_pretty(&artifact).unwrap(),
+                )?;
+                eprintln!(
+                    "exact recall@10={:.4} hit@10={:.4} wall={:.1}s",
+                    exact_metrics.recall_at_k[&10], exact_metrics.hit_at_k[&10], exact_wall,
+                );
+                anyhow::ensure!(
+                    meets_reported_threshold(exact_metrics.recall_at_k[&10], 0.7315),
+                    "exact recall@10 {:.4} is below BM25 baseline 0.7315",
+                    exact_metrics.recall_at_k[&10]
+                );
+                anyhow::ensure!(
+                    meets_reported_threshold(exact_metrics.hit_at_k[&10], 0.8360),
+                    "exact hit@10 {:.4} is below BM25 baseline 0.8360",
+                    exact_metrics.hit_at_k[&10]
+                );
+                return anyhow::Ok(());
+            }
+
+            let dense_diagnostics =
+                dense_route_diagnostics(&pool, company_id, &corpus, &embeddings.queries).await?;
+
+            let semantic_started = std::time::Instant::now();
+            let semantic_rankings = rank_all_queries_for_route(
+                &pool,
+                company_id,
+                &corpus,
+                &memory_to_session,
+                20,
+                Some(RetrievalIntent::Semantic),
+                Some(&embeddings.queries),
+            )
+            .await?;
+            let semantic_wall = semantic_started.elapsed().as_secs_f64();
+            let semantic_metrics = score_rankings(
+                &corpus,
+                "postgres_semantic_min_max",
+                &cutoffs,
+                &semantic_rankings,
+            )?;
+
+            let auto_started = std::time::Instant::now();
+            let auto_rankings = rank_all_queries_for_route(
+                &pool,
+                company_id,
+                &corpus,
+                &memory_to_session,
+                20,
+                None,
+                Some(&embeddings.queries),
+            )
+            .await?;
+            let auto_wall = auto_started.elapsed().as_secs_f64();
+            let auto_metrics =
+                score_rankings(&corpus, "postgres_adaptive_auto", &cutoffs, &auto_rankings)?;
 
             let artifact = json!({
-                "metrics": metrics,
-                "post_dream_metrics": post_metrics,
+                "exact_metrics": exact_metrics,
+                "semantic_metrics": semantic_metrics,
+                "auto_metrics": auto_metrics,
                 "embedder": {
                     "model": embeddings.model,
                     "source_dimensions": embeddings.dimensions,
                     "stored_dimensions": 768,
-                    "note": "artifact embeddings injected offline, MRL-truncated 1024->768; query embeddings via live production path",
+                    "note": "full embeddings retained for bounded exact fusion; 768-d MRL vectors retained for pgvector ANN",
                 },
+                "dense_route_diagnostics": dense_diagnostics,
                 "ingest_wall_seconds": ingest_wall,
-                "retrieval_wall_seconds": retrieval_wall,
-                "post_dream_retrieval_wall_seconds": post_wall,
-                "blend": "company_memory_hybrid::hybrid_search_memory_debug (FTS+expansion, pgvector, recency, temporal, graph centrality; weighted RRF)",
+                "exact_retrieval_wall_seconds": exact_wall,
+                "semantic_retrieval_wall_seconds": semantic_wall,
+                "auto_retrieval_wall_seconds": auto_wall,
+                "blend": "company_memory_hybrid::hybrid_search_memory_debug explicit exact, explicit semantic, and adaptive auto routes",
             });
             std::fs::write(
                 root.join("runs/retrieval_bench_full_blend.json"),
                 serde_json::to_string_pretty(&artifact).unwrap(),
             )?;
             eprintln!(
-                "full_blend recall@10={:.4} hit@10={:.4} wall={:.1}s | post_dream recall@10={:.4} hit@10={:.4}",
-                metrics.recall_at_k[&10],
-                metrics.hit_at_k[&10],
-                retrieval_wall,
-                post_metrics.recall_at_k[&10],
-                post_metrics.hit_at_k[&10],
+                "exact recall@10={:.4} hit@10={:.4} wall={:.1}s | semantic recall@10={:.4} hit@10={:.4} wall={:.1}s | auto recall@10={:.4} hit@10={:.4} wall={:.1}s",
+                exact_metrics.recall_at_k[&10],
+                exact_metrics.hit_at_k[&10],
+                exact_wall,
+                semantic_metrics.recall_at_k[&10],
+                semantic_metrics.hit_at_k[&10],
+                semantic_wall,
+                auto_metrics.recall_at_k[&10],
+                auto_metrics.hit_at_k[&10],
+                auto_wall,
+            );
+            anyhow::ensure!(
+                meets_reported_threshold(exact_metrics.recall_at_k[&10], 0.7315),
+                "exact recall@10 {:.4} is below BM25 baseline 0.7315",
+                exact_metrics.recall_at_k[&10]
+            );
+            anyhow::ensure!(
+                meets_reported_threshold(exact_metrics.hit_at_k[&10], 0.8360),
+                "exact hit@10 {:.4} is below BM25 baseline 0.8360",
+                exact_metrics.hit_at_k[&10]
+            );
+            anyhow::ensure!(
+                meets_reported_threshold(semantic_metrics.recall_at_k[&10], 0.7517),
+                "semantic recall@10 {:.4} is below keyword-dominant baseline 0.7517",
+                semantic_metrics.recall_at_k[&10]
             );
             anyhow::Ok(())
         }

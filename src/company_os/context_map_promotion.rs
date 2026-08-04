@@ -1,13 +1,13 @@
 //! Governance-gated promotion of trace-distilled context maps into shared memory.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -230,9 +230,25 @@ async fn verify_context_map_proposal(
         ],
         verifier,
     );
-    let memory_id = memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
+    let memory_id = match memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
         .await
-        .map_err(db_err)?;
+        .map_err(db_err)?
+    {
+        memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
+        memory_arbitrator::MemoryWriteTxOutcome::Denied { receipt } => {
+            let denial = memory_arbitrator::memory_denial_error(&receipt);
+            memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, receipt)
+                .await
+                .map_err(db_err)?;
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "code": "memory_admission_denied",
+                    "error": denial.to_string(),
+                })),
+            ));
+        }
+    };
 
     if let Some(mid) = row.superseded_memory_id {
         let superseded = sqlx::query(
