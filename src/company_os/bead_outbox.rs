@@ -202,8 +202,11 @@ pub(crate) async fn prepare_claim_tx(
         .execute(&mut **tx)
         .await
         .map_err(|error| error.to_string())?;
+    // The task row and tenant/key advisory lock already serialize preparation.
+    // Keep this read compatible with the runtime lane's intentional SELECT-only
+    // access to the outbox ledger; the unique key remains the final backstop.
     if let Some(existing) = sqlx::query_as::<_, OutboxOperation>(
-        "SELECT id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash FROM company_bead_outbox_operations WHERE company_id=$1 AND idempotency_key=$2 FOR UPDATE",
+        "SELECT id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash FROM company_bead_outbox_operations WHERE company_id=$1 AND idempotency_key=$2",
     )
     .bind(request.company_id).bind(key).fetch_optional(&mut **tx).await.map_err(|error| error.to_string())? {
         if existing.request_hash != hash {
@@ -271,7 +274,9 @@ async fn prepare_operation_tx(
         .execute(&mut **tx)
         .await
         .map_err(|error| error.to_string())?;
-    if let Some(existing) = sqlx::query_as::<_, OutboxOperation>("SELECT id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash FROM company_bead_outbox_operations WHERE company_id=$1 AND idempotency_key=$2 FOR UPDATE")
+    // The task row and tenant/key advisory lock already serialize preparation;
+    // callers do not need raw UPDATE authority on the protected outbox ledger.
+    if let Some(existing) = sqlx::query_as::<_, OutboxOperation>("SELECT id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash FROM company_bead_outbox_operations WHERE company_id=$1 AND idempotency_key=$2")
         .bind(request.company_id).bind(key).fetch_optional(&mut **tx).await.map_err(|e| e.to_string())? {
         if existing.request_hash != hash { return Err("idempotency key is bound to a different Beads operation".into()); }
         return Ok((existing, false));

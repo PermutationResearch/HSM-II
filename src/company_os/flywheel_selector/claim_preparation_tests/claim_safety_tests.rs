@@ -429,6 +429,55 @@ async fn sequential_different_claim_keys_leave_exactly_one_live_operation(pool: 
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn runtime_role_can_prepare_and_replay_claim_without_raw_outbox_update(pool: PgPool) {
+    let token = "hsmp_runtime_role_claim";
+    let bead_id = "hsm-runtime-role-claim";
+    let (_, company_id, task_id, _, _) =
+        ready_claim_fence_fixture(&pool, "runtime-role-claim", bead_id, token, None).await;
+    let runtime_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE hsm_company_runtime")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let state = ConsoleState::new(
+        std::path::PathBuf::from("/tmp/hsm-runtime-role-claim"),
+        Some(runtime_pool.clone()),
+    );
+    let request =
+        json!({"task_id":task_id,"bead_id":bead_id,"idempotency_key":"runtime-role-claim"});
+
+    let (created_status, created) =
+        direct_claim_request(state.clone(), company_id, request.clone(), Some(token)).await;
+    assert_eq!(created_status, StatusCode::CREATED, "{created}");
+    let (replay_status, replay) =
+        direct_claim_request(state, company_id, request, Some(token)).await;
+    assert_eq!(replay_status, StatusCode::OK, "{replay}");
+    assert_eq!(replay["operation"]["id"], created["operation"]["id"]);
+    assert_eq!(replay["created"], false);
+
+    let raw_update = sqlx::query(
+        "UPDATE company_bead_outbox_operations SET status='refused' WHERE company_id=$1",
+    )
+    .bind(company_id)
+    .execute(&runtime_pool)
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        raw_update.contains("permission denied for table company_bead_outbox_operations"),
+        "{raw_update}"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn concurrent_different_claim_keys_leave_exactly_one_live_operation(pool: PgPool) {
     let token = "hsmp_concurrent_claim_fence";
     let bead_id = "hsm-concurrent-claim-fence";

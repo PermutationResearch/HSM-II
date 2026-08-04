@@ -230,8 +230,7 @@ async fn existing_refusal_for_key_tx(
            FROM governance_events
            WHERE company_id=$1 AND action='authored_flywheel_claim_refused'
              AND payload->>'idempotency_key'=$2
-           ORDER BY created_at DESC,id DESC LIMIT 1
-           FOR SHARE"#,
+           ORDER BY created_at DESC,id DESC LIMIT 1"#,
     )
     .bind(company_id)
     .bind(idempotency_key)
@@ -247,8 +246,7 @@ async fn governed_operation_hash_tx(
     sqlx::query_scalar(
         r#"SELECT payload->>'claim_preparation_request_hash'
            FROM governance_events
-           WHERE company_id=$1 AND id=$2
-           FOR SHARE"#,
+           WHERE company_id=$1 AND id=$2"#,
     )
     .bind(operation.company_id)
     .bind(operation.receipt_id)
@@ -267,8 +265,7 @@ async fn existing_operation_for_key_tx(
         r#"SELECT id,company_id,bead_id,task_id,run_id,operation,idempotency_key,
                   request_hash,status,receipt_id,created_by,external_observation,resolution_hash
            FROM company_bead_outbox_operations
-           WHERE company_id=$1 AND idempotency_key=$2
-           FOR UPDATE"#,
+           WHERE company_id=$1 AND idempotency_key=$2"#,
     )
     .bind(company_id)
     .bind(idempotency_key)

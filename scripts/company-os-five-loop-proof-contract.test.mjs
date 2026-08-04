@@ -37,6 +37,16 @@ test("five-loop proof is MCP-driven, isolated, crash-capable, and evidence-compl
   assert.match(source, /page\.zero_drift === true/);
   assert.match(source, /worker_supervision\?\.healthy !== true/);
   assert.match(source, /authenticated_runtime_preflight/);
+  assert.match(source, /verified_worker_authority/);
+  assert.match(source, /work-packages\/principal-tokens/);
+  assert.match(source, /work-packages\/delegations/);
+  assert.match(source, /company_os:tasks/);
+  assert.match(source, /company_os:validation/);
+  assert.match(source, /admission-control\/policy\/confirm/);
+  assert.match(source, /flywheel\/claim-offers/);
+  assert.match(source, /current Beads eligibility evidence/);
+  assert.match(source, /governed_worker_claim_handoff/);
+  assert.match(source, /principal_token_persisted: false/);
   assert.match(source, /external_instance_id !== stableExecutor/);
   assert.match(source, /disagrees with the canonical Beads binding/);
 });

@@ -143,12 +143,12 @@ async function run() {
     HSM_COMPANY_MCP_APPROVAL_MODE: "strict",
     HSM_COMPANY_TASK_ACTOR: "five-loop-proof",
   };
-  const apiRequest = async (method, path, body, idempotencyKey) => {
+  const apiRequest = async (method, path, body, idempotencyKey, requestPrincipalToken = principalToken) => {
     const headers = {
       Accept: "application/json",
       Authorization: `Bearer ${bearerToken}`,
       "Content-Type": "application/json",
-      "x-hsm-principal-token": principalToken,
+      "x-hsm-principal-token": requestPrincipalToken,
       "x-hsm-principal-company-id": companyId,
       ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
     };
@@ -199,6 +199,22 @@ async function run() {
     }
   };
   const taskForBead = async (beadId) => (await listTasks()).find((task) => task.title?.startsWith(`${beadId}:`));
+  const projectionProofForBead = async (beadId, taskId) => {
+    let cursor;
+    do {
+      const page = await call("company_os_list_beads_projection_proofs", {
+        company_id: companyId,
+        limit: 500,
+        ...(cursor ? { cursor } : {}),
+      });
+      const proof = page?.proofs?.find((candidate) =>
+        candidate.bead_id === beadId && candidate.task_id === taskId
+      );
+      if (proof) return proof;
+      cursor = page?.next_cursor || undefined;
+    } while (cursor);
+    return null;
+  };
   const runsForTask = async (taskId) => {
     const page = await call("company_os_list_agent_runs", { company_id: companyId, task_id: taskId, limit: 200 });
     return Array.isArray(page?.runs) ? page.runs : [];
@@ -231,6 +247,120 @@ async function run() {
     evidence.fixture_setup.push({ kind: "governed_bead_created", bead_id: issue.id, at: new Date().toISOString() });
     return issue;
   };
+  const ensureProofWorkerAuthority = async () => {
+    const agentsEnvelope = await apiRequest(
+      "GET",
+      `/api/company/companies/${companyId}/agents?limit=500&offset=0`,
+    );
+    let worker = agentsEnvelope?.agents?.find((agent) => agent.name === "codex" && agent.status === "active");
+    if (!worker) {
+      const created = await apiRequest("POST", `/api/company/companies/${companyId}/agents`, {
+        name: "codex",
+        role: "worker",
+        title: "Five-loop proof worker",
+        adapter_type: "codex",
+        adapter_config: { source: "isolated-five-loop-proof" },
+      });
+      worker = created?.agent;
+    }
+    if (!worker?.id) throw new Error("failed to establish the active codex proof worker");
+
+    const issued = await apiRequest(
+      "POST",
+      `/api/company/companies/${companyId}/work-packages/principal-tokens`,
+      { principal: "codex", expires_in_hours: 1, actor: "owner" },
+    );
+    const workerToken = required(issued?.token, "show-once codex principal token");
+
+    const delegations = await apiRequest(
+      "GET",
+      `/api/company/companies/${companyId}/work-packages/delegations?limit=500`,
+    );
+    const requiredScopes = ["company_os:tasks", "company_os:validation"];
+    const workerDelegations = [];
+    for (const actionScope of requiredScopes) {
+      let delegation = delegations?.delegations?.find((candidate) =>
+        candidate.grantee === "codex"
+        && candidate.action_scope === actionScope
+        && candidate.status === "active"
+      );
+      if (!delegation) {
+        const granted = await apiRequest(
+          "POST",
+          `/api/company/companies/${companyId}/work-packages/delegations`,
+          {
+            grantor: "owner",
+            grantee: "codex",
+            action_scope: actionScope,
+            expires_in_hours: 1,
+            actor: "owner",
+          },
+        );
+        delegation = granted?.delegation;
+      }
+      if (!delegation?.id) throw new Error(`failed to establish codex ${actionScope} delegation`);
+      workerDelegations.push(delegation);
+    }
+
+    const policy = await apiRequest(
+      "POST",
+      `/api/company/companies/${companyId}/admission-control/policy/confirm`,
+      {
+        agent_ref: "codex",
+        autonomy_enabled: true,
+        kill_switch: false,
+        max_concurrent_runs: 2,
+        daily_budget_cents: 10_000,
+        agent_monthly_budget_cents: 10_000,
+        actor: "owner",
+      },
+    );
+    evidence.fixture_setup.push({
+      kind: "verified_worker_authority",
+      at: new Date().toISOString(),
+      agent_id: worker.id,
+      principal_token_id: issued.token_id,
+      delegation_ids: workerDelegations.map((delegation) => delegation.id),
+      policy_receipt_id: policy?.receiptId ?? policy?.receipt_id ?? null,
+      // The show-once credential is intentionally never persisted in evidence.
+      principal_token_persisted: false,
+    });
+    return workerToken;
+  };
+  const prepareAndAwaitClaim = async (bead, task, workerToken) => {
+    await waitFor("current Beads eligibility evidence", async () => {
+      const proof = await projectionProofForBead(bead.id, task.id);
+      return proof?.evidence_state === "current" ? proof : null;
+    }, { timeoutMs: 240_000, intervalMs: 1_000 });
+    const prepared = await apiRequest(
+      "POST",
+      `/api/company/companies/${companyId}/flywheel/claim-offers`,
+      {
+        task_id: task.id,
+        bead_id: bead.id,
+        idempotency_key: `five-loop-claim-${suffix}-${bead.id}`,
+      },
+      undefined,
+      workerToken,
+    );
+    const operationId = required(prepared?.operation?.id, "prepared governed claim operation id");
+    const applied = await waitFor("applied governed Beads claim", async () => {
+      const detail = await call("company_os_get_beads_outbox_operation", {
+        company_id: companyId,
+        operation_id: operationId,
+      });
+      return detail?.operation?.status === "applied" ? detail.operation : null;
+    }, { timeoutMs: 180_000, intervalMs: 1_000 });
+    evidence.fixture_setup.push({
+      kind: "governed_worker_claim_handoff",
+      at: new Date().toISOString(),
+      bead_id: bead.id,
+      task_id: task.id,
+      operation_id: operationId,
+      status: applied.status,
+    });
+    return applied;
+  };
 
   try {
     const initialHealth = await call("company_os_health");
@@ -260,6 +390,7 @@ async function run() {
       executor_instance_id: stableExecutor.external_instance_id,
       executor_restart_count: stableExecutor.restart_count,
     });
+    const workerToken = await ensureProofWorkerAuthority();
 
     const crashBead = createBead(
       `MCP five-loop crash-resume proof ${suffix}`,
@@ -267,6 +398,7 @@ async function run() {
     );
     sync();
     const crashTask = await waitFor("projected crash-proof task", () => taskForBead(crashBead.id), { timeoutMs: 240_000 });
+    const crashClaim = await prepareAndAwaitClaim(crashBead, crashTask, workerToken);
     const initialRun = await waitFor("automatic native claim", async () => {
       const runs = await runsForTask(crashTask.id);
       return runs.find((candidate) => candidate.status === "running" && candidate.external_system === "hsm" && candidate.lease?.worker_lease_generation);
@@ -292,6 +424,7 @@ async function run() {
     evidence.crash_and_resume = {
       task_id: crashTask.id,
       run_id: initialRun.id,
+      claim_operation_id: crashClaim.id,
       native_session_id_before: initialRunDetail.lease.native_session_id,
       native_session_id_after: recoveredRun.lease.native_session_id,
       lease_generation_before: initialRunDetail.lease.worker_lease_generation,
@@ -331,6 +464,7 @@ async function run() {
     );
     sync();
     const failureTask = await waitFor("projected failure-proof task", () => taskForBead(failureBead.id), { timeoutMs: 240_000 });
+    await prepareAndAwaitClaim(failureBead, failureTask, workerToken);
     await waitFor("native failure run", async () => {
       const runs = await runsForTask(failureTask.id);
       return runs.find((candidate) => candidate.status === "error") ?? null;
