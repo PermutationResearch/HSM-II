@@ -3,6 +3,7 @@
 use futures_util::StreamExt;
 use reqwest::Client;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -11,7 +12,15 @@ use std::time::Duration;
 use tokio::process::Command;
 
 use super::{Tool, ToolOutput};
+use crate::company_os::adaptive_retrieval::{
+    build_adaptive_retrieval_plan, AdaptiveRetrievalRequest, RetrievalIntent,
+};
 use crate::company_os::dynamic_workflow::{dynamic_workflow_pattern, dynamic_workflow_steps};
+use crate::company_os::research_workflow::{
+    claim_is_extractively_supported, CancellationToken as ResearchCancellationToken, Citation,
+    CitationVerdict, EvidenceArtifact, EvidenceRef, ResearchBudget, ResearchPlan, ResearchStep,
+    ResearchStepKind, ResearchWorkflowExecutor, StepBudget, TerminalOutcome, WorkerFailure,
+};
 use crate::company_os::searxng::{
     format_searxng_results, normalize_searxng_categories, search_searxng, searxng_client,
     MAX_SEARXNG_PAGES, MAX_SEARXNG_RESULTS,
@@ -37,6 +46,7 @@ const MAX_COMPANY_PROVIDER_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 tokio::task_local! {
     static COMPANY_TOOL_SCOPE: (String, String);
+    static COMPANY_RESEARCH_CANCELLATION: ResearchCancellationToken;
 }
 
 /// Bind default Company OS IDs to one async worker turn without mutating
@@ -52,6 +62,30 @@ where
     COMPANY_TOOL_SCOPE
         .scope((company_id.into(), task_id.into()), future)
         .await
+}
+
+/// Bind caller-owned cancellation to research tool calls made by one async turn.
+pub(crate) async fn with_company_research_cancellation<F>(
+    cancellation: ResearchCancellationToken,
+    future: F,
+) -> F::Output
+where
+    F: std::future::Future,
+{
+    COMPANY_RESEARCH_CANCELLATION
+        .scope(cancellation, future)
+        .await
+}
+
+fn research_cancellation_for_call() -> ResearchCancellationToken {
+    COMPANY_RESEARCH_CANCELLATION
+        .try_with(Clone::clone)
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+pub(crate) fn research_cancellation_for_test() -> ResearchCancellationToken {
+    research_cancellation_for_call()
 }
 
 fn scope_company_id() -> Option<String> {
@@ -1057,7 +1091,7 @@ impl Tool for BaseLayerBrowserSessionTool {
                     Err(e) => {
                         return ToolOutput::error(format!(
                             "baselayer_browser_session read body failed: {e}"
-                        ))
+                        ));
                     }
                 };
                 if !status.is_success() {
@@ -1968,7 +2002,9 @@ impl Tool for CompanyWebSearchTool {
                     }
                     return ToolOutput::error(format!(
                         "company_web_search: SearXNG failed ({e}) and fallback web_search failed ({})",
-                        fallback.error.unwrap_or_else(|| "unknown error".to_string())
+                        fallback
+                            .error
+                            .unwrap_or_else(|| "unknown error".to_string())
                     ));
                 }
             }
@@ -2246,7 +2282,8 @@ impl Tool for CompanyMemorySearchTool {
                 "context_key": { "type": "string", "description": "Filter to a business context partition (e.g. sales, finance). Also set via tag ctx:<key> on append." },
                 "artifact_type": { "type": "string", "description": "Filter artifact class: general, playbook, kpi, policy_snippet, briefing, runbook." },
                 "surface": { "type": "string", "description": "l0_l1 (default) or full — whether retrieval indexes summaries only or full body/chunks." },
-                "path": { "type": "string", "description": "auto (default), fast (FTS only), or deep (full hybrid)." }
+                "path": { "type": "string", "description": "Compatibility override: auto (default), fast (exact lexical), or deep (semantic hybrid)." },
+                "intent": { "type": "string", "enum": ["auto", "exact_factual", "semantic", "temporal", "relational", "global_synthesis", "research"], "description": "Adaptive retrieval intent. Omit/auto for deterministic routing." }
             }
         })
     }
@@ -2305,6 +2342,7 @@ impl Tool for CompanyMemorySearchTool {
             ("artifact_type", "artifact_type"),
             ("surface", "surface"),
             ("path", "path"),
+            ("intent", "intent"),
         ] {
             if let Some(v) = params.get(field).and_then(|x| x.as_str()) {
                 let t = v.trim();
@@ -2836,7 +2874,7 @@ impl Tool for CompanyPromoteFeedbackToTaskTool {
         {
             Some(s) => s.to_string(),
             None => {
-                return ToolOutput::error("company_promote_feedback_to_task: event_id required")
+                return ToolOutput::error("company_promote_feedback_to_task: event_id required");
             }
         };
 
@@ -3948,6 +3986,366 @@ impl Tool for WorkspaceColgrepTool {
 
 // ── company_retrieval_program_run ────────────────────────────────────────────
 
+#[derive(Clone, Debug)]
+struct PersistedResearchEvidence {
+    memory_id: String,
+    artifact_ref: String,
+    body_hash: String,
+    source: String,
+    run_tag: String,
+    claim_excerpt: String,
+}
+
+fn research_body_hash(body: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"hsm.research-evidence-body.v1\0");
+    hasher.update(body.as_bytes());
+    format!("sha256:{:x}", hasher.finalize())
+}
+
+fn research_plan_ledger_value(plan: &ResearchPlan) -> Value {
+    json!({
+        "schema": "hsm.company-os.research-plan/v1",
+        "budget": {
+            "max_workers": plan.budget.max_workers,
+            "max_steps": plan.budget.max_steps,
+            "max_tool_calls": plan.budget.max_tool_calls,
+            "max_tokens": plan.budget.max_tokens,
+            "deadline_ms": plan.budget.deadline.as_millis()
+        },
+        "steps": plan.steps.iter().map(|step| json!({
+            "step_id": step.id,
+            "kind": format!("{:?}", step.kind),
+            "dependencies": step.dependencies,
+            "worker_identity": step.worker_identity,
+            "budget": {
+                "tool_calls": step.budget.tool_calls,
+                "tokens": step.budget.tokens
+            }
+        })).collect::<Vec<_>>()
+    })
+}
+
+#[derive(Clone, Debug)]
+struct DurableResearchWorkflowLedger {
+    client: Client,
+    base: String,
+    company_id: String,
+    workflow_id: String,
+    run_id: String,
+    actor: String,
+    plan: Value,
+    route_plan: Value,
+}
+
+impl DurableResearchWorkflowLedger {
+    async fn admit(
+        client: Client,
+        base: String,
+        company_id: String,
+        run_id: String,
+        actor: String,
+        goal: &str,
+        route_plan: Value,
+        plan: &ResearchPlan,
+    ) -> Result<Self, String> {
+        let plan = research_plan_ledger_value(plan);
+        let url = format!("{base}/api/company/companies/{company_id}/workflows");
+        let response = apply_company_bearer(client.post(&url))
+            .json(&json!({
+                "title": format!("Research DAG: {goal}"),
+                "workflow_key": format!("research-dag:{run_id}"),
+                "step_kind": "research_dag",
+                "step_data": {
+                    "schema": "hsm.company-os.research-workflow/v1",
+                    "run_id": run_id,
+                    "stage": "admitted",
+                    "plan": plan,
+                    "route_plan": route_plan
+                },
+                "held_by": actor,
+                "meta": {
+                    "schema": "hsm.company-os.research-workflow-meta/v1",
+                    "run_id": run_id,
+                    "execution_authority": "company_workflow_states"
+                }
+            }))
+            .send()
+            .await
+            .map_err(|error| format!("research workflow admission request failed: {error}"))?;
+        let status = response.status();
+        let body = response_text_limited(response, MAX_COMPANY_PROVIDER_BODY_BYTES).await?;
+        if !status.is_success() {
+            return Err(format!(
+                "research workflow admission failed with HTTP {}: {}",
+                status.as_u16(),
+                body
+            ));
+        }
+        let response: Value = serde_json::from_str(&body)
+            .map_err(|error| format!("research workflow admission response invalid: {error}"))?;
+        let workflow_id = response["workflow"]["id"]
+            .as_str()
+            .filter(|value| uuid::Uuid::parse_str(value).is_ok())
+            .ok_or_else(|| "research workflow admission returned no workflow id".to_string())?
+            .to_string();
+        let ledger = Self {
+            client,
+            base,
+            company_id,
+            workflow_id,
+            run_id,
+            actor,
+            plan,
+            route_plan,
+        };
+        ledger.transition("planning", "planning", None).await?;
+        ledger.transition("executing", "executing", None).await?;
+        Ok(ledger)
+    }
+
+    async fn transition(
+        &self,
+        to_phase: &str,
+        stage: &str,
+        report: Option<&Value>,
+    ) -> Result<Value, String> {
+        let url = format!(
+            "{}/api/company/companies/{}/workflows/{}/transition",
+            self.base, self.company_id, self.workflow_id
+        );
+        let mut step_data = json!({
+            "schema": "hsm.company-os.research-workflow/v1",
+            "run_id": self.run_id,
+            "stage": stage,
+            "plan": self.plan,
+            "route_plan": self.route_plan
+        });
+        if let Some(report) = report {
+            step_data["report"] = report.clone();
+        }
+        let response = apply_company_bearer(self.client.post(url))
+            .json(&json!({
+                "to_phase": to_phase,
+                "triggered_by": self.actor,
+                "trigger_kind": "automatic",
+                "notes": if to_phase == "failed" {
+                    format!("research DAG {} settled with a non-complete outcome", self.run_id)
+                } else {
+                    format!("research DAG {} advanced to {to_phase}", self.run_id)
+                },
+                "step_kind": "research_dag",
+                "step_data": step_data,
+                "held_by": self.actor
+            }))
+            .send()
+            .await
+            .map_err(|error| format!("research workflow transition request failed: {error}"))?;
+        let status = response.status();
+        let body = response_text_limited(response, MAX_COMPANY_PROVIDER_BODY_BYTES).await?;
+        if !status.is_success() {
+            return Err(format!(
+                "research workflow transition to {to_phase} failed with HTTP {}: {}",
+                status.as_u16(),
+                body
+            ));
+        }
+        serde_json::from_str(&body)
+            .map_err(|error| format!("research workflow transition response invalid: {error}"))
+    }
+
+    async fn settle(&self, report: &Value, completed: bool) -> Result<Value, String> {
+        self.transition(
+            if completed { "complete" } else { "failed" },
+            "terminal",
+            Some(report),
+        )
+        .await
+    }
+}
+
+fn persisted_research_evidence_from_append(
+    output: &ToolOutput,
+    expected_source: &str,
+    run_id: &str,
+) -> Result<PersistedResearchEvidence, String> {
+    let response = output
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("response"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| "memory append response metadata is missing".to_string())?;
+    let response: Value = serde_json::from_str(response)
+        .map_err(|error| format!("memory append response is not JSON: {error}"))?;
+    let entry = response
+        .get("entry")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "memory append response has no entry".to_string())?;
+    let memory_id = entry
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| uuid::Uuid::parse_str(value).is_ok())
+        .ok_or_else(|| "memory append response has no valid entry id".to_string())?
+        .to_string();
+    let body = entry
+        .get("body")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "memory append response has no persisted body".to_string())?;
+    let source = entry
+        .get("source")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "memory append response has no persisted source".to_string())?;
+    if source != expected_source {
+        return Err(format!(
+            "memory append source mismatch: expected {expected_source}, got {source}"
+        ));
+    }
+    let run_tag = format!("research-run:{run_id}");
+    let has_run_tag = entry
+        .get("tags")
+        .and_then(Value::as_array)
+        .is_some_and(|tags| tags.iter().any(|tag| tag.as_str() == Some(&run_tag)));
+    if !has_run_tag {
+        return Err("memory append response is missing the research run tag".to_string());
+    }
+    let claim_excerpt = bounded_research_claim_excerpt(body);
+    if claim_excerpt.is_empty() {
+        return Err("memory append response has no extractive claim surface".to_string());
+    }
+    Ok(PersistedResearchEvidence {
+        artifact_ref: format!("company-memory://{memory_id}"),
+        memory_id,
+        body_hash: research_body_hash(body),
+        source: source.to_string(),
+        run_tag,
+        claim_excerpt,
+    })
+}
+
+fn bounded_research_claim_excerpt(body: &str) -> String {
+    fn first_string(value: &Value) -> Option<&str> {
+        match value {
+            Value::String(value) if !value.trim().is_empty() => Some(value),
+            Value::Array(values) => values.iter().find_map(first_string),
+            Value::Object(values) => values.values().find_map(first_string),
+            _ => None,
+        }
+    }
+
+    let parsed = serde_json::from_str::<Value>(body).ok();
+    let candidate = parsed.as_ref().and_then(first_string).unwrap_or(body);
+    let normalized = candidate.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.len() <= 512 {
+        return normalized;
+    }
+    let mut end = 512;
+    while !normalized.is_char_boundary(end) {
+        end -= 1;
+    }
+    normalized[..end].trim_end().to_string()
+}
+
+#[derive(Clone)]
+struct DurableResearchCitationVerifier {
+    client: Client,
+    base: String,
+    company_id: String,
+    expected: Arc<tokio::sync::Mutex<HashMap<String, PersistedResearchEvidence>>>,
+}
+
+impl DurableResearchCitationVerifier {
+    async fn verify(&self, synthesis: &EvidenceArtifact) -> Vec<CitationVerdict> {
+        let expected = self.expected.lock().await.clone();
+        let mut verdicts = Vec::with_capacity(synthesis.citations.len());
+        for citation in &synthesis.citations {
+            let mut verified = Vec::with_capacity(citation.evidence.len());
+            let mut reason_code = "durable_evidence_content_verified".to_string();
+            for reference in &citation.evidence {
+                let Some(record) = expected.get(&reference.artifact_ref) else {
+                    reason_code = "unknown_durable_evidence_ref".to_string();
+                    verified.clear();
+                    break;
+                };
+                let url = format!(
+                    "{}/api/company/companies/{}/memory/{}",
+                    self.base, self.company_id, record.memory_id
+                );
+                let response = match apply_company_bearer(self.client.get(&url)).send().await {
+                    Ok(response) => response,
+                    Err(_) => {
+                        reason_code = "durable_evidence_reread_failed".to_string();
+                        verified.clear();
+                        break;
+                    }
+                };
+                let status = response.status();
+                let body =
+                    match response_text_limited(response, MAX_COMPANY_PROVIDER_BODY_BYTES).await {
+                        Ok(body) if status.is_success() => body,
+                        _ => {
+                            reason_code = "durable_evidence_reread_failed".to_string();
+                            verified.clear();
+                            break;
+                        }
+                    };
+                let entry: Value = match serde_json::from_str::<Value>(&body)
+                    .ok()
+                    .and_then(|value| value.get("entry").cloned())
+                {
+                    Some(entry) => entry,
+                    None => {
+                        reason_code = "durable_evidence_schema_invalid".to_string();
+                        verified.clear();
+                        break;
+                    }
+                };
+                let content_matches = entry.get("id").and_then(Value::as_str)
+                    == Some(record.memory_id.as_str())
+                    && entry.get("source").and_then(Value::as_str) == Some(record.source.as_str())
+                    && entry
+                        .get("body")
+                        .and_then(Value::as_str)
+                        .is_some_and(|body| research_body_hash(body) == record.body_hash)
+                    && entry
+                        .get("tags")
+                        .and_then(Value::as_array)
+                        .is_some_and(|tags| {
+                            tags.iter()
+                                .any(|tag| tag.as_str() == Some(record.run_tag.as_str()))
+                        });
+                if !content_matches {
+                    reason_code = "durable_evidence_content_mismatch".to_string();
+                    verified.clear();
+                    break;
+                }
+                let body = entry
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if !claim_is_extractively_supported(&citation.claim, body) {
+                    reason_code =
+                        "durable_evidence_does_not_extractively_support_claim".to_string();
+                    verified.clear();
+                    break;
+                }
+                verified.push(reference.clone());
+            }
+            let supported = verified.len() == citation.evidence.len();
+            verdicts.push(CitationVerdict {
+                citation_id: citation.id.clone(),
+                supported,
+                evidence: verified,
+                reason_code: if supported {
+                    "durable_evidence_extractive_claim_verified".to_string()
+                } else {
+                    reason_code
+                },
+            });
+        }
+        verdicts
+    }
+}
+
 /// Bounded retrieval program: compose cheap Company OS retrieval primitives and persist evidence.
 pub struct CompanyRetrievalProgramRunTool {
     memory_search: CompanyMemorySearchTool,
@@ -3961,6 +4359,401 @@ impl CompanyRetrievalProgramRunTool {
             memory_search: CompanyMemorySearchTool::new(),
             workspace_colgrep: WorkspaceColgrepTool::new(),
             memory_append: CompanyMemoryAppendTool::new(),
+        }
+    }
+
+    async fn execute_research_dag(
+        &self,
+        params: &Value,
+        goal: &str,
+        query: &str,
+        work_mode: &str,
+        include_workspace: bool,
+        max_evidence_items: usize,
+        persist: bool,
+        route_plan: Value,
+    ) -> ToolOutput {
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let base = company_api_base();
+        let company_id = if let Some(company_id) = resolve_company_id_param(params) {
+            company_id
+        } else if let Some(task_id) = resolve_task_id(params) {
+            match resolve_from_llm_context(&self.memory_append.client, &base, &task_id).await {
+                Ok((company_id, _)) => company_id,
+                Err(error) => return ToolOutput::error(error),
+            }
+        } else {
+            return ToolOutput::error(
+                "company_retrieval_program_run research route requires company_id or task_id",
+            );
+        };
+        let mut retrieval_steps = vec![ResearchStep {
+            id: "retrieve_memory".to_string(),
+            kind: ResearchStepKind::Retrieval,
+            dependencies: vec!["planner".to_string()],
+            worker_identity: "memory-retriever".to_string(),
+            budget: StepBudget {
+                tool_calls: 2,
+                tokens: 800,
+            },
+        }];
+        if include_workspace {
+            retrieval_steps.push(ResearchStep {
+                id: "retrieve_workspace".to_string(),
+                kind: ResearchStepKind::Retrieval,
+                dependencies: vec!["planner".to_string()],
+                worker_identity: "workspace-retriever".to_string(),
+                budget: StepBudget {
+                    tool_calls: 2,
+                    tokens: 800,
+                },
+            });
+        }
+        let retrieval_ids: Vec<String> =
+            retrieval_steps.iter().map(|step| step.id.clone()).collect();
+        let mut steps = vec![ResearchStep {
+            id: "planner".to_string(),
+            kind: ResearchStepKind::Planner,
+            dependencies: vec![],
+            worker_identity: "research-planner".to_string(),
+            budget: StepBudget {
+                tool_calls: 0,
+                tokens: 200,
+            },
+        }];
+        steps.extend(retrieval_steps);
+        steps.push(ResearchStep {
+            id: "synthesis".to_string(),
+            kind: ResearchStepKind::Synthesis,
+            dependencies: retrieval_ids,
+            worker_identity: "research-synthesizer".to_string(),
+            budget: StepBudget {
+                tool_calls: 0,
+                tokens: 1_500,
+            },
+        });
+        steps.push(ResearchStep {
+            id: "citation_verifier".to_string(),
+            kind: ResearchStepKind::CitationVerifier,
+            dependencies: vec!["synthesis".to_string()],
+            worker_identity: "independent-citation-verifier".to_string(),
+            budget: StepBudget {
+                tool_calls: 0,
+                tokens: 800,
+            },
+        });
+        let plan = ResearchPlan {
+            steps,
+            budget: ResearchBudget {
+                max_workers: if include_workspace { 2 } else { 1 },
+                max_steps: 5,
+                max_tool_calls: if include_workspace { 4 } else { 2 },
+                max_tokens: if include_workspace { 4_100 } else { 3_300 },
+                deadline: Duration::from_secs(90),
+            },
+        };
+        if let Err(error) = ResearchWorkflowExecutor::validate(&plan) {
+            return ToolOutput::error(format!("research DAG validation failed: {error}"))
+                .with_metadata(json!({ "route_plan": route_plan, "run_id": run_id }));
+        }
+        let ledger = match DurableResearchWorkflowLedger::admit(
+            self.memory_append.client.clone(),
+            base.clone(),
+            company_id.clone(),
+            run_id.clone(),
+            resolve_actor(params),
+            goal,
+            route_plan.clone(),
+            &plan,
+        )
+        .await
+        {
+            Ok(ledger) => ledger,
+            Err(error) => {
+                return ToolOutput::error(format!(
+                    "research DAG durable workflow admission failed: {error}"
+                ))
+                .with_metadata(json!({ "route_plan": route_plan, "run_id": run_id }));
+            }
+        };
+        let expected_evidence = Arc::new(tokio::sync::Mutex::new(HashMap::<
+            String,
+            PersistedResearchEvidence,
+        >::new()));
+        let durable_verifier = DurableResearchCitationVerifier {
+            client: self.memory_append.client.clone(),
+            base,
+            company_id: company_id.clone(),
+            expected: expected_evidence.clone(),
+        };
+        let mut base_params = params.clone();
+        base_params["company_id"] = json!(company_id);
+        let query = query.to_string();
+        let goal = goal.to_string();
+        let goal_for_worker = goal.clone();
+        let run_for_worker = run_id.clone();
+        let memory_search = &self.memory_search;
+        let workspace_colgrep = &self.workspace_colgrep;
+        let memory_append = &self.memory_append;
+        let report = ResearchWorkflowExecutor::execute(
+            plan,
+            research_cancellation_for_call(),
+            move |request| {
+                let expected_evidence = expected_evidence.clone();
+                let durable_verifier = durable_verifier.clone();
+                let params = base_params.clone();
+                let query = query.clone();
+                let goal = goal_for_worker.clone();
+                let run_id = run_for_worker.clone();
+                async move {
+                    match request.step.kind {
+                        ResearchStepKind::Planner => {
+                            request.context.charge_tokens(100).map_err(|error| {
+                                WorkerFailure::new("planner_budget", format!("{error:?}"))
+                            })?;
+                            Ok(EvidenceArtifact {
+                                artifact_ref: format!("company-research://{run_id}/planner"),
+                                produced_by: request.step.worker_identity,
+                                evidence: vec![],
+                                citations: vec![],
+                                citation_verdicts: vec![],
+                            })
+                        }
+                        ResearchStepKind::Retrieval => {
+                            request.context.charge_tool_calls(1).map_err(|error| {
+                                WorkerFailure::new("retrieval_budget", format!("{error:?}"))
+                            })?;
+                            let out = if request.step.id == "retrieve_memory" {
+                                memory_search
+                                    .execute(json!({
+                                        "company_id": params.get("company_id").cloned().unwrap_or(Value::Null),
+                                        "task_id": params.get("task_id").cloned().unwrap_or(Value::Null),
+                                        "mode": "shared",
+                                        "q": query,
+                                        "intent": "research",
+                                        "surface": "full"
+                                    }))
+                                    .await
+                            } else {
+                                workspace_colgrep
+                                    .execute(json!({
+                                        "company_id": params.get("company_id").cloned().unwrap_or(Value::Null),
+                                        "task_id": params.get("task_id").cloned().unwrap_or(Value::Null),
+                                        "query": query,
+                                        "k": max_evidence_items
+                                    }))
+                                    .await
+                            };
+                            if !out.success {
+                                return Err(WorkerFailure::new(
+                                    "retrieval_failed",
+                                    out.error.unwrap_or_else(|| "retrieval tool failed".to_string()),
+                                ));
+                            }
+                            let payload = tool_output_value(&out);
+                            request.context.charge_tool_calls(1).map_err(|error| {
+                                WorkerFailure::new("evidence_persist_budget", format!("{error:?}"))
+                            })?;
+                            let source = format!("research_dag:{}", request.step.id);
+                            let append = memory_append
+                                .execute(json!({
+                                    "company_id": params.get("company_id").cloned().unwrap_or(Value::Null),
+                                    "task_id": params.get("task_id").cloned().unwrap_or(Value::Null),
+                                    "scope": "shared",
+                                    "title": format!("Research evidence: {} / {}", goal, request.step.id),
+                                    "body": truncate_json_string(&payload, 12000),
+                                    "tags": ["artifact:briefing", "ctx:research", format!("research-run:{run_id}"), format!("research-step:{}", request.step.id)],
+                                    "source": source,
+                                    "kind": "general"
+                                }))
+                                .await;
+                            if !append.success {
+                                return Err(WorkerFailure::new(
+                                    "evidence_persist_failed",
+                                    append.error.unwrap_or_else(|| "memory append failed".to_string()),
+                                ));
+                            }
+                            let persisted = persisted_research_evidence_from_append(
+                                &append,
+                                &format!("research_dag:{}", request.step.id),
+                                &run_id,
+                            )
+                            .map_err(|error| {
+                                WorkerFailure::new("evidence_reference_invalid", error)
+                            })?;
+                            let evidence_ref = persisted.artifact_ref.clone();
+                            expected_evidence
+                                .lock()
+                                .await
+                                .insert(evidence_ref.clone(), persisted);
+                            Ok(EvidenceArtifact {
+                                artifact_ref: evidence_ref.clone(),
+                                produced_by: request.step.worker_identity,
+                                evidence: vec![EvidenceRef {
+                                    artifact_ref: evidence_ref,
+                                }],
+                                citations: vec![],
+                                citation_verdicts: vec![],
+                            })
+                        }
+                        ResearchStepKind::Synthesis => {
+                            request.context.charge_tokens(1_000).map_err(|error| {
+                                WorkerFailure::new("synthesis_budget", format!("{error:?}"))
+                            })?;
+                            let evidence: Vec<EvidenceRef> = request
+                                .dependency_artifacts
+                                .iter()
+                                .flat_map(|artifact| artifact.evidence.iter().cloned())
+                                .collect();
+                            let expected = expected_evidence.lock().await;
+                            let citations = evidence
+                                .iter()
+                                .enumerate()
+                                .map(|(index, evidence)| {
+                                    let claim = expected
+                                        .get(&evidence.artifact_ref)
+                                        .map(|record| record.claim_excerpt.clone())
+                                        .ok_or_else(|| {
+                                            WorkerFailure::new(
+                                                "missing_durable_claim_surface",
+                                                format!(
+                                                    "no durable claim surface for {}",
+                                                    evidence.artifact_ref
+                                                ),
+                                            )
+                                        })?;
+                                    Ok(Citation {
+                                        id: format!("citation-{}", index + 1),
+                                        claim,
+                                        evidence: vec![evidence.clone()],
+                                    })
+                                })
+                                .collect::<Result<Vec<_>, WorkerFailure>>()?;
+                            Ok(EvidenceArtifact {
+                                artifact_ref: format!("company-research://{run_id}/synthesis"),
+                                produced_by: request.step.worker_identity,
+                                evidence,
+                                citations,
+                                citation_verdicts: vec![],
+                            })
+                        }
+                        ResearchStepKind::CitationVerifier => {
+                            request.context.charge_tokens(500).map_err(|error| {
+                                WorkerFailure::new("verifier_budget", format!("{error:?}"))
+                            })?;
+                            let synthesis = request.dependency_artifacts.first().ok_or_else(|| {
+                                WorkerFailure::new("missing_synthesis", "verifier has no synthesis")
+                            })?;
+                            let verdicts = durable_verifier.verify(synthesis).await;
+                            Ok(EvidenceArtifact {
+                                artifact_ref: format!("company-research://{run_id}/verification"),
+                                produced_by: request.step.worker_identity,
+                                evidence: synthesis.evidence.clone(),
+                                citations: vec![],
+                                citation_verdicts: verdicts,
+                            })
+                        }
+                    }
+                }
+            },
+        )
+        .await;
+        let report = match report {
+            Ok(report) => report,
+            Err(error) => {
+                let failure = json!({
+                    "schema": "hsm.company-os.research-report/v1",
+                    "run_id": run_id,
+                    "outcome": "ValidationFailed",
+                    "error": error.to_string()
+                });
+                let settlement = ledger.settle(&failure, false).await;
+                return ToolOutput::error(format!("research DAG validation failed: {error}"))
+                    .with_metadata(json!({
+                        "route_plan": route_plan,
+                        "run_id": run_id,
+                        "workflow_id": ledger.workflow_id,
+                        "settlement": settlement
+                    }));
+            }
+        };
+        let completed = matches!(report.outcome, TerminalOutcome::Completed);
+        let report_value = json!({
+            "schema": "hsm.company-os.research-report/v1",
+            "run_id": run_id,
+            "workflow_id": ledger.workflow_id,
+            "outcome": format!("{:?}", report.outcome),
+            "usage": { "tool_calls": report.usage.tool_calls, "tokens": report.usage.tokens },
+            "steps": report.steps.iter().map(|step| json!({
+                "step_id": step.step_id,
+                "status": format!("{:?}", step.status),
+                "usage": { "tool_calls": step.usage.tool_calls, "tokens": step.usage.tokens }
+            })).collect::<Vec<_>>(),
+            "artifact_refs": report.artifacts.iter().map(|(step, artifact)| json!({
+                "step": step,
+                "artifact_ref": artifact.artifact_ref,
+                "produced_by": artifact.produced_by,
+                "citations": artifact.citations.iter().map(|citation| json!({
+                    "citation_id": citation.id,
+                    "claim": citation.claim,
+                    "evidence": citation.evidence.iter().map(|reference| &reference.artifact_ref).collect::<Vec<_>>()
+                })).collect::<Vec<_>>(),
+                "citation_verdicts": artifact.citation_verdicts.iter().map(|verdict| json!({
+                    "citation_id": verdict.citation_id,
+                    "supported": verdict.supported,
+                    "evidence": verdict.evidence.iter().map(|reference| &reference.artifact_ref).collect::<Vec<_>>(),
+                    "reason_code": verdict.reason_code
+                })).collect::<Vec<_>>()
+            })).collect::<Vec<_>>(),
+            "route_plan": route_plan
+        });
+        let workflow_settlement = match ledger.settle(&report_value, completed).await {
+            Ok(settlement) => settlement,
+            Err(error) => {
+                return ToolOutput::error(format!(
+                    "research DAG terminal workflow settlement failed: {error}"
+                ))
+                .with_metadata(json!({
+                    "research": report_value,
+                    "workflow_id": ledger.workflow_id,
+                    "workflow_settled": false
+                }));
+            }
+        };
+        let persisted = if persist {
+            let append = self
+                .memory_append
+                .execute(json!({
+                    "company_id": params.get("company_id").cloned().unwrap_or(Value::Null),
+                    "task_id": params.get("task_id").cloned().unwrap_or(Value::Null),
+                    "scope": "shared",
+                    "title": format!("Research DAG report: {goal}"),
+                    "body": truncate_json_string(&report_value, 12000),
+                    "tags": ["artifact:briefing", "ctx:research", format!("research-run:{run_id}"), format!("work_mode:{work_mode}")],
+                    "source": "company_retrieval_program_research_dag",
+                    "kind": "general"
+                }))
+                .await;
+            json!({ "ok": append.success, "error": append.error, "metadata": append.metadata })
+        } else {
+            Value::Null
+        };
+        let metadata = json!({
+            "research": report_value,
+            "persisted": persisted,
+            "workflow_id": ledger.workflow_id,
+            "workflow_settled": true,
+            "workflow_settlement": workflow_settlement
+        });
+        if completed {
+            ToolOutput::success("bounded research DAG completed with verified citations")
+                .with_metadata(metadata)
+        } else {
+            ToolOutput::error(format!(
+                "research DAG did not finalize: {:?}",
+                report.outcome
+            ))
+            .with_metadata(metadata)
         }
     }
 }
@@ -4011,10 +4804,11 @@ impl Tool for CompanyRetrievalProgramRunTool {
                 "query": { "type": "string", "description": "Primary query; defaults to goal." },
                 "context_key": { "type": "string", "description": "Optional company memory context partition." },
                 "artifact_type": { "type": "string", "description": "Optional company memory artifact type filter." },
+                "intent": { "type": "string", "enum": ["auto", "exact_factual", "semantic", "temporal", "relational", "global_synthesis", "research"], "description": "Adaptive retrieval intent. Research is the only route that executes a worker DAG." },
                 "include_workspace": { "type": "boolean", "description": "Also run workspace_colgrep when true." },
                 "workspace_include": { "type": "string", "description": "Optional workspace glob filter." },
                 "max_evidence_items": { "type": "integer", "description": "Bound evidence items, default 6, max 12." },
-                "persist": { "type": "boolean", "description": "Persist evidence artifact to shared memory, default true." }
+                "persist": { "type": "boolean", "description": "Persist evidence artifact to shared memory, default true. Research intent requires true because verification rereads durable evidence." }
             },
             "required": ["goal"]
         })
@@ -4054,6 +4848,38 @@ impl Tool for CompanyRetrievalProgramRunTool {
             .and_then(|v| v.as_bool())
             .unwrap_or(matches!(work_mode, "repo_diagnosis"));
         let persist = p.get("persist").and_then(|v| v.as_bool()).unwrap_or(true);
+        let intent_override =
+            match RetrievalIntent::parse_override(p.get("intent").and_then(Value::as_str)) {
+                Ok(intent) => intent,
+                Err(error) => return ToolOutput::error(error),
+            };
+        let adaptive_plan = build_adaptive_retrieval_plan(AdaptiveRetrievalRequest {
+            query,
+            intent_override,
+            has_temporal_filters: false,
+            output_limit: max_evidence_items,
+        });
+        let route_plan_value = serde_json::to_value(&adaptive_plan).unwrap_or_else(|_| json!({}));
+        if adaptive_plan.primary_intent == RetrievalIntent::Research {
+            if !persist {
+                return ToolOutput::error(
+                    "company_retrieval_program_run: research intent requires persist=true so the independent verifier can reread durable evidence",
+                )
+                .with_metadata(json!({ "route_plan": route_plan_value }));
+            }
+            return self
+                .execute_research_dag(
+                    &p,
+                    goal,
+                    query,
+                    work_mode,
+                    include_workspace,
+                    max_evidence_items,
+                    persist,
+                    route_plan_value,
+                )
+                .await;
+        }
 
         let mut memory_params = json!({
             "company_id": p.get("company_id").cloned().unwrap_or(Value::Null),
@@ -4061,7 +4887,8 @@ impl Tool for CompanyRetrievalProgramRunTool {
             "mode": "shared",
             "q": query,
             "surface": "l0_l1",
-            "path": "auto"
+            "path": "auto",
+            "intent": adaptive_plan.primary_intent.as_str()
         });
         if let Some(v) = p
             .get("context_key")
@@ -4149,6 +4976,7 @@ impl Tool for CompanyRetrievalProgramRunTool {
         ToolOutput::success("retrieval evidence artifact ready").with_metadata(json!({
             "artifact": artifact,
             "persisted": persisted,
+            "route_plan": route_plan_value,
             "cheap_grade_hint": {
                 "evidence_artifact": true,
                 "work_mode": work_mode,
@@ -4568,13 +5396,13 @@ impl Tool for CompanyWorkspaceSessionRunTool {
                     Err(e) => {
                         return ToolOutput::error(format!(
                             "company_workspace_session_run close failed: {e}"
-                        ))
+                        ));
                     }
                 };
                 let mut meta: Value = match serde_json::from_str(&raw) {
                     Ok(v) => v,
                     Err(e) => {
-                        return ToolOutput::error(format!("session metadata parse failed: {e}"))
+                        return ToolOutput::error(format!("session metadata parse failed: {e}"));
                     }
                 };
                 if let Some(obj) = meta.as_object_mut() {
@@ -4651,7 +5479,7 @@ impl Tool for CompanyScenarioRunTool {
     }
 
     fn description(&self) -> &str {
-        "Run Company OS Scenario Lab as a structured tool call. Use when the operator asks to simulate, forecast, rehearse a what-if, assess risk/capacity/demand, or compare decisions. The tool creates/updates a Beads task, writes a proof report with assumptions/data/timeline/recommendations, and returns receipt metadata."
+        "Run Company OS Scenario Lab as a structured tool call. Generic scenarios create a cited report directly. Workflow-economics conversations first resolve an immutable evidence snapshot plus operator assumptions, expose missing inputs, and return a server-issued confirmation nonce; the deterministic calculator only runs when a later call echoes that nonce (confirmation_nonce), never in the same call that produced the draft."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -4722,7 +5550,7 @@ impl Tool for CompanyScenarioRunTool {
             "what_if" | "forecast" | "risk" | "capacity" | "demand" | "decision"
         ) {
             return ToolOutput::error(
-                "company_scenario_run: scenario_type must be what_if|forecast|risk|capacity|demand|decision",
+                "company_scenario_run: workflow_economics requires the typed workflow_economics draft; generic scenario_type must be what_if|forecast|risk|capacity|demand|decision",
             );
         }
         let source_task_id = p
@@ -4939,7 +5767,7 @@ impl Tool for CompanyWidebandSearchTool {
             Err(e) => {
                 return ToolOutput::error(format!(
                     "{e}. Install with `npm install -g wideband` or set HSM_WIDEBAND_BIN."
-                ))
+                ));
             }
         };
         if code != 0 {
@@ -5227,7 +6055,7 @@ impl Tool for CompanyOcrExtractTool {
             Err(e) => {
                 return ToolOutput::error(format!(
                     "{e}. Install with the franken_ocr installer, run `focr pull`, or set HSM_FOCR_BIN."
-                ))
+                ));
             }
         };
         if code != 0 {
@@ -5255,7 +6083,7 @@ impl Tool for CompanyOcrExtractTool {
                             "company_ocr_extract: output file exceeds {} bytes: {}",
                             max_output_bytes,
                             meta.len()
-                        ))
+                        ));
                     }
                     Err(_) => {}
                 }
@@ -5828,7 +6656,7 @@ impl super::Tool for CompanyToolsBatchTool {
         let calls = match params.get("calls").and_then(|v| v.as_array()) {
             Some(c) if !c.is_empty() => c.clone(),
             Some(_) => {
-                return super::ToolOutput::error("company_tools_batch: calls array is empty")
+                return super::ToolOutput::error("company_tools_batch: calls array is empty");
             }
             None => return super::ToolOutput::error("company_tools_batch: calls is required"),
         };
@@ -5862,7 +6690,7 @@ impl super::Tool for CompanyToolsBatchTool {
                 None => {
                     return super::ToolOutput::error(format!(
                         "company_tools_batch: calls[{i}] missing tool name"
-                    ))
+                    ));
                 }
             };
             let tool = match self.tools.get(&tool_name) {
@@ -6411,11 +7239,364 @@ impl Tool for CompanyListTasksTool {
 mod company_tool_scope_tests {
     use super::*;
     use serde_json::json;
+    use sqlx::PgPool;
+    use std::ffi::OsString;
     use std::sync::{Mutex, OnceLock};
 
     fn env_lock() -> &'static Mutex<()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    struct EnvRestore {
+        key: &'static str,
+        prior: Option<OsString>,
+    }
+
+    impl EnvRestore {
+        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+            let prior = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, prior }
+        }
+    }
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            if let Some(value) = &self.prior {
+                std::env::set_var(self.key, value);
+            } else {
+                std::env::remove_var(self.key);
+            }
+        }
+    }
+
+    #[test]
+    fn research_append_uses_the_committed_memory_id_and_body_digest() {
+        let memory_id = uuid::Uuid::new_v4();
+        let body = "persisted evidence body";
+        let output = ToolOutput::success("created").with_metadata(json!({
+            "response": json!({
+                "entry": {
+                    "id": memory_id,
+                    "body": body,
+                    "source": "research_dag:retrieve_memory",
+                    "tags": ["research-run:run-1"]
+                }
+            })
+            .to_string()
+        }));
+
+        let persisted = persisted_research_evidence_from_append(
+            &output,
+            "research_dag:retrieve_memory",
+            "run-1",
+        )
+        .expect("valid committed memory response");
+
+        assert_eq!(persisted.memory_id, memory_id.to_string());
+        assert_eq!(
+            persisted.artifact_ref,
+            format!("company-memory://{memory_id}")
+        );
+        assert_eq!(persisted.body_hash, research_body_hash(body));
+    }
+
+    #[tokio::test]
+    async fn research_route_refuses_ephemeral_evidence() {
+        let output = CompanyRetrievalProgramRunTool::new()
+            .execute(json!({
+                "company_id": uuid::Uuid::new_v4(),
+                "goal": "Produce a cited research answer",
+                "intent": "research",
+                "persist": false
+            }))
+            .await;
+
+        assert!(!output.success);
+        assert!(output
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("requires persist=true")));
+    }
+
+    #[tokio::test]
+    async fn research_call_inherits_caller_cancellation_scope() {
+        let caller_cancellation = ResearchCancellationToken::new();
+        let inherited = with_company_research_cancellation(caller_cancellation.clone(), async {
+            research_cancellation_for_call()
+        })
+        .await;
+
+        assert!(!inherited.is_cancelled());
+        caller_cancellation.cancel();
+        assert!(inherited.is_cancelled());
+    }
+
+    #[test]
+    fn durable_citation_support_requires_the_claim_in_reread_evidence() {
+        let body = "Launch date is 2026-09-15. The approved budget remains $4M.";
+
+        assert!(claim_is_extractively_supported(
+            "Launch date is 2026-09-15.",
+            body
+        ));
+        assert!(!claim_is_extractively_supported(
+            "Launch date is 2026-09-16.",
+            body
+        ));
+        assert!(!claim_is_extractively_supported("", body));
+    }
+
+    #[test]
+    fn durable_research_plan_ledger_preserves_dependencies_and_budgets() {
+        let plan = ResearchPlan {
+            steps: vec![
+                ResearchStep {
+                    id: "planner".into(),
+                    kind: ResearchStepKind::Planner,
+                    dependencies: vec![],
+                    worker_identity: "planner-worker".into(),
+                    budget: StepBudget {
+                        tool_calls: 0,
+                        tokens: 100,
+                    },
+                },
+                ResearchStep {
+                    id: "retrieve".into(),
+                    kind: ResearchStepKind::Retrieval,
+                    dependencies: vec!["planner".into()],
+                    worker_identity: "retrieval-worker".into(),
+                    budget: StepBudget {
+                        tool_calls: 2,
+                        tokens: 300,
+                    },
+                },
+            ],
+            budget: ResearchBudget {
+                max_workers: 1,
+                max_steps: 2,
+                max_tool_calls: 2,
+                max_tokens: 400,
+                deadline: Duration::from_secs(30),
+            },
+        };
+
+        let ledger = research_plan_ledger_value(&plan);
+        assert_eq!(ledger["schema"], "hsm.company-os.research-plan/v1");
+        assert_eq!(ledger["steps"][1]["dependencies"], json!(["planner"]));
+        assert_eq!(ledger["steps"][1]["budget"]["tool_calls"], 2);
+        assert_eq!(ledger["budget"]["deadline_ms"], 30_000);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn research_evidence_append_and_independent_reread_round_trip(pool: PgPool) {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _transport = EnvRestore::set(
+            "HSM_COMPANY_API_BEARER_TOKEN",
+            "research-round-trip-transport",
+        );
+        let state = crate::console::ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-research-reread"),
+            Some(pool.clone()),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, crate::console::console_router(state))
+                .await
+                .unwrap();
+        });
+        let base = format!("http://{address}");
+        let _base = EnvRestore::set("HSM_COMPANY_API_BASE", &base);
+        let created = company_client()
+            .post(format!("{base}/api/company/companies"))
+            .bearer_auth("research-round-trip-transport")
+            .json(&json!({
+                "slug": "research-reread",
+                "display_name": "Research Reread"
+            }))
+            .send()
+            .await
+            .expect("create research company through the authenticated bootstrap route");
+        assert_eq!(created.status(), reqwest::StatusCode::CREATED);
+        let created: Value = created
+            .json()
+            .await
+            .expect("decode company bootstrap response");
+        let company_id = created["company"]["id"]
+            .as_str()
+            .and_then(|value| uuid::Uuid::parse_str(value).ok())
+            .expect("bootstrap response carries the company id");
+        let principal_token = created["bootstrap"]["governance"]["principal_token"]
+            .as_str()
+            .expect("bootstrap response carries the show-once principal token")
+            .to_string();
+        let _principal = EnvRestore::set("HSM_COMPANY_PRINCIPAL_TOKEN", &principal_token);
+
+        let run_id = "integration-run";
+        let source = "research_dag:retrieve_memory";
+        let append = CompanyMemoryAppendTool::new()
+            .execute(json!({
+                "company_id": company_id,
+                "scope": "shared",
+                "title": "Durable research evidence",
+                "body": "Evidence reread through the canonical memory API.",
+                "tags": [format!("research-run:{run_id}")],
+                "source": source,
+                "kind": "general"
+            }))
+            .await;
+        assert!(append.success, "{append:?}");
+        let persisted = persisted_research_evidence_from_append(&append, source, run_id)
+            .expect("append returns the committed memory identity and digest");
+        let artifact_ref = persisted.artifact_ref.clone();
+        let expected = Arc::new(tokio::sync::Mutex::new(HashMap::from([(
+            artifact_ref.clone(),
+            persisted,
+        )])));
+        let verifier = DurableResearchCitationVerifier {
+            client: company_memory_http_client(),
+            base: base.clone(),
+            company_id: company_id.to_string(),
+            expected,
+        };
+        let verdicts = verifier
+            .verify(&EvidenceArtifact {
+                artifact_ref: "company-research://integration-run/synthesis".into(),
+                produced_by: "independent-synthesizer".into(),
+                evidence: vec![EvidenceRef {
+                    artifact_ref: artifact_ref.clone(),
+                }],
+                citations: vec![
+                    Citation {
+                        id: "citation-1".into(),
+                        claim: "Evidence reread through the canonical memory API.".into(),
+                        evidence: vec![EvidenceRef {
+                            artifact_ref: artifact_ref.clone(),
+                        }],
+                    },
+                    Citation {
+                        id: "citation-unsupported".into(),
+                        claim: "Evidence was never persisted.".into(),
+                        evidence: vec![EvidenceRef { artifact_ref }],
+                    },
+                ],
+                citation_verdicts: vec![],
+            })
+            .await;
+
+        assert_eq!(verdicts.len(), 2);
+        assert!(verdicts[0].supported);
+        assert_eq!(
+            verdicts[0].reason_code,
+            "durable_evidence_extractive_claim_verified"
+        );
+        assert!(!verdicts[1].supported);
+        assert_eq!(
+            verdicts[1].reason_code,
+            "durable_evidence_does_not_extractively_support_claim"
+        );
+
+        let plan = ResearchPlan {
+            steps: vec![ResearchStep {
+                id: "planner".into(),
+                kind: ResearchStepKind::Planner,
+                dependencies: vec![],
+                worker_identity: "planner-worker".into(),
+                budget: StepBudget {
+                    tool_calls: 0,
+                    tokens: 100,
+                },
+            }],
+            budget: ResearchBudget {
+                max_workers: 1,
+                max_steps: 1,
+                max_tool_calls: 0,
+                max_tokens: 100,
+                deadline: Duration::from_secs(30),
+            },
+        };
+        let ledger = DurableResearchWorkflowLedger::admit(
+            company_memory_http_client(),
+            base.clone(),
+            company_id.to_string(),
+            "durable-ledger-run".into(),
+            "operator".into(),
+            "Persist a queryable research DAG",
+            json!({ "policy_version": "adaptive-retrieval/v1" }),
+            &plan,
+        )
+        .await
+        .expect("admit research plan through governed workflow transitions");
+        ledger
+            .settle(
+                &json!({
+                    "schema": "hsm.company-os.research-report/v1",
+                    "run_id": "durable-ledger-run",
+                    "outcome": "Completed",
+                    "steps": [{ "step_id": "planner", "status": "Succeeded" }],
+                    "artifacts": []
+                }),
+                true,
+            )
+            .await
+            .expect("settle the same durable research workflow");
+        let durable = apply_company_bearer(company_memory_http_client().get(format!(
+            "{base}/api/company/companies/{company_id}/workflows/{}",
+            ledger.workflow_id
+        )))
+        .send()
+        .await
+        .expect("reread durable research workflow");
+        assert_eq!(durable.status(), reqwest::StatusCode::OK);
+        let durable: Value = durable.json().await.expect("decode durable workflow");
+        assert_eq!(durable["workflow"]["phase"], "complete");
+        assert_eq!(
+            durable["workflow"]["step_data"]["plan"]["steps"][0]["step_id"],
+            "planner"
+        );
+        assert_eq!(
+            durable["workflow"]["step_data"]["report"]["outcome"],
+            "Completed"
+        );
+        let transition_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_workflow_transitions WHERE workflow_id=$1",
+        )
+        .bind(uuid::Uuid::parse_str(&ledger.workflow_id).unwrap())
+        .fetch_one(&pool)
+        .await
+        .expect("count durable research transitions");
+        assert_eq!(transition_count, 3);
+
+        sqlx::query("DELETE FROM companies WHERE id=$1")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .expect("company erasure cascades through research workflow and evidence state");
+        let workflow_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM company_workflow_states WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .expect("count cascaded research workflows");
+        let evidence_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM company_memory_entries WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .expect("count cascaded research evidence");
+        let receipt_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_memory_admission_receipts WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count cascaded research admission receipts");
+        assert_eq!((workflow_count, evidence_count, receipt_count), (0, 0, 0));
+        server.abort();
     }
 
     #[test]
@@ -6477,7 +7658,9 @@ mod company_tool_scope_tests {
 
     #[tokio::test]
     async fn web_run_tool_requires_company_scope() {
-        let _guard = env_lock().lock().expect("env lock");
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let prior_company = std::env::var("HSM_COMPANY_ID").ok();
         let prior_task = std::env::var("HSM_COMPANY_TASK_ID").ok();
         std::env::remove_var("HSM_COMPANY_ID");
@@ -6501,7 +7684,9 @@ mod company_tool_scope_tests {
 
     #[tokio::test]
     async fn agent_mail_refuses_anonymous_runtime_identity() {
-        let _guard = env_lock().lock().expect("env lock");
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let prior_company = std::env::var("HSM_COMPANY_ID").ok();
         let prior_primary = std::env::var("HSM_COMPANY_PRINCIPAL_TOKEN").ok();
         let prior_alias = std::env::var("HSM_PRINCIPAL_TOKEN").ok();
@@ -6672,7 +7857,9 @@ mod company_tool_scope_tests {
 
     #[tokio::test]
     async fn workspace_session_create_get_close_round_trip() {
-        let _guard = env_lock().lock().expect("env lock");
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = tempfile::tempdir().expect("tempdir");
         std::env::set_var("HSM_COMPANY_EPHEMERAL_SESSION_ROOT", dir.path());
         let tool = CompanyWorkspaceSessionRunTool::new();
@@ -6865,7 +8052,7 @@ impl Tool for CompanySensorParkRunTool {
                     Err(error) => {
                         return ToolOutput::error(format!(
                             "company_sensor_park_run response unreadable: {error}"
-                        ))
+                        ));
                     }
                 };
                 if status.is_success() {

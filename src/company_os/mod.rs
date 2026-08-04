@@ -40,6 +40,7 @@ pub mod config_contract;
 pub mod cow_workspace;
 pub mod mcp_discovery;
 pub mod mcp_transport;
+pub(crate) mod research_workflow;
 pub mod run_advisor;
 pub mod run_fork;
 // The single authority for run-status terminality. Every Rust and SQL site that

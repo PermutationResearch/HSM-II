@@ -15,10 +15,11 @@ use hsm_agent_core::{
 use hsm_agent_runtime::{RuntimeSession, RuntimeSurface, RuntimeTerminal};
 use serde_json::json;
 
+use crate::company_os::research_workflow::CancellationToken as ResearchCancellationToken;
 use crate::personal::gateway::Message;
 use crate::personal::EnhancedPersonalAgent;
 use crate::runtime_control::{self, CompletionEvent};
-use crate::tools::company_os_tools::with_company_tool_scope;
+use crate::tools::company_os_tools::{with_company_research_cancellation, with_company_tool_scope};
 
 trait NativeTurnHandler: Send + 'static {
     fn handle(
@@ -69,6 +70,13 @@ impl TurnExecutor for LocalReplyExecutor {
 }
 
 impl<H: NativeTurnHandler> TurnExecutor for NativeHermesTurnExecutor<H> {
+    fn cancellation_drain_timeout(&self) -> Duration {
+        // Research DAGs observe a task-local token. Keep polling the handler
+        // briefly after turn cancellation so the DAG can produce its typed
+        // cancelled report and release dependency-ready work cooperatively.
+        Duration::from_secs(1)
+    }
+
     async fn execute(
         &mut self,
         prompt: Prompt,
@@ -82,20 +90,28 @@ impl<H: NativeTurnHandler> TurnExecutor for NativeHermesTurnExecutor<H> {
         let company_id = self.company_id.clone();
         let task_id = self.task_id.clone();
         let mut seen_tool_calls = HashSet::new();
+        let research_cancellation = ResearchCancellationToken::new();
         let handled = with_company_tool_scope(
             company_id,
             task_id,
-            runtime_control::with_completion_task_key(
-                correlation_key.clone(),
-                self.handler.handle(message),
+            with_company_research_cancellation(
+                research_cancellation.clone(),
+                runtime_control::with_completion_task_key(
+                    correlation_key.clone(),
+                    self.handler.handle(message),
+                ),
             ),
         );
         tokio::pin!(handled);
+        let mut cancellation_observed = false;
 
         loop {
             tokio::select! {
                 biased;
-                () = cancellation.cancelled() => return Err(AgentError::Cancelled),
+                () = cancellation.cancelled(), if !cancellation_observed => {
+                    cancellation_observed = true;
+                    research_cancellation.cancel();
+                },
                 received = completions.recv() => match received {
                     Ok(event) => bridge_completion_event(
                         event,
@@ -121,6 +137,9 @@ impl<H: NativeTurnHandler> TurnExecutor for NativeHermesTurnExecutor<H> {
                         events,
                         &mut seen_tool_calls,
                     )?;
+                    if cancellation_observed {
+                        return Err(AgentError::Cancelled);
+                    }
                     return match result {
                         Ok(reply) => {
                             events
@@ -354,9 +373,15 @@ mod tests {
     use super::*;
     use crate::personal::gateway::Platform;
     use chrono::Utc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     struct ScriptedHandler {
         pending: bool,
+    }
+
+    struct ResearchCancellationProbeHandler {
+        observed: Arc<AtomicBool>,
     }
 
     impl NativeTurnHandler for ScriptedHandler {
@@ -393,6 +418,22 @@ mod tests {
                     12,
                 ));
                 Ok("runtime reply".to_string())
+            })
+        }
+    }
+
+    impl NativeTurnHandler for ResearchCancellationProbeHandler {
+        fn handle(
+            &mut self,
+            _message: Message,
+        ) -> Pin<Box<dyn Future<Output = anyhow::Result<String>> + Send + '_>> {
+            let observed = self.observed.clone();
+            Box::pin(async move {
+                let cancellation = crate::tools::company_os_tools::research_cancellation_for_test();
+                cancellation.cancelled().await;
+                observed.store(true, Ordering::Release);
+                std::future::pending::<()>().await;
+                unreachable!()
             })
         }
     }
@@ -489,6 +530,36 @@ mod tests {
             ]
         );
         assert_eq!(kinds.iter().filter(|kind| kind.is_terminal()).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn timeout_propagates_to_scoped_research_cancellation() {
+        let observed = Arc::new(AtomicBool::new(false));
+        let result = run_native_hermes_turn_with(
+            ResearchCancellationProbeHandler {
+                observed: observed.clone(),
+            },
+            context(
+                RuntimeSurface::NativeWorker,
+                "research-timeout:generation",
+                Duration::from_millis(10),
+            ),
+            message("research"),
+            |_| Ok(()),
+        )
+        .await;
+
+        assert!(matches!(result, Err(NativeRuntimeTurnError::TimedOut(0))));
+        let propagated = tokio::time::timeout(Duration::from_millis(50), async {
+            while !observed.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(
+            propagated.is_ok(),
+            "turn timeout did not reach the scoped research cancellation token"
+        );
     }
 
     #[tokio::test]

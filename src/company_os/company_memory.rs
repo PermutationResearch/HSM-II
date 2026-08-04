@@ -6,7 +6,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::Response,
-    routing::{delete, get, patch, post},
+    routing::{delete, get, post},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -79,7 +79,7 @@ pub fn router() -> Router<ConsoleState> {
         )
         .route(
             "/api/company/companies/:company_id/memory/:memory_id",
-            patch(patch_memory).delete(delete_memory),
+            get(get_memory).patch(patch_memory).delete(delete_memory),
         )
         // ── Memory graph endpoints ───────────────────────────────────────────
         .route(
@@ -119,6 +119,33 @@ pub struct CompanyMemoryRow {
     pub kind: String,
     pub created_at: String,
     pub updated_at: String,
+}
+
+async fn get_memory(
+    State(st): State<ConsoleState>,
+    Path((company_id, memory_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let entry = sqlx::query_as::<_, CompanyMemoryRow>(
+        r#"SELECT id, company_id, scope, company_agent_id, title, body, tags, source,
+                  summary_l0, summary_l1, kind, created_at::text, updated_at::text
+           FROM company_memory_entries
+           WHERE company_id = $1 AND id = $2"#,
+    )
+    .bind(company_id)
+    .bind(memory_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err_json)?;
+    let Some(entry) = entry else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "memory entry not found" })),
+        ));
+    };
+    Ok(Json(json!({ "entry": entry })))
 }
 
 #[derive(Deserialize)]
