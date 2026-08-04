@@ -1355,7 +1355,8 @@ async fn fts_scored_ids(
                       ))::float8 AS raw_score,
                       MAX(coalesce(e.title, '') || ' ' || coalesce(c.summary_l1, '') || ' ' || coalesce(c.summary_l0, '')) AS lexical_text
            FROM memory_chunks c
-           JOIN company_memory_entries e ON e.id = c.memory_id
+           JOIN company_memory_entries e
+             ON e.id = c.memory_id AND e.company_id = c.company_id
            WHERE c.company_id = $1
              AND CASE $4::text
                WHEN 'all' THEN true
@@ -1607,7 +1608,8 @@ async fn vector_scored_ids(
         r#"SELECT c.memory_id,
                   GREATEST(0.0, 1.0 - MIN(c.embedding_vec <=> $14::vector))::float8 AS raw_score
            FROM memory_chunks c
-           JOIN company_memory_entries e ON e.id = c.memory_id
+           JOIN company_memory_entries e
+             ON e.id = c.memory_id AND e.company_id = c.company_id
            WHERE c.company_id = $1
              AND c.embedding_vec IS NOT NULL
              AND CASE $2::text
