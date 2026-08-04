@@ -344,7 +344,6 @@ pub async fn fork_task(
     )
     .bind(new_id)
     .bind(src.company_id)
-    .bind("fork")
     .bind(actor)
     .bind(SqlxJson(json!({
         "forked_from_task_id": src_task_id,
