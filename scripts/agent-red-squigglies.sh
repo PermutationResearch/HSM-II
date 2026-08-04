@@ -63,6 +63,20 @@ for f in "${CHANGED_FILES[@]}"; do
   esac
 done
 
+# --- eval-scheduler heartbeat staleness (bead hsm-scheduled-workflow-health-alarm-1ss) ---
+# GitHub Actions cannot see this machine's cron; the scheduler stamps a local
+# heartbeat each pass, and a machine where it HAS run but has gone quiet for
+# 3+ days gets a squiggle. An absent file stays silent: never-installed is not
+# a failure of a schedule that does not exist.
+EVAL_HEARTBEAT="${HSM_EVAL_SCHEDULER_HEARTBEAT:-${HOME}/.hsm/meta-harness/scheduler/heartbeat}"
+if [[ -f "$EVAL_HEARTBEAT" ]]; then
+  _hb_last="$(cat "$EVAL_HEARTBEAT" 2>/dev/null || echo 0)"
+  _hb_now="$(date -u +%s)"
+  if [[ "$_hb_last" =~ ^[0-9]+$ ]] && (( _hb_now - _hb_last > 3*24*3600 )); then
+    warn "eval_scheduler heartbeat is $(( (_hb_now - _hb_last) / 86400 )) day(s) old — the local eval cron may have died."
+  fi
+fi
+
 nearest_package_manager() {
   local f="$1"
   local dir

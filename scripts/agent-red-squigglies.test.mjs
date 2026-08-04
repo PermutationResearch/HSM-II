@@ -125,3 +125,43 @@ test("clean text file does not squiggle for NUL", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("stale eval-scheduler heartbeat squiggles (hsm-scheduled-workflow-health-alarm-1ss)", () => {
+  const dir = mkdtempSync(resolve(tmpdir(), "agent-red-squigglies-hb-"));
+  const heartbeat = resolve(dir, "heartbeat");
+  writeFileSync(heartbeat, String(Math.floor(Date.now() / 1000) - 4 * 86400));
+  try {
+    const output = execFileSync("bash", [SCRIPT], {
+      cwd: REPO,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        AGENT_RED_SQUIGGLES_CHANGED_FILES: "target/hb-fixture-probe.txt",
+        HSM_EVAL_SCHEDULER_HEARTBEAT: heartbeat,
+      },
+    });
+    assert.match(output, /eval_scheduler heartbeat is 4 day\(s\) old/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("fresh eval-scheduler heartbeat stays silent", () => {
+  const dir = mkdtempSync(resolve(tmpdir(), "agent-red-squigglies-hb-"));
+  const heartbeat = resolve(dir, "heartbeat");
+  writeFileSync(heartbeat, String(Math.floor(Date.now() / 1000)));
+  try {
+    const output = execFileSync("bash", [SCRIPT], {
+      cwd: REPO,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        AGENT_RED_SQUIGGLES_CHANGED_FILES: "target/hb-fixture-probe.txt",
+        HSM_EVAL_SCHEDULER_HEARTBEAT: heartbeat,
+      },
+    });
+    assert.match(output, /PASS/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

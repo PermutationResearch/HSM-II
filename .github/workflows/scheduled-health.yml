@@ -1,0 +1,37 @@
+# Alarm when a scheduled workflow fails or stops running
+# (bead hsm-scheduled-workflow-health-alarm-1ss).
+#
+# A cron that stopped firing produces no red X anywhere — it produces nothing,
+# which looks identical to healthy. This workflow turns that silence into a
+# visible failure within ~2 periods of the monitored cron.
+#
+# Self-coverage: the checker's fixture tests run here AND in the main CI lane,
+# and this workflow triggers on pull_request as well as its own cron, so the
+# alarm itself is exercised by ordinary development activity. The residual
+# blind spot — this cron AND all development stopping simultaneously — is
+# recorded on the bead rather than papered over.
+name: Scheduled workflow health
+on:
+  schedule:
+    - cron: "30 */12 * * *"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  liveness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Alarm self-tests
+        run: node --test scripts/check-scheduled-workflow-liveness.test.mjs
+      - name: Scheduled workflow liveness and health
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/check-scheduled-workflow-liveness.mjs

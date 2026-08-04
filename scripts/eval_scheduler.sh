@@ -185,6 +185,15 @@ PY
 STAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "[scheduler] ${STAMP} api=${API_BASE} dry_run=${DRY_RUN}"
 
+# Liveness heartbeat (bead hsm-scheduled-workflow-health-alarm-1ss): a cron
+# that silently stops firing looks healthy on every dashboard. Each pass
+# stamps this file; scripts/agent-red-squigglies.sh warns when a machine that
+# HAS run the scheduler goes stale (absent file = scheduler never installed
+# here, and silence is correct). Best-effort by design.
+HEARTBEAT_FILE="${HSM_EVAL_SCHEDULER_HEARTBEAT:-${HOME}/.hsm/meta-harness/scheduler/heartbeat}"
+mkdir -p "$(dirname "${HEARTBEAT_FILE}")" 2>/dev/null || true
+date -u +%s > "${HEARTBEAT_FILE}" 2>/dev/null || true
+
 # Companies with at least one enabled eval task.
 # (portable: macOS ships bash 3.2 — no `mapfile`)
 COMPANIES=()

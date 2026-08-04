@@ -83,6 +83,8 @@ jobs:
         run: node --test scripts/check-pinned-reads.test.mjs
       - name: Lease heartbeat HOT eligibility
         run: bash scripts/check-lease-hot-eligibility.sh
+      - name: Scheduled-workflow liveness alarm self-tests
+        run: node --test scripts/check-scheduled-workflow-liveness.test.mjs
       - name: Infrastructure contracts
         run: bash scripts/company-os-infra-contracts.sh
       - name: Harness constitution
