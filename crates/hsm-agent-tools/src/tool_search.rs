@@ -50,6 +50,8 @@ pub const TOOL_SEARCH_NAME: &str = "tool_search";
 
 const DEFAULT_SEARCH_LIMIT: usize = 8;
 const MAX_SEARCH_LIMIT: usize = 32;
+const CODE_MODE_BASE_TOOL_COUNT: usize = 3;
+const MAX_DEFERRED_ACTIVE_TOOLS: usize = crate::MAX_MODEL_VISIBLE_TOOLS - CODE_MODE_BASE_TOOL_COUNT;
 
 // ---------------------------------------------------------------------------
 // Entries
@@ -255,11 +257,17 @@ impl DeferredCatalog {
         let selected = self.index.as_ref().map_or_else(Vec::new, |index| {
             index.search(query, limit.min(MAX_SEARCH_LIMIT))
         });
-        for entry in &selected {
-            self.active.insert(entry.canonical_name.clone());
+        let mut exposed = Vec::new();
+        for entry in selected {
+            if self.active.contains(&entry.canonical_name)
+                || self.active.len() < MAX_DEFERRED_ACTIVE_TOOLS
+            {
+                self.active.insert(entry.canonical_name.clone());
+                exposed.push(entry);
+            }
         }
         Ok(SearchResponse {
-            tools: selected.iter().map(|entry| entry.summary()).collect(),
+            tools: exposed.iter().map(|entry| entry.summary()).collect(),
             pending_servers: self.pending_servers,
             failed_servers: self.failures.clone(),
         })
@@ -640,6 +648,35 @@ mod tests {
         assert_eq!(response.tools.len(), DEFAULT_SEARCH_LIMIT);
         let response = catalog.search("shared searchable", Some(1000)).unwrap();
         assert_eq!(response.tools.len(), MAX_SEARCH_LIMIT);
+    }
+
+    #[test]
+    fn harness_constitution_deferred_activation_reserves_code_mode_slots() {
+        let mut catalog = DeferredCatalog::new(1);
+        let mut entries: Vec<_> = (0..40)
+            .map(|index| entry("many", &format!("alpha_{index}"), "alphaunique", &[]))
+            .collect();
+        entries.extend(
+            (0..40).map(|index| entry("many", &format!("beta_{index}"), "betaunique", &[])),
+        );
+        catalog.complete_server("many", Ok(entries));
+
+        assert_eq!(
+            catalog.search("alphaunique", Some(32)).unwrap().tools.len(),
+            32
+        );
+        assert_eq!(
+            catalog.search("betaunique", Some(32)).unwrap().tools.len(),
+            5
+        );
+        assert_eq!(
+            catalog.available_definitions().len(),
+            MAX_DEFERRED_ACTIVE_TOOLS
+        );
+        assert_eq!(
+            catalog.available_definitions().len() + CODE_MODE_BASE_TOOL_COUNT,
+            crate::MAX_MODEL_VISIBLE_TOOLS
+        );
     }
 
     #[test]

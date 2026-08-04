@@ -1,0 +1,45 @@
+{
+  "schema": "company-os.harness-constitution.v1",
+  "max_model_visible_tools": 40,
+  "max_subagent_spawn_depth": 1,
+  "maintainability": {
+    "max_effective_configuration_files": 12,
+    "max_effective_configuration_bytes": 200000,
+    "effective_configuration": [
+      "AGENTS.md",
+      "config/company-os-harness-constitution.json",
+      "config/company-os-truth.json",
+      "config/company-os-execution-harness.json",
+      "config/COMPANY_OS_HARNESS.md",
+      "config/env-files.txt",
+      "docs/company-os/OPERATIONS.md",
+      "docs/plans/2026-07-22-runtime-consolidation-canonical-cutover.md"
+    ]
+  },
+  "instruction_freeze": {
+    "baseline": "config/company-os-instruction-line-baseline.json",
+    "file_names": ["AGENTS.md", "CLAUDE.md", "SKILL.md", ".cursorrules"],
+    "prohibit_reading_order_redirects": true
+  },
+  "interruptibility": {
+    "signal": "SIGINT",
+    "max_shutdown_drain_seconds": 5,
+    "ambiguous_effect_outcome": "reconciliation_required",
+    "file_publication": "atomic_rename"
+  },
+  "release": {
+    "cadence": "one_per_calendar_quarter",
+    "minimum_notice_days": 14,
+    "notice_format": "plain_text",
+    "required_notice_fields": [
+      "release",
+      "quarter",
+      "announced-at",
+      "release-at",
+      "named-human",
+      "telephone",
+      "business-hours",
+      "timezone"
+    ]
+  }
+}

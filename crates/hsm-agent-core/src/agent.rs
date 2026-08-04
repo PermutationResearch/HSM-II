@@ -28,6 +28,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, Notify};
 
@@ -94,8 +95,9 @@ impl Turn {
     /// Requests cancellation of this turn.
     ///
     /// Returns `true` only for the first cancellation request. The driver
-    /// drops the in-flight executor future, resolves the result as
-    /// [`AgentError::Cancelled`], and remains available for later turns.
+    /// resolves the result as [`AgentError::Cancelled`], and remains available
+    /// for later turns. Executors may declare a bounded cleanup drain before
+    /// their in-flight future is dropped.
     pub fn cancel(&self) -> bool {
         self.cancellation.cancel()
     }
@@ -181,6 +183,16 @@ impl Default for TurnCancellation {
 /// implementations may hold per-session state (conversation history,
 /// `previous_response_id`) without interior locking.
 pub trait TurnExecutor: Send + 'static {
+    /// Maximum time the driver should let this executor drain owned resources
+    /// after cancellation. The typed turn result remains `Cancelled`.
+    ///
+    /// The default preserves immediate cancellation for ordinary or
+    /// non-cooperative executors. Process-owning adapters must opt in with a
+    /// finite bound and observe the supplied [`TurnCancellation`].
+    fn cancellation_drain_timeout(&self) -> Duration {
+        Duration::ZERO
+    }
+
     /// Runs one turn to completion, emitting progress on `events`.
     ///
     /// The driver emits `run.started` / `run.completed` / `run.failed` itself;
@@ -319,11 +331,28 @@ async fn drive<E: TurnExecutor>(
             // provider or tool side effects on first poll.
             Err(AgentError::Cancelled)
         } else {
+            let cancellation_drain_timeout = executor.cancellation_drain_timeout();
             let executor_cancellation = cancellation.clone();
+            let execution = executor.execute(prompt, &events, executor_cancellation);
+            tokio::pin!(execution);
             tokio::select! {
                 biased;
-                () = cancellation.cancelled() => Err(AgentError::Cancelled),
-                result = executor.execute(prompt, &events, executor_cancellation) => {
+                () = cancellation.cancelled() => {
+                    // Preserve cancellation as the typed outcome, but give an
+                    // executor that observes its capability a bounded chance
+                    // to terminate/reap owned children before its future is
+                    // dropped. Non-cooperative executors still stop at the
+                    // deadline.
+                    if !cancellation_drain_timeout.is_zero() {
+                        let _ = tokio::time::timeout(
+                            cancellation_drain_timeout,
+                            &mut execution,
+                        )
+                        .await;
+                    }
+                    Err(AgentError::Cancelled)
+                },
+                result = &mut execution => {
                     result.map(|final_message| TurnResult { final_message })
                 }
             }
@@ -361,9 +390,12 @@ fn new_session_id() -> String {
 #[cfg(test)]
 mod tests {
     use std::sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     };
+    use std::time::Duration;
+
+    use tokio::sync::Notify;
 
     use super::{Agent, AgentError, Prompt, TurnCancellation, TurnExecutor};
     use crate::events::{AgentEventKind, EventSink};
@@ -518,6 +550,47 @@ mod tests {
                 Ok(prompt.instruction)
             }
         }
+    }
+
+    struct CleanupAware {
+        started: Arc<Notify>,
+        cleaned: Arc<AtomicBool>,
+    }
+
+    impl TurnExecutor for CleanupAware {
+        fn cancellation_drain_timeout(&self) -> Duration {
+            Duration::from_millis(100)
+        }
+
+        async fn execute(
+            &mut self,
+            _: Prompt,
+            _: &EventSink,
+            cancellation: TurnCancellation,
+        ) -> Result<String, AgentError> {
+            self.started.notify_one();
+            cancellation.cancelled().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            self.cleaned.store(true, Ordering::SeqCst);
+            Ok("cleanup result is ignored after cancellation".to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_gives_aware_executor_bounded_cleanup_grace() {
+        let started = Arc::new(Notify::new());
+        let cleaned = Arc::new(AtomicBool::new(false));
+        let (agent, _events) = Agent::new(CleanupAware {
+            started: Arc::clone(&started),
+            cleaned: Arc::clone(&cleaned),
+        })
+        .unwrap();
+        let turn = agent.prompt("cleanup").await.unwrap();
+        started.notified().await;
+
+        assert!(turn.cancel());
+        assert!(matches!(turn.result().await, Err(AgentError::Cancelled)));
+        assert!(cleaned.load(Ordering::SeqCst));
     }
 
     #[tokio::test]

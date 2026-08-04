@@ -411,13 +411,13 @@ async fn list_rlm_tools(
             return Err((
                 StatusCode::NOT_FOUND,
                 Json(json!({ "error": "task not found in company" })),
-            ))
+            ));
         }
         Err(error) => {
             return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": error })),
-            ))
+            ));
         }
     }
     let registry = build_rlm_registry(
@@ -429,6 +429,7 @@ async fn list_rlm_tools(
         .list_tools()
         .into_iter()
         .filter(|(name, _)| rlm_tool_allowed(name, capability.worker_lane))
+        .take(crate::tools::MAX_MODEL_VISIBLE_TOOLS)
         .map(|(name, desc)| {
             let schema = registry
                 .get(name)

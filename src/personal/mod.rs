@@ -327,11 +327,7 @@ impl PersonalAgent {
         tracing::info!("Executing task with tools: {}", task);
 
         // Build system prompt with available tools
-        let rank_cap = std::env::var("HSM_TOOL_PROMPT_CAP")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .filter(|&n| n > 0)
-            .unwrap_or(24usize);
+        let rank_cap = crate::tools::model_visible_tool_cap_from_env(24);
         let ranked_tools = rank_tools_for_prompt(&self.tool_registry, task, rank_cap);
         let tool_catalog = self.tool_registry.list_tools();
         let tool_descs: std::collections::HashMap<&str, &str> =

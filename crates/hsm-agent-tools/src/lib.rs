@@ -36,6 +36,9 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::value::RawValue;
 use serde_json::Value;
 
+/// Hard constitutional ceiling for capabilities callable by one model.
+pub const MAX_MODEL_VISIBLE_TOOLS: usize = 40;
+
 /// Re-exported so `#[tool]` output resolves through this crate.
 pub use hsm_agent_tools_macros::tool;
 
@@ -247,6 +250,8 @@ impl Tools {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ToolsBuildError {
+    #[error("registered {registered} model-visible tools; constitutional ceiling is {maximum}")]
+    TooManyTools { registered: usize, maximum: usize },
     #[error("tool name must not be empty")]
     EmptyName,
     #[error("tool name `{0}` is registered more than once")]
@@ -292,6 +297,12 @@ impl ToolsBuilder {
     /// Empty names, duplicate names, and definition/name mismatches are
     /// build-time errors — a misconfigured registry never becomes callable.
     pub fn build(self) -> Result<Tools, ToolsBuildError> {
+        if self.registered.len() > MAX_MODEL_VISIBLE_TOOLS {
+            return Err(ToolsBuildError::TooManyTools {
+                registered: self.registered.len(),
+                maximum: MAX_MODEL_VISIBLE_TOOLS,
+            });
+        }
         let mut seen: HashSet<String> = HashSet::new();
         for tool in &self.registered {
             let name = tool.name().to_owned();

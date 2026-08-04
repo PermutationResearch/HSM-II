@@ -60,7 +60,7 @@ grep -q 'web/company-console/tsconfig.json' .github/workflows/company-os.yml \
 grep -q 'observability_router' src/bin/hsm_console.rs \
   || fail "hsm_console must expose operational health and metrics routes"
 
-grep -q 'HSM_COMPANY_OS_AUTO_MIGRATE' src/company_os/mod.rs \
+rg -q 'HSM_COMPANY_OS_AUTO_MIGRATE' crates/company-os-core/src/database.rs src/company_os/mod.rs \
   || fail "Company OS must support separating production startup from migration execution"
 
 grep -q 'migrate-only' src/bin/hsm_console.rs \

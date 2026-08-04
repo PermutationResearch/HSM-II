@@ -1,10 +1,11 @@
 //! Lightweight HTTP API for the company console dashboard (trail, memory listing, graph, search, autoDream, email paste).
 
 use axum::{
+    body::Body,
     extract::{DefaultBodyLimit, Query, State},
-    http::{Method, StatusCode},
-    middleware::from_fn_with_state,
-    response::Html,
+    http::{Method, Request, StatusCode},
+    middleware::{from_fn_with_state, Next},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -12,8 +13,11 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use tokio::sync::{Mutex, Semaphore};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use tokio::sync::{Mutex, Notify, Semaphore};
 use tower_http::cors::CorsLayer;
 use tracing::error;
 
@@ -30,6 +34,73 @@ use sqlx::PgPool;
 const EMAIL_DRAFT_MAX_BYTES: usize = 256 * 1024;
 const ANTI_SYC_MAX_BYTES: usize = 512 * 1024;
 const COUNCIL_SOCRATIC_MAX_BYTES: usize = 256 * 1024;
+
+#[derive(Clone, Default)]
+pub struct RuntimeShutdown {
+    requested: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+}
+
+impl RuntimeShutdown {
+    pub fn request(&self) -> bool {
+        let first = !self.requested.swap(true, Ordering::AcqRel);
+        if first {
+            self.notify.notify_waiters();
+        }
+        first
+    }
+
+    pub fn is_requested(&self) -> bool {
+        self.requested.load(Ordering::Acquire)
+    }
+
+    pub async fn cancelled(&self) {
+        let notified = self.notify.notified();
+        if self.is_requested() {
+            return;
+        }
+        notified.await;
+    }
+}
+
+#[cfg(test)]
+mod runtime_shutdown_tests {
+    use super::*;
+    use axum::routing::get;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn harness_constitution_shutdown_interrupts_an_active_request_future() {
+        let state = ConsoleState::new(std::path::PathBuf::from("/tmp/hsm-shutdown-test"), None);
+        let shutdown = state.runtime_shutdown.clone();
+        let app = Router::new()
+            .route(
+                "/slow",
+                get(|| async {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    "too late"
+                }),
+            )
+            .layer(from_fn_with_state(
+                state.clone(),
+                interrupt_on_runtime_shutdown,
+            ))
+            .with_state(state);
+        let request = tokio::spawn(async move {
+            app.oneshot(Request::builder().uri("/slow").body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+        });
+        tokio::task::yield_now().await;
+
+        assert!(shutdown.request());
+        let response = tokio::time::timeout(std::time::Duration::from_secs(1), request)
+            .await
+            .expect("active request interrupted promptly")
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+}
 
 #[derive(Clone)]
 pub struct ConsoleState {
@@ -56,6 +127,10 @@ pub struct ConsoleState {
     pub worker_init_sem: Arc<tokio::sync::Semaphore>,
     /// Limits concurrent Company OS LLM-driving requests (agent-chat + execute-worker paths).
     pub llm_gateway_run_sem: Arc<Semaphore>,
+    /// Process-wide SIGINT cancellation propagated through every active HTTP
+    /// handler. Dropping the handler future drops an in-flight provider/tool
+    /// future; ambiguous external effects remain reconciliation-required.
+    pub runtime_shutdown: RuntimeShutdown,
 }
 
 impl ConsoleState {
@@ -82,6 +157,7 @@ impl ConsoleState {
             company_chat_agent: Arc::new(Mutex::new(None)),
             worker_init_sem: Arc::new(tokio::sync::Semaphore::new(1)),
             llm_gateway_run_sem: Arc::new(Semaphore::new(Self::llm_gateway_permits())),
+            runtime_shutdown: RuntimeShutdown::default(),
         }
     }
 
@@ -105,6 +181,7 @@ impl ConsoleState {
             company_chat_agent: Arc::new(Mutex::new(None)),
             worker_init_sem: Arc::new(tokio::sync::Semaphore::new(1)),
             llm_gateway_run_sem: Arc::new(Semaphore::new(Self::llm_gateway_permits())),
+            runtime_shutdown: RuntimeShutdown::default(),
         }
     }
 
@@ -136,7 +213,27 @@ impl ConsoleState {
             company_chat_agent: Arc::new(Mutex::new(None)),
             worker_init_sem: Arc::new(tokio::sync::Semaphore::new(1)),
             llm_gateway_run_sem: Arc::new(Semaphore::new(Self::llm_gateway_permits())),
+            runtime_shutdown: RuntimeShutdown::default(),
         }
+    }
+}
+
+async fn interrupt_on_runtime_shutdown(
+    State(state): State<ConsoleState>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    tokio::select! {
+        biased;
+        () = state.runtime_shutdown.cancelled() => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error":"Company OS interrupted by SIGINT",
+                "code":"runtime_interrupted",
+                "effect_outcome":"reconciliation_required_if_started"
+            })),
+        ).into_response(),
+        response = next.run(request) => response,
     }
 }
 
@@ -291,6 +388,10 @@ pub fn console_router(state: ConsoleState) -> Router {
         .layer(from_fn_with_state(
             state.clone(),
             crate::company_os::require_company_mutation_admission,
+        ))
+        .layer(from_fn_with_state(
+            state.clone(),
+            interrupt_on_runtime_shutdown,
         ))
         .layer(console_cors_layer())
         .with_state(state)

@@ -260,7 +260,8 @@ pub fn run_srt_argv_blocking(
     Ok((stdout, stderr, code))
 }
 
-/// Stage bytes in host `/tmp`, then `cp` into `dest` **inside** `srt` (same Seatbelt/bubblewrap as bash).
+/// Stage bytes in host `/tmp`, copy to a sibling staging path inside `srt`,
+/// then atomically rename into `dest` inside `srt`.
 /// Used by `write` / `edit` when [`srt_sandbox_enabled`] so file bytes hit disk only from a sandboxed process.
 pub fn commit_bytes_via_srt(dest: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = std::env::temp_dir().join(format!("hsm-srt-staging-{}", Uuid::new_v4()));
@@ -283,16 +284,37 @@ pub fn commit_bytes_via_srt(dest: &Path, bytes: &[u8]) -> Result<(), String> {
         return Err("destination path has no parent".into());
     };
 
-    let argv = vec![
+    let staged_dest = dest_canon.with_file_name(format!(
+        ".{}.hsm-srt-write-{}",
+        dest_canon
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("file"),
+        Uuid::new_v4()
+    ));
+    let copy_argv = vec![
         "cp".to_string(),
         from.to_string_lossy().into_owned(),
-        dest_canon.to_string_lossy().into_owned(),
+        staged_dest.to_string_lossy().into_owned(),
     ];
-    let (stdout, stderr, code) = run_srt_argv_blocking(&argv, None)?;
+    let (stdout, stderr, code) = run_srt_argv_blocking(&copy_argv, None)?;
     let _ = fs::remove_file(&tmp);
     if code != 0 {
         return Err(format!(
             "srt cp failed (exit {code}): stderr={stderr} stdout={stdout}"
+        ));
+    }
+    let rename_argv = vec![
+        "mv".to_string(),
+        "-f".to_string(),
+        staged_dest.to_string_lossy().into_owned(),
+        dest_canon.to_string_lossy().into_owned(),
+    ];
+    let (stdout, stderr, code) = run_srt_argv_blocking(&rename_argv, None)?;
+    if code != 0 {
+        let _ = fs::remove_file(&staged_dest);
+        return Err(format!(
+            "srt atomic rename failed (exit {code}): stderr={stderr} stdout={stdout}"
         ));
     }
     Ok(())

@@ -125,6 +125,18 @@ pub fn parse_agent_definition_markdown(raw: &str) -> Result<CompanyAgentDefiniti
             ));
         }
     }
+    let declared_tools = def.tools.len()
+        + def
+            .mcp
+            .iter()
+            .map(|server| server.tools.len())
+            .sum::<usize>();
+    if declared_tools > crate::tools::MAX_MODEL_VISIBLE_TOOLS {
+        return Err(anyhow!(
+            "agent definition exposes {declared_tools} tools; constitutional ceiling is {}",
+            crate::tools::MAX_MODEL_VISIBLE_TOOLS
+        ));
+    }
     def.instructions_markdown = body.trim().to_string();
     Ok(def)
 }
@@ -203,5 +215,20 @@ Body
             .unwrap_err()
             .to_string();
         assert!(err.contains("requires command or url"), "{err}");
+    }
+
+    #[test]
+    fn harness_constitution_rejects_more_than_forty_declared_tools() {
+        let tools = (0..41)
+            .map(|index| format!("  - name: tool_{index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let raw = format!(
+            "---\nschema: hsm.company_os.agent_definition.v1\nslug: too-many\nname: Too Many\ntools:\n{tools}\n---\nBody\n"
+        );
+        let error = parse_agent_definition_markdown(&raw)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("exposes 41 tools"), "{error}");
     }
 }

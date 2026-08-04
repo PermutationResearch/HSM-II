@@ -46,7 +46,7 @@ struct Args {
 }
 
 #[cfg(unix)]
-async fn shutdown_signal() {
+async fn shutdown_signal() -> &'static str {
     match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
         Ok(mut terminate) => {
             tokio::select! {
@@ -54,8 +54,9 @@ async fn shutdown_signal() {
                     if let Err(error) = result {
                         tracing::error!(%error, "failed to receive Company OS SIGINT");
                     }
+                    "SIGINT"
                 }
-                _ = terminate.recv() => {}
+                _ = terminate.recv() => "SIGTERM"
             }
         }
         Err(error) => {
@@ -63,15 +64,17 @@ async fn shutdown_signal() {
             if let Err(error) = tokio::signal::ctrl_c().await {
                 tracing::error!(%error, "failed to receive Company OS SIGINT");
             }
+            "SIGINT"
         }
     }
 }
 
 #[cfg(not(unix))]
-async fn shutdown_signal() {
+async fn shutdown_signal() -> &'static str {
     if let Err(error) = tokio::signal::ctrl_c().await {
         tracing::error!(%error, "failed to receive Company OS shutdown signal");
     }
+    "shutdown signal"
 }
 
 #[tokio::main]
@@ -167,6 +170,7 @@ async fn main() -> anyhow::Result<()> {
     let paperclip = Arc::new(Mutex::new(IntelligenceLayer::new()));
     let state =
         ConsoleState::with_database_pools_and_paperclip(home.clone(), company_pools, paperclip);
+    let runtime_shutdown = state.runtime_shutdown.clone();
     hyper_stigmergy::company_os::start_paperclip_reconcile_worker(state.clone());
     tracing::info!("Company OS Paperclip reconcile worker started");
     hyper_stigmergy::company_os::start_execution_controller_supervisor(state.clone());
@@ -250,7 +254,15 @@ async fn main() -> anyhow::Result<()> {
             )
         })?;
     let server_result = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            let signal = shutdown_signal().await;
+            runtime_shutdown.request();
+            tracing::info!(
+                signal,
+                effect_outcome = "reconciliation_required_if_started",
+                "Company OS {signal} received; cancelling active HTTP, provider, and tool futures"
+            );
+        })
         .await;
     let stopped_workers = unattended_workers.shutdown().await;
     tracing::info!(

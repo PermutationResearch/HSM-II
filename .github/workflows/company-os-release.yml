@@ -5,6 +5,15 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Release tag to validate"
+        required: true
+        type: string
+      release_notice:
+        description: "Committed plain-text notice path"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -14,14 +23,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Enforce harness constitution
+        run: node scripts/company-os-harness-constitution.mjs
+      - name: Enforce quarterly release admission
+        env:
+          RELEASE_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.release || github.ref_name }}
+          NOTICE_PATH: ${{ github.event_name == 'workflow_dispatch' && inputs.release_notice || format('config/releases/{0}.txt', github.ref_name) }}
+        run: node scripts/company-os-release-admission.mjs --release "$RELEASE_ID" --notice "$NOTICE_PATH"
       - name: Infrastructure and truth contracts
         run: |
           bash scripts/company-os-infra-contracts.sh
           bash scripts/company-os-truth.sh
       - name: Build release binaries
         run: bash scripts/cargo-reliable.sh build --release --bin hsm_console
+      - name: Prove SIGINT during an active request
+        env:
+          HSM_CONSOLE_BIN: target/release/hsm_console
+        run: node scripts/company-os-sigint-smoke.mjs
       - name: Verify migration-only command surface
         run: target/release/hsm_console --help | grep -- "--migrate-only"
       - name: Build deployable image

@@ -14,11 +14,7 @@ const DEFAULT_RLM_TOOL_PROMPT_CAP: usize = 24;
 const MAX_RLM_OLLAMA_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 fn tool_prompt_cap_from_env() -> usize {
-    std::env::var("HSM_TOOL_PROMPT_CAP")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(DEFAULT_RLM_TOOL_PROMPT_CAP)
+    crate::tools::model_visible_tool_cap_from_env(DEFAULT_RLM_TOOL_PROMPT_CAP)
 }
 
 fn approx_tokens_from_chars(chars: usize) -> usize {

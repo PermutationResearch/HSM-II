@@ -5,6 +5,7 @@
 use anyhow::Result;
 use serde_json::Value;
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use tracing::debug;
 
@@ -16,6 +17,42 @@ const MAX_FILE_SIZE: u64 = 10 * 1024 * 1024;
 const DEFAULT_READ_LINES: usize = 2000;
 /// Maximum edit size
 const MAX_EDIT_SIZE: usize = 100_000;
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "destination path has no parent".to_string())?;
+    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "destination path has no valid file name".to_string())?;
+    let temp = parent.join(format!(
+        ".{file_name}.hsm-write-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    let result = (|| {
+        let mut staged = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temp)
+            .map_err(|error| error.to_string())?;
+        if let Ok(metadata) = fs::metadata(path) {
+            fs::set_permissions(&temp, metadata.permissions())
+                .map_err(|error| error.to_string())?;
+        }
+        staged.write_all(bytes).map_err(|error| error.to_string())?;
+        staged.sync_all().map_err(|error| error.to_string())?;
+        drop(staged);
+        fs::rename(&temp, path).map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
 
 // ============================================================================
 // Read Tool
@@ -230,7 +267,7 @@ impl Tool for WriteTool {
         let write_res = if crate::harness::srt_sandbox_enabled() {
             crate::harness::commit_bytes_via_srt(&path, content.as_bytes())
         } else {
-            fs::write(&path, content).map_err(|e| e.to_string())
+            atomic_write(&path, content.as_bytes())
         };
 
         match write_res {
@@ -300,7 +337,8 @@ impl EditTool {
             crate::harness::commit_bytes_via_srt(path, new_content.as_bytes())
                 .map_err(|e| format!("Failed to write file (srt): {}", e))?;
         } else {
-            fs::write(path, new_content).map_err(|e| format!("Failed to write file: {}", e))?;
+            atomic_write(path, new_content.as_bytes())
+                .map_err(|e| format!("Failed to write file: {}", e))?;
         }
 
         Ok(format!(
@@ -388,5 +426,26 @@ impl Tool for EditTool {
 impl Default for EditTool {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::atomic_write;
+
+    #[test]
+    fn harness_constitution_atomic_write_replaces_complete_file_without_staging_debris() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("open-in-editor.txt");
+        std::fs::write(&path, b"old complete contents").unwrap();
+
+        atomic_write(&path, b"new complete contents").unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"new complete contents");
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("open-in-editor.txt")]);
     }
 }

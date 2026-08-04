@@ -193,12 +193,12 @@ pub use company_os_tools::{
     CompanyIntegrationImportTool, CompanyListTasksTool, CompanyMemoryAppendTool,
     CompanyMemoryIngestFileTool, CompanyMemoryIngestWebTool, CompanyMemoryListArtifactsTool,
     CompanyMemorySearchTool, CompanyOcrExtractTool, CompanyOperatingContextTool,
-    CompanyPersonaSidecarStatusTool, CompanyPromoteFeedbackToTaskTool, CompanySensorParkRunTool,
-    CompanyRetrievalProgramRunTool, CompanyScenarioRunTool, CompanySnapshotSessionRunTool,
-    CompanyTaskRequiresHumanTool, CompanyToolCallTool, CompanyToolDescribeTool,
-    CompanyToolDiscoverTool, CompanyToolsBatchTool, CompanyUpdateTaskTool, CompanyWebRunTool,
-    CompanyWebSearchTool, CompanyWidebandSearchTool, CompanyWorkspaceSessionRunTool,
-    WorkspaceColgrepTool,
+    CompanyPersonaSidecarStatusTool, CompanyPromoteFeedbackToTaskTool,
+    CompanyRetrievalProgramRunTool, CompanyScenarioRunTool, CompanySensorParkRunTool,
+    CompanySnapshotSessionRunTool, CompanyTaskRequiresHumanTool, CompanyToolCallTool,
+    CompanyToolDescribeTool, CompanyToolDiscoverTool, CompanyToolsBatchTool, CompanyUpdateTaskTool,
+    CompanyWebRunTool, CompanyWebSearchTool, CompanyWidebandSearchTool,
+    CompanyWorkspaceSessionRunTool, WorkspaceColgrepTool,
 };
 
 /// On-disk SKILL.md: `skills_list`, `skill_md_read` (shared catalog from personal agent).
@@ -862,6 +862,16 @@ mod descriptor_tests {
 
     struct LegacyTool;
 
+    #[test]
+    fn harness_constitution_model_visible_tool_cap_is_a_hard_ceiling() {
+        assert_eq!(normalize_model_visible_tool_cap(None, 24), 24);
+        assert_eq!(normalize_model_visible_tool_cap(Some(0), 24), 24);
+        assert_eq!(normalize_model_visible_tool_cap(Some(39), 24), 39);
+        assert_eq!(normalize_model_visible_tool_cap(Some(40), 24), 40);
+        assert_eq!(normalize_model_visible_tool_cap(Some(47), 24), 40);
+        assert_eq!(normalize_model_visible_tool_cap(None, 80), 40);
+    }
+
     #[async_trait::async_trait]
     impl Tool for LegacyTool {
         fn name(&self) -> &str {
@@ -1355,4 +1365,26 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
         registry.register(Arc::new(MaildirListTool::new()));
         registry.register(Arc::new(MaildirReadTool::new()));
     }
+}
+/// Constitutional ceiling for tools disclosed to one model invocation.
+///
+/// The internal registry may remain larger so models can discover capabilities
+/// progressively, but no prompt, schema bundle, or model-facing bridge may
+/// hand more than this many tools to a model at once.
+pub const MAX_MODEL_VISIBLE_TOOLS: usize = hsm_agent_tools::MAX_MODEL_VISIBLE_TOOLS;
+
+pub fn normalize_model_visible_tool_cap(requested: Option<usize>, default: usize) -> usize {
+    requested
+        .filter(|count| *count > 0)
+        .unwrap_or(default)
+        .min(MAX_MODEL_VISIBLE_TOOLS)
+}
+
+pub fn model_visible_tool_cap_from_env(default: usize) -> usize {
+    normalize_model_visible_tool_cap(
+        std::env::var("HSM_TOOL_PROMPT_CAP")
+            .ok()
+            .and_then(|value| value.parse().ok()),
+        default,
+    )
 }

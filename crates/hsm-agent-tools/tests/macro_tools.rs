@@ -1,8 +1,32 @@
 //! Behavioral tests: #[tool] expansion (schema derivation, decode, execute,
 //! error paths) and registry build-time validation.
 
-use hsm_agent_tools::{tool, Tool, ToolContext, ToolInput, Tools, ToolsBuildError};
+use hsm_agent_tools::{
+    tool, Tool, ToolContext, ToolDefinition, ToolExecution, ToolInput, Tools, ToolsBuildError,
+    MAX_MODEL_VISIBLE_TOOLS,
+};
 use serde_json::json;
+
+struct NamedTool(String);
+
+#[async_trait::async_trait]
+impl Tool for NamedTool {
+    fn name(&self) -> &str {
+        &self.0
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::function(
+            self.0.clone(),
+            "Constitutional ceiling fixture",
+            json!({ "type": "object", "properties": {} }),
+        )
+    }
+
+    async fn execute(&self, _input: ToolInput, _context: ToolContext<'_>) -> ToolExecution {
+        ToolExecution::text("ok")
+    }
+}
 
 #[tool(description = "Adds two integers.")]
 async fn add(a: i64, b: i64) -> Result<i64, String> {
@@ -110,4 +134,20 @@ fn registry_validates_names_at_build_time() {
 
     let duplicate = Tools::builder().tool(add).tool(add).build();
     assert!(matches!(duplicate, Err(ToolsBuildError::DuplicateName(name)) if &*name == "add"));
+}
+
+#[test]
+fn harness_constitution_registry_rejects_more_than_forty_model_visible_tools() {
+    let mut builder = Tools::builder();
+    for index in 0..=MAX_MODEL_VISIBLE_TOOLS {
+        builder = builder.tool(NamedTool(format!("tool_{index}")));
+    }
+    let result = builder.build();
+    assert!(matches!(
+        result,
+        Err(ToolsBuildError::TooManyTools {
+            registered: 41,
+            maximum: 40
+        })
+    ));
 }

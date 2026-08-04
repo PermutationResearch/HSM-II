@@ -336,6 +336,7 @@ impl RlmExecutor {
         self.tool_registry
             .list_tools()
             .into_iter()
+            .take(crate::tools::MAX_MODEL_VISIBLE_TOOLS)
             .map(|(n, d)| (n.to_string(), d.to_string()))
             .collect()
     }

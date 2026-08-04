@@ -299,11 +299,7 @@ fn stable_tool_call_identity(
 }
 
 fn tool_prompt_cap_from_env() -> usize {
-    std::env::var("HSM_TOOL_PROMPT_CAP")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(DEFAULT_TOOL_PROMPT_CAP)
+    crate::tools::model_visible_tool_cap_from_env(DEFAULT_TOOL_PROMPT_CAP)
 }
 
 fn prompt_requires_workspace_tooling(prompt: &str) -> bool {
@@ -376,6 +372,7 @@ fn build_visible_tool_lines(
     prompt: &str,
     rank_cap: usize,
 ) -> (Vec<String>, usize, usize) {
+    let rank_cap = crate::tools::normalize_model_visible_tool_cap(Some(rank_cap), rank_cap);
     let ranked_tools = rank_tools_for_prompt(registry, prompt, rank_cap);
     let tool_catalog = registry.list_tools();
     let tool_descs: std::collections::HashMap<&str, &str> = tool_catalog.iter().copied().collect();
@@ -4555,7 +4552,10 @@ pub struct ChannelMessageHandler {
 
 #[cfg(test)]
 mod telemetry_contract_tests {
-    use super::{provider_turn_max_attempts, stable_tool_call_identity, EnhancedPersonalAgent};
+    use super::{
+        build_visible_tool_lines, provider_turn_max_attempts, stable_tool_call_identity,
+        EnhancedPersonalAgent,
+    };
     use serde_json::json;
     use tokio::time::{timeout, Duration};
 
@@ -4570,6 +4570,18 @@ mod telemetry_contract_tests {
         assert_eq!(first, reordered);
         assert_ne!(first, different_turn);
         assert!(first.starts_with("toolcycle:"));
+    }
+
+    #[test]
+    fn harness_constitution_real_registry_never_exposes_more_than_forty_tools() {
+        let mut registry = crate::tools::ToolRegistry::new();
+        crate::tools::register_all_tools(&mut registry);
+        assert!(registry.list_tools().len() > crate::tools::MAX_MODEL_VISIBLE_TOOLS);
+
+        let (_, visible, hidden) =
+            build_visible_tool_lines(&registry, "inspect the entire repository", usize::MAX);
+        assert_eq!(visible, crate::tools::MAX_MODEL_VISIBLE_TOOLS);
+        assert_eq!(visible + hidden, registry.list_tools().len());
     }
 
     #[test]
