@@ -77,14 +77,14 @@ where
         .await
 }
 
-fn research_cancellation_for_call() -> ResearchCancellationToken {
-    COMPANY_RESEARCH_CANCELLATION
-        .try_with(Clone::clone)
-        .unwrap_or_default()
+/// `None` means no caller bound a cancellation scope. Research fails closed
+/// on that instead of fabricating an orphan token nobody can cancel.
+fn research_cancellation_for_call() -> Option<ResearchCancellationToken> {
+    COMPANY_RESEARCH_CANCELLATION.try_with(Clone::clone).ok()
 }
 
 #[cfg(test)]
-pub(crate) fn research_cancellation_for_test() -> ResearchCancellationToken {
+pub(crate) fn research_cancellation_for_test() -> Option<ResearchCancellationToken> {
     research_cancellation_for_call()
 }
 
@@ -4067,7 +4067,12 @@ impl DurableResearchWorkflowLedger {
                 "meta": {
                     "schema": "hsm.company-os.research-workflow-meta/v1",
                     "run_id": run_id,
-                    "execution_authority": "company_workflow_states"
+                    "execution_authority": "company_workflow_states",
+                    // Identity-level separation only: the verifier is a
+                    // distinct worker identity in the same process with the
+                    // same credentials. What IS independent of the producer
+                    // is the digest-bound reread of durable evidence.
+                    "verifier_isolation": "in_process_shared_credentials"
                 }
             }))
             .send()
@@ -4330,7 +4335,8 @@ impl DurableResearchCitationVerifier {
                 }
                 verified.push(reference.clone());
             }
-            let supported = verified.len() == citation.evidence.len();
+            let supported =
+                !citation.evidence.is_empty() && verified.len() == citation.evidence.len();
             verdicts.push(CitationVerdict {
                 citation_id: citation.id.clone(),
                 supported,
@@ -4464,7 +4470,25 @@ impl CompanyRetrievalProgramRunTool {
             return ToolOutput::error(format!("research DAG validation failed: {error}"))
                 .with_metadata(json!({ "route_plan": route_plan, "run_id": run_id }));
         }
-        let ledger = match DurableResearchWorkflowLedger::admit(
+        // Fail closed on cancellation authority: without a bound scope the
+        // token would be an orphan nobody can cancel. The native runtime
+        // adapter and Company OS auto-dispatch bind it; any other executor
+        // must opt in via with_company_research_cancellation.
+        let Some(cancellation) = research_cancellation_for_call() else {
+            return ToolOutput::error(
+                "company_retrieval_program_run: research requires a bound cancellation scope (with_company_research_cancellation)",
+            )
+            .with_metadata(json!({ "route_plan": route_plan, "run_id": run_id }));
+        };
+        if cancellation.is_cancelled() {
+            return ToolOutput::error("company_retrieval_program_run: research cancelled before admission")
+                .with_metadata(json!({ "route_plan": route_plan, "run_id": run_id }));
+        }
+        // The plan deadline bounds the WHOLE run including ledger admission —
+        // admit alone could otherwise spend several 45s HTTP timeouts before
+        // the executor's own deadline clock starts.
+        let overall_deadline = tokio::time::Instant::now() + plan.budget.deadline;
+        let ledger = match tokio::time::timeout_at(overall_deadline, DurableResearchWorkflowLedger::admit(
             self.memory_append.client.clone(),
             base.clone(),
             company_id.clone(),
@@ -4473,8 +4497,9 @@ impl CompanyRetrievalProgramRunTool {
             goal,
             route_plan.clone(),
             &plan,
-        )
+        ))
         .await
+        .unwrap_or_else(|_| Err("research ledger admission exceeded the plan deadline".to_string()))
         {
             Ok(ledger) => ledger,
             Err(error) => {
@@ -4505,7 +4530,7 @@ impl CompanyRetrievalProgramRunTool {
         let memory_append = &self.memory_append;
         let report = ResearchWorkflowExecutor::execute(
             plan,
-            research_cancellation_for_call(),
+            cancellation.clone(),
             move |request| {
                 let expected_evidence = expected_evidence.clone();
                 let durable_verifier = durable_verifier.clone();
@@ -4532,16 +4557,29 @@ impl CompanyRetrievalProgramRunTool {
                                 WorkerFailure::new("retrieval_budget", format!("{error:?}"))
                             })?;
                             let out = if request.step.id == "retrieve_memory" {
-                                memory_search
-                                    .execute(json!({
-                                        "company_id": params.get("company_id").cloned().unwrap_or(Value::Null),
-                                        "task_id": params.get("task_id").cloned().unwrap_or(Value::Null),
-                                        "mode": "shared",
-                                        "q": query,
-                                        "intent": "research",
-                                        "surface": "full"
-                                    }))
-                                    .await
+                                let mut memory_request = json!({
+                                    "company_id": params.get("company_id").cloned().unwrap_or(Value::Null),
+                                    "task_id": params.get("task_id").cloned().unwrap_or(Value::Null),
+                                    "mode": "shared",
+                                    "q": query,
+                                    "intent": "research",
+                                    "surface": "full"
+                                });
+                                // The research route reads full bodies by
+                                // design (extractive citations), but it must
+                                // not silently escape the caller's partition
+                                // filters on the way.
+                                for key in ["context_key", "artifact_type"] {
+                                    if let Some(value) = params
+                                        .get(key)
+                                        .and_then(Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|value| !value.is_empty())
+                                    {
+                                        memory_request[key] = json!(value);
+                                    }
+                                }
+                                memory_search.execute(memory_request).await
                             } else {
                                 workspace_colgrep
                                     .execute(json!({
@@ -4675,7 +4713,10 @@ impl CompanyRetrievalProgramRunTool {
                     "outcome": "ValidationFailed",
                     "error": error.to_string()
                 });
-                let settlement = ledger.settle(&failure, false).await;
+                let settlement =
+                    tokio::time::timeout(Duration::from_secs(10), ledger.settle(&failure, false))
+                        .await
+                        .unwrap_or_else(|_| Err("research ledger settle timed out".to_string()));
                 return ToolOutput::error(format!("research DAG validation failed: {error}"))
                     .with_metadata(json!({
                         "route_plan": route_plan,
@@ -4715,7 +4756,13 @@ impl CompanyRetrievalProgramRunTool {
             })).collect::<Vec<_>>(),
             "route_plan": route_plan
         });
-        let workflow_settlement = match ledger.settle(&report_value, completed).await {
+        let workflow_settlement = match tokio::time::timeout(
+            Duration::from_secs(10),
+            ledger.settle(&report_value, completed),
+        )
+        .await
+        .unwrap_or_else(|_| Err("research ledger settle timed out".to_string()))
+        {
             Ok(settlement) => settlement,
             Err(error) => {
                 return ToolOutput::error(format!(
@@ -7328,6 +7375,25 @@ mod company_tool_scope_tests {
             .is_some_and(|error| error.contains("requires persist=true")));
     }
 
+    /// Without a bound cancellation scope the research DAG would hold an
+    /// orphan token nobody can cancel; the route must fail closed instead.
+    #[tokio::test]
+    async fn research_route_fails_closed_without_cancellation_scope() {
+        let output = CompanyRetrievalProgramRunTool::new()
+            .execute(json!({
+                "company_id": uuid::Uuid::new_v4(),
+                "goal": "Produce a cited research answer",
+                "intent": "research"
+            }))
+            .await;
+
+        assert!(!output.success);
+        assert!(output
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("bound cancellation scope")));
+    }
+
     /// The research route interpolates company_id into ledger and evidence
     /// reread URLs, so a non-UUID value (path traversal shapes included) must
     /// be refused before any request is built.
@@ -7354,7 +7420,8 @@ mod company_tool_scope_tests {
         let inherited = with_company_research_cancellation(caller_cancellation.clone(), async {
             research_cancellation_for_call()
         })
-        .await;
+        .await
+        .expect("scope must be visible inside the bound future");
 
         assert!(!inherited.is_cancelled());
         caller_cancellation.cancel();

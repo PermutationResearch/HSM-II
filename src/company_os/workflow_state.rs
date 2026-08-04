@@ -26,13 +26,13 @@
 //! | POST | `…/workflows/:wf_id/child` | Spawn a child workflow |
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -663,4 +663,55 @@ async fn create_child_workflow(
         Json(body),
     )
     .await
+}
+
+/// Research-DAG janitor for the automation tick: a crashed or hard-dropped
+/// research run settles its ledger row only after its own cancellation path
+/// runs, so the row can sit in a live phase forever. Fail those rows closed
+/// once they are well past any plausible research deadline (the plan ceiling
+/// is minutes, the janitor waits 30), with a recorded reconciler transition.
+pub(crate) async fn reconcile_stale_research_workflows(
+    pool: &sqlx::PgPool,
+) -> Result<u64, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let stale: Vec<(Uuid, String)> = sqlx::query_as(
+        r#"SELECT id, phase FROM company_workflow_states
+           WHERE step_kind = 'research_dag'
+             AND phase IN ('created','planning','executing')
+             AND updated_at < now() - interval '30 minutes'
+           ORDER BY updated_at
+           LIMIT 16
+           FOR UPDATE SKIP LOCKED"#,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut reconciled = 0u64;
+    for (workflow_id, from_phase) in stale {
+        sqlx::query(
+            r#"UPDATE company_workflow_states
+               SET phase = 'failed',
+                   allowed_transitions = $2,
+                   failed_reason = 'research reconciler: run abandoned in a live phase past its deadline',
+                   updated_at = NOW()
+               WHERE id = $1"#,
+        )
+        .bind(workflow_id)
+        .bind(allowed_transitions("failed"))
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO company_workflow_transitions
+                   (workflow_id, from_phase, to_phase, triggered_by, trigger_kind, notes, step_data)
+               VALUES ($1,$2,'failed','research-reconciler','automatic',
+                       'stale research_dag row failed closed by the automation tick',
+                       '{"step_kind":"research_dag"}'::jsonb)"#,
+        )
+        .bind(workflow_id)
+        .bind(&from_phase)
+        .execute(&mut *tx)
+        .await?;
+        reconciled += 1;
+    }
+    tx.commit().await?;
+    Ok(reconciled)
 }

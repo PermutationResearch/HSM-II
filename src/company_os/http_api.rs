@@ -1555,6 +1555,18 @@ async fn automation_tick(pool: &PgPool, state: &ConsoleState) -> Result<(), sqlx
     if let Err(e) = reconcile_stale_auto_dispatch_runs(pool).await {
         tracing::warn!(target: "hsm_company_automation", "auto-dispatch reconciliation failed: {e}");
     }
+    match super::workflow_state::reconcile_stale_research_workflows(pool).await {
+        Ok(0) => {}
+        Ok(reconciled) => tracing::warn!(
+            target: "hsm_company_automation",
+            reconciled,
+            "stale research_dag workflows failed closed"
+        ),
+        Err(e) => tracing::warn!(
+            target: "hsm_company_automation",
+            "research workflow reconciliation failed: {e}"
+        ),
+    }
     if let Err(e) = recover_stale_in_progress_tasks(pool).await {
         tracing::warn!(target: "hsm_company_automation", "stale task recovery failed: {e}");
     }
@@ -2394,10 +2406,21 @@ async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Pa
                             .ok()
                             .map(|p| p.to_string_lossy().to_string()),
                     };
+                    // Bind a research cancellation scope so the research
+                    // tool's fail-closed gate admits this path deliberately.
+                    // Cancellation authority here is dropping this dispatch
+                    // future: the DAG's select-based workers abort with it,
+                    // and the ledger janitor in automation_tick fails any
+                    // row such a hard drop strands.
+                    let research_cancellation =
+                        crate::company_os::research_workflow::CancellationToken::new();
                     match with_company_tool_scope(
                         company_id_bg.to_string(),
                         task_id.to_string(),
-                        agent.handle_message(msg),
+                        crate::tools::company_os_tools::with_company_research_cancellation(
+                            research_cancellation,
+                            agent.handle_message(msg),
+                        ),
                     )
                     .await
                     {

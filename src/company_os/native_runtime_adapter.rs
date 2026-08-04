@@ -429,7 +429,8 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = anyhow::Result<String>> + Send + '_>> {
             let observed = self.observed.clone();
             Box::pin(async move {
-                let cancellation = crate::tools::company_os_tools::research_cancellation_for_test();
+                let cancellation = crate::tools::company_os_tools::research_cancellation_for_test()
+                    .expect("adapter must bind the research cancellation scope");
                 cancellation.cancelled().await;
                 observed.store(true, Ordering::Release);
                 std::future::pending::<()>().await;

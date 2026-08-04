@@ -252,6 +252,94 @@ async fn unsupported_citation_fails_finalization() {
     );
 }
 
+#[test]
+fn budget_over_policy_ceiling_is_rejected() {
+    let mut plan = standard_plan(Duration::from_secs(1));
+    plan.budget.max_workers = MAX_PLAN_WORKERS + 1;
+    let error = ResearchWorkflowExecutor::validate(&plan).unwrap_err();
+    assert!(matches!(error, PlanValidationError::InvalidBudget(_)));
+
+    let mut plan = standard_plan(Duration::from_secs(1));
+    plan.budget.deadline = MAX_PLAN_DEADLINE + Duration::from_secs(1);
+    let error = ResearchWorkflowExecutor::validate(&plan).unwrap_err();
+    assert!(matches!(error, PlanValidationError::InvalidBudget(_)));
+}
+
+#[tokio::test]
+async fn zero_citation_synthesis_does_not_complete() {
+    let report = ResearchWorkflowExecutor::execute(
+        standard_plan(Duration::from_secs(1)),
+        CancellationToken::new(),
+        |request| async move {
+            let mut artifact = empty_artifact(&request.step);
+            if request.step.kind == ResearchStepKind::Retrieval {
+                artifact.evidence.push(EvidenceRef {
+                    artifact_ref: format!("evidence:{}", request.step.id),
+                });
+            }
+            Ok(artifact)
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        report.outcome,
+        TerminalOutcome::FinalizationFailed {
+            unsupported_citations: vec!["synthesis_produced_no_citations".to_string()]
+        }
+    );
+}
+
+#[tokio::test]
+async fn subset_verdict_evidence_does_not_support_citation() {
+    let report = ResearchWorkflowExecutor::execute(
+        standard_plan(Duration::from_secs(1)),
+        CancellationToken::new(),
+        |request| async move {
+            let mut artifact = empty_artifact(&request.step);
+            match request.step.kind {
+                ResearchStepKind::Retrieval => artifact.evidence.push(EvidenceRef {
+                    artifact_ref: format!("evidence:{}", request.step.id),
+                }),
+                ResearchStepKind::Synthesis => artifact.citations.push(Citation {
+                    id: "claim-two-refs".to_string(),
+                    claim: "Two references back this claim.".to_string(),
+                    evidence: vec![
+                        EvidenceRef {
+                            artifact_ref: "evidence:retrieve-a".to_string(),
+                        },
+                        EvidenceRef {
+                            artifact_ref: "evidence:retrieve-b".to_string(),
+                        },
+                    ],
+                }),
+                ResearchStepKind::CitationVerifier => {
+                    // Attests only one of the two cited references: a subset
+                    // verdict must not carry the unverified companion.
+                    artifact.citation_verdicts.push(CitationVerdict {
+                        citation_id: "claim-two-refs".to_string(),
+                        supported: true,
+                        evidence: vec![EvidenceRef {
+                            artifact_ref: "evidence:retrieve-a".to_string(),
+                        }],
+                        reason_code: "partial_attestation".to_string(),
+                    });
+                }
+                ResearchStepKind::Planner => {}
+            }
+            Ok(artifact)
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        report.outcome,
+        TerminalOutcome::FinalizationFailed {
+            unsupported_citations: vec!["claim-two-refs".to_string()]
+        }
+    );
+}
+
 #[tokio::test]
 async fn blank_citation_claim_is_rejected_before_verification() {
     let report = ResearchWorkflowExecutor::execute(

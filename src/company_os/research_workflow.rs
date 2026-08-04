@@ -72,6 +72,15 @@ pub struct Citation {
 
 pub const MAX_CITATION_CLAIM_BYTES: usize = 1_024;
 
+/// Absolute policy ceilings for plan-declared budgets. Plans are authored by
+/// the same caller they constrain, so the library enforces a hard upper bound
+/// no plan can talk itself past.
+pub const MAX_PLAN_STEPS: usize = 32;
+pub const MAX_PLAN_WORKERS: usize = 8;
+pub const MAX_PLAN_TOOL_CALLS: u32 = 256;
+pub const MAX_PLAN_TOKENS: u64 = 2_000_000;
+pub const MAX_PLAN_DEADLINE: Duration = Duration::from_secs(600);
+
 /// Fail-closed extractive support: the claim must occur verbatim modulo
 /// whitespace in the durable body or one of its JSON string values.
 pub fn claim_is_extractively_supported(claim: &str, evidence_body: &str) -> bool {
@@ -354,6 +363,19 @@ impl ResearchWorkflowExecutor {
             return Err(PlanValidationError::InvalidBudget(
                 "max_steps and deadline must be positive".to_string(),
             ));
+        }
+        // Absolute policy ceilings: budgets are plan-declared, so without a
+        // ceiling a caller could self-authorize an arbitrarily large swarm.
+        if plan.budget.max_steps > MAX_PLAN_STEPS
+            || plan.budget.max_workers > MAX_PLAN_WORKERS
+            || plan.budget.max_tool_calls > MAX_PLAN_TOOL_CALLS
+            || plan.budget.max_tokens > MAX_PLAN_TOKENS
+            || plan.budget.deadline > MAX_PLAN_DEADLINE
+        {
+            return Err(PlanValidationError::InvalidBudget(format!(
+                "budget exceeds policy ceiling (steps<={MAX_PLAN_STEPS}, workers<={MAX_PLAN_WORKERS}, tool_calls<={MAX_PLAN_TOOL_CALLS}, tokens<={MAX_PLAN_TOKENS}, deadline<={}s)",
+                MAX_PLAN_DEADLINE.as_secs()
+            )));
         }
         if plan.steps.len() > plan.budget.max_steps {
             return Err(PlanValidationError::TooManySteps {
@@ -844,15 +866,22 @@ fn derive_outcome(
                 duplicate_verdicts.insert(verdict.citation_id.clone());
             }
         }
+        // A synthesis with no citations at all has verified nothing; it must
+        // not finalize as Completed just because there was nothing to check.
+        if synthesis_artifact.citations.is_empty() {
+            return TerminalOutcome::FinalizationFailed {
+                unsupported_citations: vec!["synthesis_produced_no_citations".to_string()],
+            };
+        }
         let mut unsupported = Vec::new();
         for citation in &synthesis_artifact.citations {
+            let citation_refs: BTreeSet<&EvidenceRef> = citation.evidence.iter().collect();
             let supported = verdicts.get(citation.id.as_str()).is_some_and(|verdict| {
-                verdict.supported
-                    && !verdict.evidence.is_empty()
-                    && verdict
-                        .evidence
-                        .iter()
-                        .all(|reference| citation.evidence.contains(reference))
+                // The verdict must attest EXACTLY the citation's evidence set:
+                // a subset would let one verified reference carry unverified
+                // companions, and an empty set attests nothing.
+                let verdict_refs: BTreeSet<&EvidenceRef> = verdict.evidence.iter().collect();
+                verdict.supported && !citation_refs.is_empty() && verdict_refs == citation_refs
             });
             if !supported || duplicate_verdicts.contains(&citation.id) {
                 unsupported.push(citation.id.clone());
