@@ -59,6 +59,20 @@ A WASM shell therefore needs a runtime abstraction in `hsm-agent-core` plus an
 async adapter — a kernel change that should be its own bead, sequenced against
 whether an in-browser embedder is actually wanted.
 
+**Decision 2026-08-04 (bead `hsm-2cu`): won't-do, kernel stays runtime-concrete.**
+The product question was answered with evidence, not scheduling pressure: no
+bead, document, or roadmap entry names a consumer for a browser or edge
+embedder; the Console is server-backed and embeds nothing in-page; the Node
+out-of-process path (`hsm_agent` streaming-JSON + `acp::AcpAgent`) already
+covers every embedding request that exists; and the 2026-07-25 Phase 6 scope
+decision deliberately narrowed the embedder to a library capability rather
+than widening deployment targets. Keeping `hsm-agent-core` free of a runtime
+seam nobody consumes is the cheaper and safer kernel. REOPEN `hsm-2cu` only
+when a consumer is named in writing — the acceptance criteria there already
+specify what the seam must preserve (native path unchanged through the seam,
+Python/Node suites untouched, one browser turn over the same `BindingSession`
+contract, no second way to drive a turn).
+
 Related same-day work sharing the fail-closed pattern: hashline protocol core
 (`crates/hsm-hashline`, bead `hsm-io9`) + file leases
 (`company_os::agent_file_leases`, bead `hsm-agent-file-leases-vnz`) +
