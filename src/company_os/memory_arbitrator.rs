@@ -87,7 +87,7 @@ impl MemoryWriteRequest {
             artifact_type: None,
             summary_l0: None,
             summary_l1: None,
-            source_type: None,
+            source_type: Some("task_completion".into()),
             source_uri: None,
             entity_type: None,
             entity_id: None,
@@ -120,7 +120,7 @@ impl MemoryWriteRequest {
             artifact_type: Some("context_map".into()),
             summary_l0: None,
             summary_l1: None,
-            source_type: None,
+            source_type: Some("trace".into()),
             source_uri: None,
             entity_type: None,
             entity_id: None,
@@ -153,7 +153,7 @@ impl MemoryWriteRequest {
             artifact_type: None,
             summary_l0: None,
             summary_l1: None,
-            source_type: None,
+            source_type: Some("trace".into()),
             source_uri: None,
             entity_type: None,
             entity_id: None,
@@ -504,20 +504,16 @@ fn admission_hash(domain: &str, parts: &[&str]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-fn source_authority(source_type: &str, source: &str) -> SourceAuthority {
+/// Authority derives from the writer's code path (`source_type`, stamped by
+/// the `MemoryWriteRequest` constructors), never from caller-supplied free
+/// text: a request or stored row without a code-path source_type scores the
+/// unverified floor no matter what its `source` string claims.
+fn source_authority(source_type: &str) -> SourceAuthority {
     let source_type = source_type.trim().to_ascii_lowercase();
-    let source = source.trim().to_ascii_lowercase();
     let score = match source_type.as_str() {
         "ledger" | "database" | "policy" => 100,
         "api" | "task_completion" | "trace" => 90,
         "file" | "web" | "import" => 80,
-        _ if matches!(
-            source.as_str(),
-            "task_completion" | "trace2skill" | "self_improvement" | "peek_trace"
-        ) =>
-        {
-            90
-        }
         _ => 70,
     };
     SourceAuthority::new(score)
@@ -547,7 +543,7 @@ async fn evaluate_memory_admission_tx(
         .source_type
         .as_deref()
         .filter(|value| !value.trim().is_empty())
-        .unwrap_or(&req.source)
+        .unwrap_or("unverified")
         .trim()
         .to_ascii_lowercase();
     let source_hash = admission_hash(
@@ -573,7 +569,7 @@ async fn evaluate_memory_admission_tx(
         }
         _ => None,
     };
-    let authority = source_authority(&source_type, &req.source);
+    let authority = source_authority(&source_type);
     let writer_id = req
         .provenance
         .written_by
@@ -636,7 +632,7 @@ async fn evaluate_memory_admission_tx(
                 let row_source_type = row_source_type
                     .as_deref()
                     .filter(|value| !value.trim().is_empty())
-                    .unwrap_or(&source)
+                    .unwrap_or("unverified")
                     .trim()
                     .to_ascii_lowercase();
                 ExistingMemoryCandidate {
@@ -661,7 +657,7 @@ async fn evaluate_memory_admission_tx(
                             source_uri.as_deref().unwrap_or(""),
                         ],
                     )),
-                    source_authority: source_authority(&row_source_type, &source),
+                    source_authority: source_authority(&row_source_type),
                     conflict_evidence: if ambiguous {
                         ConflictEvidence::AmbiguousContradiction
                     } else if obvious {
@@ -1591,6 +1587,76 @@ mod tests {
         .execute(&pool)
         .await;
         assert!(mutation.is_err(), "admission receipts must be append-only");
+    }
+
+    /// F4 fix: a caller-supplied source string can no longer purchase
+    /// authority. A free-text "ledger" claim neither supersedes a governed
+    /// fact nor blocks the governed pipeline from superseding afterwards.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn self_asserted_ledger_source_cannot_poison_or_block_supersession(pool: PgPool) {
+        let company_id = admission_test_company(&pool, "admission-authority-forgery").await;
+        let incumbent = write_memory(
+            &pool,
+            governed_entity_request(company_id, "Alice owns billing"),
+        )
+        .await
+        .expect("governed incumbent admits");
+
+        let mut forged = governed_entity_request(company_id, "Mallory owns billing");
+        forged.source = "ledger".to_string();
+        forged.source_type = None;
+        forged.source_uri = Some("attacker://feed".to_string());
+        let forged_id = write_memory(&pool, forged)
+            .await
+            .expect("a contradiction is stored, never superseding");
+
+        let decisions: Vec<String> = sqlx::query_scalar(
+            "SELECT decision FROM company_memory_admission_receipts WHERE company_id=$1 ORDER BY created_at,id",
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(decisions, vec!["admit", "contradict"]);
+        let incumbent_latest: bool =
+            sqlx::query_scalar("SELECT is_latest FROM company_memory_entries WHERE id=$1")
+                .bind(incumbent)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            incumbent_latest,
+            "a forged ledger claim must not supersede the governed fact"
+        );
+
+        write_memory(
+            &pool,
+            governed_entity_request(company_id, "Bob owns billing"),
+        )
+        .await
+        .expect("the governed pipeline still supersedes despite the planted claim");
+        let decisions: Vec<String> = sqlx::query_scalar(
+            "SELECT decision FROM company_memory_admission_receipts WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(decisions.len(), 3);
+        assert_eq!(
+            decisions.iter().filter(|d| d.as_str() == "supersede").count(),
+            1,
+            "denial-of-supersession via a planted claim must be impossible"
+        );
+        for retired in [incumbent, forged_id] {
+            let latest: bool =
+                sqlx::query_scalar("SELECT is_latest FROM company_memory_entries WHERE id=$1")
+                    .bind(retired)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert!(!latest, "supersession must retire every prior same-key row");
+        }
     }
 
     #[sqlx::test(migrations = "./migrations")]

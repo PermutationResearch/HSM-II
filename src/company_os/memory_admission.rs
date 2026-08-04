@@ -401,6 +401,29 @@ pub fn evaluate_admission(
             && conflicting
                 .iter()
                 .all(|candidate| candidate_authority >= candidate.source_authority);
+        // Ambiguity is derived here, not asserted by the writer: a conflicting
+        // claim at the same trusted authority tier from a DIFFERENT source
+        // pipeline gives the arbitrator no basis to pick a winner, so the
+        // decision escalates to human review regardless of what the incoming
+        // request tagged. Same-pipeline equal-authority writes remain the
+        // ordinary supersession flow.
+        let candidate_source_hash = request.provenance.source_hash.as_ref();
+        let equal_trusted_cross_source: Vec<MemoryId> = conflicting
+            .iter()
+            .filter(|candidate| {
+                candidate.source_authority == candidate_authority
+                    && candidate.source_authority >= policy.trusted_supersession_authority
+                    && candidate_source_hash != Some(&candidate.source_hash)
+            })
+            .map(|candidate| candidate.memory_id.clone())
+            .collect();
+        if !equal_trusted_cross_source.is_empty() {
+            receipt.action = AdmissionAction::Quarantine;
+            receipt.reason_code = "equal_authority_contradiction_requires_review".into();
+            receipt.requires_human_review = true;
+            receipt.target_memory_ids = equal_trusted_cross_source;
+            return receipt;
+        }
         receipt.target_memory_ids = conflicting
             .iter()
             .map(|candidate| candidate.memory_id.clone())
@@ -654,6 +677,53 @@ mod tests {
             receipt.reason_code,
             "ambiguous_contradiction_requires_review"
         );
+    }
+
+    /// F5 fix: ambiguity is derived by the arbitrator, not volunteered by the
+    /// writer. An equal-authority conflict from a different source pipeline
+    /// quarantines even when the incoming request carries no tag at all.
+    #[test]
+    fn equal_authority_cross_source_contradiction_quarantines_without_caller_tag() {
+        let receipt = evaluate_admission(
+            &AdmissionPolicy::default(),
+            &request(),
+            &[existing(
+                "tenant-a",
+                "memory-rival",
+                "sha256:other-content",
+                90,
+                ConflictEvidence::None,
+            )],
+        );
+
+        assert_eq!(receipt.action, AdmissionAction::Quarantine);
+        assert!(receipt.requires_human_review);
+        assert_eq!(
+            receipt.reason_code,
+            "equal_authority_contradiction_requires_review"
+        );
+        assert_eq!(receipt.target_memory_ids, vec![MemoryId::new("memory-rival")]);
+    }
+
+    /// The ordinary supersession flow — the same pipeline updating its own
+    /// fact at the same authority tier — must not be caught by the derived
+    /// ambiguity gate.
+    #[test]
+    fn equal_authority_same_source_update_still_supersedes() {
+        let mut own_prior = existing(
+            "tenant-a",
+            "memory-own",
+            "sha256:other-content",
+            90,
+            ConflictEvidence::None,
+        );
+        own_prior.source_hash = SourceHash::new("sha256:source-a");
+
+        let receipt =
+            evaluate_admission(&AdmissionPolicy::default(), &request(), &[own_prior]);
+
+        assert_eq!(receipt.action, AdmissionAction::Supersede);
+        assert_eq!(receipt.target_memory_ids, vec![MemoryId::new("memory-own")]);
     }
 
     #[test]
