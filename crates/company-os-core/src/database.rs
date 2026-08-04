@@ -284,15 +284,22 @@ async fn validate_and_assume_capability(
         )));
     }
     let memberships: Vec<String> = sqlx::query_scalar(
-        r#"WITH RECURSIVE effective(member,roleid,admin_option,inherit_option,set_option) AS (
+        r#"WITH RECURSIVE membership_edges(member,roleid,admin_option,inherit_option,set_option) AS (
+               SELECT membership.member,membership.roleid,
+                      bool_or(membership.admin_option),
+                      bool_or(membership.inherit_option),
+                      bool_or(membership.set_option)
+                 FROM pg_auth_members membership
+                GROUP BY membership.member,membership.roleid
+           ), effective(member,roleid,admin_option,inherit_option,set_option) AS (
                SELECT membership.member,membership.roleid,membership.admin_option,
                       membership.inherit_option,membership.set_option
-                 FROM pg_auth_members membership
+                 FROM membership_edges membership
                 WHERE membership.member=(SELECT oid FROM pg_roles WHERE rolname=session_user)
                UNION
                SELECT membership.member,membership.roleid,membership.admin_option,
                       membership.inherit_option,membership.set_option
-                 FROM pg_auth_members membership
+                 FROM membership_edges membership
                 JOIN effective inherited ON membership.member=inherited.roleid
            )
            SELECT format('%s->%s|admin=%s|inherit=%s|set=%s',member_role.rolname,role.rolname,
@@ -344,15 +351,22 @@ async fn validate_and_assume_capability(
         )));
     }
     let capability_memberships: Vec<String> = sqlx::query_scalar(
-        r#"WITH RECURSIVE effective(member,roleid,admin_option,inherit_option,set_option) AS (
+        r#"WITH RECURSIVE membership_edges(member,roleid,admin_option,inherit_option,set_option) AS (
+               SELECT membership.member,membership.roleid,
+                      bool_or(membership.admin_option),
+                      bool_or(membership.inherit_option),
+                      bool_or(membership.set_option)
+                 FROM pg_auth_members membership
+                GROUP BY membership.member,membership.roleid
+           ), effective(member,roleid,admin_option,inherit_option,set_option) AS (
                SELECT membership.member,membership.roleid,membership.admin_option,
                       membership.inherit_option,membership.set_option
-                 FROM pg_auth_members membership
+                 FROM membership_edges membership
                 WHERE membership.member=(SELECT oid FROM pg_roles WHERE rolname=$1)
                UNION
                SELECT membership.member,membership.roleid,membership.admin_option,
                       membership.inherit_option,membership.set_option
-                 FROM pg_auth_members membership
+                 FROM membership_edges membership
                 JOIN effective inherited ON membership.member=inherited.roleid
            )
            SELECT format('%s->%s|admin=%s|inherit=%s|set=%s',member_role.rolname,role.rolname,
@@ -415,7 +429,7 @@ async fn validate_and_assume_capability(
         _ => {
             return Err(sqlx::Error::Protocol(
                 "unknown Company OS capability role".into(),
-            ))
+            ));
         }
     };
     sqlx::query(set_role).execute(&mut *connection).await?;
