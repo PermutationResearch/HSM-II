@@ -195,6 +195,14 @@ async fn main() -> anyhow::Result<()> {
             pool.clone(),
         ));
         tracing::info!("Company OS replanner started (120-s interval; HSM_REPLANNER=0 disables)");
+        unattended_workers.retain(
+            hyper_stigmergy::company_os::retention_collector::start_retention_collector(
+                pool.clone(),
+            ),
+        );
+        tracing::info!(
+            "Company OS retention collector started (1-h interval; HSM_RETENTION_COLLECTOR=0 disables)"
+        );
         unattended_workers.retain(hyper_stigmergy::company_os::wait_poller::start_wait_poller(
             pool.clone(),
         ));

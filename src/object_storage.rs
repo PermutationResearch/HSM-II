@@ -165,6 +165,49 @@ async fn put_bytes_at_key(_key: &str, _body: &[u8]) -> Result<BlobPutResult, Str
     Err("S3 object storage support is not compiled; enable s3-object-storage".to_string())
 }
 
+/// Delete one object. Idempotent: a missing key (404) counts as success, so a
+/// retry after a partial failure converges instead of wedging.
+///
+/// Takes the bucket from the caller (the blob index stores it per row) rather
+/// than from config, so rows written under an older bucket stay deletable
+/// after a bucket rename in the environment.
+#[cfg(feature = "s3-object-storage")]
+pub async fn delete_object(bucket_name: &str, key: &str) -> Result<(), String> {
+    let cfg = load_s3_config()?;
+    let region = s3::Region::Custom {
+        region: cfg.region.clone(),
+        endpoint: cfg.endpoint.clone(),
+    };
+    let credentials = s3::creds::Credentials::new(
+        Some(&cfg.access_key),
+        Some(&cfg.secret_key),
+        None,
+        None,
+        None,
+    )
+    .map_err(|e| format!("s3 credentials: {e}"))?;
+    let mut bucket =
+        s3::Bucket::new(bucket_name, region, credentials).map_err(|e| format!("s3 bucket: {e}"))?;
+    if cfg.force_path_style {
+        bucket = bucket.with_path_style();
+    }
+    let response = bucket
+        .delete_object(key)
+        .await
+        .map_err(|e| format!("s3 delete_object: {e}"))?;
+    let code = response.status_code();
+    if (200..300).contains(&code) || code == 404 {
+        Ok(())
+    } else {
+        Err(format!("s3 delete_object status {code}"))
+    }
+}
+
+#[cfg(not(feature = "s3-object-storage"))]
+pub async fn delete_object(_bucket_name: &str, _key: &str) -> Result<(), String> {
+    Err("S3 object storage support is not compiled; enable s3-object-storage".to_string())
+}
+
 /// Task-scoped JSON blob (agent-chat turns, per-task traces).
 pub async fn put_json_blob(
     company_id: Uuid,

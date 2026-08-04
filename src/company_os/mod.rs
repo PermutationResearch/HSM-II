@@ -129,6 +129,7 @@ pub mod region_promotion_gate;
 pub mod region_runtime;
 pub mod replanner;
 pub mod reputation;
+pub mod retention_collector;
 pub mod review_annotation_store;
 pub mod review_artifacts;
 mod rlm_repl;
