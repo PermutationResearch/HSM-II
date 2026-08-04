@@ -650,6 +650,19 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/work-packages/daemon/wake"),
     MutationRoutePattern::template("/api/company/companies/*/work-packages/workflow/trigger"),
     MutationRoutePattern::template("/api/company/companies/*/work-packages/halo/report"),
+    // hsm-self-resolving-principal-admission-zwzy, first mechanical batch.
+    // Serialization argument: each of these four handlers owns ONE transaction
+    // that takes the canonical authority lock FIRST and then revalidates on it
+    // (hitl via require_governed_principal_tx, context-policy create via
+    // revalidate_mutation_admission_tx), so the guard can release before
+    // next.run without a second connection ever being needed.
+    // update_preference resolves its tenant with an UNLOCKED pre-read before
+    // the canonical lock and only then re-reads FOR UPDATE, keeping the lock
+    // order canonical -> rows everywhere.
+    MutationRoutePattern::exact("/api/company/hitl/preferences"),
+    MutationRoutePattern::template("/api/company/hitl/preferences/*"),
+    MutationRoutePattern::exact("/api/company/hitl/record-override"),
+    MutationRoutePattern::exact("/api/company/context-policies"),
     MutationRoutePattern::template("/api/company/companies/*/context-canvas/branches"),
     // hsm-20f: post_ack owns its transaction, takes the authority lock and
     // revalidates on it. acknowledge_tx runs in the same transaction, so the
@@ -929,6 +942,11 @@ const NON_MUTATING_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/gepa/optimize"),
     MutationRoutePattern::template("/api/company/companies/*/runtime/v1/chat/completions"),
     MutationRoutePattern::template("/api/company/companies/*/policies/evaluate"),
+    // hsm-self-resolving-principal-admission-zwzy: pure reads behind a POST.
+    // Both carry the read_only_operation classification the inventory enforces
+    // (any DML appearing in these handlers fails the gate closed).
+    MutationRoutePattern::exact("/api/company/hitl/should-pause"),
+    MutationRoutePattern::exact("/api/company/context-policies/evaluate"),
     MutationRoutePattern::template("/api/company/companies/*/models/test"),
     MutationRoutePattern::template("/api/company/companies/*/sentinel/do-not-revert-check"),
     MutationRoutePattern::template("/api/company/companies/*/trace-router/route"),
@@ -9172,6 +9190,70 @@ mod centralized_mutation_admission_tests {
             tokio::spawn(crate::console::console_router(state.clone()).oneshot(request("probe-a")));
         let second =
             tokio::spawn(crate::console::console_router(state).oneshot(request("probe-b")));
+        let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            (
+                first.await.unwrap().unwrap(),
+                second.await.unwrap().unwrap(),
+            )
+        })
+        .await
+        .expect("both bounded-pool requests must finish instead of deadlocking the pool");
+        for response in [first, second] {
+            assert!(
+                response.status().is_success() || response.status().is_client_error(),
+                "a bounded pool must not turn a request into {}",
+                response.status(),
+            );
+        }
+    }
+
+    /// hsm-self-resolving-principal-admission-zwzy: the HITL preference family
+    /// owns its admission in one transaction (canonical lock -> revalidation
+    /// -> DML -> governed receipt -> commit) and is registered handler-owned,
+    /// so the central guard hands its connection back before the handler runs.
+    /// Two concurrent preference writes on a two-connection pool must both
+    /// finish instead of starving each other.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn bounded_pool_hitl_preference_routes_do_not_starve(
+        pool_options: sqlx::postgres::PgPoolOptions,
+        connect_options: sqlx::postgres::PgConnectOptions,
+    ) {
+        let pool = pool_options
+            .max_connections(2)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+            .connect_with(connect_options)
+            .await
+            .expect("bounded pool");
+        let _transport = pinned_transport_env();
+        let (company_id, owner_token, _) = seed_company(&pool, "hitl-preference-starvation").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hitl-preference-starvation"),
+            Some(pool.clone()),
+        );
+        let request = |kind: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/company/hitl/preferences")
+                .header("authorization", format!("Bearer {TEST_TRANSPORT_BEARER}"))
+                .header(PRINCIPAL_TOKEN_HEADER, &owner_token)
+                .header(PRINCIPAL_COMPANY_HEADER, company_id.to_string())
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "company_id": company_id,
+                        "user_ref": "probe",
+                        "action_kind": kind,
+                        "mode": "ask"
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        };
+        let first = tokio::spawn(
+            crate::console::console_router(state.clone()).oneshot(request("tool_execution")),
+        );
+        let second =
+            tokio::spawn(crate::console::console_router(state).oneshot(request("memory_write")));
         let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
             (
                 first.await.unwrap().unwrap(),

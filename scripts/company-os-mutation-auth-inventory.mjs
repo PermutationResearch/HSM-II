@@ -507,6 +507,10 @@ const REVALIDATION_EQUIVALENTS = [
   'task_mutation_guard_tx',
   'scenario_governance_tx',
   'work_package_mutation_guard_tx',
+  // The HITL preference family revalidates with the same primitive
+  // revalidate_mutation_admission_tx itself delegates to; like every entry
+  // here it is verified below against its body, not trusted by name.
+  'require_governed_principal_tx',
 ]
 const revalidationHelpers = new Set()
 // Revalidating and taking the lock are separate properties of the same helper. Conflating them

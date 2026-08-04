@@ -1,5 +1,5 @@
 {
-  "guard_held_across_handler_baseline": 97,
+  "guard_held_across_handler_baseline": 91,
   "guard_held_across_handler_note": "Routes the central guard still holds a pooled connection and the company advisory lock across while the handler runs \u2014 the deadlock shape hsm-20f tracks. The inventory requires this to equal the number below EXACTLY: a rise is a regression that reintroduces the deadlock, and a fall must be recorded here so the ratchet tightens instead of silently leaving slack.",
   "schema": "hsm.company-os-mutation-auth-classifications.v1",
   "routes": [
@@ -362,6 +362,27 @@
         ],
         "reason": "The route issues no SQL of its own; any mutation belongs to the governed tool it dispatches, which owns its own admission, its own lease protocol for edit and write, and its own receipts. The central company lock therefore serializes nothing this route does, while holding it across arbitrary governed tool execution \u2014 subprocesses, leases, network calls \u2014 is precisely the pool-starvation shape this migration removes."
       }
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/hitl/should-pause",
+      "handler": "should_pause",
+      "classification": "read_only_operation",
+      "reason": "Evaluates the stored HITL preference against a risk score and returns a decision; reads via get_or_default_preference only, writes nothing, so the central guard's lock serializes nothing this route does.",
+      "evidence": [
+        "get_or_default_preference",
+        "decide(&pref, risk_score)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/context-policies/evaluate",
+      "handler": "evaluate_policy",
+      "classification": "read_only_operation",
+      "reason": "Resolves the effective context policy for a role/phase pair via resolve_effective_policy and returns it; no DML, so the central guard's lock serializes nothing this route does.",
+      "evidence": [
+        "resolve_effective_policy"
+      ]
     }
   ]
 }

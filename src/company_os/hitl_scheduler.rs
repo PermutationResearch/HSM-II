@@ -17,14 +17,14 @@
 //!   data_delete    | budget_commit | role_change | workflow_transition
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -215,6 +215,12 @@ async fn record_override(
 
     let direction = compute_direction(&body.os_decision, &body.human_override);
     let mut tx = pool.begin().await.map_err(db_err)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        body.company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
     let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
         &mut tx,
         body.company_id,
@@ -336,6 +342,12 @@ async fn set_preference(
     let reset = body.reset_learning.unwrap_or(false);
     let risk_threshold = body.risk_threshold.clamp(0.0, 1.0);
     let mut tx = pool.begin().await.map_err(db_err)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        body.company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
     let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
         &mut tx,
         body.company_id,
@@ -408,6 +420,25 @@ async fn update_preference(
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    // Tenant resolution happens WITHOUT a row lock so the canonical authority
+    // lock can be taken first — the lock order must stay canonical -> rows
+    // everywhere, or this route could cycle with a canonical-first writer
+    // upserting the same preference row. company_id is immutable on the row,
+    // so the unlocked pre-read cannot resolve a different tenant than the
+    // FOR UPDATE re-read below.
+    let (company_id, _): (Uuid, String) =
+        sqlx::query_as("SELECT company_id,user_ref FROM hitl_preferences WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| not_found("preference not found"))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
     let (company_id, user_ref): (Uuid, String) =
         sqlx::query_as("SELECT company_id,user_ref FROM hitl_preferences WHERE id=$1 FOR UPDATE")
             .bind(id)

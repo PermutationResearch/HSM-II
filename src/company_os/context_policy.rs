@@ -15,14 +15,14 @@
 //!   - discard_tags     → score = 0 (never included)
 
 use axum::{
-    extract::{Extension, Path, Query, State},
-    http::StatusCode,
-    routing::{get, post},
     Json, Router,
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    routing::{get, post},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -168,12 +168,30 @@ pub fn router() -> Router<ConsoleState> {
 
 async fn create_policy(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<CreatePolicyBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     admission.require_company(body.company_id)?;
     let pool = require_pool(&st)?;
 
+    // Handler-owned admission (hsm-self-resolving-principal-admission-zwzy):
+    // the central guard releases before this handler runs, so serialization
+    // and revalidation happen on THIS transaction.
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        body.company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
     let row = sqlx::query_as::<_, PolicyRow>(
         r#"
         INSERT INTO context_policies
@@ -200,9 +218,10 @@ async fn create_policy(
     .bind(body.max_tokens)
     .bind(body.priority)
     .bind(body.active)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
+    tx.commit().await.map_err(db_err)?;
 
     Ok((StatusCode::CREATED, Json(json!(row))))
 }
