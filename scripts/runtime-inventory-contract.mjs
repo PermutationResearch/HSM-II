@@ -407,7 +407,17 @@ const companyCoreDependencies = (companyCorePackage?.dependencies ?? [])
   .filter((dependency) => dependency.kind === null)
   .map((dependency) => dependency.name)
   .sort();
-const expectedCompanyCoreDependencies = ["anyhow", "chrono", "sqlx", "uuid"];
+// serde/serde_json joined when company-os-core took over the embeddable agent
+// handle surface (Agent/AgentBuilder/Turn/EventSink — bead
+// hsm-hsm-agent-core-crate-qej): event payloads serialize in the kernel itself.
+const expectedCompanyCoreDependencies = [
+  "anyhow",
+  "chrono",
+  "serde",
+  "serde_json",
+  "sqlx",
+  "uuid",
+];
 if (JSON.stringify(companyCoreDependencies) !== JSON.stringify(expectedCompanyCoreDependencies)) {
   failures.push(
     `company-os-core direct dependencies changed: expected ${expectedCompanyCoreDependencies.join(", ")}; got ${companyCoreDependencies.join(", ")}`,

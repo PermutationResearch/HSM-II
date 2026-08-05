@@ -169,9 +169,7 @@ impl TriggerRule {
     /// [`TriggerRule::OneFailed`], which can never be satisfied and is skipped.
     pub fn evaluate(self, predecessors: &[PredecessorOutcome]) -> GateDecision {
         let any_pending = predecessors.iter().any(|outcome| !outcome.is_terminal());
-        let any_failed = predecessors
-            .iter()
-            .any(|outcome| *outcome == PredecessorOutcome::Failed);
+        let any_failed = predecessors.contains(&PredecessorOutcome::Failed);
 
         match self {
             TriggerRule::AllDone => {

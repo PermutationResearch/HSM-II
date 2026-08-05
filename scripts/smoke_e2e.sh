@@ -18,7 +18,7 @@ cd "$ROOT"
 die() { echo "smoke_e2e: $*" >&2; exit 1; }
 
 echo "== Build core binaries"
-cargo build -q -p hyper-stigmergy --bin hsm-eval --bin hsm_trace2skill --bin personal_agent
+cargo build -q -p hyper-stigmergy --features ollama-provider,tui-surfaces --bin hsm-eval --bin hsm_trace2skill --bin personal_agent
 
 ART="$ROOT/target/hsm_smoke_artifacts"
 STAGE="$ROOT/target/hsm_smoke_home"
@@ -66,7 +66,7 @@ mkdir -p "$STAGE"
 export HSMII_HOME="$STAGE"
 (
   cd "$STAGE"
-  cargo run -q -p hyper-stigmergy --bin personal_agent -- bootstrap
+  cargo run -q -p hyper-stigmergy --features ollama-provider,tui-surfaces --bin personal_agent -- bootstrap
   cargo run -q -p hyper-stigmergy --bin hsm_trace2skill -- apply --merged "$MERGED"
 )
 echo "  (world + skill ingest under $STAGE)"
@@ -96,7 +96,7 @@ if [[ "${SMOKE_RUN_LLM:-}" == "1" ]]; then
     (
       cd "$STAGE"
       export HSMII_HOME="$STAGE"
-      cargo run -q -p hyper-stigmergy --bin personal_agent -- chat --message "Reply with exactly: smoke_ok"
+      cargo run -q -p hyper-stigmergy --features ollama-provider,tui-surfaces --bin personal_agent -- chat --message "Reply with exactly: smoke_ok"
     )
   fi
 else

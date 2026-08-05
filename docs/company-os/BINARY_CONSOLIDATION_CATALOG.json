@@ -1,6 +1,6 @@
 {
   "source": "plans/UNIFIED-MASTER-REVIEW.md A8",
-  "binary_count": 44,
+  "binary_count": 49,
   "target_count": 9,
   "targets": [
     "canonical",
@@ -46,9 +46,19 @@
       "notes": "Test/demo entrypoint; migrate to tests or ops smoke script."
     },
     {
+      "file": "economics_backfill.rs",
+      "target": "ops",
+      "notes": "Audited owner backfill for workflow-economics lighthouse baselines."
+    },
+    {
       "file": "hsm_a2a_adapter.rs",
       "target": "daemon",
       "notes": "Adapter sidecar; candidate hsm_daemon subcommand."
+    },
+    {
+      "file": "hsm_agent.rs",
+      "target": "api",
+      "notes": "Headless streaming-JSON adapter over the canonical hsm-agent-core runtime; keep as the CLI/API interoperability surface."
     },
     {
       "file": "hsm_api.rs",
@@ -106,6 +116,11 @@
       "notes": "Canonical native worker daemon."
     },
     {
+      "file": "hsm_daemon_credential.rs",
+      "target": "ops",
+      "notes": "Provision daemon service identities."
+    },
+    {
       "file": "hsm_diagnostic.rs",
       "target": "ops",
       "notes": "Diagnostic utility; consolidate under ops CLI."
@@ -114,6 +129,11 @@
       "file": "hsm_eval.rs",
       "target": "eval",
       "notes": "Canonical eval runner."
+    },
+    {
+      "file": "hsm_full_blend_gate.rs",
+      "target": "eval",
+      "notes": "Production Postgres retrieval gate over the pooled LongMemEval corpus."
     },
     {
       "file": "hsm_gepa.rs",
@@ -126,14 +146,14 @@
       "notes": "Feature-gated golden eval; keep under eval family."
     },
     {
-      "file": "hsm_agent.rs",
-      "target": "api",
-      "notes": "Headless streaming-JSON adapter over the canonical hsm-agent-core runtime; keep as the CLI/API interoperability surface."
-    },
-    {
       "file": "hsm_hil_eval.rs",
       "target": "eval",
       "notes": "HIL eval runner."
+    },
+    {
+      "file": "hsm_hygiene.rs",
+      "target": "ops",
+      "notes": "Explicit review workflow for instruction-hygiene proposals."
     },
     {
       "file": "hsm_inbox_draft.rs",
@@ -196,11 +216,6 @@
       "notes": "VCS broker lifecycle supervisor adapter; retain with the broker until daemon consolidation."
     },
     {
-      "file": "main.rs",
-      "target": "legacy",
-      "notes": "Root monolith binary auto-discovered as hyper-stigmergy; retire after supported product and operator entrypoints cover its behavior."
-    },
-    {
       "file": "hypergraphd.rs",
       "target": "legacy",
       "notes": "Legacy hypergraph daemon with RooDB surface; A7 replacement needed."
@@ -221,6 +236,11 @@
       "notes": "Knowledge-base builder utility."
     },
     {
+      "file": "main.rs",
+      "target": "legacy",
+      "notes": "Root monolith binary auto-discovered as hyper-stigmergy; retire after supported product and operator entrypoints cover its behavior."
+    },
+    {
       "file": "ouroboros_gate.rs",
       "target": "ops",
       "notes": "Policy gate utility."
@@ -234,6 +254,11 @@
       "file": "runtime_baseline.rs",
       "target": "eval",
       "notes": "Structured-runtime incumbent/candidate evidence harness; keep in the eval family, never a product entrypoint."
+    },
+    {
+      "file": "runtime_promotion_compare.rs",
+      "target": "eval",
+      "notes": "Compare runtime-baseline sessions for structured-runtime promotion evidence."
     },
     {
       "file": "teamd.rs",
