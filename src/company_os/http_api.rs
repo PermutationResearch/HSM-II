@@ -882,6 +882,21 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/memory/*/delete"),
     MutationRoutePattern::template("/api/company/companies/*/memory/*/edges"),
     MutationRoutePattern::template("/api/company/companies/*/memory-edges/*"),
+    // hsm-self-resolving-principal-admission-zwzy, validation-claim family
+    // (claude-fable batch). Serialization argument: each handler opens ONE
+    // transaction; `authorize_validation_tx` takes it BY VALUE, locks the
+    // canonical authority FIRST, revalidates (principal, governance,
+    // delegation — committing the denial receipt itself on refusal), and
+    // hands the transaction back for the claim `_in_tx` core, which the
+    // handler then commits. The claim table's own generation fencing and
+    // row locks continue to serialize per-key claimants exactly as before;
+    // the canonical lock restores the per-company ordering the central
+    // guard provided. The GET listing on the same base path never reaches
+    // mutation admission.
+    MutationRoutePattern::template("/api/company/companies/*/validation/claims"),
+    MutationRoutePattern::template("/api/company/companies/*/validation/claims/heartbeat"),
+    MutationRoutePattern::template("/api/company/companies/*/validation/claims/complete"),
+    MutationRoutePattern::template("/api/company/companies/*/validation/claims/fail"),
 ];
 
 /// Deliberately a separate match kind from [`MutationScopeRule`]. Scope rules are intentionally
@@ -9426,6 +9441,91 @@ mod centralized_mutation_admission_tests {
             created >= 2,
             "both memory writes must actually commit their DML"
         );
+    }
+
+    /// The validation-claim family releases the central guard early and revalidates through
+    /// `authorize_validation_tx` on its own transaction, so two concurrent same-company claim
+    /// acquisitions (distinct proof keys) on a two-connection pool must both complete and
+    /// commit their claims.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn bounded_pool_validation_claim_routes_do_not_starve(
+        pool_options: sqlx::postgres::PgPoolOptions,
+        connect_options: sqlx::postgres::PgConnectOptions,
+    ) {
+        let pool = pool_options
+            .max_connections(2)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+            .connect_with(connect_options)
+            .await
+            .expect("bounded pool");
+        let _transport = pinned_transport_env();
+        let (company_id, owner_token, _) = seed_company(&pool, "validation-starvation").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/validation-starvation"),
+            Some(pool.clone()),
+        );
+        let request = |slug: &str| {
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/company/companies/{company_id}/validation/claims"
+                ))
+                .header("authorization", format!("Bearer {TEST_TRANSPORT_BEARER}"))
+                .header(PRINCIPAL_TOKEN_HEADER, &owner_token)
+                .header(PRINCIPAL_COMPANY_HEADER, company_id.to_string())
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "proof_key": format!("starvation-{slug}"),
+                        "identity": {
+                            "schema_version": "v1",
+                            "validation_kind": "test",
+                            "argv": ["true"],
+                            "command_class": "test",
+                            "cwd": ".",
+                            "git_head": "0000000000000000000000000000000000000000",
+                            "workspace_fingerprint": format!("ws-{slug}"),
+                            "dependency_fingerprint": "deps",
+                            "toolchain_fingerprint": "toolchain",
+                            "feature_flags": [],
+                            "environment": {},
+                            "policy_fingerprint": "policy",
+                            "validator_version": "v1",
+                            "external_snapshot_fingerprints": {},
+                            "artifact_schema": null,
+                            "artifact_hash": null
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        };
+        let first =
+            tokio::spawn(crate::console::console_router(state.clone()).oneshot(request("a")));
+        let second = tokio::spawn(crate::console::console_router(state).oneshot(request("b")));
+        let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            (
+                first.await.unwrap().unwrap(),
+                second.await.unwrap().unwrap(),
+            )
+        })
+        .await
+        .expect("both bounded-pool claim acquisitions must finish instead of deadlocking the pool");
+        for response in [first, second] {
+            assert_eq!(
+                response.status(),
+                StatusCode::CREATED,
+                "a bounded pool must not keep a fresh claim from being acquired",
+            );
+        }
+        let claimed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_validation_keys WHERE company_id=$1 AND status='claimed'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(claimed, 2, "both claims must actually commit");
     }
 
     /// `specialized_auth` is the third way a classified exception escapes the guard, and it is

@@ -67,7 +67,10 @@ function productionSource(source) {
 
 function functions(source) {
   const out = new Map()
-  const pattern = /(?:pub(?:\([^)]*\))?\s+)?async\s+fn\s+([A-Za-z0-9_]+)\s*\(/g
+  // The optional `<...>` admits generic/lifetime parameters between the name and the
+  // parameter list (`async fn f<'a>(...)`); `[^(]` keeps the match from running past
+  // the `(` that `balancedSlice` below is anchored on.
+  const pattern = /(?:pub(?:\([^)]*\))?\s+)?async\s+fn\s+([A-Za-z0-9_]+)\s*(?:<[^(]*>)?\s*\(/g
   for (const match of source.matchAll(pattern)) {
     // The match ends on the parameter list's own `(`. Searching from `match.index` instead finds
     // the `(` in a `pub(crate)` qualifier, which silently parsed every `pub(crate) async fn` with
@@ -515,6 +518,11 @@ const REVALIDATION_EQUIVALENTS = [
   // resolve_principal_tx + governance_context_tx directly and
   // delegation_enforced_tx one level down via enforce_memory_delegation_tx.
   'memory_mutation_guard_tx',
+  // The validation-claim family's guard: owns the transaction by value so a
+  // delegation denial can commit its receipt before the 403; lock first,
+  // then resolve_principal_tx / governance_context_tx / delegation_enforced_tx
+  // directly in the body.
+  'authorize_validation_tx',
 ]
 const revalidationHelpers = new Set()
 // Revalidating and taking the lock are separate properties of the same helper. Conflating them

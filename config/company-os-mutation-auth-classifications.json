@@ -1,5 +1,5 @@
 {
-  "guard_held_across_handler_baseline": 80,
+  "guard_held_across_handler_baseline": 76,
   "guard_held_across_handler_note": "Routes the central guard still holds a pooled connection and the company advisory lock across while the handler runs \u2014 the deadlock shape hsm-20f tracks. The inventory requires this to equal the number below EXACTLY: a rise is a regression that reintroduces the deadlock, and a fall must be recorded here so the ratchet tightens instead of silently leaving slack.",
   "schema": "hsm.company-os-mutation-auth-classifications.v1",
   "routes": [

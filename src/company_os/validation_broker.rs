@@ -340,13 +340,27 @@ pub async fn acquire_validation_claim_tx(
     company_id: Uuid,
     request: &ValidationClaimRequest,
 ) -> Result<ClaimOutcome, ValidationClaimError> {
+    let mut tx = pool.begin().await?;
+    let outcome = acquire_validation_claim_in_tx(&mut tx, company_id, request).await?;
+    tx.commit().await?;
+    Ok(outcome)
+}
+
+/// Core of [`acquire_validation_claim_tx`] on a caller-owned transaction, so
+/// the governed HTTP route can run it on the same transaction its admission
+/// guard locked. Every outcome commits at the caller: `Reused` wrote nothing,
+/// and `Busy` still persists the key upsert and stale-lease expiry exactly as
+/// the pool wrapper always has.
+pub(crate) async fn acquire_validation_claim_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    request: &ValidationClaimRequest,
+) -> Result<ClaimOutcome, ValidationClaimError> {
     let request_fingerprint = validation_request_fingerprint(&request.identity)
         .map_err(ValidationClaimError::Fingerprint)?;
     let lease_seconds = request.lease_seconds.max(1);
     let canonical_request = serde_json::to_value(&request.identity)
         .map_err(|error| ValidationClaimError::Db(sqlx::Error::Decode(Box::new(error))))?;
-
-    let mut tx = pool.begin().await?;
 
     // 1. Exact, passed, unexpired proof → reuse without touching the key.
     if let Some(proof) = sqlx::query_as::<_, ValidationProof>(
@@ -362,10 +376,9 @@ pub async fn acquire_validation_claim_tx(
     .bind(company_id)
     .bind(&request.proof_key)
     .bind(&request_fingerprint)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?
     {
-        tx.commit().await?;
         return Ok(ClaimOutcome::Reused(proof));
     }
 
@@ -376,7 +389,7 @@ pub async fn acquire_validation_claim_tx(
     )
     .bind(company_id)
     .bind(&request.proof_key)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
 
     // 3. Mark a stale live claim as expired before replacing it.
@@ -388,7 +401,7 @@ pub async fn acquire_validation_claim_tx(
     )
     .bind(company_id)
     .bind(&request.proof_key)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
 
     // 4. Fenced claim: only idle/expired keys can be taken; row lock serializes
@@ -406,7 +419,7 @@ pub async fn acquire_validation_claim_tx(
     .bind(&request.proof_key)
     .bind(&request.claimant)
     .bind(lease_seconds as f64)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
 
     let Some(generation) = claim_generation else {
@@ -417,9 +430,8 @@ pub async fn acquire_validation_claim_tx(
         )
         .bind(company_id)
         .bind(&request.proof_key)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
-        tx.commit().await?;
         return Ok(ClaimOutcome::Busy(holder));
     };
 
@@ -437,11 +449,11 @@ pub async fn acquire_validation_claim_tx(
     .bind(&request.region_id)
     .bind(generation)
     .bind(SqlxJson(canonical_request))
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
 
     insert_validation_receipt_tx(
-        &mut tx,
+        tx,
         company_id,
         &request.claimant,
         "validation.claim.acquired",
@@ -454,13 +466,35 @@ pub async fn acquire_validation_claim_tx(
     )
     .await?;
 
-    tx.commit().await?;
     Ok(ClaimOutcome::Acquired(attempt))
 }
 
 /// Extend a held claim's lease. Fails for wrong owners or stale generations.
 pub async fn heartbeat_validation_claim_tx(
     pool: &PgPool,
+    company_id: Uuid,
+    proof_key: &str,
+    claimant: &str,
+    claim_generation: i64,
+    lease_seconds: i64,
+) -> Result<(), ValidationClaimError> {
+    let mut tx = pool.begin().await?;
+    heartbeat_validation_claim_in_tx(
+        &mut tx,
+        company_id,
+        proof_key,
+        claimant,
+        claim_generation,
+        lease_seconds,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Core of [`heartbeat_validation_claim_tx`] on a caller-owned transaction.
+pub(crate) async fn heartbeat_validation_claim_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     proof_key: &str,
     claimant: &str,
@@ -480,7 +514,7 @@ pub async fn heartbeat_validation_claim_tx(
     .bind(claimant)
     .bind(claim_generation)
     .bind(lease_seconds as f64)
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
     if updated.rows_affected() == 1 {
         Ok(())
@@ -502,7 +536,33 @@ pub async fn complete_validation_claim_tx(
     proof: &ValidationProofInput,
 ) -> Result<ValidationProof, ValidationClaimError> {
     let mut tx = pool.begin().await?;
+    let published = complete_validation_claim_in_tx(
+        &mut tx,
+        company_id,
+        proof_key,
+        claimant,
+        claim_generation,
+        attempt_id,
+        input_fingerprint,
+        proof,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(published)
+}
 
+/// Core of [`complete_validation_claim_tx`] on a caller-owned transaction.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn complete_validation_claim_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    proof_key: &str,
+    claimant: &str,
+    claim_generation: i64,
+    attempt_id: Uuid,
+    input_fingerprint: &str,
+    proof: &ValidationProofInput,
+) -> Result<ValidationProof, ValidationClaimError> {
     // Re-fence and release the key. A stale worker cannot pass this gate.
     let released = sqlx::query(
         r#"UPDATE company_validation_keys
@@ -515,7 +575,7 @@ pub async fn complete_validation_claim_tx(
     .bind(proof_key)
     .bind(claimant)
     .bind(claim_generation)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     if released.rows_affected() != 1 {
         return Err(ValidationClaimError::StaleOrUnowned);
@@ -532,7 +592,7 @@ pub async fn complete_validation_claim_tx(
     .bind(company_id)
     .bind(proof_key)
     .bind(claim_generation)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     if attempt_updated.rows_affected() != 1 {
         return Err(ValidationClaimError::AttemptNotRunning);
@@ -560,11 +620,11 @@ pub async fn complete_validation_claim_tx(
     .bind(SqlxJson(proof.artifacts.clone()))
     .bind(proof.reusable)
     .bind(proof.reusable_until)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
 
     insert_validation_receipt_tx(
-        &mut tx,
+        tx,
         company_id,
         claimant,
         "validation.claim.completed",
@@ -573,7 +633,6 @@ pub async fn complete_validation_claim_tx(
     )
     .await?;
 
-    tx.commit().await?;
     Ok(published)
 }
 
@@ -590,10 +649,39 @@ pub async fn fail_validation_claim_tx(
     failure_class: Option<&str>,
     exit_code: Option<i32>,
 ) -> Result<(), ValidationClaimError> {
+    let mut tx = pool.begin().await?;
+    fail_validation_claim_in_tx(
+        &mut tx,
+        company_id,
+        proof_key,
+        claimant,
+        claim_generation,
+        attempt_id,
+        terminal_state,
+        failure_class,
+        exit_code,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Core of [`fail_validation_claim_tx`] on a caller-owned transaction.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn fail_validation_claim_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    proof_key: &str,
+    claimant: &str,
+    claim_generation: i64,
+    attempt_id: Uuid,
+    terminal_state: &str,
+    failure_class: Option<&str>,
+    exit_code: Option<i32>,
+) -> Result<(), ValidationClaimError> {
     if !matches!(terminal_state, "failed" | "cancelled" | "timed_out") {
         return Err(ValidationClaimError::AttemptNotRunning);
     }
-    let mut tx = pool.begin().await?;
 
     let released = sqlx::query(
         r#"UPDATE company_validation_keys
@@ -606,7 +694,7 @@ pub async fn fail_validation_claim_tx(
     .bind(proof_key)
     .bind(claimant)
     .bind(claim_generation)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     if released.rows_affected() != 1 {
         return Err(ValidationClaimError::StaleOrUnowned);
@@ -625,14 +713,14 @@ pub async fn fail_validation_claim_tx(
     .bind(terminal_state)
     .bind(failure_class)
     .bind(exit_code)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     if attempt_updated.rows_affected() != 1 {
         return Err(ValidationClaimError::AttemptNotRunning);
     }
 
     insert_validation_receipt_tx(
-        &mut tx,
+        tx,
         company_id,
         claimant,
         "validation.claim.failed",
@@ -641,7 +729,6 @@ pub async fn fail_validation_claim_tx(
     )
     .await?;
 
-    tx.commit().await?;
     Ok(())
 }
 
@@ -689,16 +776,22 @@ fn claim_error_response(error: ValidationClaimError) -> (StatusCode, Json<Value>
 
 /// Resolve the principal + governance context and enforce delegation for the
 /// validation scope. Returns the effective actor and the governance context.
-async fn authorize_validation(
-    pool: &PgPool,
+/// Transaction-owned admission for the validation-claim family
+/// (hsm-self-resolving-principal-admission-zwzy): takes the canonical
+/// authority lock FIRST, then re-performs on this same transaction the
+/// properties the central guard used to hold its connection for — in-tx
+/// principal resolution, governance context, delegation enforcement. Takes
+/// the transaction BY VALUE because a denial writes a receipt that must
+/// COMMIT before the 403; on success the caller receives the transaction
+/// back and runs its claim DML on it. The mutation-auth inventory verifies
+/// this body via REVALIDATION_EQUIVALENTS rather than trusting the name.
+async fn authorize_validation_tx<'a>(
+    mut tx: Transaction<'a, Postgres>,
     company_id: Uuid,
     headers: &HeaderMap,
     claimed_actor: Option<&str>,
-) -> Result<(String, Value), (StatusCode, Json<Value>)> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| db_err("validation_broker.authorize.begin", e))?;
+) -> Result<(Transaction<'a, Postgres>, String, Value), (StatusCode, Json<Value>)> {
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_VALIDATION).await?;
     let (actor, auth) = resolve_principal_tx(
         &mut tx,
         company_id,
@@ -748,6 +841,24 @@ async fn authorize_validation(
             })),
         ));
     }
+    Ok((tx, actor, governance))
+}
+
+/// Pool-facing admission for read routes (the GET claim listing): same
+/// checks as `authorize_validation_tx`, committed immediately since no
+/// mutation follows on the transaction.
+async fn authorize_validation(
+    pool: &PgPool,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    claimed_actor: Option<&str>,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    let tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("validation_broker.authorize.begin", e))?;
+    let (tx, actor, governance) =
+        authorize_validation_tx(tx, company_id, headers, claimed_actor).await?;
     tx.commit()
         .await
         .map_err(|e| db_err("validation_broker.authorize.commit", e))?;
@@ -780,8 +891,12 @@ async fn acquire_claim_route(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let (actor, governance) =
-        authorize_validation(pool, company_id, &headers, body.actor.as_deref()).await?;
+    let tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("validation_broker.acquire.begin", e))?;
+    let (mut tx, actor, governance) =
+        authorize_validation_tx(tx, company_id, &headers, body.actor.as_deref()).await?;
 
     let request = ValidationClaimRequest {
         proof_key: body.proof_key,
@@ -792,10 +907,13 @@ async fn acquire_claim_route(
         region_id: body.region_id,
         lease_seconds: body.lease_seconds.unwrap_or(300),
     };
-    match acquire_validation_claim_tx(pool, company_id, &request)
+    let outcome = acquire_validation_claim_in_tx(&mut tx, company_id, &request)
         .await
-        .map_err(claim_error_response)?
-    {
+        .map_err(claim_error_response)?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("validation_broker.acquire.commit", e))?;
+    match outcome {
         ClaimOutcome::Acquired(attempt) => Ok((
             StatusCode::CREATED,
             Json(json!({ "outcome": "acquired", "attempt": attempt, "governance": governance })),
@@ -831,10 +949,14 @@ async fn heartbeat_claim_route(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let (actor, governance) =
-        authorize_validation(pool, company_id, &headers, body.actor.as_deref()).await?;
-    heartbeat_validation_claim_tx(
-        pool,
+    let tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("validation_broker.heartbeat.begin", e))?;
+    let (mut tx, actor, governance) =
+        authorize_validation_tx(tx, company_id, &headers, body.actor.as_deref()).await?;
+    heartbeat_validation_claim_in_tx(
+        &mut tx,
         company_id,
         &body.proof_key,
         &actor,
@@ -843,6 +965,9 @@ async fn heartbeat_claim_route(
     )
     .await
     .map_err(claim_error_response)?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("validation_broker.heartbeat.commit", e))?;
     Ok((
         StatusCode::OK,
         Json(json!({ "outcome": "heartbeat", "governance": governance })),
@@ -883,8 +1008,12 @@ async fn complete_claim_route(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let (actor, governance) =
-        authorize_validation(pool, company_id, &headers, body.actor.as_deref()).await?;
+    let tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("validation_broker.complete.begin", e))?;
+    let (mut tx, actor, governance) =
+        authorize_validation_tx(tx, company_id, &headers, body.actor.as_deref()).await?;
     let proof_input = ValidationProofInput {
         command_fingerprint: body.command_fingerprint,
         environment_fingerprint: body.environment_fingerprint,
@@ -895,8 +1024,8 @@ async fn complete_claim_route(
         reusable: body.reusable,
         reusable_until: body.reusable_until,
     };
-    let proof = complete_validation_claim_tx(
-        pool,
+    let proof = complete_validation_claim_in_tx(
+        &mut tx,
         company_id,
         &body.proof_key,
         &actor,
@@ -907,6 +1036,9 @@ async fn complete_claim_route(
     )
     .await
     .map_err(claim_error_response)?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("validation_broker.complete.commit", e))?;
     Ok((
         StatusCode::OK,
         Json(json!({ "outcome": "completed", "proof": proof, "governance": governance })),
@@ -937,10 +1069,14 @@ async fn fail_claim_route(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let (actor, governance) =
-        authorize_validation(pool, company_id, &headers, body.actor.as_deref()).await?;
-    fail_validation_claim_tx(
-        pool,
+    let tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("validation_broker.fail.begin", e))?;
+    let (mut tx, actor, governance) =
+        authorize_validation_tx(tx, company_id, &headers, body.actor.as_deref()).await?;
+    fail_validation_claim_in_tx(
+        &mut tx,
         company_id,
         &body.proof_key,
         &actor,
@@ -952,6 +1088,9 @@ async fn fail_claim_route(
     )
     .await
     .map_err(claim_error_response)?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("validation_broker.fail.commit", e))?;
     Ok((
         StatusCode::OK,
         Json(
