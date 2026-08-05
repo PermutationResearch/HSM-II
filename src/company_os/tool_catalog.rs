@@ -427,6 +427,9 @@ async fn create_tool_source(
     };
     verify_company(pool, company_id).await?;
     let mut tx = pool.begin().await.map_err(|e| db_err("tool source", e))?;
+    // Handler-owned admission (hsm-self-resolving-principal-admission-zwzy):
+    // canonical lock first, then the family's in-tx revalidation.
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, "company_os:tools").await?;
     let (actor, governance) =
         require_governed_principal_tx(&mut tx, company_id, &headers, "company_os:tools").await?;
 
@@ -594,6 +597,9 @@ async fn ingest_tool_source(
     };
     verify_company(pool, company_id).await?;
     let mut tx = pool.begin().await.map_err(|e| db_err("tool catalog", e))?;
+    // Handler-owned admission (hsm-self-resolving-principal-admission-zwzy):
+    // canonical lock first, then the family's in-tx revalidation.
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, "company_os:tools").await?;
     let (actor, governance) =
         require_governed_principal_tx(&mut tx, company_id, &headers, "company_os:tools").await?;
     let src = sqlx::query_as::<_, ToolSourceRow>(
@@ -1629,6 +1635,14 @@ async fn seed_builtin_tools(
     verify_company(pool, company_id).await?;
 
     let mut tx = pool.begin().await.map_err(|e| db_err("seed builtins", e))?;
+    // Handler-owned admission (hsm-self-resolving-principal-admission-zwzy):
+    // canonical lock first, then the family's in-tx revalidation.
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
     let (actor, governance) = require_governed_principal_tx(
         &mut tx,
         company_id,

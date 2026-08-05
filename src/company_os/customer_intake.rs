@@ -200,6 +200,9 @@ async fn create_customer(
         .begin()
         .await
         .map_err(|e| db_err("create_customer.begin", e))?;
+    // Handler-owned admission (hsm-self-resolving-principal-admission-zwzy):
+    // canonical lock first, then the family's in-tx revalidation.
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_CUSTOMERS).await?;
     let (actor, governance) =
         require_governed_principal_tx(&mut tx, company_id, &headers, SCOPE_CUSTOMERS).await?;
     let row = sqlx::query_scalar::<_, SqlxJson<Value>>(
@@ -303,6 +306,8 @@ async fn create_customer_request(
         .begin()
         .await
         .map_err(|e| db_err("create_customer_request.begin", e))?;
+    // Handler-owned admission (hsm-self-resolving-principal-admission-zwzy).
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_CUSTOMERS).await?;
     let (actor, governance) =
         require_governed_principal_tx(&mut tx, company_id, &headers, SCOPE_CUSTOMERS).await?;
     let row = sqlx::query_scalar::<_, SqlxJson<Value>>(
@@ -365,6 +370,8 @@ async fn promote_customer_request_to_task(
         .begin()
         .await
         .map_err(|e| db_err("promote_customer_request_to_task.begin", e))?;
+    // Handler-owned admission (hsm-self-resolving-principal-admission-zwzy).
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
     let (actor, governance) =
         require_governed_principal_tx(&mut tx, company_id, &headers, SCOPE_TASKS).await?;
     let row = sqlx::query_as::<
@@ -572,7 +579,9 @@ mod tests {
                 json!({"title":"unauthorized request"}),
             ),
             (
-                format!("/api/company/companies/{company_id}/customer-requests/{request_id}/promote-task"),
+                format!(
+                    "/api/company/companies/{company_id}/customer-requests/{request_id}/promote-task"
+                ),
                 json!({"created_by":"forged-owner"}),
             ),
         ];

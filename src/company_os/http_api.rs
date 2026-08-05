@@ -897,6 +897,22 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/validation/claims/heartbeat"),
     MutationRoutePattern::template("/api/company/companies/*/validation/claims/complete"),
     MutationRoutePattern::template("/api/company/companies/*/validation/claims/fail"),
+    // hsm-self-resolving-principal-admission-zwzy, lock-insertion batch
+    // (claude-fable): nine routes across tool_catalog, customer_intake and
+    // workspace_catalog whose handlers already revalidated on their own
+    // single transaction via require_governed_principal_tx — the canonical
+    // authority lock now precedes that revalidation in each handler, so the
+    // central guard releases before next.run. `call_tool` is deliberately
+    // NOT here: it executes catalog tools (an execution surface, not a
+    // plain mutation) and needs its own serialization argument first.
+    MutationRoutePattern::template("/api/company/companies/*/tool-sources"),
+    MutationRoutePattern::template("/api/company/companies/*/tool-sources/*/ingest"),
+    MutationRoutePattern::template("/api/company/companies/*/tools/seed-builtin"),
+    MutationRoutePattern::template("/api/company/companies/*/customer-requests"),
+    MutationRoutePattern::template("/api/company/companies/*/customer-requests/*/promote-task"),
+    MutationRoutePattern::template("/api/company/companies/*/customers"),
+    MutationRoutePattern::template("/api/company/companies/*/credentials"),
+    MutationRoutePattern::template("/api/company/companies/*/email/operator-queue"),
 ];
 
 /// Deliberately a separate match kind from [`MutationScopeRule`]. Scope rules are intentionally

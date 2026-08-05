@@ -716,6 +716,14 @@ async fn put_credential(
         .begin()
         .await
         .map_err(|e| db_err("put_credential.begin", &e))?;
+    // Handler-owned admission (hsm-self-resolving-principal-admission-zwzy):
+    // canonical lock first, then the family's in-tx revalidation.
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
         &mut tx,
         company_id,
@@ -825,6 +833,13 @@ async fn delete_credential(
         .begin()
         .await
         .map_err(|e| db_err("delete_credential.begin", &e))?;
+    // Handler-owned admission (hsm-self-resolving-principal-admission-zwzy).
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
         &mut tx,
         company_id,
@@ -3525,6 +3540,13 @@ async fn ingest_email_operator_item(
         .begin()
         .await
         .map_err(|e| db_err("ingest_email_operator_item.begin", &e))?;
+    // Handler-owned admission (hsm-self-resolving-principal-admission-zwzy).
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
         &mut tx,
         company_id,
