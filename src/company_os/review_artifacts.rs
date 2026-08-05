@@ -31,6 +31,7 @@ use crate::{
             list_annotations_for_artifact, persist_artifact_annotation, submit_annotation,
             AnnotationDelivery, AnnotationLifecycle, StoredAnnotation,
         },
+        review_manifest::parse_diff_manifest,
         vcs_backend::ChangedFileProof,
         vcs_workspace_ledger::VcsWorkspaceMutationCapability,
         work_package_governance::SCOPE_TASKS,
@@ -273,6 +274,11 @@ pub(crate) async fn record_review_artifact(
 ) -> Result<Uuid, String> {
     validate_draft(draft)?;
     let patch_digest = sha256(draft.patch.as_bytes());
+    let manifest = parse_diff_manifest(&draft.patch, &patch_digest)
+        .map_err(|error| format!("review artifact manifest generation failed: {error}"))?;
+    let manifest_digest = manifest.manifest_digest.clone();
+    let manifest = serde_json::to_value(manifest)
+        .map_err(|error| format!("review artifact manifest is invalid: {error}"))?;
     let proof_key = draft.changed_file_proof.proof_key();
     let changed = serde_json::to_value(&draft.changed_file_proof)
         .map_err(|error| format!("review artifact changed-file proof is invalid: {error}"))?;
@@ -300,6 +306,17 @@ pub(crate) async fn record_review_artifact(
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| format!("review artifact broker record failed: {error}"))?;
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT company_vcs_broker_record_review_manifest($1,$2,$3,$4,$5)",
+    )
+    .bind(capability.as_str())
+    .bind(draft.company_id)
+    .bind(id)
+    .bind(&manifest_digest)
+    .bind(SqlxJson(manifest))
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| format!("review artifact broker manifest record failed: {error}"))?;
     tx.commit()
         .await
         .map_err(|error| format!("review artifact commit was ambiguous: {error}"))?;
@@ -393,7 +410,7 @@ pub async fn get_review_artifact(
     row.map(materialize).transpose()
 }
 
-async fn get_review_artifact_tx(
+pub(crate) async fn get_review_artifact_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     task_id: Uuid,
@@ -1517,6 +1534,23 @@ mod tests {
         .bind(super::super::work_package_governance::hash_principal_token(
             &principal_token,
         ))
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // tbh.1 fail-closed default: a token alone is no longer mutation
+        // authority — the publishing owner carries an explicit tasks-scope
+        // delegation. The outsider deliberately receives none.
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,$2,$2,$3,now()+interval '1 hour',
+                       'company_agent',$4,'company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(principal)
+        .bind(super::super::work_package_governance::SCOPE_TASKS)
         .bind(principal_id)
         .execute(&pool)
         .await
