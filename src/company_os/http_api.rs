@@ -866,6 +866,22 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/flywheel/exploration-kill"),
     MutationRoutePattern::template("/api/company/companies/*/flywheel/promotion-assessments"),
     MutationRoutePattern::template("/api/company/companies/*/flywheel/promotion-controls"),
+    // hsm-self-resolving-principal-admission-zwzy, company_memory family
+    // (claude-fable batch). Serialization argument: every one of these
+    // handlers already ran its DML on ONE handler-opened transaction;
+    // `memory_mutation_guard_tx` now takes the canonical authority lock
+    // FIRST on that same transaction and then re-resolves the principal,
+    // rebuilds the governance context and enforces delegation inside it —
+    // the exact properties the central guard held its connection across
+    // `next.run` for. All non-GET siblings under /memory are registered
+    // below; every other /memory route (export.md, lineage, neighborhood,
+    // export-jsonld, get/list) is GET-only and never reaches mutation
+    // admission, so the single-segment wildcards capture no read route.
+    MutationRoutePattern::template("/api/company/companies/*/memory"),
+    MutationRoutePattern::template("/api/company/companies/*/memory/*"),
+    MutationRoutePattern::template("/api/company/companies/*/memory/*/delete"),
+    MutationRoutePattern::template("/api/company/companies/*/memory/*/edges"),
+    MutationRoutePattern::template("/api/company/companies/*/memory-edges/*"),
 ];
 
 /// Deliberately a separate match kind from [`MutationScopeRule`]. Scope rules are intentionally
@@ -9340,6 +9356,76 @@ mod centralized_mutation_admission_tests {
                 response.status(),
             );
         }
+    }
+
+    /// The memory mutation family (company_memory.rs) releases the central guard early and
+    /// revalidates through `memory_mutation_guard_tx` on its own transaction, so two concurrent
+    /// same-company memory writes on a two-connection pool must both complete and commit:
+    /// neither request's guard may hold a connection the handler transaction still needs.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn bounded_pool_memory_mutations_do_not_starve(
+        pool_options: sqlx::postgres::PgPoolOptions,
+        connect_options: sqlx::postgres::PgConnectOptions,
+    ) {
+        let pool = pool_options
+            .max_connections(2)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+            .connect_with(connect_options)
+            .await
+            .expect("bounded pool");
+        let _transport = pinned_transport_env();
+        let (company_id, owner_token, _) = seed_company(&pool, "memory-starvation").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/memory-starvation"),
+            Some(pool.clone()),
+        );
+        let request = |slug: &str| {
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/company/companies/{company_id}/memory"))
+                .header("authorization", format!("Bearer {TEST_TRANSPORT_BEARER}"))
+                .header(PRINCIPAL_TOKEN_HEADER, &owner_token)
+                .header(PRINCIPAL_COMPANY_HEADER, company_id.to_string())
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "scope": "shared",
+                        "title": format!("bounded pool regression entry {slug}"),
+                        "body": format!("distinct starvation-regression body {slug}"),
+                        "tags": []
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        };
+        let first =
+            tokio::spawn(crate::console::console_router(state.clone()).oneshot(request("a")));
+        let second = tokio::spawn(crate::console::console_router(state).oneshot(request("b")));
+        let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            (
+                first.await.unwrap().unwrap(),
+                second.await.unwrap().unwrap(),
+            )
+        })
+        .await
+        .expect("both bounded-pool memory writes must finish instead of deadlocking the pool");
+        for response in [first, second] {
+            assert!(
+                response.status().is_success(),
+                "a bounded pool must not turn a valid memory write into {}",
+                response.status(),
+            );
+        }
+        let created: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM company_memory_entries WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            created >= 2,
+            "both memory writes must actually commit their DML"
+        );
     }
 
     /// `specialized_auth` is the third way a classified exception escapes the guard, and it is

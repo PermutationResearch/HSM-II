@@ -511,6 +511,10 @@ const REVALIDATION_EQUIVALENTS = [
   // revalidate_mutation_admission_tx itself delegates to; like every entry
   // here it is verified below against its body, not trusted by name.
   'require_governed_principal_tx',
+  // The memory mutation family's guard: canonical lock first, then
+  // resolve_principal_tx + governance_context_tx directly and
+  // delegation_enforced_tx one level down via enforce_memory_delegation_tx.
+  'memory_mutation_guard_tx',
 ]
 const revalidationHelpers = new Set()
 // Revalidating and taking the lock are separate properties of the same helper. Conflating them

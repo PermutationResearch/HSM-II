@@ -503,13 +503,39 @@ fn normalize_memory_kind(raw: Option<&str>) -> Result<String, &'static str> {
 /// uses the same company-level principal-token policy as the authored
 /// work-package and task routes. When delegation enforcement is enabled,
 /// `company_os:memory` must be covered by an active scoped grant.
-async fn resolve_memory_principal(
+/// Transaction-owned admission for the memory mutation family
+/// (hsm-self-resolving-principal-admission-zwzy): takes the canonical
+/// authority lock FIRST, then re-performs on this same transaction the
+/// properties the central guard used to hold its connection for — in-tx
+/// principal verification, governance context, delegation enforcement.
+/// The mutation-auth inventory verifies this body via
+/// REVALIDATION_EQUIVALENTS rather than trusting the name; removing any
+/// of the three calls fails the gate for every registered memory route.
+async fn memory_mutation_guard_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
     headers: &HeaderMap,
     claimed_actor: &str,
-) -> Result<(String, Option<Value>), (StatusCode, Json<Value>)> {
-    resolve_principal_tx(tx, company_id, headers, claimed_actor, "operator").await
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    super::http_api::lock_mutation_authority_tx(
+        tx,
+        company_id,
+        super::work_package_governance::SCOPE_MEMORY,
+    )
+    .await?;
+    let (actor, auth) =
+        resolve_principal_tx(tx, company_id, headers, claimed_actor, "operator").await?;
+    let governance = governance_context_tx(
+        tx,
+        company_id,
+        &actor,
+        MEMORY_GOVERNANCE_SCOPE,
+        auth.as_ref(),
+    )
+    .await
+    .map_err(db_err_json)?;
+    enforce_memory_delegation_tx(tx, company_id, &governance).await?;
+    Ok((actor, governance))
 }
 
 async fn write_memory_governance_receipt(
@@ -668,23 +694,8 @@ async fn create_memory(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
-    let (actor, auth) =
-        resolve_memory_principal(&mut tx, company_id, &headers, claimed_actor).await?;
-    let governance = governance_context_tx(
-        &mut tx,
-        company_id,
-        &actor,
-        MEMORY_GOVERNANCE_SCOPE,
-        auth.as_ref(),
-    )
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    enforce_memory_delegation_tx(&mut tx, company_id, &governance).await?;
+    let (actor, governance) =
+        memory_mutation_guard_tx(&mut tx, company_id, &headers, claimed_actor).await?;
 
     let mut req = super::memory_arbitrator::MemoryWriteRequest::http_create(
         company_id,
@@ -812,23 +823,13 @@ async fn patch_memory(
         None
     };
     let mut tx = pool.begin().await.map_err(db_err_json)?;
-    let (actor, auth) = resolve_memory_principal(
+    let (actor, governance) = memory_mutation_guard_tx(
         &mut tx,
         company_id,
         &headers,
         body.actor.as_deref().unwrap_or("operator"),
     )
     .await?;
-    let governance = governance_context_tx(
-        &mut tx,
-        company_id,
-        &actor,
-        MEMORY_GOVERNANCE_SCOPE,
-        auth.as_ref(),
-    )
-    .await
-    .map_err(db_err_json)?;
-    enforce_memory_delegation_tx(&mut tx, company_id, &governance).await?;
     let body_upd = body
         .body
         .as_ref()
@@ -930,17 +931,8 @@ async fn delete_memory(
         return Err(no_db());
     };
     let mut tx = pool.begin().await.map_err(db_err_json)?;
-    let (actor, auth) = resolve_memory_principal(&mut tx, company_id, &headers, "operator").await?;
-    let governance = governance_context_tx(
-        &mut tx,
-        company_id,
-        &actor,
-        MEMORY_GOVERNANCE_SCOPE,
-        auth.as_ref(),
-    )
-    .await
-    .map_err(db_err_json)?;
-    enforce_memory_delegation_tx(&mut tx, company_id, &governance).await?;
+    let (actor, governance) =
+        memory_mutation_guard_tx(&mut tx, company_id, &headers, "operator").await?;
     let deleted: Option<CompanyMemoryRow> = sqlx::query_as(
         r#"DELETE FROM company_memory_entries WHERE id=$1 AND company_id=$2
            RETURNING id, company_id, scope, company_agent_id, title, body, tags, source,
@@ -1196,23 +1188,13 @@ async fn create_memory_edge(
         return Err(no_db());
     };
     let mut tx = pool.begin().await.map_err(db_err_json)?;
-    let (actor, auth) = resolve_memory_principal(
+    let (actor, governance) = memory_mutation_guard_tx(
         &mut tx,
         company_id,
         &headers,
         body.actor.as_deref().unwrap_or("operator"),
     )
     .await?;
-    let governance = governance_context_tx(
-        &mut tx,
-        company_id,
-        &actor,
-        MEMORY_GOVERNANCE_SCOPE,
-        auth.as_ref(),
-    )
-    .await
-    .map_err(db_err_json)?;
-    enforce_memory_delegation_tx(&mut tx, company_id, &governance).await?;
     let endpoints_exist: bool = sqlx::query_scalar(
         r#"SELECT (SELECT count(*) FROM company_memory_entries
                    WHERE company_id=$1 AND id IN ($2,$3)) = 2"#,
@@ -1278,17 +1260,8 @@ async fn delete_memory_edge(
         return Err(no_db());
     };
     let mut tx = pool.begin().await.map_err(db_err_json)?;
-    let (actor, auth) = resolve_memory_principal(&mut tx, company_id, &headers, "operator").await?;
-    let governance = governance_context_tx(
-        &mut tx,
-        company_id,
-        &actor,
-        MEMORY_GOVERNANCE_SCOPE,
-        auth.as_ref(),
-    )
-    .await
-    .map_err(db_err_json)?;
-    enforce_memory_delegation_tx(&mut tx, company_id, &governance).await?;
+    let (actor, governance) =
+        memory_mutation_guard_tx(&mut tx, company_id, &headers, "operator").await?;
     let deleted: Option<SqlxJson<Value>> = sqlx::query_scalar(
         "DELETE FROM memory_edges WHERE id=$1 AND company_id=$2 RETURNING to_jsonb(memory_edges)",
     )
@@ -1570,6 +1543,110 @@ pub async fn fetch_agent_memory_addon(
         out.push_str(&chunk);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod delegation_posture_tests {
+    use super::*;
+
+    async fn company(pool: &PgPool, slug: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id")
+            .bind(slug)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    fn unscoped_governance() -> Value {
+        json!({ "delegation": { "mode": "unscoped_bearer" } })
+    }
+
+    /// Pins the CURRENT default so the fail-open is machine-visible.
+    ///
+    /// Bead `hsm-verified-local-identity-ledger-convergence-tbh.1` requires
+    /// removing `unscoped_bearer` as mutation authority. It has not been
+    /// removed: `policy_setting_named_tx` returns `effective: false` when
+    /// neither company metadata nor the environment sets `enforce_delegation`,
+    /// so `delegation_enforced_tx` is OFF by default and an unscoped bearer
+    /// still authorises a memory mutation.
+    ///
+    /// This asserts the gap rather than blessing it. It exists because the
+    /// default lives in an `Ok(PolicySetting { effective: false, .. })` several
+    /// calls away from the guard that consumes it, which is exactly the shape
+    /// that gets mistaken for "already fail-closed". When tbh.1 closes this,
+    /// THIS assertion is the one that flips — and its failure is the signal
+    /// that the posture changed, not a regression.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_unscoped_bearer_still_authorises_a_mutation_by_default(pool: PgPool) {
+        let company_id = company(&pool, "memory-delegation-default").await;
+        let mut tx = pool.begin().await.unwrap();
+
+        assert!(
+            !delegation_enforced_tx(&mut tx, company_id).await.unwrap(),
+            "enforce_delegation must be off by default; if this now fails, the \
+             posture changed and the assertion below is the one to update"
+        );
+        assert!(
+            enforce_memory_delegation_tx(&mut tx, company_id, &unscoped_governance())
+                .await
+                .is_ok(),
+            "KNOWN GAP (tbh.1): an unscoped bearer is accepted for a memory \
+             mutation while enforcement is off"
+        );
+        tx.rollback().await.unwrap();
+    }
+
+    /// The control itself works — the gap is the default, not the mechanism.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn enforcement_refuses_an_unscoped_bearer_once_enabled(pool: PgPool) {
+        let company_id = company(&pool, "memory-delegation-enforced").await;
+        sqlx::query(
+            "UPDATE companies SET metadata = jsonb_set(
+                 metadata, '{work_package_policy}',
+                 COALESCE(metadata->'work_package_policy','{}'::jsonb)
+                   || jsonb_build_object('enforce_delegation', true), true)
+             WHERE id = $1",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        assert!(delegation_enforced_tx(&mut tx, company_id).await.unwrap());
+        let refusal = enforce_memory_delegation_tx(&mut tx, company_id, &unscoped_governance())
+            .await
+            .expect_err("an unscoped bearer must be refused under enforcement");
+        assert_eq!(refusal.0, StatusCode::FORBIDDEN);
+        tx.rollback().await.unwrap();
+    }
+
+    /// A scoped delegation is unaffected by enforcement — the guard targets the
+    /// unscoped mode specifically, not delegation in general.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_scoped_delegation_passes_under_enforcement(pool: PgPool) {
+        let company_id = company(&pool, "memory-delegation-scoped").await;
+        sqlx::query(
+            "UPDATE companies SET metadata = jsonb_set(
+                 metadata, '{work_package_policy}',
+                 COALESCE(metadata->'work_package_policy','{}'::jsonb)
+                   || jsonb_build_object('enforce_delegation', true), true)
+             WHERE id = $1",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        let scoped = json!({ "delegation": { "mode": "scoped" } });
+        assert!(
+            enforce_memory_delegation_tx(&mut tx, company_id, &scoped)
+                .await
+                .is_ok()
+        );
+        tx.rollback().await.unwrap();
+    }
 }
 
 #[cfg(test)]
