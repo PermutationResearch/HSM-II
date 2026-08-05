@@ -663,6 +663,21 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/hitl/preferences/*"),
     MutationRoutePattern::exact("/api/company/hitl/record-override"),
     MutationRoutePattern::exact("/api/company/context-policies"),
+    // hsm-self-resolving-principal-admission-zwzy, second batch: the
+    // agent-channel interaction family joins post_channel and post_ack (the
+    // file's two worked examples). Each handler owns one tenant transaction
+    // that takes the canonical lock, revalidates the admission, and runs its
+    // channel mutation through the _tx helper (send_message_with_reply_tx
+    // existed; advance_cursor_tx and heartbeat_tx were extracted, moving the
+    // membership access check INSIDE the same transaction as the write).
+    // Moderator/member authority checks remain the routes' own resolvers.
+    MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/cursor"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/members"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/messages"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/presence"),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/agent-channel-messages/*/moderation",
+    ),
     MutationRoutePattern::template("/api/company/companies/*/context-canvas/branches"),
     // hsm-20f: post_ack owns its transaction, takes the authority lock and
     // revalidates on it. acknowledge_tx runs in the same transaction, so the

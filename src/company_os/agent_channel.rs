@@ -16,14 +16,14 @@
 //! cannot be forged from outside.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
@@ -31,7 +31,7 @@ use crate::console::ConsoleState;
 
 use super::no_db;
 use super::work_package_governance::{
-    redact_text, resolve_admin_principal_tx, resolve_principal_tx, SCOPE_TASKS,
+    SCOPE_TASKS, redact_text, resolve_admin_principal_tx, resolve_principal_tx,
 };
 
 pub const SEND_RECEIPT_ACTION: &str = "authored_channel_send";
@@ -1088,11 +1088,27 @@ pub async fn advance_cursor(
     principal: &str,
     through_seq: i64,
 ) -> Result<i64, ChannelError> {
+    let mut tx = pool.begin().await?;
+    let cursor = advance_cursor_tx(&mut tx, company_id, channel_id, principal, through_seq).await?;
+    tx.commit().await?;
+    Ok(cursor)
+}
+
+/// Transaction-composable cursor advance for handler-owned admission routes.
+/// The access check moves INSIDE the caller's transaction (previously a pool
+/// read before an independent transaction), so membership and the write are
+/// judged against one snapshot.
+async fn advance_cursor_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    channel_id: Uuid,
+    principal: &str,
+    through_seq: i64,
+) -> Result<i64, ChannelError> {
     if principal.trim().is_empty() {
         return Err(ChannelError::Invalid("principal is required".into()));
     }
-    require_channel_access(pool, company_id, channel_id, principal).await?;
-    let mut tx = pool.begin().await?;
+    require_channel_access_tx(tx, company_id, channel_id, principal).await?;
     let cursor: i64 = sqlx::query_scalar(
         r#"INSERT INTO agent_channel_cursors (company_id, channel_id, principal, delivered_through)
            VALUES ($1, $2, $3, GREATEST($4, 0))
@@ -1105,7 +1121,7 @@ pub async fn advance_cursor(
     .bind(channel_id)
     .bind(principal.trim())
     .bind(through_seq)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|e| match &e {
         sqlx::Error::Database(db) if db.constraint().is_some() => {
@@ -1114,7 +1130,7 @@ pub async fn advance_cursor(
         _ => ChannelError::Db(e),
     })?;
     insert_receipt_tx(
-        &mut tx,
+        tx,
         company_id,
         principal.trim(),
         DELIVERY_RECEIPT_ACTION,
@@ -1126,7 +1142,6 @@ pub async fn advance_cursor(
         }),
     )
     .await?;
-    tx.commit().await?;
     Ok(cursor)
 }
 
@@ -1274,10 +1289,27 @@ pub async fn heartbeat(
     ttl_secs: i64,
     now: DateTime<Utc>,
 ) -> Result<DateTime<Utc>, ChannelError> {
+    let mut tx = pool.begin().await?;
+    let expires_at = heartbeat_tx(&mut tx, company_id, channel_id, principal, ttl_secs, now).await?;
+    tx.commit().await?;
+    Ok(expires_at)
+}
+
+/// Transaction-composable presence heartbeat for handler-owned admission
+/// routes. Access check and upsert previously ran as two independent pool
+/// operations; on one transaction they are judged against one snapshot.
+async fn heartbeat_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    channel_id: Uuid,
+    principal: &str,
+    ttl_secs: i64,
+    now: DateTime<Utc>,
+) -> Result<DateTime<Utc>, ChannelError> {
     if principal.trim().is_empty() {
         return Err(ChannelError::Invalid("principal is required".into()));
     }
-    require_channel_access(pool, company_id, channel_id, principal).await?;
+    require_channel_access_tx(tx, company_id, channel_id, principal).await?;
     let ttl = ttl_secs.clamp(1, MAX_PRESENCE_TTL_SECS);
     let expires_at = now + ChronoDuration::seconds(ttl);
     sqlx::query(
@@ -1291,7 +1323,7 @@ pub async fn heartbeat(
     .bind(principal.trim())
     .bind(now)
     .bind(expires_at)
-    .execute(pool)
+    .execute(&mut **tx)
     .await
     .map_err(|e| match &e {
         sqlx::Error::Database(db) if db.constraint().is_some() => {
@@ -1589,7 +1621,7 @@ async fn post_channel(
         other => {
             return Err(channel_api_error(ChannelError::Invalid(format!(
                 "unknown channel kind: {other}"
-            ))))
+            ))));
         }
     };
     let channel = ensure_channel_tx(&mut tx, company_id, &spec, &actor)
@@ -1622,6 +1654,7 @@ async fn post_member(
     State(st): State<ConsoleState>,
     Path((company_id, channel_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<MemberBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Some(ref pool) = st.company_db else {
@@ -1634,7 +1667,13 @@ async fn post_member(
         )));
     }
 
-    let mut tx = pool.begin().await.map_err(internal)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|e| channel_api_error(ChannelError::Db(e)))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
+    super::http_api::revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS)
+        .await?;
     let (actor, auth) = resolve_principal_tx(&mut tx, company_id, &headers, "", "agent").await?;
     if auth
         .as_ref()
@@ -1714,14 +1753,22 @@ async fn post_message(
     State(st): State<ConsoleState>,
     Path((company_id, channel_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<MessageBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     let actor = resolve_actor(pool, company_id, &headers, body.actor.as_deref()).await?;
-    let (message, created) = send_message_with_reply(
-        pool,
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|e| channel_api_error(ChannelError::Db(e)))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
+    super::http_api::revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS)
+        .await?;
+    let (message, created) = send_message_with_reply_tx(
+        &mut tx,
         company_id,
         channel_id,
         &actor,
@@ -1730,9 +1777,13 @@ async fn post_message(
         body.reply_to_message_id,
         body.attachment_refs.unwrap_or_else(|| json!([])),
         &body.scope,
+        false,
     )
     .await
     .map_err(channel_api_error)?;
+    tx.commit()
+        .await
+        .map_err(|e| channel_api_error(ChannelError::Db(e)))?;
     Ok((
         if created {
             StatusCode::CREATED
@@ -1787,15 +1838,26 @@ async fn post_cursor(
     State(st): State<ConsoleState>,
     Path((company_id, channel_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<CursorBody>,
 ) -> Result<Json<Value>, ApiError> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     let actor = resolve_actor(pool, company_id, &headers, body.actor.as_deref()).await?;
-    let cursor = advance_cursor(pool, company_id, channel_id, &actor, body.through_seq)
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|e| channel_api_error(ChannelError::Db(e)))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
+    super::http_api::revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS)
+        .await?;
+    let cursor = advance_cursor_tx(&mut tx, company_id, channel_id, &actor, body.through_seq)
         .await
         .map_err(channel_api_error)?;
+    tx.commit()
+        .await
+        .map_err(|e| channel_api_error(ChannelError::Db(e)))?;
     Ok(Json(json!({ "delivered_through": cursor })))
 }
 
@@ -1849,13 +1911,23 @@ async fn post_moderation(
     State(st): State<ConsoleState>,
     Path((company_id, message_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ModerationBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     let action = ModerationAction::parse(&body.action).map_err(channel_api_error)?;
-    let mut tx = pool.begin().await.map_err(internal)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|e| channel_api_error(ChannelError::Db(e)))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
+    super::http_api::revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS)
+        .await?;
+    // The moderator resolution below stays the route's own authority — it
+    // answers who may moderate, which the admission revalidation above does
+    // not decide.
     let actor = require_authenticated_moderator_tx(
         &mut tx,
         company_id,
@@ -1941,14 +2013,22 @@ async fn post_heartbeat(
     State(st): State<ConsoleState>,
     Path((company_id, channel_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<HeartbeatBody>,
 ) -> Result<Json<Value>, ApiError> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     let actor = resolve_actor(pool, company_id, &headers, body.actor.as_deref()).await?;
-    let expires_at = heartbeat(
-        pool,
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|e| channel_api_error(ChannelError::Db(e)))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
+    super::http_api::revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS)
+        .await?;
+    let expires_at = heartbeat_tx(
+        &mut tx,
         company_id,
         channel_id,
         &actor,
@@ -1957,6 +2037,9 @@ async fn post_heartbeat(
     )
     .await
     .map_err(channel_api_error)?;
+    tx.commit()
+        .await
+        .map_err(|e| channel_api_error(ChannelError::Db(e)))?;
     Ok(Json(
         json!({ "principal": actor, "expires_at": expires_at }),
     ))
@@ -2101,9 +2184,11 @@ mod tests {
             .await
             .expect("list bounded channels");
         assert_eq!(bounded.len(), 2);
-        assert!(bounded
-            .iter()
-            .all(|channel| channel.company_id == company_a));
+        assert!(
+            bounded
+                .iter()
+                .all(|channel| channel.company_id == company_a)
+        );
         assert!(bounded[0].created_at >= bounded[1].created_at);
 
         let clamped = list_channels(&pool, company_a, 0)
@@ -2218,18 +2303,20 @@ mod tests {
             visible.iter().map(|c| c.id).collect::<Vec<_>>(),
             vec![thread.id]
         );
-        assert!(send_message(
-            &pool,
-            company_id,
-            direct.id,
-            "charlie",
-            "forged",
-            "no",
-            json!([]),
-            &EnvelopeScope::default()
-        )
-        .await
-        .is_err());
+        assert!(
+            send_message(
+                &pool,
+                company_id,
+                direct.id,
+                "charlie",
+                "forged",
+                "no",
+                json!([]),
+                &EnvelopeScope::default()
+            )
+            .await
+            .is_err()
+        );
         assert!(
             read_since_for_principal(&pool, company_id, named.id, "charlie", -1, 10)
                 .await
@@ -2255,17 +2342,21 @@ mod tests {
                 .len(),
             1
         );
-        assert!(acknowledge(&pool, company_id, message.id, "charlie")
-            .await
-            .is_err());
-        assert!(acknowledge(&pool, company_id, message.id, "bob")
-            .await
-            .unwrap());
+        assert!(
+            acknowledge(&pool, company_id, message.id, "charlie")
+                .await
+                .is_err()
+        );
+        assert!(
+            acknowledge(&pool, company_id, message.id, "bob")
+                .await
+                .unwrap()
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
     async fn membership_http_is_authenticated_authorized_and_receipt_backed(pool: PgPool) {
-        use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
+        use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
 
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -2315,6 +2406,11 @@ mod tests {
             State(state.clone()),
             Path((company_id, channel.id)),
             HeaderMap::new(),
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "bob".into(),
+                platform_authority: false,
+            }),
             Json(MemberBody {
                 principal: "bob".into(),
             }),
@@ -2327,6 +2423,11 @@ mod tests {
             State(state.clone()),
             Path((company_id, channel.id)),
             headers["alice"].clone(),
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "alice".into(),
+                platform_authority: false,
+            }),
             Json(MemberBody {
                 principal: "bob".into(),
             }),
@@ -2343,6 +2444,11 @@ mod tests {
             State(state.clone()),
             Path((company_id, channel.id)),
             headers["alice"].clone(),
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "alice".into(),
+                platform_authority: false,
+            }),
             Json(MemberBody {
                 principal: "bob".into(),
             }),
@@ -2359,6 +2465,11 @@ mod tests {
             State(state.clone()),
             Path((company_id, channel.id)),
             headers["mallory"].clone(),
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "mallory".into(),
+                platform_authority: false,
+            }),
             Json(MemberBody {
                 principal: "eve".into(),
             }),
@@ -2371,6 +2482,11 @@ mod tests {
             State(state.clone()),
             Path((company_id, channel.id)),
             headers["owner"].clone(),
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "owner".into(),
+                platform_authority: false,
+            }),
             Json(MemberBody {
                 principal: "carol".into(),
             }),
@@ -2906,12 +3022,16 @@ mod tests {
         assert_eq!(overdue[0]["message_id"], json!(m.id));
 
         // Ack once, then again (idempotent).
-        assert!(acknowledge(&pool, company_id, m.id, "bob")
-            .await
-            .expect("ack"));
-        assert!(!acknowledge(&pool, company_id, m.id, "bob")
-            .await
-            .expect("re-ack"));
+        assert!(
+            acknowledge(&pool, company_id, m.id, "bob")
+                .await
+                .expect("ack")
+        );
+        assert!(
+            !acknowledge(&pool, company_id, m.id, "bob")
+                .await
+                .expect("re-ack")
+        );
         assert_eq!(
             receipt_count(&pool, company_id, ACK_RECEIPT_ACTION).await,
             1
@@ -3072,10 +3192,12 @@ mod tests {
         assert_eq!(hidden.action, "hide");
         assert_eq!(hidden.sequence, 0);
         assert!(hidden.receipt_id.is_some());
-        assert!(read_since(&pool, company_id, channel.id, -1, 10)
-            .await
-            .expect("read hidden")
-            .is_empty());
+        assert!(
+            read_since(&pool, company_id, channel.id, -1, 10)
+                .await
+                .expect("read hidden")
+                .is_empty()
+        );
 
         let restored = moderate_message(
             &pool,
@@ -3109,10 +3231,12 @@ mod tests {
         .await
         .expect("expire");
         assert_eq!(expired.sequence, 2);
-        assert!(read_since(&pool, company_id, channel.id, -1, 10)
-            .await
-            .expect("read expired")
-            .is_empty());
+        assert!(
+            read_since(&pool, company_id, channel.id, -1, 10)
+                .await
+                .expect("read expired")
+                .is_empty()
+        );
         let mut tx = pool.begin().await.expect("moderation ledger transaction");
         let ledger = list_active_moderation_tx(&mut tx, company_id, channel.id, 100)
             .await
@@ -3258,7 +3382,7 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn moderation_http_requires_authenticated_admin_principal(pool: PgPool) {
-        use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
+        use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
 
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -3321,6 +3445,11 @@ mod tests {
             State(state.clone()),
             Path((company_id, message.id)),
             HeaderMap::new(),
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "owner".into(),
+                platform_authority: false,
+            }),
             Json(ModerationBody {
                 action: "hide".into(),
                 reason: "spoof attempt".into(),
@@ -3340,6 +3469,11 @@ mod tests {
             State(state.clone()),
             Path((company_id, message.id)),
             worker_headers,
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "worker".into(),
+                platform_authority: false,
+            }),
             Json(ModerationBody {
                 action: "hide".into(),
                 reason: "worker attempt".into(),
@@ -3356,6 +3490,11 @@ mod tests {
             State(state),
             Path((company_id, message.id)),
             owner_headers.clone(),
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "owner".into(),
+                platform_authority: false,
+            }),
             Json(ModerationBody {
                 action: "hide".into(),
                 reason: "owner review".into(),
