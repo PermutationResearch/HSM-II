@@ -121,6 +121,10 @@ pub struct LcmConfig {
     /// Nodes that must be observed after a deferred candidate is planned
     /// before trajectory validation runs (soft-threshold lane).
     pub validation_observation_turns: usize,
+    /// Company-adopted guideline rules loaded by the host at construction
+    /// (the LCM itself has no database access). Rules only add markers.
+    #[serde(default)]
+    pub guideline_rules: Vec<semantic_quality::GuidelineRule>,
 }
 
 impl Default for LcmConfig {
@@ -133,6 +137,7 @@ impl Default for LcmConfig {
             keep_recent_count: 6,
             max_summary_depth: 3,
             validation_observation_turns: 2,
+            guideline_rules: Vec::new(),
         }
     }
 }
@@ -532,8 +537,9 @@ impl LcmContext {
                 } => ("file".into(), format!("{path}\n{exploration_summary}")),
             })
             .collect();
-        semantic_quality::inventory_markers(
+        semantic_quality::inventory_markers_with_rules(
             source_turns.iter().map(|(r, c)| (r.as_str(), c.as_str())),
+            &self.config.guideline_rules,
         )
     }
 

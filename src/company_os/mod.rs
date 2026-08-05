@@ -27,6 +27,7 @@ mod business_data;
 pub mod canonical_promotion;
 pub(crate) mod claim_preparation;
 pub mod code_mode_driver;
+pub mod compaction_guidelines;
 pub mod code_mode_receipts;
 pub mod code_mode_session;
 pub mod code_mode_transport;

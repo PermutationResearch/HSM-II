@@ -266,6 +266,31 @@ fn file_reference_pattern() -> &'static regex::Regex {
 /// first lines, governance-receipt lines, and prior compaction pointers — so
 /// the scorer can verify preservation by exact evidence containment.
 pub fn inventory_markers<'a>(turns: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<Marker> {
+    inventory_markers_with_rules(turns, &[])
+}
+
+/// A learned, deterministic inventory rule (the `compaction_guideline`
+/// self-improvement surface, bead hsm-lcm-frontier-compaction-08o5.5): any
+/// line containing `pattern` (case-insensitive substring — no regex, no
+/// execution) is inventoried as a marker of `kind`. Rules only ADD markers;
+/// they can never remove or reclassify what the built-in inventory finds, so
+/// an adopted rule can only make the admission gate stricter.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GuidelineRule {
+    pub kind: MarkerKind,
+    pub pattern: String,
+}
+
+/// [`inventory_markers`] plus company-adopted [`GuidelineRule`]s.
+pub fn inventory_markers_with_rules<'a>(
+    turns: impl IntoIterator<Item = (&'a str, &'a str)>,
+    rules: &[GuidelineRule],
+) -> Vec<Marker> {
+    let lowered_rules: Vec<(MarkerKind, String)> = rules
+        .iter()
+        .filter(|rule| rule.pattern.len() >= 3)
+        .map(|rule| (rule.kind, rule.pattern.to_lowercase()))
+        .collect();
     let mut seen = std::collections::HashSet::new();
     let mut markers = Vec::new();
     let mut push = |kind: MarkerKind, evidence: String| {
@@ -299,6 +324,11 @@ pub fn inventory_markers<'a>(turns: impl IntoIterator<Item = (&'a str, &'a str)>
             for (prefix, kind) in tagged {
                 if lower.starts_with(prefix) {
                     push(kind, bounded_evidence(trimmed));
+                }
+            }
+            for (kind, pattern) in &lowered_rules {
+                if lower.contains(pattern.as_str()) {
+                    push(*kind, bounded_evidence(trimmed));
                 }
             }
         }
