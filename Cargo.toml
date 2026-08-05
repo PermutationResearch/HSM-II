@@ -346,3 +346,18 @@ path = "src/bin/hsm_hil_eval.rs"
 [[bin]]
 name = "kb_builder"
 path = "src/bin/kb_builder.rs"
+# Build-artifact size discipline for a shared near-full disk: full DWARF in
+# dev/test made every rlib and test binary carry variable/type debug data and
+# (macOS unpacked default) retained all codegen .o files — measured ~2 GB per
+# lib test binary vs ~40 MB without. line-tables-only keeps file:line
+# backtraces, which is what agents and CI actually consume; packed emits one
+# .dSYM instead of retaining objects. To step through variables in lldb for a
+# specific crate, override locally with:
+#   [profile.dev.package.<name>] debug = 2
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "packed"
+
+[profile.test]
+debug = "line-tables-only"
+split-debuginfo = "packed"
