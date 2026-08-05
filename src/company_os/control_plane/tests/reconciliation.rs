@@ -321,3 +321,163 @@ async fn an_operation_that_settled_after_its_offer_cannot_be_reconciled(pool: Pg
         "a settled operation must not acquire reconciliation evidence"
     );
 }
+
+/// The one denial of the three whose reachability was never in question
+/// (companion named by the 2026-07-31 finding): an EXPIRED offer on a
+/// still-ambiguous operation is refused as `offer_expired` — the expiry check
+/// runs before the version guard, and no reconciliation evidence is written.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_expired_offer_cannot_reconcile_a_still_ambiguous_operation(pool: PgPool) {
+    let fixture = seed_claimable_work(&pool, "control-v2-reconcile-expired").await;
+    let (_, context_body) = get_context(state(&pool), &fixture, Some(&fixture.token)).await;
+    let context: QueryResultEnvelope = serde_json::from_value(context_body).unwrap();
+    let claim_offer = context.allowed_action_offers.into_iter().next().unwrap();
+    let claim = CommandEnvelope {
+        schema: CONTROL_PROTOCOL_SCHEMA.into(),
+        command_id: Uuid::new_v4(),
+        company_id: fixture.company_id,
+        work_id: fixture.work_id,
+        run_id: None,
+        idempotency_key: "control-v2-reconcile-expired-claim".into(),
+        offer_token: claim_offer.offer_token,
+        command: ControlCommand::ClaimWork,
+    };
+    let (claim_status, claim_body) = request_json(
+        state(&pool),
+        COMPANY_CONTROL_V2_COMMAND_PATH,
+        serde_json::to_value(claim).unwrap(),
+        Some(&fixture.token),
+    )
+    .await;
+    assert_eq!(claim_status, StatusCode::ACCEPTED, "{claim_body}");
+    let claim_result: CommandResult = serde_json::from_value(claim_body).unwrap();
+    let operation_id = claim_result.operation_id.unwrap();
+
+    begin_execution(
+        &pool,
+        fixture.company_id,
+        operation_id,
+        "control-v2-reconcile-expired-attempt",
+        "test-beads-executor",
+        "v1",
+    )
+    .await
+    .unwrap();
+    settle_execution(
+        &pool,
+        fixture.company_id,
+        operation_id,
+        ExecutionObservation {
+            classification: "ambiguous".into(),
+            external_status: Some("unknown".into()),
+            exit_code: None,
+            result_digest: Some("d".repeat(64)),
+            gate_evidence_digest: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let status_query = QueryEnvelope {
+        schema: CONTROL_PROTOCOL_SCHEMA.into(),
+        request_id: Uuid::new_v4(),
+        company_id: fixture.company_id,
+        query: ControlQuery::GetOperationStatus { operation_id },
+    };
+    let (_, status_body) = request_json(
+        state(&pool),
+        COMPANY_CONTROL_V2_QUERY_PATH,
+        serde_json::to_value(status_query).unwrap(),
+        Some(&fixture.token),
+    )
+    .await;
+    let status_result: QueryResultEnvelope = serde_json::from_value(status_body).unwrap();
+    // Minting matters, not the token: the query stores the server-shaped offer
+    // row that the expiring clone below copies its binding from.
+    status_result
+        .allowed_action_offers
+        .into_iter()
+        .next()
+        .expect("an ambiguous operation must expose reconciliation");
+
+    // Offer identity is immutable (company_control_offer_guard rejects every
+    // UPDATE), so the minted offer cannot be aged in place. Clone it into a
+    // separately-tokened offer whose deadline is 1 second out — every binding
+    // column (principal, work, versions, terminal_generation) is copied from
+    // the server-shaped row, so once the deadline crosses, expiry is the only
+    // guard that can fire. Same technique as settlement_expiry.rs.
+    let expiring_token = format!("hsmco_reconcile_expiring_{}", Uuid::new_v4().simple());
+    let clone_expires_at: chrono::DateTime<Utc> = sqlx::query_scalar(
+        r#"INSERT INTO company_control_action_offers(
+               company_id,token_hash,principal_token_id,principal_id,principal_snapshot,
+               work_id,run_id,operation,operation_id,bead_id,terminal_generation,
+               expected_versions,input_contract,issued_at,expires_at)
+           SELECT company_id,$3,principal_token_id,principal_id,principal_snapshot,
+                  work_id,run_id,operation,operation_id,bead_id,terminal_generation,
+                  expected_versions,input_contract,clock_timestamp(),
+                  clock_timestamp()+interval '1 second'
+           FROM company_control_action_offers
+           WHERE company_id=$1 AND operation_id=$2 AND operation='recover_or_reconcile'
+           RETURNING expires_at"#,
+    )
+    .bind(fixture.company_id)
+    .bind(operation_id)
+    .bind(token_hash(&expiring_token))
+    .fetch_one(&pool)
+    .await
+    .expect("the minted reconciliation offer must exist to be cloned");
+
+    // Wait out the deadline against the database clock, not the test's.
+    let remaining_millis: i64 = sqlx::query_scalar(
+        r#"SELECT GREATEST(
+               ceil(extract(epoch FROM ($1::timestamptz-clock_timestamp()))*1000),
+               0
+           )::bigint"#,
+    )
+    .bind(clone_expires_at)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(
+        remaining_millis as u64 + 100,
+    ))
+    .await;
+
+    let command = CommandEnvelope {
+        schema: CONTROL_PROTOCOL_SCHEMA.into(),
+        command_id: Uuid::new_v4(),
+        company_id: fixture.company_id,
+        work_id: fixture.work_id,
+        run_id: None,
+        idempotency_key: "control-v2-reconcile-expired-request".into(),
+        offer_token: expiring_token,
+        command: ControlCommand::RecoverOrReconcile { operation_id },
+    };
+    let (denied_status, denied_body) = request_json(
+        state(&pool),
+        COMPANY_CONTROL_V2_COMMAND_PATH,
+        serde_json::to_value(command).unwrap(),
+        Some(&fixture.token),
+    )
+    .await;
+    // 410, not 409: command_http_status maps ExpiredOffer denials to GONE.
+    assert_eq!(denied_status, StatusCode::GONE, "{denied_body}");
+    assert_eq!(denied_body["reason"]["code"], "offer_expired");
+    assert_eq!(denied_body["status"], "denied");
+    assert_eq!(denied_body["effect"], "no_effect");
+
+    let receipts: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM governance_events
+           WHERE company_id=$1 AND action='control_reconciliation_requested'
+             AND subject_id=$2"#,
+    )
+    .bind(fixture.company_id)
+    .bind(operation_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        receipts, 0,
+        "an expired offer must not mint reconciliation evidence"
+    );
+}
