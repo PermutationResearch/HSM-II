@@ -315,16 +315,26 @@ fn trajectory_misses(
     corpus.push_str(&items_text(&plan.retained));
     corpus.push_str(&items_text(&plan.canonical_context));
     corpus.push_str(&items_text(&plan.recent));
+    text_trajectory_misses(&window_text, &corpus, &items_text(observed))
+}
 
+/// Text-level core of the trajectory validator, reusable by other compaction
+/// lanes (the monolith's LCM DAG lane drives it with node text). A miss is a
+/// path-like token the observed trajectory used that occurs in the
+/// to-be-summarized window text but not in the preserved corpus.
+/// Deterministic; deduplicated in first-seen order.
+pub fn text_trajectory_misses(
+    window_text: &str,
+    preserved_corpus: &str,
+    observed_text: &str,
+) -> Vec<String> {
     let mut misses: Vec<String> = Vec::new();
-    for item in observed {
-        for token in path_tokens(&item_text(item)) {
-            if window_text.contains(&token)
-                && !corpus.contains(&token)
-                && !misses.iter().any(|m| m == &token)
-            {
-                misses.push(token);
-            }
+    for token in path_tokens(observed_text) {
+        if window_text.contains(&token)
+            && !preserved_corpus.contains(&token)
+            && !misses.iter().any(|m| m == &token)
+        {
+            misses.push(token);
         }
     }
     misses
