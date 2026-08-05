@@ -405,16 +405,15 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
             .unwrap_or(3847);
         let console_addr: SocketAddr = format!("127.0.0.1:{console_port}").parse()?;
 
-        if let Some(ref pool) = company_db {
-            hyper_stigmergy::company_os::start_automation_worker(pool.clone(), home.clone());
-            info!("Company OS automation worker started (embedded console)");
-        }
-
         let console_state = ConsoleState::with_database_pools_and_paperclip(
             home.clone(),
             company_pools.clone(),
             Arc::clone(&intelligence),
         );
+        if company_db.is_some() {
+            hyper_stigmergy::company_os::start_automation_worker(console_state.clone());
+            info!("Company OS automation worker started (embedded console)");
+        }
         hyper_stigmergy::company_os::start_paperclip_reconcile_worker(console_state.clone());
         info!("Company OS Paperclip reconcile worker started (embedded console)");
         hyper_stigmergy::company_os::start_execution_controller_supervisor(console_state.clone());

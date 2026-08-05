@@ -1,6 +1,6 @@
 {
   "source": "plans/UNIFIED-MASTER-REVIEW.md A8",
-  "binary_count": 49,
+  "binary_count": 48,
   "target_count": 9,
   "targets": [
     "canonical",
@@ -254,11 +254,6 @@
       "file": "runtime_baseline.rs",
       "target": "eval",
       "notes": "Structured-runtime incumbent/candidate evidence harness; keep in the eval family, never a product entrypoint."
-    },
-    {
-      "file": "runtime_promotion_compare.rs",
-      "target": "eval",
-      "notes": "Compare runtime-baseline sessions for structured-runtime promotion evidence."
     },
     {
       "file": "teamd.rs",
