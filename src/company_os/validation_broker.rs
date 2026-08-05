@@ -2034,6 +2034,57 @@ mod http_tests {
         .await
         .expect("seed company")
     }
+    /// tbh.1 fail-closed default: the http routes demand a governed principal.
+    async fn governed_worker_headers(pool: &PgPool, company_id: Uuid, name: &str) -> HeaderMap {
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'worker','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let token = format!("hsmp_vb_{}_{}", name, company_id.simple());
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4) ON CONFLICT (token_hash) DO NOTHING",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(crate::company_os::work_package_governance::hash_principal_token(&token))
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'delegation-root',$2,$3,now()+interval '1 hour',
+                       'company_agent',$4,'company_agent',$5)
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(crate::company_os::work_package_governance::SCOPE_VALIDATION)
+        .bind(grantor_id)
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        headers
+    }
 
     fn state_with(pool: &PgPool) -> ConsoleState {
         ConsoleState::new(
@@ -2076,12 +2127,13 @@ mod http_tests {
     async fn routes_enforce_acquire_busy_complete_reuse_semantics(pool: PgPool) {
         let company = seed_company(&pool, "vb-http").await;
         let state = state_with(&pool);
+        let governed = governed_worker_headers(&pool, company, "worker-a").await;
 
         // 201 Created on first acquisition.
         let (status, Json(body)) = acquire_claim_route(
             State(state.clone()),
             Path(company),
-            HeaderMap::new(),
+            governed.clone(),
             Json(acquire_body("cargo-test")),
         )
         .await
@@ -2117,7 +2169,7 @@ mod http_tests {
         let (status, Json(body)) = acquire_claim_route(
             State(state.clone()),
             Path(company),
-            HeaderMap::new(),
+            governed.clone(),
             Json(acquire_body("cargo-test")),
         )
         .await
@@ -2146,7 +2198,7 @@ mod http_tests {
         let (status, Json(body)) = complete_claim_route(
             State(state.clone()),
             Path(company),
-            HeaderMap::new(),
+            governed.clone(),
             Json(complete_body),
         )
         .await
@@ -2158,7 +2210,7 @@ mod http_tests {
         let (status, Json(body)) = acquire_claim_route(
             State(state.clone()),
             Path(company),
-            HeaderMap::new(),
+            governed.clone(),
             Json(acquire_body("cargo-test")),
         )
         .await
@@ -2168,7 +2220,7 @@ mod http_tests {
         assert_eq!(body["proof"]["input_fingerprint"], json!(fingerprint));
 
         // GET list shows the released key without secrets.
-        let Json(list) = list_claims_route(State(state), Path(company), HeaderMap::new())
+        let Json(list) = list_claims_route(State(state), Path(company), governed.clone())
             .await
             .expect("list route");
         assert_eq!(list["count"], 1);
