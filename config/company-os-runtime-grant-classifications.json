@@ -16,12 +16,6 @@
       "evidence": "src/company_os/control_plane/command_storage.rs writes; control_plane.rs and control_plane/status.rs read.",
       "granted_by": "20260731190000"
     },
-    "company_executor_credentials": {
-      "consumer": "hsm_company_runtime",
-      "requires": ["SELECT", "UPDATE"],
-      "evidence": "src/company_os/executor_identity.rs resolve_executor reads the credential and stamps last_used_at. No production INSERT: registration is an out-of-band admin path.",
-      "granted_by": "20260731190000"
-    },
     "company_os_region_events": {
       "consumer": "hsm_company_runtime",
       "requires": ["SELECT", "INSERT"],
