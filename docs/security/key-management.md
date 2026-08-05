@@ -142,3 +142,32 @@ After implementing items 1–5 above, the runbook supports:
 
 The runbook itself is a SOC 2 artifact. Update it whenever any of the above
 changes.
+
+
+## Mutation authority defaults (tbh.1, 2026-08-05)
+
+Local Company OS operation is fail-closed by default:
+
+- **`enforce_delegation` defaults to ON.** An `unscoped_bearer` governance
+  context is not mutation authority anywhere. A principal needs a scoped
+  delegation (`company_delegations` row for the route's governance scope)
+  reached through its principal token.
+- **`require_principal_token` defaults to ON.** Tokenless local calls stopped
+  being mutation authority (`insecure_no_auth` removal).
+- **The recovery path is explicit and attributable.** A company may opt out via
+  `companies.metadata->work_package_policy->{enforce_delegation,require_principal_token}`,
+  or the environment may via `HSM_WORK_PACKAGE_ENFORCE_DELEGATION` /
+  `HSM_WORK_PACKAGE_REQUIRE_PRINCIPAL_TOKEN`. Resolution is visible in
+  `PolicySetting::source` — `"company_metadata"` or `"environment"`, never
+  `"default"` — so a weakened posture is always attributable to a recorded
+  decision, not ambience.
+- **Read paths are unaffected.** Routes classified `read_only_operation` in
+  `config/company-os-mutation-auth-classifications.json` never demanded
+  mutation authority and still do not; the transport bearer continues to gate
+  transport for every `/api/company/*` route.
+- **Launch identity.** Daemon lifecycle authenticates on per-identity service
+  credentials (`hsm_daemon_credential`); registration, heartbeat, and
+  deregistration each write a `governance_events` receipt whose actor is
+  derived from the credential, never the request body. Missing, foreign,
+  expired, revoked, and identity-mismatched credentials fail closed
+  (`daemon_auth` test suite).

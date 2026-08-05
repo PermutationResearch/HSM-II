@@ -1907,6 +1907,7 @@ async fn policy_payload(
         company_id,
         "enforce_delegation",
         "HSM_WORK_PACKAGE_ENFORCE_DELEGATION",
+        true,
     )
     .await
     .map_err(|e| db_err("work_package_api.policy.delegation", e))?;
@@ -1915,6 +1916,7 @@ async fn policy_payload(
         company_id,
         "require_principal_token",
         "HSM_WORK_PACKAGE_REQUIRE_PRINCIPAL_TOKEN",
+        true,
     )
     .await
     .map_err(|e| db_err("work_package_api.policy.principal", e))?;

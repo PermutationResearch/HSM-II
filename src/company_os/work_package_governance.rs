@@ -1061,6 +1061,12 @@ pub async fn policy_setting_tx(
         company_id,
         "enforce_delegation",
         "HSM_WORK_PACKAGE_ENFORCE_DELEGATION",
+        // tbh.1: fail closed. An unscoped bearer is not mutation authority
+        // unless a company or the environment EXPLICITLY opts out — that
+        // opt-out is the documented recovery path, and it is visible in
+        // PolicySetting::source ("company_metadata"/"environment", never
+        // "default").
+        true,
     )
     .await
 }
@@ -1070,6 +1076,7 @@ pub async fn policy_setting_named_tx(
     company_id: Uuid,
     key: &str,
     env_key: &str,
+    default_effective: bool,
 ) -> Result<PolicySetting, sqlx::Error> {
     let setting: Option<String> = sqlx::query_scalar(
         "SELECT metadata->'work_package_policy'->>$2 FROM companies WHERE id = $1",
@@ -1097,7 +1104,7 @@ pub async fn policy_setting_named_tx(
         });
     }
     Ok(PolicySetting {
-        effective: false,
+        effective: default_effective,
         source: "default",
     })
 }
@@ -1118,6 +1125,9 @@ pub async fn principal_token_required_tx(
         company_id,
         "require_principal_token",
         "HSM_WORK_PACKAGE_REQUIRE_PRINCIPAL_TOKEN",
+        // tbh.1: fail closed — tokenless local calls stop being mutation
+        // authority by default (insecure_no_auth removal).
+        true,
     )
     .await?
     .effective)

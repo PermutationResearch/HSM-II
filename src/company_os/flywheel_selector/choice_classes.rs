@@ -448,6 +448,31 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+        // tbh.1 fail-closed default: governed routes demand a scoped
+        // delegation, so the admin fixture carries one for the validation
+        // scope its policy/control mutations resolve.
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'delegation-root',$2,'company_os:validation',
+                       now()+interval '1 hour','company_agent',$3,'company_agent',$4)
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(grantor_id)
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(
             PRINCIPAL_TOKEN_HEADER,
@@ -574,16 +599,16 @@ mod tests {
             "SELECT company_vcs_broker_complete_publication($1,$2,$3,$4,7,$5,$6,'parent-agent',1,'git',$7)",
         ] {
             sqlx::query(statement)
-            .bind(&parent_capability)
-            .bind(company_id)
-            .bind(publication_id)
-            .bind(repository_id)
-            .bind(parent_task_id)
-            .bind(parent_run_id)
-            .bind(&parent_workspace)
-            .execute(&mut *parent_broker_tx)
-            .await
-            .unwrap();
+                .bind(&parent_capability)
+                .bind(company_id)
+                .bind(publication_id)
+                .bind(repository_id)
+                .bind(parent_task_id)
+                .bind(parent_run_id)
+                .bind(&parent_workspace)
+                .execute(&mut *parent_broker_tx)
+                .await
+                .unwrap();
         }
         parent_broker_tx.commit().await.unwrap();
 

@@ -181,7 +181,9 @@ async fn anonymous_selection_creation_is_rejected_without_side_effects(pool: PgP
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-    assert_eq!(body["error"], "authenticated selection author required");
+    // tbh.1's fail-closed require_principal_token gate fires before the
+    // route's own author check; anonymous callers now stop at company policy.
+    assert_eq!(body["error"], "principal token required by company policy");
     let decision_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM company_flywheel_selection_decisions WHERE company_id=$1",
     )

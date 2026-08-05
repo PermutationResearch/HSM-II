@@ -1558,46 +1558,127 @@ mod delegation_posture_tests {
             .unwrap()
     }
 
+
+    /// Seed a delegated worker identity (owner + worker agents, principal
+    /// token, `company_os:memory` delegation) and return the token headers.
+    /// Under tbh.1's fail-closed default every mutation fixture needs one —
+    /// tokenless `HeaderMap::new()` calls stopped being mutation authority.
+    pub(super) async fn delegated_headers(pool: &PgPool, company_id: Uuid, slug: &str) -> HeaderMap {
+        let owner_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO company_agents (company_id,name,role) VALUES ($1,'owner','owner') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let worker_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO company_agents (company_id,name,role) VALUES ($1,'memory-worker','worker') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let token = format!("hsm_principal_{}", slug.replace('-', "_"));
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES ($1,'memory-worker',$2,'owner','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(&token))
+        .bind(worker_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'owner','memory-worker',$2,now()+interval '1 hour',
+                       'company_agent',$3,'company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(MEMORY_GOVERNANCE_SCOPE)
+        .bind(owner_id)
+        .bind(worker_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        headers
+    }
+
     fn unscoped_governance() -> Value {
         json!({ "delegation": { "mode": "unscoped_bearer" } })
     }
 
-    /// Pins the CURRENT default so the fail-open is machine-visible.
+    /// Pins the fail-closed default tbh.1 introduced.
     ///
-    /// Bead `hsm-verified-local-identity-ledger-convergence-tbh.1` requires
-    /// removing `unscoped_bearer` as mutation authority. It has not been
-    /// removed: `policy_setting_named_tx` returns `effective: false` when
-    /// neither company metadata nor the environment sets `enforce_delegation`,
-    /// so `delegation_enforced_tx` is OFF by default and an unscoped bearer
-    /// still authorises a memory mutation.
-    ///
-    /// This asserts the gap rather than blessing it. It exists because the
-    /// default lives in an `Ok(PolicySetting { effective: false, .. })` several
-    /// calls away from the guard that consumes it, which is exactly the shape
-    /// that gets mistaken for "already fail-closed". When tbh.1 closes this,
-    /// THIS assertion is the one that flips — and its failure is the signal
-    /// that the posture changed, not a regression.
+    /// `policy_setting_named_tx` now defaults `enforce_delegation` to
+    /// `effective: true`; an unscoped bearer stops being mutation authority
+    /// unless a company or the environment EXPLICITLY opts out (the
+    /// attributable recovery path, tested below). If this test starts
+    /// failing, the security posture regressed to fail-open — that is a
+    /// regression, not a signal.
     #[sqlx::test(migrations = "./migrations")]
-    async fn an_unscoped_bearer_still_authorises_a_mutation_by_default(pool: PgPool) {
+    async fn an_unscoped_bearer_is_refused_by_default(pool: PgPool) {
         let company_id = company(&pool, "memory-delegation-default").await;
         let mut tx = pool.begin().await.unwrap();
 
         assert!(
-            !delegation_enforced_tx(&mut tx, company_id).await.unwrap(),
-            "enforce_delegation must be off by default; if this now fails, the \
-             posture changed and the assertion below is the one to update"
+            delegation_enforced_tx(&mut tx, company_id).await.unwrap(),
+            "tbh.1 closed the fail-open: enforce_delegation is ON by default"
+        );
+        let refusal = enforce_memory_delegation_tx(&mut tx, company_id, &unscoped_governance())
+            .await
+            .expect_err("an unscoped bearer is not mutation authority by default");
+        assert_eq!(refusal.0, StatusCode::FORBIDDEN);
+        tx.rollback().await.unwrap();
+    }
+
+    /// The documented recovery path: a company (or the environment) may opt
+    /// OUT explicitly, and the resolution is attributable — source becomes
+    /// "company_metadata", never "default".
+    #[sqlx::test(migrations = "./migrations")]
+    async fn explicit_opt_out_restores_unscoped_bearer_and_is_attributable(pool: PgPool) {
+        let company_id = company(&pool, "memory-delegation-optout").await;
+        sqlx::query(
+            "UPDATE companies SET metadata = jsonb_set(
+                 metadata, '{work_package_policy}',
+                 COALESCE(metadata->'work_package_policy','{}'::jsonb)
+                   || jsonb_build_object('enforce_delegation', false), true)
+             WHERE id = $1",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        let setting = crate::company_os::work_package_governance::policy_setting_tx(
+            &mut tx, company_id,
+        )
+        .await
+        .unwrap();
+        assert!(!setting.effective);
+        assert_eq!(
+            setting.source, "company_metadata",
+            "the recovery path must be attributable, never ambient"
         );
         assert!(
             enforce_memory_delegation_tx(&mut tx, company_id, &unscoped_governance())
                 .await
-                .is_ok(),
-            "KNOWN GAP (tbh.1): an unscoped bearer is accepted for a memory \
-             mutation while enforcement is off"
+                .is_ok()
         );
         tx.rollback().await.unwrap();
     }
 
-    /// The control itself works — the gap is the default, not the mechanism.
+    /// Explicit company-metadata enablement continues to work (now redundant
+    /// with the default, kept as the attributable-source regression).
     #[sqlx::test(migrations = "./migrations")]
     async fn enforcement_refuses_an_unscoped_bearer_once_enabled(pool: PgPool) {
         let company_id = company(&pool, "memory-delegation-enforced").await;
@@ -1804,6 +1885,7 @@ mod retention_substitution_tests {
 #[cfg(test)]
 mod governance_adoption_tests {
     use super::*;
+    use super::delegation_posture_tests::delegated_headers;
     use axum::http::HeaderMap;
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1819,11 +1901,12 @@ mod governance_adoption_tests {
             Some(pool.clone()),
         );
         let secret = "aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY";
+        let headers = delegated_headers(&pool, company_id, "memory-governance-create").await;
 
         let created = create_memory(
             State(state),
             Path(company_id),
-            HeaderMap::new(),
+            headers,
             Json(CreateMemoryBody {
                 title: format!("Customer credential {secret}"),
                 body: format!("Do not retain this credential: {secret}"),
@@ -1893,10 +1976,11 @@ mod governance_adoption_tests {
             Some(pool.clone()),
         );
         let secret = "sk_live_aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY";
+        let headers = delegated_headers(&pool, company_id, "memory-patch-governance").await;
         let response = patch_memory(
             State(state),
             Path((company_id, memory_id)),
-            HeaderMap::new(),
+            headers,
             Json(PatchMemoryBody {
                 title: Some(format!("updated {secret}")),
                 body: Some(format!("body {secret}")),
@@ -1927,6 +2011,7 @@ mod governance_adoption_tests {
     async fn memory_edge_rejects_cross_company_target(pool: PgPool) {
         let (company_id, memory_id) = test_memory(&pool, "memory-edge-local").await;
         let (_, foreign_memory_id) = test_memory(&pool, "memory-edge-foreign").await;
+        let headers = delegated_headers(&pool, company_id, "memory-edge-local").await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-memory-edge-scope"),
             Some(pool),
@@ -1934,7 +2019,7 @@ mod governance_adoption_tests {
         let result = create_memory_edge(
             State(state),
             Path((company_id, memory_id)),
-            HeaderMap::new(),
+            headers,
             Json(CreateEdgeBody {
                 to_memory_id: foreign_memory_id,
                 relation_type: "supersedes".into(),
@@ -1961,10 +2046,11 @@ mod governance_adoption_tests {
             std::path::PathBuf::from("/tmp/hsm-memory-edge-delete-latest"),
             Some(pool.clone()),
         );
+        let headers = delegated_headers(&pool, company_id, "memory-edge-delete-latest").await;
         let edge_id = create_memory_edge(
             State(state.clone()),
             Path((company_id, newer_id)),
-            HeaderMap::new(),
+            headers.clone(),
             Json(CreateEdgeBody {
                 to_memory_id: predecessor_id,
                 relation_type: "supersedes".into(),
@@ -1986,7 +2072,7 @@ mod governance_adoption_tests {
                 .await
                 .unwrap();
         assert!(!before);
-        let _ = delete_memory_edge(State(state), Path((company_id, edge_id)), HeaderMap::new())
+        let _ = delete_memory_edge(State(state), Path((company_id, edge_id)), headers)
             .await
             .unwrap();
         let after: bool =
