@@ -12,7 +12,9 @@ name: Meta-Harness (cache-backed)
 
 on:
   push:
-    branches: [main]
+    # Feature-branch pushes run only the smoke (cache-only) lane via the
+    # existing event guards; path filters below still apply (hsm-nqcv).
+    branches: [main, "feat/**", "fix/**", "chore/**"]
     paths:
       - "src/llm/**"
       - "src/company_os/**"
@@ -38,6 +40,13 @@ on:
         default: "smoke"
         type: choice
         options: [smoke, full]
+
+# One live run per ref: rapid successive pushes from concurrent agent sessions
+# supersede each other instead of piling up billed runs. Main and scheduled
+# refs never cancel, so baseline/nightly history stays complete (hsm-nqcv).
+concurrency:
+  group: meta-harness-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'schedule' }}
 
 env:
   HSM_EVAL_CACHE_DIR: ${{ github.workspace }}/.ci/eval-cache

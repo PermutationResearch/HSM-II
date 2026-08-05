@@ -2,7 +2,8 @@ name: Company OS
 
 on:
   push:
-    branches: [main]
+    # Feature-branch pushes gate too (hsm-nqcv); path filters below still apply.
+    branches: [main, "feat/**", "fix/**", "chore/**"]
     paths:
       - "**/AGENTS.md"
       - "**/CLAUDE.md"
@@ -53,6 +54,13 @@ on:
       - "src/tools/**"
       - "web/company-console/**"
   workflow_dispatch:
+
+# One live run per ref: rapid successive pushes from concurrent agent sessions
+# supersede each other instead of piling up billed runs. Main and scheduled
+# refs never cancel, so baseline/nightly history stays complete (hsm-nqcv).
+concurrency:
+  group: company-os-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'schedule' }}
 
 permissions:
   contents: read
