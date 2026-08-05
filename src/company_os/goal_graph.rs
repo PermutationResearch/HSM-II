@@ -139,6 +139,51 @@ fn topo_order(atoms: &[PlanAtom]) -> Result<Vec<usize>, Vec<String>> {
     }
 }
 
+/// Transaction-owned admission for plan materialization
+/// (hsm-self-resolving-principal-admission-zwzy): canonical lock first, then
+/// this route's existing revalidation — in-tx principal resolution, governance
+/// context, and the delegation check with its admin exemption — moved here
+/// verbatim, because the mutation-auth inventory resolves revalidation through
+/// named helpers and cannot see inline checks.
+async fn goal_graph_mutation_guard_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    claimed: &str,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    super::http_api::lock_mutation_authority_tx(tx, company_id, SCOPE_TASKS).await?;
+    let (actor, auth) = resolve_principal_tx(tx, company_id, headers, claimed, "operator").await?;
+    let governance = governance_context_tx(tx, company_id, &actor, SCOPE_TASKS, auth.as_ref())
+        .await
+        .map_err(|e| db_err("goal_graph.materialize.governance", e))?;
+    if delegation_enforced_tx(tx, company_id)
+        .await
+        .map_err(|e| db_err("goal_graph.materialize.policy", e))?
+        && governance
+            .pointer("/delegation/mode")
+            .and_then(Value::as_str)
+            != Some("delegated")
+    {
+        let is_admin: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        )
+        .bind(company_id)
+        .bind(&actor)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| db_err("goal_graph.materialize.admin", e))?;
+        if !is_admin {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(
+                    json!({"error":"company_os:tasks delegation required for plan materialization"}),
+                ),
+            ));
+        }
+    }
+    Ok((actor, governance))
+}
+
 async fn materialize_plan(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -194,36 +239,8 @@ async fn materialize_plan(
         .await
         .map_err(|e| db_err("goal_graph.materialize.begin", e))?;
     let claimed = body.actor.as_deref().unwrap_or("").trim();
-    let (actor, auth) =
-        resolve_principal_tx(&mut tx, company_id, &headers, claimed, "operator").await?;
-    let governance = governance_context_tx(&mut tx, company_id, &actor, SCOPE_TASKS, auth.as_ref())
-        .await
-        .map_err(|e| db_err("goal_graph.materialize.governance", e))?;
-    if delegation_enforced_tx(&mut tx, company_id)
-        .await
-        .map_err(|e| db_err("goal_graph.materialize.policy", e))?
-        && governance
-            .pointer("/delegation/mode")
-            .and_then(Value::as_str)
-            != Some("delegated")
-    {
-        let is_admin: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
-        )
-        .bind(company_id)
-        .bind(&actor)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| db_err("goal_graph.materialize.admin", e))?;
-        if !is_admin {
-            return Err((
-                StatusCode::FORBIDDEN,
-                Json(
-                    json!({"error":"company_os:tasks delegation required for plan materialization"}),
-                ),
-            ));
-        }
-    }
+    let (actor, governance) =
+        goal_graph_mutation_guard_tx(&mut tx, company_id, &headers, claimed).await?;
 
     let goal_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO goals (company_id, title, description, status)

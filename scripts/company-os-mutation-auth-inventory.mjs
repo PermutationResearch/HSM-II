@@ -523,6 +523,9 @@ const REVALIDATION_EQUIVALENTS = [
   // then resolve_principal_tx / governance_context_tx / delegation_enforced_tx
   // directly in the body.
   'authorize_validation_tx',
+  // Plan materialization's guard: the route's previously inline triple
+  // (with its admin exemption) extracted verbatim behind the canonical lock.
+  'goal_graph_mutation_guard_tx',
 ]
 const revalidationHelpers = new Set()
 // Revalidating and taking the lock are separate properties of the same helper. Conflating them

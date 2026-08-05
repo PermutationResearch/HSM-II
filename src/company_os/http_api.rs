@@ -913,6 +913,12 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/customers"),
     MutationRoutePattern::template("/api/company/companies/*/credentials"),
     MutationRoutePattern::template("/api/company/companies/*/email/operator-queue"),
+    // hsm-self-resolving-principal-admission-zwzy: plan materialization. Its
+    // full revalidation (principal, governance, delegation with the admin
+    // exemption) already ran inline on the handler's one transaction; it is
+    // extracted verbatim into goal_graph_mutation_guard_tx with the canonical
+    // lock taken first, purely so the inventory can verify it by name.
+    MutationRoutePattern::template("/api/company/companies/*/plan/materialize"),
 ];
 
 /// Deliberately a separate match kind from [`MutationScopeRule`]. Scope rules are intentionally
