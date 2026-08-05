@@ -2698,6 +2698,28 @@ async fn seed_halo_test_auth(pool: &sqlx::PgPool, company_id: Uuid) -> HeaderMap
         .execute(pool)
         .await
         .expect("seed HALO token");
+    // tbh.1 fail-closed default: the reporter needs the halo scope delegated.
+    let grantor_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .expect("seed HALO grantor");
+    sqlx::query(
+        r#"INSERT INTO company_delegations
+           (company_id,grantor,grantee,action_scope,expires_at,
+            grantor_kind,grantor_id,grantee_kind,grantee_id)
+           VALUES ($1,'delegation-root','halo-agent',$2,now()+interval '1 hour',
+                   'company_agent',$3,'company_agent',$4)"#,
+    )
+    .bind(company_id)
+    .bind(super::work_package_governance::SCOPE_HALO)
+    .bind(grantor_id)
+    .bind(principal_id)
+    .execute(pool)
+    .await
+    .expect("seed HALO delegation");
     let mut headers = HeaderMap::new();
     headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().expect("test header"));
     headers
@@ -3141,6 +3163,7 @@ deny:
         .fetch_one(&pool)
         .await
         .unwrap();
+        let governed = governed_test_headers(&pool, company_id, "operator", &[crate::company_os::work_package_governance::SCOPE_CONTEXT]).await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-context-redaction"),
             Some(pool.clone()),
@@ -3149,7 +3172,7 @@ deny:
         let _ = persist_context_branch(
             State(state),
             Path(company_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(ContextBranchBody {
                 source_kind: "task".into(),
                 source_id: "task-1".into(),
@@ -3209,6 +3232,8 @@ deny:
         .execute(&pool)
         .await
         .expect("seed agent");
+        // Token only — THIS test exercises the real create_delegation grant.
+        let governed = governed_test_headers(&pool, company_id, "research-analyst", &[]).await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-gov-test"),
             Some(pool.clone()),
@@ -3218,7 +3243,7 @@ deny:
         let grant = create_delegation(
             State(state.clone()),
             Path(company_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(DelegationBody {
                 grantor: "owner".to_string(),
                 grantee: "research-analyst".to_string(),
@@ -3236,7 +3261,7 @@ deny:
         let _ = persist_daemon_wake(
             State(state.clone()),
             Path(company_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(wake_body(
                 "research-analyst",
                 json!({ "kind": "manual", "api_key": "sk-or-v1-secretsecretsecret" }),
@@ -3256,26 +3281,26 @@ deny:
             json!("[redacted]"),
         );
 
-        // Wake as an unknown actor without a delegation: labeled, not blocked.
-        let _ = persist_daemon_wake(
+        // tbh.1 fail-closed: an authenticated principal claiming a DIFFERENT
+        // actor is refused outright — "labeled, not blocked" was the removed
+        // posture, and a stranger claim must not acquire a wake receipt.
+        let refused = persist_daemon_wake(
             State(state.clone()),
             Path(company_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(wake_body(
                 "stranger",
                 json!({ "kind": "manual", "who": "stranger" }),
             )),
         )
         .await
-        .expect("unscoped wake still succeeds");
+        .expect_err("mismatched actor claim is refused");
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
         let payload = latest_wake_payload(&pool, company_id).await;
         assert_eq!(
-            payload["governance"]["identity"]["actor_kind"],
-            json!("unverified")
-        );
-        assert_eq!(
-            payload["governance"]["delegation"]["mode"],
-            json!("unscoped_bearer")
+            payload["governance"]["identity"]["actor"],
+            json!("research-analyst"),
+            "latest wake receipt still belongs to the authenticated principal"
         );
     }
 
@@ -3407,7 +3432,7 @@ deny:
         let issued = issue_principal_token(
             State(state.clone()),
             Path(company_id),
-            owner_headers,
+            owner_headers.clone(),
             Json(PrincipalTokenBody {
                 principal: "research-analyst".to_string(),
                 expires_in_hours: Some(1),
@@ -3425,6 +3450,23 @@ deny:
 
         let mut headers = HeaderMap::new();
         headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().unwrap());
+
+        // tbh.1 fail-closed default: grant the daemon scope through the real
+        // delegations endpoint, exercising bootstrap -> issue -> delegate -> act.
+        let _ = create_delegation(
+            State(state.clone()),
+            Path(company_id),
+            owner_headers.clone(),
+            Json(DelegationBody {
+                grantor: "owner".to_string(),
+                grantee: "research-analyst".to_string(),
+                action_scope: "work_packages:daemon".to_string(),
+                expires_in_hours: Some(1),
+                actor: Some("owner".to_string()),
+            }),
+        )
+        .await
+        .expect("owner delegates daemon scope");
 
         // Valid token binds the effective actor to the authenticated principal.
         let ok = persist_daemon_wake(
@@ -3602,6 +3644,66 @@ deny:
     }
 }
 
+
+#[cfg(test)]
+/// tbh.1 fail-closed default: a governed caller is an active agent holding a
+/// live principal token plus scoped delegations. Seeds exactly that and
+/// returns the token headers. Grantor is a dedicated `delegation-root` owner.
+pub(crate) async fn governed_test_headers(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    principal: &str,
+    scopes: &[&str],
+) -> HeaderMap {
+    let grantor_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let principal_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'worker','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id",
+    )
+    .bind(company_id)
+    .bind(principal)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let token = format!("hsmp_test_{}", Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'delegation-root','company_agent',$4)",
+    )
+    .bind(company_id)
+    .bind(principal)
+    .bind(super::work_package_governance::hash_principal_token(&token))
+    .bind(principal_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    for scope in scopes {
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'delegation-root',$2,$3,now()+interval '1 hour',
+                       'company_agent',$4,'company_agent',$5)
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(company_id)
+        .bind(principal)
+        .bind(scope)
+        .bind(grantor_id)
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    let mut headers = HeaderMap::new();
+    headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().unwrap());
+    headers
+}
+
 #[cfg(test)]
 mod halo_persist_tests {
     //! Proves the HALO persistence contract: every report leaves a governance
@@ -3632,6 +3734,7 @@ mod halo_persist_tests {
         .fetch_one(&pool)
         .await
         .expect("seed company");
+        let governed = governed_test_headers(&pool, company_id, "test", &[crate::company_os::work_package_governance::SCOPE_HALO]).await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-halo-test"),
             Some(pool.clone()),
@@ -3641,7 +3744,7 @@ mod halo_persist_tests {
         let r1 = persist_halo_report(
             State(state.clone()),
             Path(company_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(halo_body(false)),
         )
         .await
@@ -3656,7 +3759,7 @@ mod halo_persist_tests {
         let r2 = persist_halo_report(
             State(state.clone()),
             Path(company_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(halo_body(true)),
         )
         .await
@@ -3836,6 +3939,7 @@ Only create one unit of work per open coalescing key.
         .fetch_one(&pool)
         .await
         .expect("seed company");
+        let governed = governed_test_headers(&pool, company_id, "test", &[SCOPE_DAEMON]).await;
 
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-wake-test"),
@@ -3845,7 +3949,7 @@ Only create one unit of work per open coalescing key.
         let r1 = persist_daemon_wake(
             State(state.clone()),
             Path(company_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(wake_body()),
         )
         .await
@@ -3855,7 +3959,7 @@ Only create one unit of work per open coalescing key.
         let r2 = persist_daemon_wake(
             State(state.clone()),
             Path(company_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(wake_body()),
         )
         .await
@@ -3937,6 +4041,7 @@ Only create one unit of work per open coalescing key.
         .fetch_one(&pool)
         .await
         .expect("seed company");
+        let governed = governed_test_headers(&pool, company_id, "test", &[SCOPE_DAEMON]).await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-wake-concurrent-test"),
             Some(pool.clone()),
@@ -3954,13 +4059,13 @@ Only create one unit of work per open coalescing key.
             persist_daemon_wake(
                 State(state.clone()),
                 Path(company_id),
-                HeaderMap::new(),
+                governed.clone(),
                 Json(body()),
             ),
             persist_daemon_wake(
                 State(state),
                 Path(company_id),
-                HeaderMap::new(),
+                governed.clone(),
                 Json(body()),
             )
         );
@@ -3996,6 +4101,7 @@ mod workflow_dag_persistence_tests {
         .fetch_one(&pool)
         .await
         .expect("seed company");
+        let governed = governed_test_headers(&pool, company_id, "test", &[crate::company_os::work_package_governance::SCOPE_WORKFLOW]).await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-workflow-dag-test"),
             Some(pool.clone()),
@@ -4004,7 +4110,7 @@ mod workflow_dag_persistence_tests {
         let response = persist_workflow_trigger(
             State(state),
             Path(company_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(WorkflowTriggerBody {
                 root: Some("company-workflows".to_string()),
                 event: "CustomerTicket".to_string(),

@@ -274,6 +274,21 @@ async fn pending_source_trace_cannot_be_verified_or_promoted(pool: sqlx::PgPool)
     .execute(&pool)
     .await
     .unwrap();
+    // tbh.1 fail-closed default: delegate the promotion scope so the domain
+    // fence below (409) is what fires, not the authorization gate (403).
+    sqlx::query(
+        r#"INSERT INTO company_delegations
+           (company_id,grantor,grantee,action_scope,expires_at,
+            grantor_kind,grantor_id,grantee_kind,grantee_id)
+           VALUES ($1,'owner','owner',$2,now()+interval '1 hour',
+                   'company_agent',$3,'company_agent',$3)"#,
+    )
+    .bind(company_id)
+    .bind(crate::company_os::work_package_governance::SCOPE_TRACE_PROMOTION)
+    .bind(principal_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     let mut headers = HeaderMap::new();
     headers.insert(
         crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
@@ -324,6 +339,21 @@ async fn task_only_rerun_success_cannot_verify_a_different_exact_run(pool: sqlx:
     )
     .bind(company_id)
     .bind(crate::company_os::work_package_governance::hash_principal_token(token))
+    .bind(principal_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // tbh.1 fail-closed default: delegate the promotion scope so the domain
+    // fence below (409) is what fires, not the authorization gate (403).
+    sqlx::query(
+        r#"INSERT INTO company_delegations
+           (company_id,grantor,grantee,action_scope,expires_at,
+            grantor_kind,grantor_id,grantee_kind,grantee_id)
+           VALUES ($1,'owner','owner',$2,now()+interval '1 hour',
+                   'company_agent',$3,'company_agent',$3)"#,
+    )
+    .bind(company_id)
+    .bind(crate::company_os::work_package_governance::SCOPE_TRACE_PROMOTION)
     .bind(principal_id)
     .execute(&pool)
     .await

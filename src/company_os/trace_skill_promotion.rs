@@ -5,13 +5,13 @@
 //! through the existing company_skills catalog read by worker context.
 
 use axum::{
-    Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -20,8 +20,8 @@ use crate::console::ConsoleState;
 use super::{
     no_db,
     work_package_governance::{
-        SCOPE_TRACE_PROMOTION, delegation_enforced_tx, governance_context_tx, redact_secret_text,
-        redact_value, resolve_principal_tx, with_governance,
+        delegation_enforced_tx, governance_context_tx, redact_secret_text, redact_value,
+        resolve_principal_tx, with_governance, SCOPE_TRACE_PROMOTION,
     },
 };
 
@@ -1853,10 +1853,60 @@ mod governance_adoption_tests {
         );
         let secret = "aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY";
 
+        // tbh.1 fail-closed default: proposals need a governed principal; the
+        // "unverified but labeled" mode this test used to pin was removed.
+        let principal_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO company_agents (company_id,name,role) VALUES ($1,'trace2skill','worker') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let proposal_token = "hsm_principal_trace_governance_test";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES ($1,'trace2skill',$2,'test','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            proposal_token,
+        ))
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let grantor_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO company_agents (company_id,name,role) VALUES ($1,'delegation-root','owner') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'delegation-root','trace2skill',$2,now()+interval '1 hour',
+                       'company_agent',$3,'company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::SCOPE_TRACE_PROMOTION)
+        .bind(grantor_id)
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut proposal_headers = axum::http::HeaderMap::new();
+        proposal_headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            proposal_token.parse().unwrap(),
+        );
+
         let response = create_trace_skill_proposal(
             State(state),
             Path((company_id, trace_id)),
-            axum::http::HeaderMap::new(),
+            proposal_headers,
             Json(proposal_body(secret)),
         )
         .await
@@ -1864,7 +1914,7 @@ mod governance_adoption_tests {
         .0;
         assert_eq!(
             response["governance"]["identity"]["actor_kind"],
-            json!("unverified")
+            json!("registered_agent")
         );
         assert!(
             !response.to_string().contains(secret),
@@ -1926,6 +1976,21 @@ mod governance_adoption_tests {
         .bind(super::super::work_package_governance::hash_principal_token(
             principal_token,
         ))
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // tbh.1 fail-closed default: delegate the promotion scope so the 409
+        // domain fence below is what fires, not the 403 authorization gate.
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'operator','operator',$2,now()+interval '1 hour',
+                       'company_agent',$3,'company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::SCOPE_TRACE_PROMOTION)
         .bind(principal_id)
         .execute(&pool)
         .await
