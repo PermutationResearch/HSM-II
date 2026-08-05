@@ -15,7 +15,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -99,7 +99,7 @@ fn text_digest(value: &str) -> String {
 }
 
 async fn task_and_run_feature(
-    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     task_id: Uuid,
     agent_ref: Option<&str>,
@@ -114,7 +114,7 @@ async fn task_and_run_feature(
     .bind(company_id)
     .bind(task_id)
     .bind(as_of)
-    .fetch_all(pool)
+    .fetch_all(&mut **tx)
     .await?;
     let agent_outcomes: Vec<(String, i64, Option<DateTime<Utc>>, Option<f64>)> = if let Some(
         agent,
@@ -132,7 +132,7 @@ async fn task_and_run_feature(
             .bind(company_id)
             .bind(agent)
             .bind(as_of)
-            .fetch_all(pool)
+            .fetch_all(&mut **tx)
             .await?
     } else {
         Vec::new()
@@ -176,7 +176,7 @@ async fn task_and_run_feature(
 }
 
 async fn correlated_outcome_feature(
-    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     task_id: Uuid,
     as_of: DateTime<Utc>,
@@ -190,7 +190,7 @@ async fn correlated_outcome_feature(
     .bind(company_id)
     .bind(task_id)
     .bind(as_of)
-    .fetch_all(pool)
+    .fetch_all(&mut **tx)
     .await?;
     let observed_at = rows.iter().filter_map(|row| row.2).max();
     let items = rows
@@ -216,7 +216,7 @@ async fn correlated_outcome_feature(
 }
 
 async fn memory_feature(
-    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     task_id: Uuid,
     agent_ref: Option<&str>,
@@ -228,7 +228,7 @@ async fn memory_feature(
         )
         .bind(company_id)
         .bind(agent)
-        .fetch_optional(pool)
+        .fetch_optional(&mut **tx)
         .await?,
         None => None,
     };
@@ -252,7 +252,7 @@ async fn memory_feature(
     .bind(agent_id)
     .bind(as_of)
     .bind(MAX_CONTEXT_ITEMS + 1)
-    .fetch_all(pool)
+    .fetch_all(&mut **tx)
     .await?;
     let sensitive_excluded: i64 = sqlx::query_scalar(
         r#"SELECT count(*)::bigint FROM company_memory_entries memory
@@ -266,7 +266,7 @@ async fn memory_feature(
     .bind(task_id.to_string())
     .bind(agent_id)
     .bind(as_of)
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await?;
     let (rows, truncated) = bounded(rows);
     let observed_at = rows.iter().map(|row| row.updated_at).max();
@@ -349,7 +349,7 @@ fn task_required_skills(capability_refs: &Value) -> (Vec<String>, bool) {
 }
 
 async fn skill_feature(
-    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     task_id: Uuid,
     as_of: DateTime<Utc>,
@@ -358,7 +358,7 @@ async fn skill_feature(
         sqlx::query_scalar("SELECT capability_refs FROM tasks WHERE company_id=$1 AND id=$2")
             .bind(company_id)
             .bind(task_id)
-            .fetch_one(pool)
+            .fetch_one(&mut **tx)
             .await?;
     let (skills, skills_truncated) = task_required_skills(&capability_refs.0);
     let rows: Vec<(
@@ -382,7 +382,7 @@ async fn skill_feature(
         .bind(&skills)
         .bind(as_of)
         .bind(MAX_CONTEXT_ITEMS + 1)
-        .fetch_all(pool)
+        .fetch_all(&mut **tx)
         .await?
     };
     let (rows, rows_truncated) = bounded(rows);
@@ -443,7 +443,7 @@ async fn skill_feature(
 }
 
 async fn coordination_feature(
-    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     task_id: Uuid,
     agent_ref: Option<&str>,
@@ -468,7 +468,7 @@ async fn coordination_feature(
     .bind(task_id)
     .bind(agent_ref)
     .bind(as_of)
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await?;
     let items = if row.0 == 0 {
         Vec::new()
@@ -502,7 +502,7 @@ async fn coordination_feature(
 }
 
 pub async fn build_selector_context(
-    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     task_id: Uuid,
     agent_ref: Option<&str>,
@@ -514,7 +514,7 @@ pub async fn build_selector_context(
     .bind(company_id)
     .bind(task_id)
     .bind(as_of)
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await?;
     if !exists {
         return Err(sqlx::Error::RowNotFound);
@@ -526,18 +526,18 @@ pub async fn build_selector_context(
         )
         .bind(company_id)
         .bind(agent)
-        .fetch_one(pool)
+        .fetch_one(&mut **tx)
         .await?;
         if !active {
             return Err(sqlx::Error::RowNotFound);
         }
     }
     let features = vec![
-        task_and_run_feature(pool, company_id, task_id, agent, as_of).await?,
-        correlated_outcome_feature(pool, company_id, task_id, as_of).await?,
-        memory_feature(pool, company_id, task_id, agent, as_of).await?,
-        skill_feature(pool, company_id, task_id, as_of).await?,
-        coordination_feature(pool, company_id, task_id, agent, as_of).await?,
+        task_and_run_feature(tx, company_id, task_id, agent, as_of).await?,
+        correlated_outcome_feature(tx, company_id, task_id, as_of).await?,
+        memory_feature(tx, company_id, task_id, agent, as_of).await?,
+        skill_feature(tx, company_id, task_id, as_of).await?,
+        coordination_feature(tx, company_id, task_id, agent, as_of).await?,
     ];
     let digest_body = json!([
         "hsm.flywheel.selector_context.v1",
@@ -575,8 +575,12 @@ async fn get_context(
         .fetch_one(pool)
         .await
         .map_err(|error| super::db_err("read selector context ledger clock", error))?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| super::db_err("begin selector context read", error))?;
     let projection = build_selector_context(
-        pool,
+        &mut tx,
         company_id,
         query.task_id,
         query.agent_ref.as_deref(),
@@ -593,6 +597,9 @@ async fn get_context(
             Json(json!({"error":other.to_string()})),
         ),
     })?;
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("commit selector context read", error))?;
     Ok(Json(
         serde_json::to_value(projection).unwrap_or_else(|_| json!({})),
     ))
@@ -619,6 +626,21 @@ mod tests {
             .iter()
             .find(|feature| feature.kind == kind)
             .expect("feature")
+    }
+
+    /// Each call runs on its own fresh transaction, preserving the
+    /// separate-snapshot semantics the repeatability assertions rely on.
+    async fn build_for_test(
+        pool: &PgPool,
+        company_id: Uuid,
+        task_id: Uuid,
+        agent: Option<&str>,
+        as_of: DateTime<Utc>,
+    ) -> Result<SelectorContextProjection, sqlx::Error> {
+        let mut tx = pool.begin().await?;
+        let result = build_selector_context(&mut tx, company_id, task_id, agent, as_of).await;
+        tx.commit().await?;
+        result
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -748,10 +770,10 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        let first = build_selector_context(&pool, company_id, task_id, Some("worker-a"), as_of)
+        let first = build_for_test(&pool, company_id, task_id, Some("worker-a"), as_of)
             .await
             .unwrap();
-        let second = build_selector_context(&pool, company_id, task_id, Some("worker-a"), as_of)
+        let second = build_for_test(&pool, company_id, task_id, Some("worker-a"), as_of)
             .await
             .unwrap();
         assert_eq!(first, second, "fixed as_of projection must repeat exactly");
@@ -795,11 +817,11 @@ mod tests {
             assert!(!serialized.contains(secret), "secret leaked: {secret}");
         }
         assert!(matches!(
-            build_selector_context(&pool, foreign_company, task_id, Some("worker-a"), as_of).await,
+            build_for_test(&pool, foreign_company, task_id, Some("worker-a"), as_of).await,
             Err(sqlx::Error::RowNotFound)
         ));
         assert!(matches!(
-            build_selector_context(&pool, company_id, task_id, Some("missing-agent"), as_of).await,
+            build_for_test(&pool, company_id, task_id, Some("missing-agent"), as_of).await,
             Err(sqlx::Error::RowNotFound)
         ));
     }
@@ -820,7 +842,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        let projection = build_selector_context(&pool, company_id, task_id, None, as_of)
+        let projection = build_for_test(&pool, company_id, task_id, None, as_of)
             .await
             .unwrap();
         let memory = feature(&projection, "memory_provenance");

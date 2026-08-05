@@ -1182,8 +1182,12 @@ async fn record_selection(
     if let Some(decision_agent) = decision_agent.as_ref() {
         recommendation.agent_ref = Some(decision_agent.name.clone());
     }
+    // D1b (hsm-self-resolving-principal-admission-zwzy): the context runs on
+    // THIS transaction instead of grabbing a second pooled connection
+    // mid-handler — the amplification that starved bounded pools and blocked
+    // this route's handler-owned migration.
     let context = super::flywheel_context::build_selector_context(
-        pool,
+        &mut tx,
         company_id,
         recommendation.task_id,
         recommendation.agent_ref.as_deref(),
