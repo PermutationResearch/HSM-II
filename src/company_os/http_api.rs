@@ -919,6 +919,14 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // extracted verbatim into goal_graph_mutation_guard_tx with the canonical
     // lock taken first, purely so the inventory can verify it by name.
     MutationRoutePattern::template("/api/company/companies/*/plan/materialize"),
+    // hsm-self-resolving-principal-admission-zwzy, D5: the context-policy
+    // :id routes, expressible only as method-restricted templates — a plain
+    // `/context-policies/*` would also capture the read-only POST evaluate
+    // sibling. Both handlers pre-read their tenant unlocked, then take the
+    // canonical lock and revalidate_mutation_admission_tx on their own
+    // transaction before the FOR UPDATE re-read / delete.
+    MutationRoutePattern::method_template("PUT", "/api/company/context-policies/*"),
+    MutationRoutePattern::method_template("DELETE", "/api/company/context-policies/*"),
 ];
 
 /// Deliberately a separate match kind from [`MutationScopeRule`]. Scope rules are intentionally
@@ -937,6 +945,11 @@ enum HandlerOwnedRouteMatch {
 struct MutationRoutePattern {
     route_match: HandlerOwnedRouteMatch,
     pattern: &'static str,
+    /// `None` applies to every method. `Some("PUT")` restricts the entry to
+    /// one method, so `:id` routes can register handler-owned without also
+    /// capturing a read-only same-shape sibling served under a different
+    /// method (the context-policies evaluate/update collision).
+    method: Option<&'static str>,
 }
 
 impl MutationRoutePattern {
@@ -944,6 +957,7 @@ impl MutationRoutePattern {
         Self {
             route_match: HandlerOwnedRouteMatch::Exact,
             pattern,
+            method: None,
         }
     }
 
@@ -951,10 +965,25 @@ impl MutationRoutePattern {
         Self {
             route_match: HandlerOwnedRouteMatch::Template,
             pattern,
+            method: None,
         }
     }
 
-    fn matches(self, path: &str) -> bool {
+    /// A template entry that applies to exactly one HTTP method.
+    const fn method_template(method: &'static str, pattern: &'static str) -> Self {
+        Self {
+            route_match: HandlerOwnedRouteMatch::Template,
+            pattern,
+            method: Some(method),
+        }
+    }
+
+    fn matches(self, method: &str, path: &str) -> bool {
+        if let Some(want) = self.method {
+            if !want.eq_ignore_ascii_case(method) {
+                return false;
+            }
+        }
         match self.route_match {
             HandlerOwnedRouteMatch::Exact => path == self.pattern,
             HandlerOwnedRouteMatch::Template => {
@@ -982,11 +1011,11 @@ impl MutationRoutePattern {
     }
 }
 
-fn handler_owns_admission(path: &str) -> bool {
+fn handler_owns_admission(method: &str, path: &str) -> bool {
     HANDLER_OWNED_ADMISSION_ROUTES
         .iter()
         .copied()
-        .any(|rule| rule.matches(path))
+        .any(|rule| rule.matches(method, path))
 }
 
 /// Route families whose central guard releases its connection before `next.run` even though the
@@ -1031,11 +1060,11 @@ const NON_MUTATING_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/rewind-points/*/restore"),
 ];
 
-fn route_performs_no_mutation(path: &str) -> bool {
+fn route_performs_no_mutation(method: &str, path: &str) -> bool {
     NON_MUTATING_ADMISSION_ROUTES
         .iter()
         .copied()
-        .any(|rule| rule.matches(path))
+        .any(|rule| rule.matches(method, path))
 }
 
 /// Canonical transaction-local authority lock for handler-owned mutation transactions.
@@ -1350,7 +1379,9 @@ pub(crate) async fn require_company_mutation_admission(
         // serialization argument differs: a handler-owned route re-takes the authority lock in
         // its own transaction, so serialization moves and tightens; a non-mutating route has no
         // mutation for the lock to serialize in the first place.
-        let releases_early = handler_owns_admission(path) || route_performs_no_mutation(path);
+        let method = request.method().as_str();
+        let releases_early =
+            handler_owns_admission(method, path) || route_performs_no_mutation(method, path);
         request.extensions_mut().insert(admission);
         if releases_early {
             // Release the admission connection before the handler runs. Holding it only starves
@@ -9923,34 +9954,45 @@ mod centralized_mutation_admission_tests {
     #[test]
     fn handler_owned_registry_excludes_routes_that_do_not_revalidate() {
         assert!(handler_owns_admission(
+            "POST",
             "/api/company/companies/11111111-1111-1111-1111-111111111111/improvement-runs"
         ));
-        assert!(handler_owns_admission("/api/company/connectors/presets"));
         assert!(handler_owns_admission(
+            "POST",
+            "/api/company/connectors/presets"
+        ));
+        assert!(handler_owns_admission(
+            "POST",
             "/api/company/contracts/versions/22222222-2222-2222-2222-222222222222/status"
         ));
         assert!(handler_owns_admission(
+            "POST",
             "/api/company/companies/66666666-6666-6666-6666-666666666666/runtime-policy/versions/77777777-7777-7777-7777-777777777777/rollback"
         ));
         assert!(handler_owns_admission(
+            "POST",
             "/api/company/companies/88888888-8888-8888-8888-888888888888/agent-runs/99999999-9999-9999-9999-999999999999/feedback"
         ));
 
         // decide_improvement_run does not own its admission; a `contains` pattern would have
         // wrongly matched it.
         assert!(!handler_owns_admission(
+            "POST",
             "/api/company/improvement-runs/33333333-3333-3333-3333-333333333333/decision"
         ));
         assert!(!handler_owns_admission(
+            "POST",
             "/api/company/go-live-checklist/55555555-5555-5555-5555-555555555555/complete"
         ));
         // The task-mutation family joined the registry as a family: every one of these reaches
         // `task_mutation_guard_tx`, which takes the authority lock and revalidates identity,
         // scope and delegation in the caller's transaction.
         assert!(handler_owns_admission(
+            "POST",
             "/api/company/companies/44444444-4444-4444-4444-444444444444/tasks/t1"
         ));
         assert!(handler_owns_admission(
+            "POST",
             "/api/company/tasks/44444444-4444-4444-4444-444444444444/state"
         ));
         // Agent-channel creation was the bounded-pool worked example for self-resolving
@@ -9958,6 +10000,7 @@ mod centralized_mutation_admission_tests {
         // its own transaction, so it must remain registered; putting it back behind the central
         // guard deterministically reintroduces the two-connection starvation regression.
         assert!(handler_owns_admission(
+            "POST",
             "/api/company/companies/44444444-4444-4444-4444-444444444444/agent-channels"
         ));
         // Five routes end in `/rollback`; four are now handler-owned and one is not. That mix is
@@ -9969,7 +10012,7 @@ mod centralized_mutation_admission_tests {
             "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/runtime-policy/versions/dddddddd-dddd-dddd-dddd-dddddddddddd/rollback",
         ] {
             assert!(
-                handler_owns_admission(owned_rollback),
+                handler_owns_admission("POST", owned_rollback),
                 "{owned_rollback} owns its admission and must be registered, or the guard deadlocks it"
             );
         }
@@ -9977,16 +10020,42 @@ mod centralized_mutation_admission_tests {
             "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/admission-control/overrides/rollback",
         ] {
             assert!(
-                !handler_owns_admission(foreign_rollback),
+                !handler_owns_admission("POST", foreign_rollback),
                 "{foreign_rollback} must keep the central guard"
             );
         }
         // A `*` stands for exactly one segment and must not swallow a longer path.
         assert!(!handler_owns_admission(
+            "POST",
             "/api/company/companies/dddddddd-dddd-dddd-dddd-dddddddddddd/nested/improvement-runs"
         ));
         assert!(!handler_owns_admission(
+            "POST",
             "/api/company/companies//improvement-runs"
+        ));
+        // Method-restricted entries (D5): the context-policy :id routes are
+        // handler-owned for exactly PUT and DELETE. The read-only POST
+        // evaluate sibling shares the shape `/context-policies/*` and must
+        // stay OUT of the handler-owned registry — it is classified
+        // non-mutating instead, and a method-blind template here would
+        // silently un-guard it.
+        assert!(handler_owns_admission(
+            "PUT",
+            "/api/company/context-policies/eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+        ));
+        assert!(handler_owns_admission(
+            "DELETE",
+            "/api/company/context-policies/eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+        ));
+        assert!(!handler_owns_admission(
+            "POST",
+            "/api/company/context-policies/evaluate"
+        ));
+        // The POST evaluate sibling releases early through the non-mutating
+        // registry, not the handler-owned one.
+        assert!(route_performs_no_mutation(
+            "POST",
+            "/api/company/context-policies/evaluate"
         ));
     }
 

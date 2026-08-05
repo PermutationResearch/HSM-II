@@ -394,11 +394,18 @@ const routeRegistry = (name) => {
   if (start < 0) return null
   const end = admissionSource.indexOf('\n];', start)
   if (end < 0) return null
+  const body = admissionSource.slice(start + marker.length, end)
   return [
-    ...admissionSource.slice(start + marker.length, end).matchAll(
+    ...[...body.matchAll(
       /MutationRoutePattern::(exact|template)\(\s*\n?\s*"([^"]+)"\s*,?\s*\n?\s*\)/g,
-    ),
-  ].map((match) => ({ kind: match[1], pattern: match[2] }))
+    )].map((match) => ({ kind: match[1], pattern: match[2], method: null })),
+    // D5: method-restricted templates carry the method as their first string;
+    // matching them method-blind here would demand the lock from same-shape
+    // siblings served under other methods.
+    ...[...body.matchAll(
+      /MutationRoutePattern::method_template\(\s*\n?\s*"([A-Z]+)"\s*,\s*\n?\s*"([^"]+)"\s*,?\s*\n?\s*\)/g,
+    )].map((match) => ({ kind: 'template', pattern: match[2], method: match[1] })),
+  ]
 }
 const handlerOwnedPatterns = routeRegistry('HANDLER_OWNED_ADMISSION_ROUTES') ?? []
 const nonMutatingPatterns = routeRegistry('NON_MUTATING_ADMISSION_ROUTES') ?? []
@@ -410,30 +417,28 @@ if (nonMutatingPatterns.length === 0) {
 }
 // `*` matches exactly one segment, and a declared route segment like `:company_id` is one
 // concrete segment at runtime, so the same segment-wise comparison works against both.
-const matchesHandlerOwned = (path) => handlerOwnedPatterns.some(({ kind, pattern }) => {
-  if (kind === 'exact') return path === pattern
-  const want = pattern.split('/')
+const patternBinds = (entry, method, path) => {
+  if (entry.method && entry.method !== method) return false
+  if (entry.kind === 'exact') return path === entry.pattern
+  const want = entry.pattern.split('/')
   const got = path.split('/')
   if (want.length !== got.length) return false
   return want.every((segment, index) =>
     segment === '*' ? got[index].length > 0 : segment === got[index])
-})
-const handlerOwnedRoutes = rows.filter((candidate) => matchesHandlerOwned(candidate.path))
+}
+const matchesHandlerOwned = (method, path) =>
+  handlerOwnedPatterns.some((entry) => patternBinds(entry, method, path))
+const handlerOwnedRoutes = rows.filter((candidate) =>
+  matchesHandlerOwned(candidate.method, candidate.path))
 // Every registered pattern must bind to at least one real route. Comparing totals is not enough:
 // one pattern can match several routes and mask another that matches none, so a typo would leave
 // a dead entry that looks fine here while the runtime silently keeps guarding that route.
-for (const { kind, pattern } of handlerOwnedPatterns) {
-  const bound = rows.some((row) => {
-    if (kind === 'exact') return row.path === pattern
-    const want = pattern.split('/')
-    const got = row.path.split('/')
-    if (want.length !== got.length) return false
-    return want.every((segment, index) =>
-      segment === '*' ? got[index].length > 0 : segment === got[index])
-  })
+for (const entry of handlerOwnedPatterns) {
+  const bound = rows.some((row) => patternBinds(entry, row.method, row.path))
   if (!bound) {
     classificationErrors.push(
-      `handler-owned admission pattern matches no mutation route: ${kind} ${pattern}`,
+      'handler-owned admission pattern matches no mutation route: '
+      + `${entry.kind} ${entry.method ? `${entry.method} ` : ''}${entry.pattern}`,
     )
   }
 }
@@ -444,7 +449,8 @@ for (const { kind, pattern } of handlerOwnedPatterns) {
 // carrying one of them: an unclassified or differently-classified route here would silently drop
 // serialization with nothing standing behind it.
 const NON_MUTATING_CLASSIFICATIONS = ['read_only_operation', 'external_effect_no_db_mutation']
-const matchesPattern = ({ kind, pattern }, path) => {
+const matchesPattern = ({ kind, pattern, method: entryMethod }, method, path) => {
+  if (entryMethod && entryMethod !== method) return false
   if (kind === 'exact') return path === pattern
   const want = pattern.split('/')
   const got = path.split('/')
@@ -453,7 +459,7 @@ const matchesPattern = ({ kind, pattern }, path) => {
     segment === '*' ? got[index].length > 0 : segment === got[index])
 }
 for (const entry of nonMutatingPatterns) {
-  const matched = rows.filter((row) => matchesPattern(entry, row.path))
+  const matched = rows.filter((row) => matchesPattern(entry, row.method, row.path))
   if (matched.length === 0) {
     classificationErrors.push(
       `non-mutating admission pattern matches no mutation route: ${entry.kind} ${entry.pattern}`,
@@ -492,7 +498,7 @@ for (const entry of nonMutatingPatterns) {
         classificationErrors.push(`guard_release has no source evidence: ${row.handler}`)
       }
     }
-    if (matchesHandlerOwned(row.path)) {
+    if (matchesHandlerOwned(row.method, row.path)) {
       classificationErrors.push(
         'route is in both the handler-owned and non-mutating admission registries, so its '
         + `serialization argument is ambiguous: ${row.method} ${row.path} ${row.handler}`,
@@ -717,7 +723,7 @@ for (const row of handlerOwnedRoutes) {
 // UNREGISTERED route still has the central guard holding the company advisory lock in its own
 // transaction across `next.run`. A handler that then takes the same lock in its own transaction
 // blocks on the guard forever. So taking the lock and being registered must go together.
-for (const row of rows.filter((candidate) => !matchesHandlerOwned(candidate.path))) {
+for (const row of rows.filter((candidate) => !matchesHandlerOwned(candidate.method, candidate.path))) {
   const evidenceFile = row.handler_file ?? row.file
   const defs = functions(productionSource(readFileSync(join(root, evidenceFile), 'utf8')))
   const fn = defs.get(row.handler)
@@ -800,11 +806,12 @@ if (actualBypassLiterals.length === 0) {
     + `guard_held_across_handler: ${JSON.stringify(actualBypassLiterals)}`,
   )
 }
-const matchesNonMutating = (path) => nonMutatingPatterns.some((entry) => matchesPattern(entry, path))
+const matchesNonMutating = (method, path) =>
+  nonMutatingPatterns.some((entry) => matchesPattern(entry, method, path))
 const guardHeldRoutes = rows.filter(
   (row) => !guardBypassed(row.path)
-    && !matchesHandlerOwned(row.path)
-    && !matchesNonMutating(row.path),
+    && !matchesHandlerOwned(row.method, row.path)
+    && !matchesNonMutating(row.method, row.path),
 )
 
 // Lock lifetime is validated, not merely reported. A count that only ever appears in the summary

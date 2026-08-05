@@ -15,14 +15,14 @@
 //!   - discard_tags     → score = 0 (never included)
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -311,27 +311,56 @@ pub struct UpdatePolicyBody {
 async fn update_policy(
     State(st): State<ConsoleState>,
     Path(id): Path<Uuid>,
+    headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<UpdatePolicyBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = require_pool(&st)?;
 
-    // Fetch current row then apply partial updates
+    // The tenant comes from the row on this global-:id path, so resolve it
+    // with an unlocked pre-read; the canonical lock, revalidation, and a
+    // FOR UPDATE re-read then happen in lock order canonical -> rows.
+    let company_id: Uuid =
+        sqlx::query_scalar("SELECT company_id FROM context_policies WHERE id=$1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| not_found("policy not found"))?;
+    admission.require_company(company_id)?;
+
+    // Handler-owned admission (hsm-self-resolving-principal-admission-zwzy).
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+
     let mut row = sqlx::query_as::<_, PolicyRow>(
         r#"
         SELECT id, company_id, policy_name, role, workflow_phase,
                foreground_tags, background_tags, discard_tags,
                keep_top_k, chunk_chars, max_tokens, priority, active,
                created_at, updated_at
-        FROM context_policies WHERE id = $1
+        FROM context_policies WHERE id = $1 AND company_id = $2
+        FOR UPDATE
         "#,
     )
     .bind(id)
-    .fetch_optional(pool)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?
     .ok_or_else(|| not_found("policy not found"))?;
-    admission.require_company(row.company_id)?;
 
     if let Some(v) = body.policy_name {
         row.policy_name = v;
@@ -402,9 +431,10 @@ async fn update_policy(
     .bind(row.max_tokens)
     .bind(row.priority)
     .bind(row.active)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
+    tx.commit().await.map_err(db_err)?;
 
     Ok(Json(json!(updated)))
 }
@@ -412,6 +442,7 @@ async fn update_policy(
 async fn delete_policy(
     State(st): State<ConsoleState>,
     Path(id): Path<Uuid>,
+    headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = require_pool(&st)?;
@@ -424,13 +455,30 @@ async fn delete_policy(
             .map_err(db_err)?
             .ok_or_else(|| not_found("policy not found"))?;
     admission.require_company(company_id)?;
+
+    // Handler-owned admission (hsm-self-resolving-principal-admission-zwzy).
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
     let affected = sqlx::query("DELETE FROM context_policies WHERE id = $1 AND company_id=$2")
         .bind(id)
         .bind(company_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(db_err)?
         .rows_affected();
+    tx.commit().await.map_err(db_err)?;
 
     if affected == 0 {
         return Err(not_found("policy not found"));
