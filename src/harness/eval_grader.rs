@@ -249,10 +249,10 @@ fn extract_table_names(sql: &str) -> Vec<&str> {
     // FROM clause
     if let Some(pos) = upper.find("FROM") {
         let after = &sql[pos + 4..];
-        if let Some(end) = after.find(|c: char| c == '\n' || c == ')') {
+        if let Some(end) = after.find(['\n', ')']) {
             let table_str = &after[..end];
             for t in table_str.split(',') {
-                let name = t.trim().split_whitespace().next().unwrap_or("");
+                let name = t.split_whitespace().next().unwrap_or("");
                 if !name.is_empty() && !name.to_uppercase().starts_with("WHERE") {
                     tables.push(name);
                 }

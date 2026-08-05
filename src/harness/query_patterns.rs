@@ -89,7 +89,7 @@ fn extract_join_patterns(queries: &[String]) -> Vec<QueryPattern> {
                     if let Some(on_pos) = upper[pos + 4..].find("ON") {
                         let on_clause = &query[pos + 4 + on_pos + 2..];
                         let on_end = on_clause
-                            .find(|c: char| c == '\n' || c == ')' || c == ';')
+                            .find(['\n', ')', ';'])
                             .unwrap_or(on_clause.len());
                         let join_key = on_clause[..on_end].trim().to_string();
                         if !entry.1.contains(&join_key) {
@@ -127,7 +127,7 @@ fn extract_filter_patterns(queries: &[String]) -> Vec<QueryPattern> {
         if let Some(where_pos) = upper.find("WHERE") {
             let where_clause = &query[where_pos + 5..];
             // Simple extraction: find column = 'value' patterns
-            for part in where_clause.split(|c: char| c == 'A' || c == 'O' || c == '\n') {
+            for part in where_clause.split(['A', 'O', '\n']) {
                 let trimmed = part.trim();
                 if trimmed.contains('=') && !trimmed.to_uppercase().starts_with("GROUP") {
                     let filter_key = trimmed.split('=').next().unwrap_or("").trim().to_string();
@@ -161,7 +161,7 @@ fn extract_aggregation_patterns(queries: &[String]) -> Vec<QueryPattern> {
         if let Some(group_pos) = upper.find("GROUP BY") {
             let group_clause = &query[group_pos + 8..];
             let group_end = group_clause
-                .find(|c: char| c == '\n' || c == ')' || c == ';')
+                .find(['\n', ')', ';'])
                 .unwrap_or(group_clause.len());
             let group_cols = group_clause[..group_end].trim().to_string();
             if !group_cols.is_empty() {
@@ -223,13 +223,12 @@ fn extract_tables_from_query(query: &str) -> Vec<String> {
     if let Some(from_pos) = upper.find("FROM") {
         let after_from = query[from_pos + 4..].trim();
         let end = after_from
-            .find(|c: char| c == '\n' || c == ')' || c == ';')
+            .find(['\n', ')', ';'])
             .unwrap_or(after_from.len());
         let table_str = after_from[..end].trim();
         // Split by comma for multiple tables
         for table in table_str.split(',') {
             let table = table
-                .trim()
                 .split_whitespace()
                 .next()
                 .unwrap_or("")

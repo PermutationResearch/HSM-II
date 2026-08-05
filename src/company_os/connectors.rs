@@ -1691,7 +1691,7 @@ async fn list_trigger_delivery_log(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let lim = q.limit.unwrap_or(50).clamp(1, 200) as i64;
+    let lim = q.limit.unwrap_or(50).clamp(1, 200);
     let rows = sqlx::query_as::<_, TriggerDeliveryLogRow>(
         r#"SELECT id, company_id, subscription_id, outcome, detail, created_at::text
            FROM company_trigger_delivery_log

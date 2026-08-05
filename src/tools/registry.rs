@@ -357,7 +357,7 @@ async fn execute_tool_program_preflight(
             step_id: step.id.clone(),
             success: true,
             output: "runtime preflight accepted".into(),
-            effect: step.effect.clone(),
+            effect: step.effect,
             rollback_available: !matches!(
                 step.effect,
                 crate::harness::tool_program::EffectType::CodeExecution

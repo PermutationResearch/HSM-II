@@ -237,20 +237,8 @@ impl WorkerContext {
         }
     }
 
-    pub fn allocation(&self) -> StepBudget {
-        self.allocation
-    }
-
     pub fn usage(&self) -> ResourceUsage {
         *self.usage.lock().expect("worker usage lock poisoned")
-    }
-
-    pub fn cancellation(&self) -> &CancellationToken {
-        &self.cancellation
-    }
-
-    pub fn remaining_time(&self) -> Duration {
-        self.deadline.saturating_duration_since(Instant::now())
     }
 
     pub fn charge_tool_calls(&self, count: u32) -> Result<(), BudgetChargeError> {

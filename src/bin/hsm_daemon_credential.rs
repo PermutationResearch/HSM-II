@@ -170,8 +170,8 @@ async fn list(pool: &sqlx::PgPool, args: &[String]) -> Result<()> {
         return Ok(());
     }
     println!(
-        "{:<28} {:<28} {:<9} {:<26} {}",
-        "DEVICE", "AGENT", "STATUS", "EXPIRES", "LAST USED"
+        "{:<28} {:<28} {:<9} {:<26} LAST USED",
+        "DEVICE", "AGENT", "STATUS", "EXPIRES"
     );
     for row in rows {
         println!(

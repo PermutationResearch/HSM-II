@@ -209,7 +209,7 @@ pub fn enforce(
     for query in queries {
         for raw in query.domains.iter().flatten() {
             let requested = raw.trim().trim_end_matches('.').to_ascii_lowercase();
-            if !policy.allowed_domains.iter().any(|d| *d == requested)
+            if !policy.allowed_domains.contains(&requested)
                 && !unauthorized.contains(&requested)
             {
                 unauthorized.push(requested);

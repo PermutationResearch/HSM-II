@@ -420,9 +420,7 @@ async fn deregister_daemon(
 
 fn daemon_to_json(r: &DaemonRow, now: chrono::DateTime<chrono::Utc>) -> Value {
     let age = (now - r.last_heartbeat_at).num_seconds();
-    let computed_status = if r.status == "offline" {
-        "offline"
-    } else if age > DAEMON_OFFLINE_AFTER_SECS {
+    let computed_status = if r.status == "offline" || age > DAEMON_OFFLINE_AFTER_SECS {
         "offline"
     } else if r.status == "error" {
         "error"

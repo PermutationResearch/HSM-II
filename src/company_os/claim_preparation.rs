@@ -309,10 +309,9 @@ async fn validate_decision_tx(
             "selection decision belongs to another principal",
         ));
     }
-    if !decision
+    if decision
         .bead_id
-        .as_deref()
-        .is_some_and(|bead_id| bead_id.trim() == request.bead_id.trim())
+        .as_deref().is_none_or(|bead_id| bead_id.trim() != request.bead_id.trim())
     {
         return Err(ClaimPreparationError::conflict(
             "claim Bead does not match selection decision provenance",

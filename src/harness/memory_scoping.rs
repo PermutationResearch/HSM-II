@@ -101,6 +101,12 @@ pub struct ScopedMemoryStore {
     personal_index: HashMap<String, Vec<usize>>,
 }
 
+impl Default for ScopedMemoryStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ScopedMemoryStore {
     pub fn new() -> Self {
         Self {

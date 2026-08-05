@@ -23,20 +23,13 @@ use super::work_package_governance::{redact_secret_text, redact_text, redact_val
 use super::{no_db, verify_company};
 
 #[derive(Clone, Debug)]
+#[derive(Default)]
 pub struct TriggerDeliveryContext {
     pub event_payload: Option<Value>,
     /// When true, skip interval gating (manual/webhook).
     pub force: bool,
 }
 
-impl Default for TriggerDeliveryContext {
-    fn default() -> Self {
-        Self {
-            event_payload: None,
-            force: false,
-        }
-    }
-}
 
 #[derive(Clone, Debug)]
 pub struct TriggerDeliveryOutcome {
@@ -190,7 +183,7 @@ pub(crate) async fn deliver_subscription(
         };
     }
 
-    if sub.action_type.trim().to_ascii_lowercase() != "create_task" {
+    if !sub.action_type.trim().eq_ignore_ascii_case("create_task") {
         let detail = json!({
             "reason": "unsupported_action_type",
             "action_type": sub.action_type,

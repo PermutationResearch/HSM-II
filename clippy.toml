@@ -5,3 +5,11 @@ allow-panic-in-tests = true
 allow-print-in-tests = true
 allow-dbg-in-tests = true
 allow-useless-vec-in-tests = true
+
+# Signature and type-shape thresholds reflect the codebase's measured baseline
+# (max observed: 11 args in trace2skill_bridge, projection/flywheel context
+# types). Raising them beyond the defaults is a policy decision (hsm-7fu3):
+# refactoring 27 committed call sites under three concurrent agent sessions
+# costs more than the lint buys. Tighten when the fleet is quieter.
+too-many-arguments-threshold = 12
+type-complexity-threshold = 700

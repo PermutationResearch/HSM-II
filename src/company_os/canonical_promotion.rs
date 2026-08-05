@@ -543,13 +543,12 @@ async fn promote_memory_to_canonical(
 
     // Governance gate: require a governance_event referencing this entry unless forced.
     if body.force
-        && std::env::var("HSM_ALLOW_CANONICAL_FORCE_PROMOTION")
+        && !std::env::var("HSM_ALLOW_CANONICAL_FORCE_PROMOTION")
             .map(|v| {
                 let s = v.trim();
                 s == "1" || s.eq_ignore_ascii_case("true") || s.eq_ignore_ascii_case("yes")
             })
             .unwrap_or(false)
-            == false
     {
         return Err((
             StatusCode::FORBIDDEN,

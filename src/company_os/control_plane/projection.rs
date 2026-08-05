@@ -573,7 +573,7 @@ pub(super) async fn project_locked_work_tx(
     let (mut lifecycle, external_transition) = states(work, &links);
     let canonical_run_id = work
         .terminal_run_id
-        .or_else(|| match active_run_ids.as_slice() {
+        .or(match active_run_ids.as_slice() {
             [run_id] => Some(*run_id),
             _ => None,
         });

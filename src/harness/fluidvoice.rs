@@ -135,6 +135,12 @@ impl Default for FluidVoiceConfig {
 /// Classifies voice transcripts into intents.
 pub struct VoiceIntentClassifier;
 
+impl Default for VoiceIntentClassifier {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl VoiceIntentClassifier {
     pub fn new() -> Self {
         Self
@@ -326,7 +332,7 @@ impl VoiceIntentClassifier {
 
     fn extract_action_items(&self, text: &str) -> Vec<String> {
         let mut items = Vec::new();
-        let sentences: Vec<&str> = text.split(|c| c == '.' || c == '!' || c == '?').collect();
+        let sentences: Vec<&str> = text.split(['.', '!', '?']).collect();
         for sentence in sentences {
             let s = sentence.trim();
             if s.starts_with("create")

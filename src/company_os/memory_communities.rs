@@ -144,6 +144,7 @@ pub struct CommunitySummaryArtifact {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[allow(dead_code)] // staged surface: consumed by the in-flight hybrid/adaptive retrieval lane (hsm-adaptive-retrieval-49z2); drop this allow when wired
 pub enum CommunitySummaryStaleReason {
     SchemaVersion,
     PolicyVersion,
@@ -157,6 +158,7 @@ pub enum CommunitySummaryStaleReason {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
+#[allow(dead_code)] // staged surface: consumed by the in-flight hybrid/adaptive retrieval lane (hsm-adaptive-retrieval-49z2); drop this allow when wired
 pub enum CommunitySummaryStatus {
     Missing,
     Current,
@@ -488,6 +490,7 @@ pub fn validate_community_summary(
 }
 
 /// Decide whether a lazy summary can be reused or must be regenerated.
+#[allow(dead_code)] // staged surface: consumed by the in-flight hybrid/adaptive retrieval lane (hsm-adaptive-retrieval-49z2); drop this allow when wired
 pub fn community_summary_status(
     artifact: Option<&CommunitySummaryArtifact>,
     expected: &MemoryCommunity,

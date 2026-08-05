@@ -116,7 +116,7 @@ fn code_mode_pilot_decision(
     if wanted.is_empty() {
         return false;
     }
-    allowlist.iter().any(|id| *id == wanted)
+    allowlist.contains(&wanted)
 }
 
 #[cfg(test)]

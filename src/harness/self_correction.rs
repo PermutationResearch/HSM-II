@@ -160,7 +160,7 @@ where
                 Some(CorrectionLearning {
                     insight: format!(
                         "Query '{}' succeeded after {} adjustment(s)",
-                        truncate_query_for_learning(&initial_query),
+                        truncate_query_for_learning(initial_query),
                         attempt_num - 1
                     ),
                     constraint: format!(
@@ -366,9 +366,7 @@ fn fix_null_joins(query: &str) -> String {
 
 fn add_distinct_or_group(query: &str) -> String {
     let upper = query.to_uppercase();
-    if upper.contains("DISTINCT") {
-        query.to_string()
-    } else if upper.contains("GROUP BY") {
+    if upper.contains("DISTINCT") || upper.contains("GROUP BY") {
         query.to_string()
     } else {
         // Insert DISTINCT after SELECT

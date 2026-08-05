@@ -202,7 +202,7 @@ pub fn parse_select(sql: &str) -> SqlStatement {
     if let Some(limit_pos) = upper.find("LIMIT") {
         let after_limit = sql[limit_pos + 5..].trim_start();
         let end = after_limit
-            .find(|c: char| c == ';' || c == '\n')
+            .find([';', '\n'])
             .unwrap_or(after_limit.len());
         if let Ok(n) = after_limit[..end].trim().parse::<u32>() {
             stmt.limit = Some(n);
@@ -281,7 +281,7 @@ fn parse_where_clause(where_str: &str) -> Option<WhereClause> {
     }
 
     let conditions: Vec<WhereCondition> = where_str
-        .split(|c: char| c == 'A' || c == 'O')
+        .split(['A', 'O'])
         .filter_map(|part| {
             let trimmed = part.trim();
             if trimmed.contains('=') {

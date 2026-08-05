@@ -176,11 +176,7 @@ pub fn extract_constraint(correction: &DetectedCorrection) -> Option<String> {
                 Some(msg[pos + "filter on".len()..].trim().to_string())
             } else if let Some(pos) = lower.find("the field is") {
                 Some(msg[pos + "the field is".len()..].trim().to_string())
-            } else if let Some(pos) = lower.find("the column is") {
-                Some(msg[pos + "the column is".len()..].trim().to_string())
-            } else {
-                None
-            }
+            } else { lower.find("the column is").map(|pos| msg[pos + "the column is".len()..].trim().to_string()) }
         }
         CorrectionType::ApproachCorrected => {
             // Extract the correct approach
@@ -188,21 +184,13 @@ pub fn extract_constraint(correction: &DetectedCorrection) -> Option<String> {
                 Some(msg[pos + "actually,".len()..].trim().to_string())
             } else if let Some(pos) = lower.find("the correct") {
                 Some(msg[pos..].trim().to_string())
-            } else if let Some(pos) = lower.find("instead of") {
-                Some(msg[pos + "instead of".len()..].trim().to_string())
-            } else {
-                None
-            }
+            } else { lower.find("instead of").map(|pos| msg[pos + "instead of".len()..].trim().to_string()) }
         }
         CorrectionType::ApproachNegated => {
             // Extract what NOT to do
             if let Some(pos) = lower.find("don't use") {
                 Some(format!("AVOID: {}", msg[pos + "don't use".len()..].trim()))
-            } else if let Some(pos) = lower.find("not by") {
-                Some(format!("AVOID: {}", msg[pos..].trim()))
-            } else {
-                None
-            }
+            } else { lower.find("not by").map(|pos| format!("AVOID: {}", msg[pos..].trim())) }
         }
         _ => None,
     }

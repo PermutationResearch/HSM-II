@@ -66,6 +66,12 @@ pub struct CanaryDetector {
     critical_threshold: f64,
 }
 
+impl Default for CanaryDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CanaryDetector {
     pub fn new() -> Self {
         Self {

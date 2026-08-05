@@ -1424,6 +1424,7 @@ async fn get_memory_neighborhood(
 
 /// Graph-aware retrieval expansion: given initial hit IDs, traverse 1–2 hops on
 /// memory_edges and return expanded set with relation-aware scoring.
+#[allow(dead_code)] // staged surface: consumed by the in-flight hybrid/adaptive retrieval lane (hsm-adaptive-retrieval-49z2); drop this allow when wired
 pub async fn expand_via_graph(
     pool: &PgPool,
     company_id: Uuid,

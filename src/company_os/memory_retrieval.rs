@@ -74,6 +74,7 @@ impl RetrievalPath {
         Self::Auto
     }
 
+    #[allow(dead_code)] // staged surface: consumed by the in-flight hybrid/adaptive retrieval lane (hsm-adaptive-retrieval-49z2); drop this allow when wired
     pub fn resolve(self, query: &str) -> ResolvedRetrievalPath {
         match self {
             Self::Fast => ResolvedRetrievalPath::Fast,
@@ -84,12 +85,14 @@ impl RetrievalPath {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // staged surface: consumed by the in-flight hybrid/adaptive retrieval lane (hsm-adaptive-retrieval-49z2); drop this allow when wired
 pub enum ResolvedRetrievalPath {
     Fast,
     Deep,
 }
 
 /// Heuristic: short, unquoted queries → single-channel fast path.
+#[allow(dead_code)] // staged surface: consumed by the in-flight hybrid/adaptive retrieval lane (hsm-adaptive-retrieval-49z2); drop this allow when wired
 pub fn classify_query_depth(query: &str) -> ResolvedRetrievalPath {
     let q = query.trim();
     if q.is_empty() {

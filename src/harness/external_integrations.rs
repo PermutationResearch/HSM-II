@@ -501,6 +501,12 @@ pub struct IntegrationManager {
     connectors: Vec<Box<dyn ExternalConnector>>,
 }
 
+impl Default for IntegrationManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl IntegrationManager {
     pub fn new() -> Self {
         Self {

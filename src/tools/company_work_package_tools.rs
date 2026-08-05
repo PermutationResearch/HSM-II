@@ -105,9 +105,21 @@ pub struct CompanyWorkflowTriggerTool;
 pub struct CompanyHaloTraceReportTool;
 pub struct CompanyContextCanvasBranchTool;
 
+impl Default for CompanyDaemonValidateTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CompanyDaemonValidateTool {
     pub fn new() -> Self {
         Self
+    }
+}
+
+impl Default for CompanyDaemonInstallTool {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -117,9 +129,21 @@ impl CompanyDaemonInstallTool {
     }
 }
 
+impl Default for CompanyDaemonWakeTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CompanyDaemonWakeTool {
     pub fn new() -> Self {
         Self
+    }
+}
+
+impl Default for CompanyWorkflowCompileTool {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -129,9 +153,21 @@ impl CompanyWorkflowCompileTool {
     }
 }
 
+impl Default for CompanyWorkflowDoctorTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CompanyWorkflowDoctorTool {
     pub fn new() -> Self {
         Self
+    }
+}
+
+impl Default for CompanyWorkflowTriggerTool {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -141,9 +177,21 @@ impl CompanyWorkflowTriggerTool {
     }
 }
 
+impl Default for CompanyHaloTraceReportTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CompanyHaloTraceReportTool {
     pub fn new() -> Self {
         Self
+    }
+}
+
+impl Default for CompanyContextCanvasBranchTool {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

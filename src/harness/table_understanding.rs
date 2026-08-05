@@ -48,7 +48,9 @@ pub fn extract_understanding_from_code(
     code: &str,
     language: &str,
 ) -> TableUnderstanding {
-    let understanding = TableUnderstanding {
+    
+
+    TableUnderstanding {
         table_name: table_name.to_string(),
         producer: identify_producer(language, code),
         business_intent: extract_business_intent(code),
@@ -59,9 +61,7 @@ pub fn extract_understanding_from_code(
         upstream_tables: extract_upstream_tables(code),
         downstream_consumers: Vec::new(), // Filled by graph analysis
         code_references: Vec::new(),
-    };
-
-    understanding
+    }
 }
 
 /// Merge multiple understandings from different code sources.
@@ -135,8 +135,6 @@ fn identify_producer(language: &str, code: &str) -> String {
                 "Spark ETL".into()
             } else if code.contains("dbt") || code.contains("ref(") {
                 "dbt model".into()
-            } else if code.contains("pandas") || code.contains("DataFrame") {
-                "Python script".into()
             } else {
                 "Python script".into()
             }

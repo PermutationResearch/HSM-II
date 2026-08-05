@@ -307,9 +307,7 @@ impl BeadsViewer {
             0.0
         };
 
-        (priority_score + blocking_boost + evidence_penalty)
-            .max(0.0)
-            .min(1.0)
+        (priority_score + blocking_boost + evidence_penalty).clamp(0.0, 1.0)
     }
 
     fn assess_risk(&self, bead: &Bead) -> Vec<String> {

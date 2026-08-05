@@ -50,7 +50,7 @@ const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_API_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_CLI_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
-fn with_api_auth<'a>(cfg: &'a Config, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+fn with_api_auth(cfg: &Config, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
     if let Some(ref token) = cfg.api_bearer {
         req.bearer_auth(token)
     } else {
@@ -70,7 +70,7 @@ fn with_api_auth<'a>(cfg: &'a Config, req: reqwest::RequestBuilder) -> reqwest::
 /// agent_ref) from — refusing any request whose body claims a different
 /// identity. Putting the credential in `Authorization` instead makes the lane
 /// unreachable: the two gates then demand different values from one header.
-fn with_daemon_auth<'a>(cfg: &'a Config, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+fn with_daemon_auth(cfg: &Config, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
     with_api_auth(cfg, req).header(DAEMON_CREDENTIAL_HEADER, &cfg.daemon_credential)
 }
 
@@ -724,7 +724,7 @@ async fn main() -> Result<()> {
         tokio::select! {
             _ = poll_int.tick() => {
                 let mut guard = in_flight.lock().await;
-                poll_once(&client, &cfg, &mut *guard, in_flight.clone()).await;
+                poll_once(&client, &cfg, &mut guard, in_flight.clone()).await;
                 debug!("poll tick — {} in-flight", guard.len());
             }
             _ = heart_int.tick() => {

@@ -25,7 +25,7 @@ use crate::skill_markdown::{enumerate_skill_md_under_root, external_skill_dir_ro
 use super::no_db;
 use super::{db_err, verify_company};
 
-const MAX_SKILL_PROPOSAL_BYTES: u64 = 1 * 1024 * 1024;
+const MAX_SKILL_PROPOSAL_BYTES: u64 = 1024 * 1024;
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()

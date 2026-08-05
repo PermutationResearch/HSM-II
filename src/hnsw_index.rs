@@ -207,7 +207,7 @@ impl HnswIndex {
                     if let Some(worst_idx) = results
                         .iter()
                         .enumerate()
-                        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                        .min_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
                         .map(|(i, _)| i)
                     {
                         results.swap_remove(worst_idx);

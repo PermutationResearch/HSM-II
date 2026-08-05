@@ -183,7 +183,7 @@ impl CcOrchestrator {
         let _coord_span = crate::harness::coordinator_step_span(
             &task.id,
             0,
-            &self
+            self
                 .cfg
                 .agents
                 .first()

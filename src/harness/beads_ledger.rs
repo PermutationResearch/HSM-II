@@ -127,6 +127,12 @@ pub struct ViewFilters {
     pub projects: Option<Vec<String>>,
 }
 
+impl Default for BeadsLedger {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BeadsLedger {
     pub fn new() -> Self {
         let ledger = Self {

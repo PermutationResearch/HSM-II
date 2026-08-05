@@ -225,6 +225,7 @@ impl PprResult {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::enum_variant_names)] // Invalid* mirrors the parameter each variant rejects
 pub enum PprError {
     InvalidDamping(f64),
     InvalidConvergenceTolerance(f64),

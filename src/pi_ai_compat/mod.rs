@@ -266,9 +266,9 @@ pub async fn complete(
     #[cfg(not(feature = "ollama-provider"))]
     {
         let _ = (model, context, options);
-        return Err(PiAiError::ModelError(
+        Err(PiAiError::ModelError(
             "Ollama compatibility adapter is not compiled; enable ollama-provider".into(),
-        ));
+        ))
     }
 
     #[cfg(feature = "ollama-provider")]
@@ -387,9 +387,9 @@ where
     #[cfg(not(feature = "ollama-provider"))]
     {
         let _ = (model, context, options, &mut on_token);
-        return Err(PiAiError::ModelError(
+        Err(PiAiError::ModelError(
             "Ollama compatibility adapter is not compiled; enable ollama-provider".into(),
-        ));
+        ))
     }
 
     #[cfg(feature = "ollama-provider")]

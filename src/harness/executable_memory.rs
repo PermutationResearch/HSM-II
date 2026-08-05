@@ -122,6 +122,12 @@ pub struct RuleFiring {
     pub actions_taken: Vec<String>,
 }
 
+impl Default for MemoryRuleEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MemoryRuleEngine {
     pub fn new() -> Self {
         Self {

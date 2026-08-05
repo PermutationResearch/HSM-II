@@ -345,10 +345,10 @@ async fn post_policy_rule(
     )
     .bind(company_id)
     .bind(&action)
-    .bind(&risk)
+    .bind(risk)
     .bind(body.amount_min)
     .bind(body.amount_max)
-    .bind(&decision)
+    .bind(decision)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| {

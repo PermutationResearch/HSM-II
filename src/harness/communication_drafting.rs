@@ -95,6 +95,12 @@ pub enum ActionPriority {
 /// Creates structured communications across channels.
 pub struct CommunicationDrafter;
 
+impl Default for CommunicationDrafter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CommunicationDrafter {
     pub fn new() -> Self {
         Self

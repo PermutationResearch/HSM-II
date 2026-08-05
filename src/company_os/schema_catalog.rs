@@ -319,7 +319,7 @@ async fn persist_source_tables_tx(
 
     let change_summary = match prev_fp.as_deref() {
         None => "Initial catalog snapshot.".to_string(),
-        Some(p) if p == &fp => "No structural change since last snapshot.".to_string(),
+        Some(p) if p == fp => "No structural change since last snapshot.".to_string(),
         Some(p) => format!("Schema fingerprint changed (was {p:.12}…)."),
     };
 
@@ -465,7 +465,7 @@ pub fn validate_readonly_sql(sql: &str) -> Result<(), String> {
         }
     }
     let head: Vec<_> = lower.split_whitespace().collect();
-    let first = head.first().map(|s| *s).unwrap_or("");
+    let first = head.first().copied().unwrap_or("");
     if !matches!(first, "select" | "with" | "explain") {
         return Err("only SELECT, WITH … SELECT, or EXPLAIN are allowed".into());
     }

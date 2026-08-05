@@ -133,6 +133,7 @@ impl DialogueStore {
         fs::create_dir_all(dir)?;
         let lock = fs::OpenOptions::new()
             .create(true)
+            .truncate(false)
             .write(true)
             .open(dir.join(".lock"))?;
         let mut store = Self {

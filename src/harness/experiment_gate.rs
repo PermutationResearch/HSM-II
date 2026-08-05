@@ -89,6 +89,12 @@ pub struct ExperimentGateStore {
     value_index: std::collections::HashMap<String, Vec<usize>>,
 }
 
+impl Default for ExperimentGateStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ExperimentGateStore {
     pub fn new() -> Self {
         Self {

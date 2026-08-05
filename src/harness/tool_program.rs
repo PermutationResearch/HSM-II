@@ -150,6 +150,12 @@ pub struct ProgramExecutor {
     default_timeout_secs: u64,
 }
 
+impl Default for ProgramExecutor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ProgramExecutor {
     pub fn new() -> Self {
         Self {
@@ -283,7 +289,7 @@ impl ProgramExecutor {
             // Track effects
             if result.effect != EffectType::ReadOnly {
                 total_effect = match (&total_effect, &result.effect) {
-                    (EffectType::ReadOnly, other) => other.clone(),
+                    (EffectType::ReadOnly, other) => *other,
                     (_, EffectType::CodeExecution) => EffectType::CodeExecution,
                     (EffectType::FileModification, _) => EffectType::FileModification,
                     _ => total_effect,

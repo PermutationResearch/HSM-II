@@ -403,7 +403,7 @@ pub(crate) fn evaluate_assignment(
         BigDecimal::from(1) - sum
     };
     if delta > tolerance
-        || !selected_support.is_some_and(|value| value > zero)
+        || selected_support.is_none_or(|value| value <= zero)
         || drawn_task_id != Some(selected_task_id)
     {
         return fallback("malformed_propensities");

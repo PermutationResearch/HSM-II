@@ -52,7 +52,7 @@ pub fn extract_learnings(turns: &[ConversationTurn]) -> Vec<ConversationLearning
 
     // Strategy 1: Look for user corrections
     for window in turns.windows(2) {
-        if let Some(user_turn) = window.get(0) {
+        if let Some(user_turn) = window.first() {
             if let Some(agent_turn) = window.get(1) {
                 if user_turn.role == "user" && agent_turn.role == "assistant" {
                     if let Some(learning) = detect_correction_learning(user_turn, agent_turn) {
@@ -111,7 +111,7 @@ fn detect_correction_learning(
             return Some(ConversationLearning {
                 insight: source_desc.to_string(),
                 rule: user_turn.content.clone(),
-                when_to_apply: format!("When encountering similar queries about this topic"),
+                when_to_apply: "When encountering similar queries about this topic".to_string(),
                 confidence: 0.7,
                 source: LearningSource::UserCorrection,
                 scope: "contextual".into(),

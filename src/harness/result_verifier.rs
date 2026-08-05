@@ -76,10 +76,8 @@ pub fn verify_query_result(
     result: &QueryResult,
     context: &VerificationContext,
 ) -> VerificationResult {
-    let mut checks = Vec::new();
-
     // Check 1: Zero rows
-    checks.push(check_zero_rows(result, context));
+    let mut checks = vec![check_zero_rows(result, context)];
 
     // Check 2: Unexpected row count
     checks.push(check_row_count(result, context));
@@ -114,9 +112,7 @@ pub fn verify_query_result(
 
     let assessment = if has_critical {
         Assessment::Reject
-    } else if has_error {
-        Assessment::Investigate
-    } else if has_warning {
+    } else if has_error || has_warning {
         Assessment::Investigate
     } else {
         Assessment::Accept

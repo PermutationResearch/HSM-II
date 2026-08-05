@@ -131,7 +131,7 @@ pub async fn authenticate_daemon(
     let Some(ref pool) = st.company_db else {
         return Err(no_db_error());
     };
-    let mut tx = pool.begin().await.map_err(|error| backend_error(error))?;
+    let mut tx = pool.begin().await.map_err(backend_error)?;
     let identity = authenticate_daemon_tx(&mut tx, headers, company_id).await?;
     tx.commit().await.map_err(backend_error)?;
     Ok(identity)

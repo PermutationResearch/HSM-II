@@ -2313,7 +2313,7 @@ impl VcsBrokerVault {
     ) -> Result<VcsBrokerPrivateWorkspace, String> {
         let workspace = self.private_workspace_paths(envelope)?;
         let stage_root = &workspace.stage_root;
-        if std::fs::symlink_metadata(&stage_root).is_ok() {
+        if std::fs::symlink_metadata(stage_root).is_ok() {
             return Err("VCS broker staging entry already exists".to_string());
         }
         let staging_entries = std::fs::read_dir(&self.staging)
@@ -2323,7 +2323,7 @@ impl VcsBrokerVault {
             return Err("VCS broker staging quota is exhausted".to_string());
         }
         create_private_broker_directory(
-            &stage_root,
+            stage_root,
             self.broker_uid,
             self.broker_gid,
             "staging entry",
@@ -4324,7 +4324,7 @@ fn verify_opened_identity(
     let metadata = opened
         .metadata()
         .map_err(|error| format!("VCS broker repository {kind} identity failed: {error}"))?;
-    if metadata.dev() != observed.st_dev as u64 || metadata.ino() != observed.st_ino as u64 {
+    if metadata.dev() != observed.st_dev as u64 || metadata.ino() != observed.st_ino {
         return Err(format!(
             "VCS broker repository {kind} changed before it was opened"
         ));

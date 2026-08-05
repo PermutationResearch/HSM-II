@@ -226,6 +226,12 @@ async fn stop_managed_process(id: &str, kind: &str) -> ToolOutput {
 
 pub struct CompanyUriResolveTool;
 
+impl Default for CompanyUriResolveTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CompanyUriResolveTool {
     pub fn new() -> Self {
         Self
@@ -266,6 +272,12 @@ impl Tool for CompanyUriResolveTool {
 }
 
 pub struct LspBridgeRequestTool;
+
+impl Default for LspBridgeRequestTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl LspBridgeRequestTool {
     pub fn new() -> Self {
@@ -330,6 +342,12 @@ impl Tool for LspBridgeRequestTool {
 
 pub struct DapBridgeRequestTool;
 
+impl Default for DapBridgeRequestTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl DapBridgeRequestTool {
     pub fn new() -> Self {
         Self
@@ -390,6 +408,12 @@ impl Tool for DapBridgeRequestTool {
 
 pub struct WorktreeSwarmPlanTool;
 
+impl Default for WorktreeSwarmPlanTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WorktreeSwarmPlanTool {
     pub fn new() -> Self {
         Self
@@ -441,6 +465,12 @@ impl Tool for WorktreeSwarmPlanTool {
 }
 
 pub struct EditPreviewCreateTool;
+
+impl Default for EditPreviewCreateTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl EditPreviewCreateTool {
     pub fn new() -> Self {
@@ -508,6 +538,12 @@ impl Tool for EditPreviewCreateTool {
 }
 
 pub struct EditResolveApplyTool;
+
+impl Default for EditResolveApplyTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl EditResolveApplyTool {
     pub fn new() -> Self {
@@ -580,6 +616,12 @@ impl Tool for EditResolveApplyTool {
 }
 
 pub struct MemoryCheckpointActionTool;
+
+impl Default for MemoryCheckpointActionTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl MemoryCheckpointActionTool {
     pub fn new() -> Self {

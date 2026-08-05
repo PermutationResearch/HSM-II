@@ -168,8 +168,7 @@ async fn derive_claimed_trace(
             format!(
                 "unsupported trace derivation schema: {}",
                 header.derivation_schema
-            )
-            .into(),
+            ),
         ));
     }
 
