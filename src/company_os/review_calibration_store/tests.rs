@@ -118,18 +118,13 @@ async fn runtime_cannot_rewrite_review_authority_or_forge_policy_candidates(pool
     let artifact = seed_artifact(&pool).await;
     let owner_token = seed_owner(&pool, artifact.company_id).await;
     let owner_token_id = attest_human(&pool, artifact.company_id, "review-owner").await;
-    let runtime_token_update: bool = sqlx::query_scalar(
-        "SELECT has_table_privilege('hsm_company_runtime','company_principal_tokens','UPDATE')",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let runtime_agent_update: bool = sqlx::query_scalar(
-        "SELECT has_table_privilege('hsm_company_runtime','company_agents','UPDATE')",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    // This test owns exactly one privilege claim: the runtime may not forge
+    // review-policy candidates. It used to also assert that the runtime RETAINS
+    // UPDATE on company_principal_tokens and company_agents, as a contrast case
+    // — but those grants belong to hsm-7pr8, which is narrowing them table by
+    // table (slices 1 and 2 already revoked the token grant). Asserting another
+    // bead's in-flight posture here made this test fail for a change it does not
+    // describe, so the contrast is gone and only the claim remains.
     let runtime_candidate_insert: bool = sqlx::query_scalar(
         "SELECT has_table_privilege('hsm_company_runtime','company_review_policy_candidates','INSERT')",
     )
@@ -137,8 +132,8 @@ async fn runtime_cannot_rewrite_review_authority_or_forge_policy_candidates(pool
     .await
     .unwrap();
     assert!(
-        runtime_token_update && runtime_agent_update && !runtime_candidate_insert,
-        "ordinary identity lifecycle may remain runtime-owned, but candidate eligibility may not"
+        !runtime_candidate_insert,
+        "candidate eligibility must not be runtime-writable"
     );
 
     let mut candidate_tx = pool.begin().await.unwrap();
@@ -178,29 +173,51 @@ async fn runtime_cannot_rewrite_review_authority_or_forge_policy_candidates(pool
     .is_err());
     drop(candidate_tx);
 
-    let mut tx = pool.begin().await.unwrap();
+    let attacker_bearer = "attacker-controlled-review-bearer";
+    const REWRITE_TOKEN: &str = "UPDATE company_principal_tokens SET principal='attacker',token_hash=encode(sha256(convert_to($2,'UTF8')),'hex') WHERE company_id=$1 AND id=$3";
+    const REWRITE_AGENT: &str = "UPDATE company_agents SET name='attacker',role='owner' WHERE company_id=$1 AND id=(SELECT company_agent_id FROM company_review_human_authorities WHERE company_id=$1 AND principal_token_id=$2)";
+
+    // hsm-7pr8 slice 2 revoked the runtime's DML on company_principal_tokens,
+    // so the identity rewrite this test simulates is now refused a layer
+    // earlier — at the grant, before any trigger runs. Assert that first,
+    // because it is the stronger property and it did not exist before.
+    let mut denied_tx = pool.begin().await.unwrap();
     sqlx::query("SET LOCAL ROLE hsm_company_runtime")
+        .execute(&mut *denied_tx)
+        .await
+        .unwrap();
+    let refused = sqlx::query(REWRITE_TOKEN)
+        .bind(artifact.company_id)
+        .bind(attacker_bearer)
+        .bind(owner_token_id)
+        .execute(&mut *denied_tx)
+        .await
+        .expect_err("the runtime role must not be able to rewrite a principal token");
+    assert_eq!(
+        refused.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("42501"),
+        "expected insufficient_privilege, got {refused}"
+    );
+    drop(denied_tx);
+
+    // The revocation evidence remains the defense against anyone who CAN write
+    // the identity tables — the migration owner, or the runtime again if a
+    // future grant change re-opens it — so keep exercising it from a role that
+    // still has the privilege.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(REWRITE_TOKEN)
+        .bind(artifact.company_id)
+        .bind(attacker_bearer)
+        .bind(owner_token_id)
         .execute(&mut *tx)
         .await
         .unwrap();
-    let attacker_bearer = "attacker-controlled-review-bearer";
-    sqlx::query(
-        "UPDATE company_principal_tokens SET principal='attacker',token_hash=encode(sha256(convert_to($2,'UTF8')),'hex') WHERE company_id=$1 AND id=$3",
-    )
-    .bind(artifact.company_id)
-    .bind(attacker_bearer)
-    .bind(owner_token_id)
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    sqlx::query(
-        "UPDATE company_agents SET name='attacker',role='owner' WHERE company_id=$1 AND id=(SELECT company_agent_id FROM company_review_human_authorities WHERE company_id=$1 AND principal_token_id=$2)",
-    )
-    .bind(artifact.company_id)
-    .bind(owner_token_id)
-    .execute(&mut *tx)
-    .await
-    .unwrap();
+    sqlx::query(REWRITE_AGENT)
+        .bind(artifact.company_id)
+        .bind(owner_token_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     sqlx::query("SET LOCAL ROLE hsm_review_ledger_owner")
         .execute(&mut *tx)
         .await
