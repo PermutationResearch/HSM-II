@@ -94,22 +94,46 @@
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(180px, 1fr);
-  gap: 1px;
-  background: var(--cos-border);
+  gap: 0;
+  background: var(--cos-bg);
   overflow: auto;
   flex: 1;
+  /*
+   * The implicit row must be sized by its CONTENT, not stretched to the scroll container. Left
+   * to stretch (the default), every column box is clamped to the visible height while its cards
+   * render past it, so column backgrounds and separators stop partway down and the rest of the
+   * board scrolls over bare panel. `align-content: start` does NOT fix this — the row still
+   * resolves to the container height — and `minmax(100%, max-content)` collapses. `max-content`
+   * is the one that works: column height then equals the scrollable height exactly.
+   */
+  grid-auto-rows: max-content;
 }
 
 [data-attune-root="company-os-kanban"] .cos-columns[hidden] {
   display: none;
 }
 
+/*
+ * Separators are per-column borders rather than a 1px grid gap over a border-coloured container
+ * background: now that columns are content-height, a short board would otherwise leave a slab of
+ * raw border colour below them.
+ */
 [data-attune-root="company-os-kanban"] .cos-column {
   background: var(--cos-bg);
   padding: 10px;
   min-height: 120px;
+  border-right: 1px solid var(--cos-border);
 }
 
+[data-attune-root="company-os-kanban"] .cos-column:last-child {
+  border-right: none;
+}
+
+/*
+ * Pinned so you can still tell which column you are looking at deep in a long board. The
+ * negative margins cancel the column's own padding so the sticky bar spans the full column
+ * width and its opaque background hides cards passing underneath.
+ */
 [data-attune-root="company-os-kanban"] .cos-column-head {
   display: flex;
   justify-content: space-between;
@@ -118,7 +142,12 @@
   color: var(--cos-muted);
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  padding-bottom: 8px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--cos-bg);
+  margin: -10px -10px 0;
+  padding: 10px 10px 8px;
 }
 
 [data-attune-root="company-os-kanban"] .cos-card {

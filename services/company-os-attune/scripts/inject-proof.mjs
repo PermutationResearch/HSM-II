@@ -200,6 +200,24 @@ async function main() {
       JSON.stringify(columnCounts),
     );
 
+    // A long board used to render its cards OUTSIDE the column boxes: the grid's implicit row
+    // was stretched to the scroll container, so column backgrounds and separators stopped at the
+    // fold and the rest scrolled over bare panel, headers included. These two computed values
+    // are what keep that fixed; assert them rather than the symptom, which needs a tall board.
+    const scrollLayout = await evaluate(
+      cdp,
+      `JSON.stringify({
+         rows: getComputedStyle(document.querySelector('[data-attune-root="company-os-kanban"] .cos-columns')).gridAutoRows,
+         head: getComputedStyle(document.querySelector('[data-attune-root="company-os-kanban"] .cos-column-head')).position,
+       })`,
+    );
+    const layout = JSON.parse(scrollLayout);
+    check(
+      "columns size to content and headers stay pinned when scrolled",
+      layout.rows === "max-content" && layout.head === "sticky",
+      scrollLayout,
+    );
+
     const humanBadge = await evaluate(
       cdp,
       `!!document.querySelector('[data-attune-root="company-os-kanban"] .cos-badge.cos-human')`,
