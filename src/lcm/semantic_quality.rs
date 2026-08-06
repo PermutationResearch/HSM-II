@@ -266,8 +266,36 @@ fn file_reference_pattern() -> &'static regex::Regex {
 /// first lines, governance-receipt lines, and prior compaction pointers — so
 /// the scorer can verify preservation by exact evidence containment.
 pub fn inventory_markers<'a>(turns: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<Marker> {
+    inventory_markers_with_rules(turns, &[])
+}
+
+/// A learned, deterministic inventory rule (the `compaction_guideline`
+/// self-improvement surface, bead hsm-lcm-frontier-compaction-08o5.5): any
+/// line containing `pattern` (case-insensitive substring — no regex, no
+/// execution) is inventoried as a marker of `kind`. Rules only ADD markers;
+/// they can never remove or reclassify what the built-in inventory finds, so
+/// an adopted rule can only make the admission gate stricter.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GuidelineRule {
+    pub kind: MarkerKind,
+    pub pattern: String,
+}
+
+/// [`inventory_markers`] plus company-adopted [`GuidelineRule`]s.
+pub fn inventory_markers_with_rules<'a>(
+    turns: impl IntoIterator<Item = (&'a str, &'a str)>,
+    rules: &[GuidelineRule],
+) -> Vec<Marker> {
+    let lowered_rules: Vec<(MarkerKind, String)> = rules
+        .iter()
+        .filter(|rule| rule.pattern.len() >= 3)
+        .map(|rule| (rule.kind, rule.pattern.to_lowercase()))
+        .collect();
     let mut seen = std::collections::HashSet::new();
     let mut markers = Vec::new();
+    // Rule hits are collected separately and merged only if the built-in
+    // inventory found something (see the invariant note at the merge site).
+    let mut rule_candidates: Vec<(MarkerKind, String)> = Vec::new();
     let mut push = |kind: MarkerKind, evidence: String| {
         if !evidence.is_empty() && seen.insert((kind, evidence.clone())) {
             markers.push(Marker { kind, evidence });
@@ -301,9 +329,29 @@ pub fn inventory_markers<'a>(turns: impl IntoIterator<Item = (&'a str, &'a str)>
                     push(kind, bounded_evidence(trimmed));
                 }
             }
+            for (kind, pattern) in &lowered_rules {
+                if lower.contains(pattern.as_str()) {
+                    rule_candidates.push((*kind, bounded_evidence(trimmed)));
+                }
+            }
         }
         for found in file_reference_pattern().find_iter(content) {
             push(MarkerKind::FileReference, bounded_evidence(found.as_str()));
+        }
+    }
+    // Rules may only STRENGTHEN an already-scoreable window. A window with no
+    // built-in markers scores `NotApplicable` and `admit_compaction` refuses
+    // it (fail closed); letting a rule add the first marker would make that
+    // window scoreable and could flip the refusal into an admission — the
+    // exact inversion of the "rules only make the gate stricter" invariant.
+    // Adding markers to an already-scoreable window can only preserve or
+    // worsen its verdict, never improve it.
+    drop(push); // release the closure's mutable borrow of `markers`
+    if !markers.is_empty() {
+        for (kind, evidence) in rule_candidates {
+            if !evidence.is_empty() && seen.insert((kind, evidence.clone())) {
+                markers.push(Marker { kind, evidence });
+            }
         }
     }
     markers

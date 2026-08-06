@@ -536,3 +536,85 @@ async fn server_requested_delay_precedes_retry_and_clone_is_value_identical() {
     assert_eq!(seen[0].0, seen[1].0);
     assert_eq!(seen[0].2, seen[1].2);
 }
+
+#[tokio::test]
+async fn deferred_compaction_lane_installs_and_emits_receipt_event() {
+    use hsm_agent_context::{
+        CompactionGate, CompactionPlan, ContextConfig, DeferredConfig, GateDecision, GateMarker,
+        GateProposal, SummaryProvider, TranscriptItem,
+    };
+    use hsm_agent_core::{EventSink, Prompt, TurnCancellation, TurnExecutor};
+    use hsm_agent_transport::DeferredCompactionLane;
+
+    struct AdmitAll;
+    impl CompactionGate for AdmitAll {
+        fn admit(&self, _markers: &[GateMarker], _proposal: &GateProposal) -> GateDecision {
+            GateDecision {
+                admitted: true,
+                refusal_reason: None,
+                receipt: serde_json::json!({ "gate": "admit-all" }),
+            }
+        }
+    }
+    struct FixedSummary;
+    impl SummaryProvider for FixedSummary {
+        fn summarize(&self, _plan: &CompactionPlan) -> String {
+            "deferred summary".to_owned()
+        }
+        fn inventory(&self, _plan: &CompactionPlan) -> Vec<GateMarker> {
+            Vec::new()
+        }
+        fn rollback_pointer(&self, _plan: &CompactionPlan) -> String {
+            "leaf-1".to_owned()
+        }
+    }
+
+    let provider = ScriptedProvider::new((1..=5).map(|i| ok(&format!("answer {i}"))).collect());
+    let mut turn_executor = executor(provider, RecoveryCapability::ReconcileOnly)
+        // compact_at_percent 0 => the soft threshold is always crossed while
+        // the real window stays far away (no forced path in this test).
+        .context_config(ContextConfig {
+            compact_at_percent: 0,
+            ..ContextConfig::default()
+        })
+        .deferred_compaction(DeferredCompactionLane::new(
+            DeferredConfig::default(),
+            Arc::new(AdmitAll),
+            Arc::new(FixedSummary),
+        ));
+    let (events, mut stream) = EventSink::channel("deferred-session".to_owned());
+
+    for i in 1..=5 {
+        turn_executor
+            .execute(
+                Prompt::from(format!("question {i}")),
+                &events,
+                TurnCancellation::new(),
+            )
+            .await
+            .unwrap();
+    }
+
+    // The committed history contains the gate-admitted compaction summary,
+    // and the turns recorded during observation survived installation.
+    let items = turn_executor.context().items();
+    assert!(items
+        .iter()
+        .any(|item| matches!(item, TranscriptItem::Compaction { .. })));
+
+    drop(events);
+    let mut lifecycle = Vec::new();
+    while let Some(event) = stream.recv().await {
+        if matches!(event.kind, AgentEventKind::ContextCompaction) {
+            let payload: serde_json::Value = serde_json::from_str(event.payload.get()).unwrap();
+            lifecycle.push(payload["outcome"].as_str().unwrap_or_default().to_owned());
+            if payload["outcome"] == "installed" {
+                assert_eq!(payload["phase"], "turn_commit");
+                assert!(payload["receipt"]["gate"]["admitted"].as_bool().unwrap());
+                assert_eq!(payload["validation"]["mode"], "deferred");
+                assert!(payload["validation"]["misses"].as_array().unwrap().is_empty());
+            }
+        }
+    }
+    assert_eq!(lifecycle, vec!["planned".to_owned(), "installed".to_owned()]);
+}
