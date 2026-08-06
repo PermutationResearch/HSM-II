@@ -48,13 +48,38 @@ sidecar does **not** close it; only quitting the host app does. `overlay` mode h
 npm install
 npm run build            # or use `node --import tsx/esm src/index.ts` during development
 
-# what can I attach to, and is Company OS reachable?
-node dist/index.js hosts
-node dist/index.js doctor --host claude
+# start here: checks Node, the API, your company id, and a real read — and if no company id
+# is set, lists the ones this API can serve
+node dist/index.js doctor
+export HSM_COMPANY_ID=<one of the ids it printed>
+```
 
-# Claude Desktop must be fully quit first — Electron reads the flag at startup
+Then pick a mode.
+
+**Its own floating window** — works over any app, including ones with no Chromium at all
+(the ChatGPT/Codex desktop app is native Swift). This is a separate always-on-top panel: it
+floats *over* whatever you are using rather than attaching to it.
+
+```bash
+node dist/index.js overlay --attunement company-os-kanban
+```
+
+**Injected into an Electron host** — the attunement lives inside the app's own window, toggled
+with Cmd+Shift+K. Read "What `--launch` costs you" below first; the host must be fully quit,
+since Electron reads the debug flag only at startup.
+
+```bash
 node dist/index.js run --host claude --attunement company-os-kanban --launch
 ```
+
+`scripts/attune-claude.sh` does the quit-wait-relaunch dance for Claude Desktop in one step.
+Run it from a real terminal, never from inside a Claude session — quitting Claude would kill
+the session issuing the command.
+
+Both modes refuse to open a window when Company OS cannot actually serve a read, and say what
+to fix; `--skip-preflight` overrides that. A panel that opens and then shows an error card
+cannot tell you whether the attunement or the platform is broken, which is the whole reason
+the check exists.
 
 Edit `attunements/company-os-kanban/style.css` and save: the change is re-applied live, with no
 reload of the host app. Ctrl-C detaches and removes the injected UI.
