@@ -1826,9 +1826,16 @@ async fn run_self_improvement_cycle_with_config(
         }
 
         // 2. Replay every freshly-proposed proposal.
+        //    `compaction_guideline` proposals are excluded: their patch is a
+        //    marker-inventory rule, not an instruction/skill patch, and this
+        //    generic replay engine cannot evaluate one. Left in scope it would
+        //    stamp them `replay_failed` and permanently strand the governed
+        //    lifecycle in `company_os::compaction_guidelines::replay_proposal`,
+        //    which owns their static replay check.
         let proposed: Vec<Uuid> = sqlx::query_scalar(
             r#"SELECT id FROM self_improvement_proposals
                WHERE company_id = $1 AND status = 'proposed'
+                 AND target_surface <> 'compaction_guideline'
                ORDER BY created_at ASC LIMIT $2"#,
         )
         .bind(company_id)

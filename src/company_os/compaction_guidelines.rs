@@ -30,16 +30,26 @@ use uuid::Uuid;
 
 use crate::eval::CompactionFailurePair;
 use crate::lcm::semantic_quality::{
-    self, admit_compaction, CompactionProposal, GuidelineRule, MarkerKind,
+    self, admit_compaction, CompactionProposal, GuidelineRule, Marker, MarkerKind,
+    MAX_EVIDENCE_CHARS,
 };
 
 pub const COMPACTION_GUIDELINE_SURFACE: &str = "compaction_guideline";
 
 /// Deterministically derive a candidate rule from one failure pair: the
-/// first missed keyword of length >= 3 becomes the pattern. Path-shaped
-/// keywords (containing `/`) classify as `FileReference`; everything else is
-/// a `HandoffFact` (a fact later steps needed). Returns `None` when the pair
-/// carries no usable keyword or no needed span (nothing to learn from).
+/// first missed keyword of length >= 3 becomes the pattern. Returns `None`
+/// when the pair carries no usable keyword or no needed span (nothing to
+/// learn from).
+///
+/// The kind is always [`MarkerKind::Constraint`], and that is load-bearing
+/// rather than cosmetic. `score_compaction` only escalates to `Verdict::Fail`
+/// (which `admit_compaction` refuses) when a *critical* marker is lost;
+/// `CRITICAL_MARKERS` contains `Constraint` but not `FileReference` or
+/// `HandoffFact`. A rule tagged with a non-critical kind would degrade to
+/// `Verdict::Degraded` on loss — which is admitted — so the rule could never
+/// cause the refusal it was learned for, leaving the whole surface inert. A
+/// learned guideline is semantically a preservation constraint ("this span
+/// must survive compaction"), so `Constraint` is both correct and effective.
 pub fn derive_rule(pair: &CompactionFailurePair) -> Option<GuidelineRule> {
     if pair.needed_spans.is_empty() {
         return None;
@@ -50,15 +60,32 @@ pub fn derive_rule(pair: &CompactionFailurePair) -> Option<GuidelineRule> {
         .find(|k| k.trim().len() >= 3)?
         .trim()
         .to_lowercase();
-    let kind = if keyword.contains('/') {
-        MarkerKind::FileReference
-    } else {
-        MarkerKind::HandoffFact
-    };
     Some(GuidelineRule {
-        kind,
+        kind: MarkerKind::Constraint,
         pattern: keyword,
     })
+}
+
+/// The collector records dropped spans as `"{role}: {content}"`, but the
+/// real marker inventory only ever sees `content` (the role is a separate
+/// tuple element). Leaving the prefix on would make `summary.contains(...)`
+/// fail for EVERY rule marker — no summary reproduces a role label — so the
+/// evidence would always read as lost and the replay's refusal check would
+/// be vacuously true again, just by a different route.
+fn strip_role_prefix(span: &str) -> &str {
+    const ROLES: [&str; 7] = [
+        "user",
+        "assistant",
+        "system",
+        "tool",
+        "summary",
+        "file",
+        "compaction_pointer",
+    ];
+    match span.split_once(": ") {
+        Some((head, rest)) if ROLES.contains(&head.trim().to_lowercase().as_str()) => rest,
+        _ => span,
+    }
 }
 
 /// Outcome of the static replay check for one candidate rule.
@@ -78,19 +105,41 @@ pub struct GuidelineReplay {
 /// the pair's actual (evidence-lacking) compacted response as the summary
 /// must refuse. Both checks are pure evaluation over recorded evidence.
 pub fn replay_rule(pair: &CompactionFailurePair, rule: &GuidelineRule) -> GuidelineReplay {
-    let rules = std::slice::from_ref(rule);
-    let markers = semantic_quality::inventory_markers_with_rules(
-        pair.needed_spans
-            .iter()
-            .map(|span| ("assistant", span.as_str())),
-        rules,
-    );
+    // Build the rule's markers directly rather than through
+    // `inventory_markers_with_rules`: that function deliberately drops rule
+    // hits in a window with no built-in markers (rules may only strengthen an
+    // already-scoreable window), and a bare needed span usually has none. The
+    // question this replay asks is narrower and unaffected by that guard —
+    // "if this rule's marker were inventoried, would the compacted response
+    // have lost it?" — so the marker is constructed from the rule itself,
+    // bounded identically to the real inventory so `summary.contains` compares
+    // like for like.
+    let pattern = rule.pattern.to_lowercase();
+    let markers: Vec<Marker> = pair
+        .needed_spans
+        .iter()
+        .filter(|span| span.to_lowercase().contains(&pattern))
+        .map(|span| Marker {
+            kind: rule.kind,
+            evidence: strip_role_prefix(span)
+                .trim()
+                .chars()
+                .take(MAX_EVIDENCE_CHARS)
+                .collect(),
+        })
+        .collect();
     let span_inventoried = !markers.is_empty();
 
+    // preserved_recent_turns MUST satisfy MIN_PRESERVED_RECENT_TURNS. Below
+    // it, `admit_compaction` refuses on that structural precondition before
+    // it ever consults the marker verdict, so `lossy_summary_refused` would
+    // be vacuously true and the replay check would prove nothing about
+    // evidence loss. Saturating it isolates the marker verdict as the only
+    // thing this replay is testing.
     let proposal = CompactionProposal {
         summary: pair.compacted_response.clone(),
         source_ids: vec![format!("pair-{}-turn-{}", pair.task_id, pair.turn_index)],
-        preserved_recent_turns: 1,
+        preserved_recent_turns: semantic_quality::MIN_PRESERVED_RECENT_TURNS,
         pre_compaction_leaf: format!("pair-{}-leaf", pair.task_id),
     };
     let admission = admit_compaction(&markers, &proposal);
@@ -236,16 +285,19 @@ pub async fn deactivate_guideline(pool: &PgPool, guideline_id: Uuid) -> anyhow::
     .bind(guideline_id)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some(proposal_id) = proposal_id {
-        sqlx::query(
-            r#"UPDATE self_improvement_proposals
-               SET status = 'rolled_back', updated_at = now()
-               WHERE id = $1"#,
-        )
-        .bind(proposal_id)
-        .execute(&mut *tx)
-        .await?;
-    }
+    // A silent no-op would report a rollback that never happened, leaving the
+    // rule active AND the proposal un-rolled-back. Fail loudly instead.
+    let Some(proposal_id) = proposal_id else {
+        anyhow::bail!("guideline {guideline_id} is not active; nothing was rolled back");
+    };
+    sqlx::query(
+        r#"UPDATE self_improvement_proposals
+           SET status = 'rolled_back', updated_at = now()
+           WHERE id = $1"#,
+    )
+    .bind(proposal_id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -292,19 +344,40 @@ mod tests {
     }
 
     #[test]
-    fn derive_rule_classifies_paths_and_facts() {
-        let path_pair = pair(&["crates/vcs-broker"], &["assistant: it lives in crates/vcs-broker"]);
-        let rule = derive_rule(&path_pair).expect("rule");
-        assert_eq!(rule.kind, MarkerKind::FileReference);
-        assert_eq!(rule.pattern, "crates/vcs-broker");
-
-        let fact_pair = pair(&["postgres"], &["assistant: we chose postgres"]);
-        let rule = derive_rule(&fact_pair).expect("rule");
-        assert_eq!(rule.kind, MarkerKind::HandoffFact);
+    fn derive_rule_always_emits_a_critical_constraint() {
+        // Every derived rule must carry a CRITICAL kind, otherwise losing its
+        // evidence only degrades (which is admitted) and the rule can never
+        // cause the refusal it was learned for.
+        for p in [
+            pair(&["crates/vcs-broker"], &["assistant: it lives in crates/vcs-broker"]),
+            pair(&["postgres"], &["assistant: we chose postgres"]),
+        ] {
+            let rule = derive_rule(&p).expect("rule");
+            assert_eq!(rule.kind, MarkerKind::Constraint);
+            assert!(
+                semantic_quality::CRITICAL_MARKERS.contains(&rule.kind),
+                "a non-critical rule kind would make the surface inert"
+            );
+        }
+        assert_eq!(
+            derive_rule(&pair(&["crates/vcs-broker"], &["assistant: crates/vcs-broker"]))
+                .unwrap()
+                .pattern,
+            "crates/vcs-broker"
+        );
 
         // Nothing to learn from: no needed span, or keyword too short.
         assert!(derive_rule(&pair(&["postgres"], &[])).is_none());
         assert!(derive_rule(&pair(&["ok"], &["assistant: ok"])).is_none());
+    }
+
+    #[test]
+    fn role_prefixes_are_stripped_from_rule_evidence() {
+        assert_eq!(strip_role_prefix("assistant: we chose postgres"), "we chose postgres");
+        assert_eq!(strip_role_prefix("user: hello"), "hello");
+        // Not a role label: left intact (a real summary line may contain ": ").
+        assert_eq!(strip_role_prefix("Decision: ship it"), "Decision: ship it");
+        assert_eq!(strip_role_prefix("no colon here"), "no colon here");
     }
 
     #[test]
@@ -318,6 +391,101 @@ mod tests {
             "the evidence-lacking compacted response must be refused"
         );
         assert!(replay.passed);
+    }
+
+    /// The invariant the whole surface rests on. Mutation-checked: revert the
+    /// `if !markers.is_empty()` guard in `inventory_markers_with_rules` and
+    /// this fails — a rule makes the markerless window scoreable, its
+    /// evidence is present in the summary, the verdict becomes `Pass`, and a
+    /// window the gate had refused is admitted.
+    #[test]
+    fn a_rule_can_never_rescue_a_window_the_gate_refuses() {
+        // No built-in markers anywhere: no tagged lines, no dotted paths.
+        let window = [("assistant", "we went with postgres in the end")];
+        let baseline = semantic_quality::inventory_markers(window.iter().copied());
+        assert!(baseline.is_empty(), "fixture must be markerless: {baseline:?}");
+
+        let rule = GuidelineRule {
+            kind: MarkerKind::Constraint,
+            pattern: "postgres".into(),
+        };
+        let with_rule = semantic_quality::inventory_markers_with_rules(
+            window.iter().copied(),
+            std::slice::from_ref(&rule),
+        );
+        assert!(
+            with_rule.is_empty(),
+            "a rule must not add the first marker to an unscoreable window: {with_rule:?}"
+        );
+
+        // End to end through the gate: a summary that CONTAINS the evidence
+        // (so the rule's marker would be 'preserved' -> Pass) must still be
+        // refused, exactly as it was before the rule existed.
+        let proposal = CompactionProposal {
+            summary: "we went with postgres in the end".into(),
+            source_ids: vec!["n1".into()],
+            preserved_recent_turns: semantic_quality::MIN_PRESERVED_RECENT_TURNS,
+            pre_compaction_leaf: "leaf".into(),
+        };
+        assert!(!admit_compaction(&baseline, &proposal).admitted);
+        assert!(
+            !admit_compaction(&with_rule, &proposal).admitted,
+            "the rule flipped a refusal into an admission"
+        );
+    }
+
+    /// Rules must still be able to STRENGTHEN a scoreable window: losing the
+    /// rule's evidence has to escalate to a refusal.
+    #[test]
+    fn a_rule_refuses_a_scoreable_window_that_drops_its_evidence() {
+        let window = [(
+            "assistant",
+            "Decision: ship it\nthe broker lives in crates/vcs-broker",
+        )];
+        let rule = GuidelineRule {
+            kind: MarkerKind::Constraint,
+            pattern: "crates/vcs-broker".into(),
+        };
+        let markers = semantic_quality::inventory_markers_with_rules(
+            window.iter().copied(),
+            std::slice::from_ref(&rule),
+        );
+        // Summary keeps the built-in Decision marker but drops the rule's span.
+        let proposal = CompactionProposal {
+            summary: "Decision: ship it".into(),
+            source_ids: vec!["n1".into()],
+            preserved_recent_turns: semantic_quality::MIN_PRESERVED_RECENT_TURNS,
+            pre_compaction_leaf: "leaf".into(),
+        };
+        let without_rule = semantic_quality::inventory_markers(window.iter().copied());
+        assert!(
+            admit_compaction(&without_rule, &proposal).admitted,
+            "baseline: dropping only a non-critical file ref is Degraded -> admitted"
+        );
+        assert!(
+            !admit_compaction(&markers, &proposal).admitted,
+            "with the rule adopted, dropping its evidence must refuse"
+        );
+    }
+
+    /// Mutation-checked: set `preserved_recent_turns` back to 1 and this
+    /// fails — admission would refuse on the structural precondition for
+    /// every input, making the replay check vacuously true.
+    #[test]
+    fn replay_refusal_is_decided_by_markers_not_a_structural_precondition() {
+        // A pair whose compacted response DOES contain the evidence: the
+        // rule's marker is preserved, so the marker verdict is Pass and the
+        // only honest verdict is "this rule does not prove the loss".
+        let mut p = pair(&["postgres"], &["assistant: we chose postgres"]);
+        p.compacted_response = "Decision: we chose postgres after review".into();
+        let rule = derive_rule(&p).expect("rule");
+        let replay = replay_rule(&p, &rule);
+        assert!(replay.span_inventoried);
+        assert!(
+            !replay.lossy_summary_refused,
+            "a summary that PRESERVES the evidence must not count as refused"
+        );
+        assert!(!replay.passed);
     }
 
     #[test]
@@ -356,7 +524,7 @@ mod tests {
         let rules = load_active_rules(&pool, company_id).await.unwrap();
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].pattern, "postgres");
-        assert_eq!(rules[0].kind, MarkerKind::HandoffFact);
+        assert_eq!(rules[0].kind, MarkerKind::Constraint);
 
         deactivate_guideline(&pool, guideline_id).await.unwrap();
         assert!(load_active_rules(&pool, company_id).await.unwrap().is_empty());
