@@ -1,0 +1,26 @@
+[package]
+name = "hsm-asupersync-runtime-adapter"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# Optional so the adapter's MSRV floor stays off the default Company OS
+# resolve. asupersync 0.3.9 pulls sysinfo 0.39.x, which requires rustc 1.95;
+# declaring it unconditionally leaks that floor into every `cargo check`
+# even though the root gates this crate behind `asupersync-runtime`.
+# The root feature turns `runtime` on, so the gated build is unchanged.
+asupersync = { version = "0.3.9", default-features = false, optional = true }
+tokio = { version = "1.36", features = ["macros", "rt", "sync"] }
+uuid = { version = "1.6", features = ["v4"] }
+
+[features]
+default = []
+runtime = ["dep:asupersync"]
+# Lab-evidence only. Upstream's `DetHasher::default()` picks a FIXED seed under
+# `test-internals` and an OS-random one (RandomState + stack address + thread
+# id) otherwise, so trace fingerprints and schedule certificates are only
+# reproducible with this on. Deliberately NOT part of `runtime`: upstream
+# documents the fixed seed as a hash-collision DoS hazard, so it must never
+# reach the production `asupersync-runtime` build.
+lab-determinism = ["runtime", "asupersync/test-internals"]
