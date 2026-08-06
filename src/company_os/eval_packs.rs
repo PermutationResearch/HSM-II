@@ -1169,6 +1169,14 @@ async fn submit_review(
     }
 
     let mut tx = pool.begin().await.map_err(map_db_err)?;
+    // zwzy D1 (agent-principal class): canonical authority lock inside the
+    // handler's own transaction, before the class revalidation.
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let authenticated = require_company_agent_principal_tx(&mut tx, company_id, &headers).await?;
     let reviewer = super::separate_verifier::require_claim_matches_authenticated_verifier(
         &authenticated,

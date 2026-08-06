@@ -215,6 +215,47 @@ test('gate fails closed when a revalidation-equivalent helper stops enforcing de
   })
 })
 
+test('gate fails closed when the admin-only class stops checking the owner/admin role', () => {
+  withFixture(({ fixture, patch }) => {
+    // The admin-only class exists so admission-control and canary routes are not
+    // forced through the generic delegation triple. What makes it an authority
+    // model at all is the ACTIVE owner/admin row check — delete that and the class
+    // authenticates anyone, so it must stop qualifying.
+    //
+    // replaceAll, not replace: admission_control.rs carries this identical SQL in
+    // two functions, and mutating only the first left `require_company_admin`'s own
+    // check intact — the proof passed while testing nothing.
+    patch('src/company_os/admission_control.rs', (source) =>
+      source.replaceAll("lower(role) IN ('owner','admin')", "lower(role) IN ('anyone')"))
+    assertGateRejects(fixture, 'revalidation class admin-only no longer holds')
+  })
+})
+
+test('gate fails closed when the agent-principal class loses its row-locked identity binding', () => {
+  withFixture(({ fixture, patch }) => {
+    // D1 introduced named authority classes so daemons and admins are not forced through
+    // the generic delegation triple. A class must be as unforgiving as the triple it
+    // replaces: `require_company_agent_principal_tx` qualifies only while it still binds
+    // the presented token to a LIVE agent row under a share lock. Drop that lock and the
+    // identity can be revoked between the check and the mutation, so the class must stop
+    // qualifying and take its routes with it.
+    patch('src/company_os/work_package_governance.rs', (source) =>
+      source.replace('FOR SHARE OF token,agent', ''))
+    assertGateRejects(fixture, 'revalidation class agent-principal no longer holds')
+  })
+})
+
+test('gate fails closed when the agent-principal class stops requiring a principal token', () => {
+  withFixture(({ fixture, patch }) => {
+    // The other half of the class: a transport bearer must not satisfy it. If the helper
+    // stops insisting the auth mode is an actual principal token, the class is weaker than
+    // the generic triple and must be refused.
+    patch('src/company_os/work_package_governance.rs', (source) =>
+      source.replace('!= Some("principal_token")', '!= Some("any_bearer_will_do")'))
+    assertGateRejects(fixture, 'revalidation class agent-principal no longer holds')
+  })
+})
+
 test('gate fails closed when the work-package guard stops reading delegation policy', () => {
   withFixture(({ fixture, patch }) => {
     // Work-package handlers split the policy read from the receipt-authoring refusal because the

@@ -570,25 +570,26 @@ async fn confirm_policy(
 
     let mut tx = pool.begin().await.map_err(internal)?;
     let claimed_actor = body.actor.as_deref().unwrap_or("");
-    let (actor, auth) =
-        resolve_admin_principal_tx(&mut tx, company_id, &headers, claimed_actor, "operator")
-            .await?;
-    let is_admin: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+    // zwzy D1 (admin-only class): canonical authority lock inside the handler's
+    // own transaction, before the admin revalidation.
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
     )
-    .bind(company_id)
-    .bind(&actor)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(internal)?;
-    if !is_admin {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(
-                json!({ "error": "only an active company owner or admin may change admission policy" }),
-            ),
-        ));
-    }
+    .await?;
+    // This check used to be inlined here, a verbatim second copy of
+    // `require_company_admin`'s body. Calling the shared helper makes the
+    // authority model verifiable by the inventory's admin-only class instead of
+    // invisible to it, and removes the duplicate SQL.
+    let (actor, auth) = require_company_admin(
+        &mut tx,
+        company_id,
+        &headers,
+        claimed_actor,
+        "only an active company owner or admin may change admission policy",
+    )
+    .await?;
 
     sqlx::query(
         r#"INSERT INTO company_autonomy_policies
@@ -1284,6 +1285,14 @@ async fn apply_override(
 
     let mut tx = pool.begin().await.map_err(internal)?;
     let claimed_actor = body.actor.as_deref().unwrap_or("");
+    // zwzy D1 (admin-only class): canonical authority lock inside the handler's
+    // own transaction, before the admin revalidation.
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
     let (actor, auth) = require_company_admin(
         &mut tx,
         company_id,
@@ -1401,6 +1410,14 @@ async fn rollback_override(
 
     let mut tx = pool.begin().await.map_err(internal)?;
     let claimed_actor = body.actor.as_deref().unwrap_or("");
+    // zwzy D1 (admin-only class): canonical authority lock inside the handler's
+    // own transaction, before the admin revalidation.
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
     let (actor, auth) = require_company_admin(
         &mut tx,
         company_id,

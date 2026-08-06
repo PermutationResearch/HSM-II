@@ -604,7 +604,56 @@ const REVALIDATION_EQUIVALENTS = [
   // (with its admin exemption) extracted verbatim behind the canonical lock.
   'goal_graph_mutation_guard_tx',
 ]
+
+// D1 (decision doc claudedocs/ZWZY_ADMISSION_RATCHET_DECISIONS.md, operator-approved):
+// the generic triple above is ONE authority model, not the definition of authority.
+// The codebase deliberately carries others that are stronger or differently shaped, and
+// bolting the generic triple onto them would change semantics — double-authenticating a
+// daemon or an admin would 403 the supervision and self-improvement loops under the
+// tbh.1 fail-closed defaults.
+//
+// Each class below is verified against its helper's BODY exactly like the generic list:
+// the class does not qualify a route because of its name, it qualifies because the
+// helper still reaches the primitives that make the class an authority model at all.
+// A class whose helper stops doing that fails the gate and takes its routes with it.
+const REVALIDATION_CLASSES = [
+  {
+    name: 'admin-only',
+    // Two helpers, one authority model. Both resolve an admin principal and then
+    // require an ACTIVE owner/admin row — the role check is the model. They are
+    // listed separately (not collapsed) so that weakening either one is reported
+    // against the helper that actually changed.
+    helpers: ['require_company_admin', 'require_admin_tx'],
+    requires: [
+      /resolve_admin_principal_tx\s*\(/,
+      /lower\(role\) IN \('owner','admin'\)/,
+    ],
+    describe: 'admin principal resolution plus an active owner/admin role check',
+  },
+  {
+    name: 'agent-principal',
+    helpers: ['require_company_agent_principal_tx'],
+    // Stronger than the generic triple on identity, and deliberately not
+    // delegation-scoped: the principal acts as ITSELF, so there is no grantor to
+    // consult. It must (a) resolve the principal, (b) insist the auth mode is an
+    // actual principal token rather than a transport bearer, and (c) bind that token
+    // to a live agent row under a share lock so the identity cannot be revoked or
+    // deactivated between the check and the mutation.
+    requires: [
+      /resolve_principal_tx\s*\(/,
+      // The REFUSAL, not the mere mention: `resolve_principal_tx` stamps
+      // "principal_token" into the auth context it builds, so a bare substring
+      // match for that literal stays true even after the guard is deleted. Match
+      // the comparison that does the refusing.
+      /!=\s*Some\("principal_token"\)/,
+      /FOR SHARE OF token,agent/,
+    ],
+    describe: 'token-mode required plus a share-locked active company_agent binding',
+  },
+]
+
 const revalidationHelpers = new Set()
+const revalidationClassOf = new Map()
 // Revalidating and taking the lock are separate properties of the same helper. Conflating them
 // makes deleting the lock invisible, because the helper still revalidates and would still be
 // credited for the lock its callers rely on.
@@ -639,12 +688,54 @@ for (const name of REVALIDATION_EQUIVALENTS) {
     && anyReach(/governance_context_tx\s*\(/)
     && anyReach(/delegation_enforced_tx\s*\(/)
   if (anyReach(/lock_mutation_authority_tx/)) lockingHelpers.add(name)
-  if (revalidates) revalidationHelpers.add(name)
-  else {
+  if (revalidates) {
+    revalidationHelpers.add(name)
+    revalidationClassOf.set(name, 'generic-triple')
+  } else {
     classificationErrors.push(
       'revalidation-equivalent helper no longer resolves identity, scope and delegation inside '
       + `the caller transaction: ${name}`,
     )
+  }
+}
+
+// The D1 classes, verified the same way: locate the helper, follow one level into a
+// transaction-taking delegate, then require every pattern the class is defined by.
+for (const klass of REVALIDATION_CLASSES) {
+  for (const helperName of klass.helpers) {
+    let found = null
+    let siblings = new Map()
+    for (const file of sourceFiles) {
+      const defs = functions(productionSource(readFileSync(file, 'utf8')))
+      const candidate = defs.get(helperName)
+      if (candidate) { found = candidate; siblings = defs; break }
+    }
+    if (!found) {
+      classificationErrors.push(
+        `revalidation class ${klass.name}: helper not found: ${helperName}`,
+      )
+      continue
+    }
+    const reach = [found.body]
+    for (const [siblingName, sibling] of siblings) {
+      if (siblingName === helperName) continue
+      if (!new RegExp(`\\b${siblingName}\\s*\\(`).test(found.body)) continue
+      if (/Transaction\s*<'?_?/.test(sibling.params)) reach.push(sibling.body)
+    }
+    const anyReach = (pattern) => reach.some((body) => pattern.test(body))
+    const ownsTransaction = /Transaction\s*<'?_?/.test(found.params)
+    const missing = klass.requires.filter((pattern) => !anyReach(pattern))
+    if (anyReach(/lock_mutation_authority_tx/)) lockingHelpers.add(helperName)
+    if (ownsTransaction && missing.length === 0) {
+      revalidationHelpers.add(helperName)
+      revalidationClassOf.set(helperName, klass.name)
+    } else {
+      classificationErrors.push(
+        `revalidation class ${klass.name} no longer holds for ${helperName} `
+        + `(${klass.describe}); missing inside the caller transaction: `
+        + `${[...(ownsTransaction ? [] : ['transaction parameter']), ...missing.map(String)].join(', ')}`,
+      )
+    }
   }
 }
 

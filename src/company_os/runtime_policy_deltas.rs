@@ -133,6 +133,16 @@ async fn create_runtime_policy_delta(
         .begin()
         .await
         .map_err(|e| db_err("runtime_policy_deltas", e))?;
+    // zwzy D1 (agent-principal class): take the canonical authority lock inside
+    // the handler's own transaction, before the class revalidation, so this route
+    // can be registered handler-owned and the central guard hands its connection
+    // back before the handler runs.
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
     let authenticated = require_company_agent_principal_tx(&mut tx, company_id, &headers).await?;
     let proposed_by = separate_verifier::require_claim_matches_authenticated_proposer(
         &authenticated,
@@ -211,6 +221,16 @@ async fn verify_runtime_policy_delta(
         .begin()
         .await
         .map_err(|e| db_err("runtime_policy_deltas", e))?;
+    // zwzy D1 (agent-principal class): take the canonical authority lock inside
+    // the handler's own transaction, before the class revalidation, so this route
+    // can be registered handler-owned and the central guard hands its connection
+    // back before the handler runs.
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
     let authenticated = require_company_agent_principal_tx(&mut tx, company_id, &headers).await?;
     let verifier = separate_verifier::require_claim_matches_authenticated_verifier(
         &authenticated,
@@ -353,13 +373,23 @@ async fn review_runtime_policy_delta(
                 Json(json!({
                     "error": format!("invalid decision: {other}; expected approve, reject, or supersede")
                 })),
-            ))
+            ));
         }
     };
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| db_err("runtime_policy_deltas", e))?;
+    // zwzy D1 (agent-principal class): take the canonical authority lock inside
+    // the handler's own transaction, before the class revalidation, so this route
+    // can be registered handler-owned and the central guard hands its connection
+    // back before the handler runs.
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
     let authenticated = require_company_agent_principal_tx(&mut tx, company_id, &headers).await?;
     let reviewed_by = separate_verifier::require_claim_matches_authenticated_verifier(
         &authenticated,

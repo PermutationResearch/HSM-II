@@ -469,6 +469,14 @@ async fn mutate_control(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| db_err("begin canary control", error))?;
+    // zwzy D1 (admin-only class): canonical authority lock inside the handler's
+    // own tenant transaction, before the admin revalidation.
+    crate::company_os::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        crate::company_os::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let (_actor, principal_token) = require_admin_tx(
         &mut tx,
         company_id,

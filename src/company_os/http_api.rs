@@ -733,6 +733,25 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/messages"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/presence"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channel-messages/*/moderation"),
+    // zwzy D1, agent-principal class: these handlers own one transaction and
+    // authenticate with `require_company_agent_principal_tx`, which is stronger
+    // than the generic triple on identity (it demands an actual principal token
+    // and share-locks the token against a live agent row) and deliberately not
+    // delegation-scoped, because the principal acts as itself. Each now takes
+    // the canonical lock first, inside that same transaction.
+    // zwzy D1, admin-only class: admission-control and exploration-canary
+    // mutations authenticate an admin principal and require an ACTIVE
+    // owner/admin row, inside their own transaction. Not delegation-scoped:
+    // admin authority is the model, and layering the generic triple on top
+    // would demand a delegation no operator grants themselves.
+    MutationRoutePattern::template("/api/company/companies/*/admission-control/overrides"),
+    MutationRoutePattern::template("/api/company/companies/*/admission-control/overrides/rollback"),
+    MutationRoutePattern::template("/api/company/companies/*/admission-control/policy/confirm"),
+    MutationRoutePattern::template("/api/company/companies/*/flywheel/exploration-canary"),
+    MutationRoutePattern::template("/api/company/companies/*/runtime-policy/deltas"),
+    MutationRoutePattern::template("/api/company/companies/*/runtime-policy/deltas/*/review"),
+    MutationRoutePattern::template("/api/company/companies/*/runtime-policy/deltas/*/verify"),
+    MutationRoutePattern::template("/api/company/companies/*/eval-reviews/*"),
     MutationRoutePattern::template("/api/company/companies/*/context-canvas/branches"),
     // hsm-20f: post_ack owns its transaction, takes the authority lock and
     // revalidates on it. acknowledge_tx runs in the same transaction, so the
