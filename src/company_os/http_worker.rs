@@ -20,13 +20,28 @@ const NATIVE_RECEIPT_JOIN_TIMEOUT: std::time::Duration = std::time::Duration::fr
 const NATIVE_LIVE_RECEIPT_FAILED_CODE: &str = "native_live_receipt_failed";
 const NATIVE_RECEIPT_MONITOR_TIMEOUT_CODE: &str = "native_receipt_monitor_timeout";
 
-const NATIVE_WORKER_TASK_LOCK_SQL: &str = r#"SELECT state
+const NATIVE_WORKER_TASK_LOCK_SQL: &str = r#"SELECT state, requires_human, capability_refs
        FROM tasks
        WHERE id=$1 AND company_id=$2
        FOR UPDATE"#;
 
 const NATIVE_WORKER_LEASE_HEARTBEAT_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(60);
+
+fn native_worker_admission_row_not_found(
+    stage: &'static str,
+    company_id: Uuid,
+    task_id: Uuid,
+) -> sqlx::Error {
+    tracing::warn!(
+        target: "hsm_worker_admission",
+        %company_id,
+        %task_id,
+        admission_stage = stage,
+        "native worker admission refused before execution_start"
+    );
+    sqlx::Error::RowNotFound
+}
 
 #[cfg(test)]
 type PrivateRecoveryTestAgent = EnhancedPersonalAgent;
@@ -257,6 +272,8 @@ struct NativeWorkerExecutionEnvelope {
     skill_instruction_block: String,
     prompt_raw: String,
     prompt_digest: String,
+    capability_resolution: Value,
+    approval_snapshot: Value,
     budget_agent_id: Uuid,
     budget_agent_name: String,
     budget_agent_role: String,
@@ -450,6 +467,8 @@ fn test_native_worker_execution_envelope(
         skill_instruction_block: String::new(),
         prompt_raw: "test native dispatch".into(),
         prompt_digest: format!("sha256:{:x}", Sha256::digest(b"test native dispatch")),
+        capability_resolution: json!({"admission":"eligible","test_fixture":true}),
+        approval_snapshot: json!({"requires_human":false,"test_fixture":true}),
         budget_agent_id: Uuid::nil(),
         budget_agent_name: actor.into(),
         budget_agent_role: "test".into(),
@@ -494,12 +513,8 @@ pub(crate) async fn begin_native_worker_dispatch_for_test(
         "native_hermes",
         super::worker_lane::WorkerLane::Full,
     );
-    if let Some(identity) = super::spend_identity::resolve_active_spend_agent(
-        pool,
-        company_id,
-        actor,
-    )
-    .await?
+    if let Some(identity) =
+        super::spend_identity::resolve_active_spend_agent(pool, company_id, actor).await?
     {
         envelope.budget_agent_id = identity.id;
         envelope.budget_agent_name = identity.name;
@@ -562,16 +577,59 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope(
 ) -> Result<NativeWorkerDispatchAdmission, sqlx::Error> {
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     if !super::task_admission::lock_task_admission_scope_tx(&mut tx, company_id, task_id).await? {
-        return Err(sqlx::Error::RowNotFound);
+        return Err(native_worker_admission_row_not_found(
+            "task_admission_scope_missing",
+            company_id,
+            task_id,
+        ));
     }
-    let task_state: Option<String> = sqlx::query_scalar(NATIVE_WORKER_TASK_LOCK_SQL)
-        .bind(task_id)
-        .bind(company_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    let Some(task_state) = task_state else {
-        return Err(sqlx::Error::RowNotFound);
+    let task_context: Option<(String, bool, SqlxJson<Value>)> =
+        sqlx::query_as(NATIVE_WORKER_TASK_LOCK_SQL)
+            .bind(task_id)
+            .bind(company_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((task_state, requires_human, capability_refs)) = task_context else {
+        return Err(native_worker_admission_row_not_found(
+            "task_context_missing",
+            company_id,
+            task_id,
+        ));
     };
+    if requires_human {
+        return Err(native_worker_admission_row_not_found(
+            "requires_human",
+            company_id,
+            task_id,
+        ));
+    }
+    if capability_refs.0.as_array().is_some_and(|references| {
+        references.iter().any(|reference| {
+            reference.get("kind").and_then(Value::as_str) == Some("replanner")
+                && reference.get("ref").and_then(Value::as_str)
+                    == Some(super::replanner::PROPOSAL_MARKER)
+        })
+    }) {
+        return Err(native_worker_admission_row_not_found(
+            "recovery_proposal",
+            company_id,
+            task_id,
+        ));
+    }
+    if !super::capability_integrity::unresolved_required_capability_refs_tx(
+        &mut tx,
+        company_id,
+        &capability_refs.0,
+    )
+    .await?
+    .is_empty()
+    {
+        return Err(native_worker_admission_row_not_found(
+            "unresolved_required_capability",
+            company_id,
+            task_id,
+        ));
+    }
     let active: Option<(
         Uuid,
         Option<String>,
@@ -608,7 +666,7 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope(
             .filter(|value| {
                 matches!(
                     value.as_str(),
-                    "native_hermes" | "rlm_repl" | "coding_worker"
+                    "native_hermes" | "rlm_repl" | "coding_worker" | "vendor_cli"
                 )
             })
             .ok_or(sqlx::Error::RowNotFound)?;
@@ -693,7 +751,11 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope(
         ));
     }
     if !matches!(task_state.as_str(), "open" | "in_progress") {
-        return Err(sqlx::Error::RowNotFound);
+        return Err(native_worker_admission_row_not_found(
+            "task_state_not_executable",
+            company_id,
+            task_id,
+        ));
     }
     // Fresh execution admission locks every predecessor before the shared
     // company policy mutex. This is the canonical target -> predecessors ->
@@ -705,14 +767,24 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope(
         .await?
         {
             Ok(_) => {}
-            Err(_) => return Err(sqlx::Error::RowNotFound),
+            Err(_) => {
+                return Err(native_worker_admission_row_not_found(
+                    "checkout_admission_refused",
+                    company_id,
+                    task_id,
+                ));
+            }
         }
     }
     if super::company_capacity::lock_company_capacity_tx(&mut tx, company_id, task_id)
         .await?
         .is_some_and(|capacity| !capacity.available())
     {
-        return Err(sqlx::Error::RowNotFound);
+        return Err(native_worker_admission_row_not_found(
+            "company_capacity_unavailable",
+            company_id,
+            task_id,
+        ));
     }
     let superseded_auto_dispatch_runs: Vec<Uuid> =
         sqlx::query_scalar(NATIVE_WORKER_SUPERSEDE_AUTO_DISPATCH_SQL)
@@ -728,7 +800,11 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope(
     if super::company_capacity::authoritative_running_task_exists_tx(&mut tx, company_id, task_id)
         .await?
     {
-        return Err(sqlx::Error::RowNotFound);
+        return Err(native_worker_admission_row_not_found(
+            "authoritative_run_exists",
+            company_id,
+            task_id,
+        ));
     }
     let claimed_task: Option<Uuid> = sqlx::query_scalar(NATIVE_WORKER_TASK_START_SQL)
         .bind(task_id)
@@ -736,7 +812,11 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope(
         .fetch_optional(&mut *tx)
         .await?;
     if claimed_task != Some(task_id) {
-        return Err(sqlx::Error::RowNotFound);
+        return Err(native_worker_admission_row_not_found(
+            "task_start_update_missing",
+            company_id,
+            task_id,
+        ));
     }
     let inserted: Option<Uuid> = sqlx::query_scalar(NATIVE_WORKER_START_INSERT_SQL)
         .bind(candidate_identity.run_id)
@@ -757,7 +837,11 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope(
         .fetch_optional(&mut *tx)
         .await?;
     if inserted != Some(candidate_identity.run_id) {
-        return Err(sqlx::Error::RowNotFound);
+        return Err(native_worker_admission_row_not_found(
+            "run_insert_missing",
+            company_id,
+            task_id,
+        ));
     }
     super::flywheel_outcome_lineage::bind_authoritative_run_tx(
         &mut tx,
@@ -1420,6 +1504,7 @@ pub(crate) struct ExecuteTaskRow {
     pub(crate) capability_refs: serde_json::Value,
     pub(crate) primary_goal_id: Option<Uuid>,
     pub(crate) parent_task_id: Option<Uuid>,
+    pub(crate) requires_human: bool,
 }
 
 /// Resolve model-visible channel identity only from the canonical task
@@ -1499,6 +1584,25 @@ fn company_worker_supervisor_playbook_enabled() -> bool {
     }
 }
 
+/// The non-negotiable control-plane loop for Company OS operations.
+///
+/// Every worker receives this contract, including when optional prompt blocks
+/// are disabled for an ablation. Read-only work stops after grounded
+/// understanding; mutations must close the loop with verified ledger evidence.
+fn company_os_operator_contract_markdown() -> &'static str {
+    "## Company OS operator contract (mandatory)\n\n\
+     Use Company OS as a governed control plane, not as a bag of API calls.\n\n\
+     - **Identify** — resolve the canonical `company_id`, `task_id`, and `run_id`; never guess or reuse an ID from another workspace.\n\
+     - **Understand** — read operating context and relevant dashboard/task state, search durable memory for institutional facts, and inspect task/run events when history affects the decision.\n\
+     - **Govern** — evaluate policy and human-review requirements before any mutation, costly action, sensitive access, or external side effect. A conversational request is not approval when policy requires an explicit gate.\n\
+     - **Simulate** — for catalog tools, discover then describe the real tool and dry-run it first. For direct mutations without dry-run support, present the bounded intended change and read the current state before execution.\n\
+     - **Authorize** — execute only with the approval required by the active policy. Never manufacture `confirm=true` or treat your own proposal as operator confirmation.\n\
+     - **Execute** — use bounded inputs and stable idempotency keys when supported; do not substitute filesystem or shell guesses for Company OS ledger/catalog tools.\n\
+     - **Verify** — independently re-read the affected resource or immutable events. A successful tool response alone does not prove the requested state.\n\
+     - **Record** — append the outcome and verification evidence to the canonical task trail; append durable memory only for approved reusable facts.\n\n\
+     For a read-only question, complete **Identify → Understand**, cite the evidence used, and stop without creating ledger noise. If identity, authority, or post-action state cannot be established, pause and report the ambiguity instead of claiming completion.\n\n"
+}
+
 /// Supervisor-style orchestration for Company OS workers: one policy brain that plans,
 /// routes evidence gathering by **data modality**, merges results, reflects, and uses
 /// human gates when accuracy or approvals require it. Specialist “agents” here means
@@ -1568,8 +1672,16 @@ pub(crate) fn company_worker_exec_identity_markdown(
     company_id: Uuid,
     task_id: Uuid,
     run_id: Uuid,
+    context_digest: &str,
 ) -> String {
-    company_worker_exec_identity_markdown_with_risk(actor, company_id, task_id, run_id, false)
+    company_worker_exec_identity_markdown_with_risk(
+        actor,
+        company_id,
+        task_id,
+        run_id,
+        true,
+        Some(context_digest),
+    )
 }
 
 fn company_worker_exec_identity_markdown_with_risk(
@@ -1578,6 +1690,7 @@ fn company_worker_exec_identity_markdown_with_risk(
     task_id: Uuid,
     run_id: Uuid,
     high_risk: bool,
+    context_digest: Option<&str>,
 ) -> String {
     let playbook = if company_worker_retrieval_delegation_playbook_enabled() {
         company_worker_retrieval_delegation_playbook_markdown()
@@ -1598,6 +1711,19 @@ fn company_worker_exec_identity_markdown_with_risk(
     } else {
         ""
     };
+    let grounding_gate = if high_risk {
+        let context_marker = context_digest
+            .map(|digest| format!("`[evidence:context:{digest}]`"))
+            .unwrap_or_else(|| "a runtime-provided context evidence marker".to_string());
+        format!(
+            "## Consequential-answer evidence gate\n\n\
+             This run is high risk. Your final answer must include at least one exact evidence marker: \
+             {context_marker} for the exact assembled context, or `[evidence:tool_trace:{run_id}]` after real tool calls. \
+             Unknown, invented, or unrecorded references fail terminal success.\n\n"
+        )
+    } else {
+        String::new()
+    };
     format!(
         "## Your execution identity\n\n\
          - **Actor (you)**: {actor}\n\
@@ -1607,6 +1733,8 @@ fn company_worker_exec_identity_markdown_with_risk(
          When calling company OS tools always pass `company_id`, `task_id`, and `run_id` \
          explicitly using the values above.\n\n\
          {premortem}\
+         {grounding_gate}\
+         {operator_contract}\
          {playbook}\
          {supervisor}\
          ## Available company OS tools\n\
@@ -1651,6 +1779,8 @@ fn company_worker_exec_identity_markdown_with_risk(
          (`http_request`, `webhook_send`, browser tools, catalog tools, …) and governance. Core Company OS does **not** ship a secret auto-advertiser; you build that loop deliberately on top.\n\n\
          {policy}",
         premortem = premortem,
+        grounding_gate = grounding_gate,
+        operator_contract = company_os_operator_contract_markdown(),
         playbook = playbook,
         supervisor = supervisor,
         policy = company_os_clarification_policy_markdown(),
@@ -1892,6 +2022,20 @@ pub(crate) async fn build_worker_context_prefix(
     task: &ExecuteTaskRow,
     actor: &str,
 ) -> String {
+    build_worker_context_prefix_with_report(pool, task, actor)
+        .await
+        .0
+}
+
+/// As [`build_worker_context_prefix`], but also reports what the learned-evidence
+/// injection did, so the run can be assigned to an A/B arm at the point of
+/// injection. Callers that do not measure the self-improvement loop should keep
+/// using the plain variant.
+pub(crate) async fn build_worker_context_prefix_with_report(
+    pool: &PgPool,
+    task: &ExecuteTaskRow,
+    actor: &str,
+) -> (String, crate::company_os::self_improvement::LearnedEvidenceInjection) {
     let cid = task.company_id;
     let mut out = String::with_capacity(4096);
 
@@ -2022,20 +2166,6 @@ pub(crate) async fn build_worker_context_prefix(
     }
     if let Ok(active) = sqlx::query_as::<_, TaskSummaryRow>(
         "SELECT title, state, owner_persona FROM tasks
-    build_worker_context_prefix_with_report(pool, task, actor)
-        .await
-        .0
-}
-
-/// As [`build_worker_context_prefix`], but also reports what the learned-evidence
-/// injection did, so the run can be assigned to an A/B arm at the point of
-/// injection. Callers that do not measure the self-improvement loop should keep
-/// using the plain variant.
-pub(crate) async fn build_worker_context_prefix_with_report(
-    pool: &PgPool,
-    task: &ExecuteTaskRow,
-    actor: &str,
-) -> (String, crate::company_os::self_improvement::LearnedEvidenceInjection) {
          WHERE company_id = $1 AND state IN ('open','in_progress')
          ORDER BY priority DESC, updated_at DESC LIMIT 10",
     )
@@ -2168,8 +2298,26 @@ pub(crate) async fn build_worker_context_prefix_with_report(
     }
 
     // ── Agent memory (this agent's persisted knowledge + shared company memory) ─
-    crate::company_os::memory_arbitrator::append_worker_memory_section(&mut out, pool, cid, actor)
-        .await;
+    // This is the live consumer for the explicitly mapped eval/runtime field;
+    // rendering a setting into prompt copy is not sufficient runtime mapping.
+    match crate::company_os::runtime_policy_apply::active_memory_injection_enabled(pool, cid).await
+    {
+        Ok(Some(false)) => {
+            out.push_str("## Agent memory\n\n*Omitted by the active RuntimePolicy.*\n\n");
+        }
+        Ok(_) => {
+            crate::company_os::memory_arbitrator::append_worker_memory_section(
+                &mut out, pool, cid, actor,
+            )
+            .await;
+        }
+        Err(error) => {
+            tracing::error!(target: "hsm.runtime_policy_apply", company_id=%cid, %error, "memory policy resolution failed; suppressing memory context");
+            out.push_str(
+                "## Agent memory\n\n*Omitted because RuntimePolicy resolution failed.*\n\n",
+            );
+        }
+    }
 
     // ── Learned skills (self-improvement) ─
     // Close the compound loop's runtime arm: inject the currently-applied
@@ -2218,7 +2366,7 @@ pub(crate) async fn execute_worker_inner_for_surface(
     let task = sqlx::query_as::<_, ExecuteTaskRow>(
         r#"SELECT title, specification, checked_out_by, owner_persona,
                   company_id, goal_ancestry, context_notes, capability_refs,
-                  primary_goal_id, parent_task_id
+                  primary_goal_id, parent_task_id, requires_human
            FROM tasks WHERE id = $1"#,
     )
     .bind(task_id)
@@ -2236,6 +2384,43 @@ pub(crate) async fn execute_worker_inner_for_surface(
             Json(json!({ "error": "task not found" })),
         ));
     };
+
+    if task.requires_human {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "human_approval_required",
+                "message": "task execution is paused by requires_human; record the human decision before dispatch",
+                "task_id": task_id,
+                "company_id": task.company_id,
+            })),
+        ));
+    }
+    let capability_resolution = super::capability_integrity::required_capability_resolution(
+        pool,
+        task.company_id,
+        &task.capability_refs,
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(target: "hsm.capability_integrity", %task_id, company_id=%task.company_id, %error, "resolve execution capability refs");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "capability_resolution_failed" })),
+        )
+    })?;
+    if capability_resolution["admission"] != "eligible" {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "required_capability_unresolved",
+                "message": "task execution requires capabilities absent from the company catalogs",
+                "task_id": task_id,
+                "company_id": task.company_id,
+                "capability_resolution": capability_resolution,
+            })),
+        ));
+    }
 
     let resumed_envelope = if body.resume_if_stale {
         load_native_worker_execution_envelope(pool, task.company_id, task_id)
@@ -2397,8 +2582,24 @@ pub(crate) async fn execute_worker_inner_for_surface(
     let execution_backend_label = match requested_worker_backend {
         "rlm_repl" => "rlm_repl",
         "coding_worker" => "coding_worker",
+        "vendor_cli" => "vendor_cli",
         _ => "native_hermes",
     };
+    // Provider for the vendor-CLI lane, carried beside the static backend label
+    // (`vendor_cli:codex` → `codex`). Absent for every other backend; a bare
+    // `vendor_cli` yields `None` and the lane refuses rather than defaulting.
+    let vendor_provider = effective_body
+        .backend
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .filter(|value| value.starts_with("vendor_cli:"))
+        .and_then(|value| {
+            value
+                .split_once(':')
+                .map(|(_, provider)| provider.trim().to_string())
+        })
+        .filter(|provider| !provider.is_empty());
     let context_prefix = resumed_envelope
         .as_ref()
         .map(|envelope| envelope.context_prefix.clone())
@@ -2428,6 +2629,7 @@ pub(crate) async fn execute_worker_inner_for_surface(
         task_id,
         candidate_identity.run_id,
         high_risk,
+        Some(&context_digest),
     );
     let prompt_raw = if let Some(envelope) = resumed_envelope.as_ref() {
         envelope.prompt_raw.clone()
@@ -2460,6 +2662,13 @@ pub(crate) async fn execute_worker_inner_for_surface(
                 skill_instruction_block: skill_instruction_block.clone(),
                 prompt_digest: format!("sha256:{:x}", Sha256::digest(prompt_raw.as_bytes())),
                 prompt_raw: prompt_raw.clone(),
+                capability_resolution: capability_resolution.clone(),
+                approval_snapshot: json!({
+                    "requires_human": task.requires_human,
+                    "human_gate":"not_required_at_admission",
+                    "capability_admission": capability_resolution["admission"],
+                    "lease_fenced": true,
+                }),
                 budget_agent_id: budget_identity.id,
                 budget_agent_name: budget_identity.name.clone(),
                 budget_agent_role: budget_identity.role.clone(),
@@ -2591,11 +2800,15 @@ pub(crate) async fn execute_worker_inner_for_surface(
     let operator_meta_bg = operator_meta;
     let operator_planning_bg = operator_planning;
     let worker_backend_bg = worker_backend.to_string();
+    let vendor_provider_bg = vendor_provider.clone();
     let worker_lane_bg = worker_lane;
     let prompt_raw_bg = prompt_raw.clone();
     let trace_route_bg = trace_route.clone();
+    let learned_evidence_arm_bg = learned_evidence_arm.clone();
     let channel_principal_bg = channel_principal.clone();
     let budget_identity_bg = budget_identity.clone();
+    let high_risk_bg = high_risk;
+    let context_digest_bg = context_digest.clone();
     tokio::spawn(async move {
         let lease_heartbeat = NativeWorkerLeaseHeartbeat::spawn(
             pool_bg.clone(),
@@ -2804,12 +3017,68 @@ pub(crate) async fn execute_worker_inner_for_surface(
                     tracing::error!(
                         target: "hsm_worker_receipts",
                         task_id = %task_id,
-    let learned_evidence_arm_bg = learned_evidence_arm.clone();
                         company_id = %task_company_id,
                         run_id = %run_id,
                         dispatch_generation = %dispatch_identity.dispatch_generation,
                         error = %error,
                         "coding worker finalization failed"
+                    );
+                }
+                return;
+            }
+
+            // ── Vendor coding-CLI path (Claude Code / Codex / Gemini / inline) ────
+            // Shares the whole governed spine with the coding_worker branch
+            // above — admission, one-time run authority, typed frames, governed
+            // ToolRegistry re-entry, redacted receipts, shared settlement. It
+            // differs only in containment tier: a weaker Seatbelt profile plus a
+            // copy-on-write clone, because a vendor CLI must reach its provider
+            // API and launch itself. A missing or unknown provider settles
+            // deterministically as an error; there is no fallback backend and no
+            // default provider.
+            if worker_backend_bg == "vendor_cli" {
+                let outcome = match vendor_provider_bg.as_deref() {
+                    Some(provider) => {
+                        super::coding_worker_runtime::run_execute_worker_vendor_cli(
+                            &pool_bg,
+                            task_id,
+                            task_company_id,
+                            run_id,
+                            dispatch_identity.dispatch_generation,
+                            &actor,
+                            channel_principal_bg.as_ref(),
+                            &prompt_raw_bg,
+                            worker_lane_bg,
+                            provider,
+                        )
+                        .await
+                    }
+                    None => super::coding_worker_runtime::error_run(
+                        "vendor_cli: no provider selected; use vendor_cli:<provider>\n",
+                        "Vendor CLI backend requires an explicit provider.",
+                    ),
+                };
+                if let Err(error) = rlm_repl::finalize_rlm_worker_run(
+                    st_bg.clone(),
+                    pool_bg.clone(),
+                    task_id,
+                    task_company_id,
+                    run_id,
+                    dispatch_identity.dispatch_generation,
+                    &actor,
+                    "vendor_cli",
+                    outcome,
+                )
+                .await
+                {
+                    tracing::error!(
+                        target: "hsm_worker_receipts",
+                        task_id = %task_id,
+                        company_id = %task_company_id,
+                        run_id = %run_id,
+                        dispatch_generation = %dispatch_identity.dispatch_generation,
+                        error = %error,
+                        "vendor CLI finalization failed"
                     );
                 }
                 return;
@@ -2935,6 +3204,11 @@ pub(crate) async fn execute_worker_inner_for_surface(
                         "trace_router".into(),
                         super::trace_router::router_context_json(&trace_route_bg),
                     );
+                    // Arm assignment for the self-improvement A/B. Absent on
+                    // resumed runs, which the collector then skips.
+                    if let Some(ref injection) = learned_evidence_arm_bg {
+                        obj.insert("learned_evidence".into(), injection.to_snapshot_json());
+                    }
                 }
                 snap
             };
@@ -3102,12 +3376,12 @@ pub(crate) async fn execute_worker_inner_for_surface(
                 // Build the prompt for this iteration (first iter = original, subsequent = feedback-prefixed)
                 let iter_prompt_raw = if context_prefix.is_empty() {
                     format!(
-                    "/agent {skill_instruction_block}{exec_identity}\n---\n\n## Your task\n\n{current_base_task}"
-                )
+                        "/agent {skill_instruction_block}{exec_identity}\n---\n\n## Your task\n\n{current_base_task}"
+                    )
                 } else {
                     format!(
-                    "/agent {context_prefix}{skill_instruction_block}{exec_identity}\n---\n\n## Your task\n\n{current_base_task}"
-                )
+                        "/agent {context_prefix}{skill_instruction_block}{exec_identity}\n---\n\n## Your task\n\n{current_base_task}"
+                    )
                 };
                 let (iter_prompt, _) = apply_typed_combinator_controller(&iter_prompt_raw);
 
@@ -3204,11 +3478,6 @@ pub(crate) async fn execute_worker_inner_for_surface(
                             }
                             Err(
                                 super::native_runtime_adapter::NativeRuntimeTurnError::TimedOut(_),
-                    // Arm assignment for the self-improvement A/B. Absent on
-                    // resumed runs, which the collector then skips.
-                    if let Some(ref injection) = learned_evidence_arm_bg {
-                        obj.insert("learned_evidence".into(), injection.to_snapshot_json());
-                    }
                             ) => (
                                 "error".to_string(),
                                 0i32,
@@ -3461,6 +3730,40 @@ pub(crate) async fn execute_worker_inner_for_surface(
             let live_count = live_tool_counter.load(std::sync::atomic::Ordering::Relaxed);
             if live_count > tool_calls {
                 tool_calls = live_count;
+            }
+
+            if run_status == "success" && high_risk_bg {
+                let answer = agent_reply.as_deref().unwrap_or("");
+                if let Err(failure) = super::grounded_answer::verify_high_risk_answer(
+                    answer,
+                    run_id,
+                    tool_calls.max(0) as usize,
+                    &context_digest_bg,
+                ) {
+                    run_status = "error".to_string();
+                    log_append.push_str(&format!(
+                        "[gate] grounded-answer: {} invalid_refs={:?}\n",
+                        failure.reason, failure.invalid_refs
+                    ));
+                    let _ = sqlx::query(
+                    r#"INSERT INTO governance_events
+                       (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+                       VALUES($1,$2,'grounded_answer_refused','agent_run',$3,$4,'warning','system')"#,
+                )
+                .bind(task_company_id)
+                .bind(&actor)
+                .bind(run_id.to_string())
+                .bind(SqlxJson(json!({
+                    "schema":"company_os.grounded_answer_refusal.v1",
+                    "task_id":task_id,
+                    "run_id":run_id,
+                    "reason":failure.reason,
+                    "invalid_refs":failure.invalid_refs,
+                    "recorded_tool_calls":tool_calls,
+                })))
+                .execute(&pool_bg)
+                .await;
+                }
             }
 
             let terminal_summary = agent_reply

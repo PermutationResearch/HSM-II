@@ -23,6 +23,8 @@ use super::work_package_governance::{
 };
 
 mod failure_recording;
+#[cfg(test)]
+mod weakness_tests;
 pub(crate) use failure_recording::record_published_feedback_failure_tx;
 pub use failure_recording::{record_failure_event, FailureInput};
 
@@ -81,6 +83,7 @@ struct ProposalListRow {
     proposal_type: String,
     target_surface: String,
     patch_kind: String,
+    proposed_patch: SqlxJson<Value>,
     rationale: String,
     status: String,
     auto_apply_eligible: bool,
@@ -100,7 +103,7 @@ async fn list_proposals(
     };
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let rows: Vec<ProposalListRow> = sqlx::query_as(
-        r#"SELECT id, failure_event_id, proposal_type, target_surface, patch_kind, rationale,
+        r#"SELECT id, failure_event_id, proposal_type, target_surface, patch_kind, proposed_patch, rationale,
                   status, auto_apply_eligible, replay_passed, replay_report, applied_at::text, created_at::text
            FROM self_improvement_proposals
            WHERE company_id = $1
@@ -255,41 +258,6 @@ struct GenerateQuery {
     limit: Option<i64>,
 }
 
-fn proposal_template(failure_class: &str) -> (&'static str, &'static str, Value) {
-    match failure_class {
-        "schema_mismatch" => (
-            "tool_description",
-            "json_schema_guardrail",
-            json!({"rule":"Validate args against tool schema; emit exact required keys."}),
-        ),
-        "format_error" => (
-            "prompt_instruction",
-            "format_contract",
-            json!({"rule":"Use strict output contract with example and stop tokens."}),
-        ),
-        "context_missing" => (
-            "skill_markdown",
-            "context_fetch_playbook",
-            json!({"rule":"Before solving, fetch llm-context and required workspace pointers."}),
-        ),
-        "policy_or_permission" => (
-            "prompt_instruction",
-            "policy_guardrail",
-            json!({"rule":"When action is denied, request approval path and avoid retries."}),
-        ),
-        "tool_runtime" => (
-            "skill_markdown",
-            "retry_and_fallback",
-            json!({"rule":"Retry with bounded backoff and fallback path after timeout."}),
-        ),
-        _ => (
-            "prompt_instruction",
-            "instruction_refinement",
-            json!({"rule":"Add explicit step-by-step failure-avoidance checks before final answer."}),
-        ),
-    }
-}
-
 /// Transaction-bound core of `generate_proposals`.
 ///
 /// `generate_proposals` is now a thin wrapper that opens and commits its own transaction, so existing
@@ -330,8 +298,14 @@ async fn generate_proposals_tx(
             match synthesize_patch(&f.failure_class, &f.evidence).await {
                 Some((s, k, p)) => (s, k, p, "optimizer"),
                 None => {
-                    let (s, k, p) = proposal_template(&f.failure_class);
-                    (s.to_string(), k.to_string(), p, "template")
+                    let selected =
+                        super::weakness_selection::select_proposal_template(&f.failure_class);
+                    (
+                        selected.target_surface.to_string(),
+                        selected.patch_kind.to_string(),
+                        selected.patch,
+                        "weakest_valid_template",
+                    )
                 }
             };
         let auto_eligible = matches!(
@@ -394,7 +368,7 @@ async fn generate_proposals(
 /// Synthesize an evidence-specific patch from the failure class + evidence using
 /// the configured model, when `HSM_SI_LLM_PROPOSALS` is enabled. Fail-soft:
 /// returns `None` on disabled / unconfigured provider / parse failure so the
-/// caller falls back to the deterministic [`proposal_template`].
+/// caller falls back to the deterministic finite-language weakness selector.
 ///
 /// This is prompt/skill/tool-scaffolding optimization around frozen models — it
 /// does NOT train or fine-tune model weights. The returned patch always carries
@@ -417,7 +391,7 @@ async fn synthesize_patch(
         .chars()
         .take(2000)
         .collect();
-    let sys = "You harden an AI agent's scaffolding (prompts, tool descriptions, skills) to prevent a recurring failure. You do NOT train model weights. Reply with ONLY minified JSON: {\"target_surface\":\"prompt_instruction|tool_description|skill_markdown\",\"patch_kind\":\"short_slug\",\"rule\":\"one imperative sentence the agent must follow to avoid this failure\"}.";
+    let sys = "You harden an AI agent's scaffolding (prompts, tool descriptions, skills) to prevent a recurring failure. You do NOT train model weights. Make the rule no more specific than the evidence requires, but do not equate shorter text with greater generality. Reply with ONLY minified JSON: {\"target_surface\":\"prompt_instruction|tool_description|skill_markdown\",\"patch_kind\":\"short_slug\",\"rule\":\"one imperative sentence the agent must follow to avoid this failure\"}.";
     let user = format!("failure_class: {failure_class}\nevidence: {evidence_str}");
     let req = crate::llm::LlmRequest {
         model,
@@ -460,7 +434,12 @@ async fn synthesize_patch(
     Some((
         surface,
         kind,
-        json!({ "rule": rule, "source": "llm", "failure_class": failure_class }),
+        json!({
+            "rule": rule,
+            "source": "llm",
+            "failure_class": failure_class,
+            "hypothesis_selection": super::weakness_selection::unscored_free_text_receipt(),
+        }),
     ))
 }
 
@@ -777,6 +756,10 @@ async fn replay_proposal_core_tx(
                 "hard_blocked": hard_blocked,
             },
             "trace_replay": trace_eval,
+        },
+        "candidate_effect": {
+            "evaluated": false,
+            "reason": "stored-trace invariant evaluation does not execute the proposed patch",
         },
         "replay_passed": passed,
     });
@@ -1624,6 +1607,23 @@ fn normalize_learned_evidence(row: &LearnedSkillRow) -> NormalizedLearnedEvidenc
         } else {
             target_surface
         },
+        advisory: normalized_learned_advisory(row),
+    }
+}
+
+fn learned_skill_version_sha256(evidence: &NormalizedLearnedEvidence) -> String {
+    // Struct serialization fixes field order and JSON provides unambiguous
+    // length/escape framing. The explicit domain prevents reuse as a digest of
+    // any other artifact type.
+    let canonical = serde_json::to_vec(evidence)
+        .expect("normalized learned evidence contains only serializable fields");
+    let mut hasher = Sha256::new();
+    hasher.update(LEARNED_EVIDENCE_VERSION_DOMAIN);
+    hasher.update((canonical.len() as u64).to_be_bytes());
+    hasher.update(canonical);
+    format!("{:x}", hasher.finalize())
+}
+
 /// What the learned-evidence injection actually did on one run.
 ///
 /// This is the arm assignment for the self-improvement A/B: `treatment` runs had
@@ -1681,23 +1681,6 @@ impl LearnedEvidenceInjection {
     }
 }
 
-        advisory: normalized_learned_advisory(row),
-    }
-}
-
-fn learned_skill_version_sha256(evidence: &NormalizedLearnedEvidence) -> String {
-    // Struct serialization fixes field order and JSON provides unambiguous
-    // length/escape framing. The explicit domain prevents reuse as a digest of
-    // any other artifact type.
-    let canonical = serde_json::to_vec(evidence)
-        .expect("normalized learned evidence contains only serializable fields");
-    let mut hasher = Sha256::new();
-    hasher.update(LEARNED_EVIDENCE_VERSION_DOMAIN);
-    hasher.update((canonical.len() as u64).to_be_bytes());
-    hasher.update(canonical);
-    format!("{:x}", hasher.finalize())
-}
-
 fn render_learned_skills_section(out: &mut String, rows: &[LearnedSkillRow]) {
     if rows.is_empty() {
         return;
@@ -1742,7 +1725,7 @@ pub async fn append_learned_skills_section(
         company_id,
         LearnedSkillInjectionConfig::from_env(),
     )
-    .await;
+    .await
 }
 
 async fn append_learned_skills_section_with_config(
@@ -1765,12 +1748,6 @@ async fn append_learned_skills_section_with_config(
     )
     .bind(company_id)
     .bind(config.limit)
-    let injection = LearnedEvidenceInjection {
-        enabled: true,
-        limit: config.limit,
-        skill_ids: rows.iter().map(|row| row.id).collect(),
-        proposal_ids: rows.iter().map(|row| row.proposal_id).collect(),
-    };
     .fetch_all(pool)
     .await
     {
@@ -1788,7 +1765,14 @@ async fn append_learned_skills_section_with_config(
             return LearnedEvidenceInjection::disabled(config.limit);
         }
     };
+    let injection = LearnedEvidenceInjection {
+        enabled: true,
+        limit: config.limit,
+        skill_ids: rows.iter().map(|row| row.id).collect(),
+        proposal_ids: rows.iter().map(|row| row.proposal_id).collect(),
+    };
     render_learned_skills_section(out, &rows);
+    injection
 }
 
 /// Outcome counters for one auto-cycle pass, surfaced in logs.
