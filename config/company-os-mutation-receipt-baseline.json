@@ -1,6 +1,14 @@
 {
   "note": "Static observability ratchet for handler-owned mutation routes with no transaction-shaped call chain to a governance receipt writer. Measured by scripts/company-os-mutation-receipt-coverage.mjs --check. This does not prove control-flow completeness or authenticated actor provenance. All three counts are pinned so equal changes to the route universe and credited writers cannot hide behind an unchanged missing count. Missing coverage may only fall; review every count change and update the baselines together. Tracked by hsm-verified-local-identity-ledger-convergence-tbh.1.2.5.4.",
-  "handler_owned_routes_baseline": 125,
-  "receipt_writer_baseline": 42,
-  "missing_receipt_baseline": 83
+  "rebaselined_2026_08_05": "Universe 125->142, writers 42->54, missing 83->88. The missing count ROSE while coverage IMPROVED 33.6% -> 38.0%, and that is the whole reason this update is honest rather than a lowered bar. This ratchet only measures HANDLER-OWNED routes, so the zwzy migrations that moved 17 more routes into handler-owned admission (agent-channel family in 2d547ff, plus memory/validation-claims/tool-catalog/customer-intake/workspace-catalog/goal-graph/context-policy) also moved them into scope here. 12 of those 17 already wrote receipts; 5 did not. Those 5 are PRE-EXISTING gaps newly made visible, not new defects introduced by the migrations — they wrote no receipt before either, when nothing was looking. Raising the absolute count without this reasoning would have accepted five receiptless routes silently; naming them keeps the debt tracked.",
+  "known_missing_receipt_routes_admitted_2026_08_05": [
+    "POST /api/company/companies/:company_id/agent-channels — post_channel -> ensure_channel_tx writes the channel row and NO governance_events row; verified end to end. This is the one that most deserves a receipt: channel membership gates message delivery, so creating a channel is authority-bearing, and it becomes more so under hsm-collab-layer-trustworthy-core-eoqe.2 (seating humans in agent_channel as co-equal members).",
+    "POST /api/company/companies/:company_id/agent-channel-messages/:message_id/ack",
+    "POST /api/company/companies/:company_id/agent-channels/:channel_id/presence — high-frequency heartbeat; a receipt per beat would flood the ledger, so this one likely wants an explicit exemption rather than a receipt. The tool has no per-route exemption mechanism today, which is why it is recorded here instead.",
+    "POST /api/company/companies/:company_id/agent-runs",
+    "PATCH /api/company/companies/:company_id/agent-runs/:run_id"
+  ],
+  "handler_owned_routes_baseline": 142,
+  "receipt_writer_baseline": 54,
+  "missing_receipt_baseline": 88
 }

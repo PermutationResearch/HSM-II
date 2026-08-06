@@ -20,6 +20,7 @@ on:
       # weakens a classification must itself trigger the gate. Without it the
       # only file an attacker-or-a-hurry would edit is the one CI ignores.
       - "config/company-os-mutation-auth-classifications.json"
+      - "config/company-os-mutation-receipt-baseline.json"
       - "infrastructure/docker/**"
       - "migrations/**"
       - "scripts/company-os*"
@@ -49,6 +50,7 @@ on:
       # weakens a classification must itself trigger the gate. Without it the
       # only file an attacker-or-a-hurry would edit is the one CI ignores.
       - "config/company-os-mutation-auth-classifications.json"
+      - "config/company-os-mutation-receipt-baseline.json"
       - "infrastructure/docker/**"
       - "migrations/**"
       - "scripts/company-os*"
@@ -105,6 +107,15 @@ jobs:
         run: node scripts/company-os-mutation-auth-inventory.mjs --check
       - name: Mutation authorization inventory self-tests
         run: node --test scripts/company-os-mutation-auth-inventory.test.mjs
+      # Bead tbh.1.2.5.4, same reason as the gate above: this ratchet was also
+      # hand-run, and it went red unnoticed the moment the zwzy migrations moved
+      # 17 more routes into handler-owned admission — which is exactly when it
+      # had something to say. It pins three counts together so a growing route
+      # universe cannot hide behind an unchanged missing count.
+      - name: Mutation receipt coverage ratchet
+        run: node scripts/company-os-mutation-receipt-coverage.mjs --check
+      - name: Mutation receipt coverage self-tests
+        run: node --test scripts/company-os-mutation-receipt-coverage.test.mjs
       - name: Pinned reads on agent-writable-file mediators
         run: bash scripts/check-pinned-reads.sh
       - name: Pinned reads self-tests
