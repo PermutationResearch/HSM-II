@@ -92,18 +92,42 @@ echo "    all committed sources parse"
 
 # ── The real check ───────────────────────────────────────────────────────────
 echo "==> cargo check on the extracted tree (this is the slow part)"
-if ( cd "$WORK" && CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR="$TARGET" \
-       cargo check --lib --quiet ); then
+if ! ( cd "$WORK" && CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR="$TARGET" \
+         cargo check --lib --quiet ); then
   echo
-  echo "OK: $LABEL compiles from committed content alone."
-  exit 0
+  echo "FAIL: $LABEL does NOT compile from committed content."
+  echo "      Your working tree may build — that proves nothing, because it supplies"
+  echo "      symbols that are not in git. Usual causes:"
+  echo "        * a caller committed without its callee"
+  echo "        * a module file left untracked (git status --porcelain | grep '^??')"
+  echo "        * a signature change staged without every call site"
+  exit 1
+fi
+
+# ── The test binary, which --lib alone never builds ──────────────────────────
+# `--lib` compiles without cfg(test), so every #[cfg(test)] initializer, fixture
+# and helper is invisible to it. That gap is not theoretical: this tree passed
+# `cargo check --lib` while `cargo test --lib` failed with four E0063s — struct
+# fields had landed while the test-only initializers constructing them had not.
+# Consequence, and the reason this stage exists: every "N passed, M failed"
+# verdict recorded against the repo during that window was necessarily measured
+# on somebody's working copy, because committed code could not produce a test
+# binary at all. A suite that cannot build is indistinguishable from a suite
+# nobody ran.
+#
+# --no-run compiles the test binary and stops; running it needs a database and
+# belongs to the suites, not to this gate.
+echo "==> compiling the committed test binary (cargo test --lib --no-run)"
+if ! ( cd "$WORK" && CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR="$TARGET" \
+         cargo test --lib --no-run --quiet ); then
+  echo
+  echo "FAIL: $LABEL compiles, but its TEST binary does not build from committed content."
+  echo "      The production code is fine; the cfg(test) side is half-landed. Usual cause:"
+  echo "        * a struct gained a field and a test-only initializer was left uncommitted"
+  echo "      Until this is green, no test result measured here describes committed code."
+  exit 1
 fi
 
 echo
-echo "FAIL: $LABEL does NOT compile from committed content."
-echo "      Your working tree may build — that proves nothing, because it supplies"
-echo "      symbols that are not in git. Usual causes:"
-echo "        * a caller committed without its callee"
-echo "        * a module file left untracked (git status --porcelain | grep '^??')"
-echo "        * a signature change staged without every call site"
-exit 1
+echo "OK: $LABEL compiles from committed content alone, tests included."
+exit 0
