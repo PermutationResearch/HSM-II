@@ -100,6 +100,7 @@ mod http_worker;
 pub mod identity;
 pub(crate) mod intelligence_operator;
 pub mod intelligence_signals;
+pub mod ledger_checkpoints;
 pub mod markdown_toc;
 pub(crate) mod memory_admission;
 pub mod memory_arbitrator;

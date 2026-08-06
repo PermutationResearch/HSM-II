@@ -319,6 +319,15 @@ impl DialogueStore {
         self.manifest.event_count
     }
 
+    /// Hash of the most recently appended frame — the head of the
+    /// previous-frame hash chain, and the value a signed checkpoint commits to
+    /// (bead `hsm-collab-layer-trustworthy-core-eoqe.1`).
+    ///
+    /// Empty on a store that has never been appended to.
+    pub fn chain_head(&self) -> &str {
+        &self.manifest.last_frame_hash
+    }
+
     // ── Task 9: branch, fork, resume, and rewind ─────────────────────────
 
     pub fn fork_provenance(&self) -> Option<&ForkProvenance> {
