@@ -1,0 +1,7 @@
+{
+  "name": "company-os-kanban",
+  "description": "Floating Company OS task Kanban (open / in progress / waiting / done) with live run status. Toggle with Cmd+Shift+K.",
+  "match": {},
+  "styles": ["style.css"],
+  "scripts": ["main.js"]
+}
