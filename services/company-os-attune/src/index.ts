@@ -16,6 +16,7 @@ import { resolveBridgeConfig } from "./config.js";
 import { HOSTS, findBinary, freeLoopbackPort, launchHost, resolveHost } from "./hosts.js";
 import { listAttunements, loadAttunement, resolveAttunementDirectory } from "./manifest.js";
 import { OverlayServer, launchOverlayHost } from "./overlay.js";
+import { formatReport, listCompanyIds, preflight } from "./preflight.js";
 import { AttuneSession } from "./session.js";
 
 const DEFAULT_ROOT =
@@ -77,6 +78,7 @@ Flags
   --launch              start the host with --remote-debugging-port (it must not be running)
   --no-watch            apply once and exit-on-signal without live reload
   --no-window           overlay only: serve the page without opening the native panel
+  --skip-preflight      start even if the Company OS checks fail (you will get an error card)
 
 --launch opens an unauthenticated DevTools endpoint on loopback. Loopback is not a trust
 boundary between processes: any process running as this user can attach to it and read or
@@ -127,28 +129,63 @@ async function commandDoctor(flags: Args["flags"]): Promise<void> {
     const binary = await findBinary(host);
     console.log(`host      ${host.label}: ${binary ?? host.hint ?? "binary not found"}`);
   }
-  const port = resolvePort(flags, hostKey);
-  try {
-    const version = await browserVersion(port);
-    console.log(`cdp       127.0.0.1:${port} — ${version.Browser ?? "connected"}`);
-    const pages = (await listTargets(port)).filter((target) => target.type === "page");
-    console.log(`targets   ${pages.length} page target(s)`);
-  } catch (error) {
-    console.log(`cdp       127.0.0.1:${port} — unreachable (${(error as Error).message})`);
-    console.log(`          start the host with --launch, or pass --port for a host already in debug mode`);
+  // Only probe CDP when the operator named a host or port. `doctor` with no arguments is the
+  // first thing anyone runs, and it should answer "can this machine reach Company OS at all?"
+  // rather than refuse because no debug port was supplied — overlay mode never needs one.
+  if (hostKey || flagString(flags, "port")) {
+    const port = resolvePort(flags, hostKey);
+    try {
+      const version = await browserVersion(port);
+      console.log(`cdp       127.0.0.1:${port} — ${version.Browser ?? "connected"}`);
+      const pages = (await listTargets(port)).filter((target) => target.type === "page");
+      console.log(`targets   ${pages.length} page target(s)`);
+    } catch (error) {
+      console.log(`cdp       127.0.0.1:${port} — unreachable (${(error as Error).message})`);
+      console.log(`          start the host with --launch, or pass --port for a host already in debug mode`);
+    }
   }
 
   const config = resolveBridgeConfig();
   const bridge = new CompanyOsReadBridge(config);
   console.log(`api       ${config.apiBase}`);
-  console.log(`token     ${config.bearerToken ? "bearer present" : "NO BEARER — reads will 401"}`);
-  console.log(`company   ${config.defaultCompanyId ?? "unset (set HSM_COMPANY_ID)"}`);
-  try {
-    await bridge.read("health");
-    console.log("health    Company OS API reachable");
-  } catch (error) {
-    console.log(`health    ${(error as Error).message}`);
+  console.log(`token     ${config.bearerToken ? "bearer present" : "no bearer (fine if the API allows local reads)"}`);
+  const report = await preflight(bridge, config);
+  console.log(formatReport(report));
+  // The single most common first-run question is "which company id do I use?", so answer it
+  // here rather than making the operator go find one.
+  if (!config.defaultCompanyId) {
+    const companies = await listCompanyIds(bridge);
+    if (companies.length > 0) {
+      console.log("\nCompanies this API can serve (export one as HSM_COMPANY_ID):");
+      for (const company of companies) console.log(`  ${company.id}  ${company.name}`);
+    }
   }
+  if (!report.ok) process.exitCode = 1;
+}
+
+/**
+ * Refuse to open a window we already know will render an error card.
+ *
+ * A panel showing "Company OS read failed" looks identical whether the attunement is broken or
+ * something upstream is down, and the operator cannot tell which from inside it. Failing here
+ * instead, with the remedy attached, is the difference between a five-minute fix and an evening.
+ */
+async function assertReady(
+  bridge: CompanyOsReadBridge,
+  config: ReturnType<typeof resolveBridgeConfig>,
+  flags: Args["flags"],
+): Promise<void> {
+  const report = await preflight(bridge, config);
+  if (report.ok) {
+    console.log(`[preflight] ok — ${config.apiBase}, company ${config.defaultCompanyId}`);
+    return;
+  }
+  const rendered = `preflight failed:\n${formatReport(report)}`;
+  if (flags["skip-preflight"]) {
+    console.warn(`${rendered}\n\ncontinuing anyway because --skip-preflight was passed.`);
+    return;
+  }
+  throw new Error(`${rendered}\n\nRe-run with --skip-preflight to start regardless.`);
 }
 
 async function commandRun(flags: Args["flags"]): Promise<void> {
@@ -161,6 +198,13 @@ async function commandRun(flags: Args["flags"]): Promise<void> {
   const port =
     flags.launch && !flagString(flags, "port") ? await freeLoopbackPort() : resolvePort(flags, hostKey);
 
+  const directory = await resolveAttunementDirectory(attunementName, DEFAULT_ROOT);
+  const config = resolveBridgeConfig();
+  const bridge = new CompanyOsReadBridge(config);
+  // Before --launch, not after: quitting and relaunching the operator's app only to discover
+  // Company OS is unreachable is a far worse trade than checking first.
+  await assertReady(bridge, config, flags);
+
   if (flags.launch) {
     if (!hostKey) throw new Error("--launch requires --host");
     const host = resolveHost(hostKey);
@@ -169,16 +213,10 @@ async function commandRun(flags: Args["flags"]): Promise<void> {
     await waitForEndpoint(port);
   }
 
-  const directory = await resolveAttunementDirectory(attunementName, DEFAULT_ROOT);
-  const config = resolveBridgeConfig();
-  if (!config.bearerToken) {
-    console.warn("warning: no Company OS bearer token in the environment — bridge reads will fail");
-  }
-
   const session = new AttuneSession({
     port,
     attunementDirectory: directory,
-    bridge: new CompanyOsReadBridge(config),
+    bridge,
     watchFiles: !flags["no-watch"],
     logger: (message) => console.log(`[attune] ${message}`),
   });
@@ -201,14 +239,13 @@ async function commandOverlay(flags: Args["flags"]): Promise<void> {
   if (!attunementName) throw new Error("--attunement is required");
   const directory = await resolveAttunementDirectory(attunementName, DEFAULT_ROOT);
   const config = resolveBridgeConfig();
-  if (!config.bearerToken) {
-    console.warn("warning: no Company OS bearer token in the environment — bridge reads will fail");
-  }
+  const bridge = new CompanyOsReadBridge(config);
+  await assertReady(bridge, config, flags);
 
   const explicitPort = flagString(flags, "port");
   const server = new OverlayServer({
     attunementDirectory: directory,
-    bridge: new CompanyOsReadBridge(config),
+    bridge,
     port: explicitPort ? Number(explicitPort) : 0,
     watchFiles: !flags["no-watch"],
     logger: (message) => console.log(`[overlay] ${message}`),
