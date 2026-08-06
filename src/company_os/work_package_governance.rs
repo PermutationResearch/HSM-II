@@ -395,25 +395,12 @@ async fn delegation_for_scope_with_lock_tx(
     lock: bool,
 ) -> Result<Value, sqlx::Error> {
     let sql = if lock {
-        r#"SELECT d.id, d.grantor, d.action_scope, d.expires_at::text AS expires_at
-           FROM company_delegations d
-           WHERE d.company_id = $1
-             AND action_scope IN ($3, '*')
-             AND d.status = 'active'
-             AND d.expires_at > clock_timestamp()
-             AND (
-               (d.grantor_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents a
-                  WHERE a.company_id=$1 AND a.id=d.grantor_id AND a.status='active' AND lower(a.role) IN ('owner','admin')))
-             )
-             AND (
-               (d.grantee_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents a
-                  WHERE a.company_id=$1 AND a.id=d.grantee_id AND a.name=$2 AND a.status='active'))
-               OR (d.grantee_kind='agent_binding' AND EXISTS (SELECT 1 FROM agent_bindings b
-                  WHERE b.company_id=$1 AND b.id=d.grantee_id AND b.label=$2 AND b.status='active'))
-             )
-           ORDER BY d.created_at DESC
-           LIMIT 1
-           FOR SHARE OF d"#
+        // Through a SECURITY DEFINER routine: `FOR SHARE` needs UPDATE
+        // privilege, which hsm-7pr8 slice 1 revoked from the runtime role. The
+        // lock pins the delegation so it cannot be revoked between the
+        // authorization decision and the mutation that decision permits.
+        r#"SELECT id, grantor, action_scope, expires_at
+           FROM company_active_delegation_lock($1, $2, $3)"#
     } else {
         r#"SELECT d.id, d.grantor, d.action_scope, d.expires_at::text AS expires_at
            FROM company_delegations d
