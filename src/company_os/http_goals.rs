@@ -93,15 +93,13 @@ async fn sync_paperclip_goals_post(
         ));
     };
 
-    let report = super::paperclip_sync::sync_paperclip_goals(pool, company_id, goals)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
-
+    // tbh.1.2.3 finding: the goal upserts used to run on the POOL here, before
+    // the authority lock and revalidation below — so an admission refusal left
+    // the writes already committed and unreceipted (effect survives, receipt
+    // lost). The route was registered handler-owned and satisfied the gate by
+    // taking the lock, while violating the property the lock exists for. The
+    // sync now runs on THIS transaction, after admission, so it commits with
+    // the receipt or not at all.
     let mut tx = pool.begin().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -122,6 +120,14 @@ async fn sync_paperclip_goals_post(
         super::work_package_governance::SCOPE_CONNECTORS,
     )
     .await?;
+    let report = super::paperclip_sync::sync_paperclip_goals_in_tx(&mut tx, company_id, goals)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
     let _ = sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, 'sync', 'paperclip_goals_synced', 'company', $2, $3, 'info')"#,

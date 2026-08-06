@@ -27,8 +27,27 @@ fn goal_snapshot(g: &Goal) -> Value {
 }
 
 /// Upsert goals keyed by `paperclip_goal_id`; then link `parent_goal_id` from Paperclip `parent_id`.
+///
+/// Pool-facing wrapper for callers that own no transaction (the personal-agent
+/// binary). Governed HTTP callers must use [`sync_paperclip_goals_in_tx`] so the
+/// writes land on the transaction that already took the authority lock and
+/// revalidated admission — see the tbh.1.2.3 finding recorded on that path.
 pub async fn sync_paperclip_goals(
     pool: &PgPool,
+    company_id: Uuid,
+    goals: Vec<Goal>,
+) -> Result<Value, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    let report = sync_paperclip_goals_in_tx(&mut transaction, company_id, goals).await?;
+    transaction.commit().await?;
+    Ok(report)
+}
+
+/// Core of [`sync_paperclip_goals`] on a caller-owned transaction, so an
+/// authorized handler can make the goal writes atomic with its own authority
+/// lock, revalidation and receipt instead of committing them beforehand.
+pub async fn sync_paperclip_goals_in_tx(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
     goals: Vec<Goal>,
 ) -> Result<Value, sqlx::Error> {
@@ -51,7 +70,7 @@ pub async fn sync_paperclip_goals(
         )
         .bind(company_id)
         .bind(&g.id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut **transaction)
         .await?;
 
         let row_id = if let Some(id) = existing {
@@ -70,7 +89,7 @@ pub async fn sync_paperclip_goals(
             .bind(&description)
             .bind(status)
             .bind(sqlx::types::Json(snap.clone()))
-            .fetch_one(pool)
+            .fetch_one(&mut **transaction)
             .await?;
             updated += 1;
             id
@@ -86,7 +105,7 @@ pub async fn sync_paperclip_goals(
             .bind(status)
             .bind(&g.id)
             .bind(sqlx::types::Json(snap))
-            .fetch_one(pool)
+            .fetch_one(&mut **transaction)
             .await?;
             inserted += 1;
             id
@@ -112,7 +131,7 @@ pub async fn sync_paperclip_goals(
         .bind(parent_pg)
         .bind(child_pg)
         .bind(company_id)
-        .execute(pool)
+        .execute(&mut **transaction)
         .await?;
         if res.rows_affected() > 0 {
             parents_linked += 1;
