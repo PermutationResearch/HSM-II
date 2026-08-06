@@ -2716,10 +2716,11 @@ async fn rotate_principal_token(
     // Locks the row so a concurrent rotate or revoke cannot interleave, and
     // drives the 404. The rotated token's identity columns are no longer read
     // here: `company_principal_token_rotate` re-reads them itself.
-    let row = sqlx::query("SELECT principal FROM company_principal_tokens WHERE company_id=$1 AND id=$2 AND status='active' AND (expires_at IS NULL OR expires_at>now()) FOR UPDATE")
-        .bind(company_id).bind(token_id).fetch_optional(&mut *tx).await.map_err(|e| db_err("work_package_api.token_rotate.lookup", e))?
+    // SECURITY DEFINER: FOR UPDATE needs UPDATE privilege, revoked from the
+    // runtime role by hsm-7pr8 slice 2.
+    let principal = sqlx::query_scalar::<_, Option<String>>("SELECT company_principal_token_lock_for_rotation($1,$2)")
+        .bind(company_id).bind(token_id).fetch_one(&mut *tx).await.map_err(|e| db_err("work_package_api.token_rotate.lookup", e))?
         .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({"error":"active principal token not found"}))))?;
-    let principal = row.get::<String, _>("principal");
     let (actor, auth) =
         resolve_lifecycle_actor(&mut tx, company_id, &headers, &claimed, &principal).await?;
     let token = mint_principal_token();

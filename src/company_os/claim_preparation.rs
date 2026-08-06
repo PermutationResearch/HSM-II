@@ -338,16 +338,14 @@ async fn exact_active_agent_token_tx(
     tx: &mut Transaction<'_, Postgres>,
     request: &ClaimEligibilityRequest<'_>,
 ) -> Result<bool, ClaimPreparationError> {
+    // Through a SECURITY DEFINER routine because the row lock this needs
+    // (`FOR SHARE`) requires UPDATE privilege, which hsm-7pr8 slice 2 revoked
+    // from the runtime role. The lock is transaction-scoped and the routine
+    // runs inside this transaction, so it still pins the token and agent rows
+    // for the rest of the claim — dropping it would open a TOCTOU window
+    // between eligibility and the claim being written.
     let principal_id: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT token.principal_id
-           FROM company_principal_tokens token
-           JOIN company_agents agent
-             ON agent.company_id=token.company_id AND agent.id=token.principal_id
-           WHERE token.company_id=$1 AND token.id=$2 AND token.principal_id=$3
-             AND token.principal_kind='company_agent' AND token.status='active'
-             AND (token.expires_at IS NULL OR token.expires_at>clock_timestamp())
-             AND agent.status='active' AND agent.name=$4
-           FOR SHARE OF token,agent"#,
+        "SELECT principal_id FROM company_claim_principal_lock($1,$2,$3,$4)",
     )
     .bind(request.company_id)
     .bind(request.principal_token_id)

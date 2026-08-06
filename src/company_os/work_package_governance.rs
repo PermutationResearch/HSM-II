@@ -930,15 +930,9 @@ pub(crate) async fn require_company_agent_principal_tx(
             )
         })?;
     let principal_id: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT token.principal_id
-           FROM company_principal_tokens token
-           JOIN company_agents agent
-             ON agent.company_id=token.company_id AND agent.id=token.principal_id
-           WHERE token.company_id=$1 AND token.id=$2
-             AND token.principal_kind='company_agent' AND token.status='active'
-             AND (token.expires_at IS NULL OR token.expires_at>clock_timestamp())
-             AND agent.status='active' AND agent.name=$3
-           FOR SHARE OF token,agent"#,
+        // SECURITY DEFINER: the row lock needs UPDATE privilege, revoked from
+        // the runtime role by hsm-7pr8 slice 2.
+        "SELECT company_principal_agent_lock($1,$2,$3)",
     )
     .bind(company_id)
     .bind(principal_token_id)

@@ -209,13 +209,10 @@ async fn authenticated_selection_author_tx(
             )
         })?;
     sqlx::query_as::<_, SelectionAuthorIdentity>(
-        r#"SELECT id AS principal_token_id,principal_kind,principal_id
-           FROM company_principal_tokens
-           WHERE company_id=$1 AND id=$2 AND status='active'
-             AND (expires_at IS NULL OR expires_at>clock_timestamp())
-             AND principal_kind IN ('company_agent','agent_binding')
-             AND principal_id IS NOT NULL
-           FOR SHARE"#,
+        // Through a SECURITY DEFINER routine: the row lock needs UPDATE
+        // privilege, which hsm-7pr8 slice 2 revoked from the runtime role.
+        "SELECT principal_token_id,principal_kind,principal_id
+           FROM company_selection_author_lock($1,$2)",
     )
     .bind(company_id)
     .bind(principal_token_id)

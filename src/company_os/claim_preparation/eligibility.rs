@@ -88,18 +88,13 @@ pub(super) async fn evaluate_claim_eligibility_after_task_lock_tx(
     }
     let daily_budget_cents = capacity.daily_budget_cents;
 
+    // Same SECURITY DEFINER routine as the principal binding in
+    // `claim_preparation.rs`: `FOR SHARE` requires UPDATE privilege, which
+    // hsm-7pr8 slice 2 revoked from the runtime role. One routine serves both
+    // sites because the predicate is identical and only the projection differs.
     let agent = sqlx::query_as::<_, AgentRow>(
-        r#"SELECT agent.capabilities,agent.adapter_config,agent.budget_monthly_cents
-           FROM company_principal_tokens token
-           JOIN company_agents agent
-             ON agent.company_id=token.company_id AND agent.id=token.principal_id
-           WHERE token.company_id=$1 AND token.id=$2
-             AND token.principal_id=$3
-             AND token.principal_kind='company_agent' AND token.status='active'
-             AND (token.expires_at IS NULL OR token.expires_at>clock_timestamp())
-             AND agent.status='active'
-             AND agent.name=$4
-           FOR SHARE OF token,agent"#,
+        "SELECT capabilities,adapter_config,budget_monthly_cents
+           FROM company_claim_principal_lock($1,$2,$3,$4)",
     )
     .bind(request.company_id)
     .bind(request.principal_token_id)
