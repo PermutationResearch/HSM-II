@@ -2537,7 +2537,13 @@ pub(crate) async fn execute_worker_inner_for_surface(
 
     let operator_meta = crate::worker_intent::is_operator_meta_question(&base_task);
     let operator_planning = crate::worker_intent::is_operator_collaborative_planning(&base_task);
-    let worker_lane = super::worker_lane::WorkerLane::parse(effective_body.worker_lane.as_deref());
+    // Refuse an unrecognized lane instead of dispatching. Every plausible typo
+    // here ("scuot", "read-only") is an operator asking for the restricted
+    // lane, and the lenient form this replaces answered all of them with
+    // `worker_full` — granting mutation authority to a run whose operator
+    // believed they had withheld it.
+    let worker_lane = super::worker_lane::WorkerLane::parse(effective_body.worker_lane.as_deref())
+        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
     let lane_policy = super::worker_lane::worker_lane_policy_markdown(worker_lane);
 
     // ── Ralph Loop config (resolved before prompt build so high_risk is available) ──

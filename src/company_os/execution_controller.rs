@@ -682,7 +682,7 @@ async fn register_owned_harness_run(
                 "harness owner registration failed before child ownership was acknowledged",
                 "harness_owner_registration_failed",
             )
-            .await)
+            .await);
         }
     };
     Ok(HarnessRunRegistration {
@@ -1579,6 +1579,26 @@ async fn update_owned_harness_run_status_tx(
     if updated.rows_affected() != 1 {
         return Err(sqlx::Error::RowNotFound);
     }
+    // A settled run is what makes a linked bead correlation stampable, so the
+    // reconciler wants to look now rather than at its next interval. Gated on
+    // `finished` because a non-terminal status leaves `finished_at` NULL and
+    // the reconciler would find nothing to do.
+    //
+    // This is one of several places that settle a run; the others still reach
+    // the reconciler through its backstop. That asymmetry is intended — a wake
+    // is an accelerator, and the loop stays a level-triggered sweep that finds
+    // every stampable correlation regardless of who woke it.
+    if finished {
+        if let Err(error) =
+            super::work_wake::wake_in_tx(tx, super::work_wake::BEAD_CORRELATION).await
+        {
+            tracing::warn!(
+                target: "hsm_execution_controller",
+                %run_id,
+                "could not publish a correlation wake for a settled run: {error}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -2192,7 +2212,7 @@ where
             Err(_) => {
                 return Err(HarnessRunFailure::timeout(
                     deadlines.elapsed_error(Instant::now()),
-                ))
+                ));
             }
         };
         let chunk = match next {

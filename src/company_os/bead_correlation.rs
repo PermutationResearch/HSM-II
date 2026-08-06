@@ -456,15 +456,19 @@ pub fn start_correlation_reconciler(pool: PgPool) -> Option<tokio::task::JoinHan
         );
         return None;
     }
+    // See `replanner`: the supervisor name comes from the wake target so the
+    // two cannot disagree. This loop is the reason that matters — its
+    // supervisor name is hyphenated while its module is not.
+    const NAME: &str = super::work_wake::BEAD_CORRELATION.worker();
     Some(super::worker_supervisor::spawn_supervised_loop(
-        "bead-correlation-reconciler",
+        NAME,
         move || {
             let pool = pool.clone();
             async move {
                 loop {
                     match reconcile_pending_completions(&pool).await {
                         Ok(stamped) => {
-                            super::worker_supervisor::heartbeat("bead-correlation-reconciler");
+                            super::worker_supervisor::heartbeat(NAME);
                             if stamped > 0 {
                                 tracing::info!(
                                     target: "hsm_bead_correlation",
@@ -474,7 +478,7 @@ pub fn start_correlation_reconciler(pool: PgPool) -> Option<tokio::task::JoinHan
                         }
                         Err(error) => {
                             super::worker_supervisor::tick_failed(
-                                "bead-correlation-reconciler",
+                                NAME,
                                 "bead_correlation_reconcile_tick_failed",
                             );
                             tracing::warn!(
@@ -483,7 +487,7 @@ pub fn start_correlation_reconciler(pool: PgPool) -> Option<tokio::task::JoinHan
                             );
                         }
                     }
-                    tokio::time::sleep(RECONCILE_INTERVAL).await;
+                    super::worker_supervisor::wait_for_work(NAME, RECONCILE_INTERVAL).await;
                 }
             }
         },
@@ -1939,5 +1943,38 @@ mod tests {
             .expect("proofs")
             .iter()
             .all(|proof| proof["bead_id"] != "hsm-proof-foreign"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reconciler_can_stamp_one_completion_without_broader_runtime_completion_authority(
+        pool: PgPool,
+    ) {
+        let privileges: (bool, bool, bool) = sqlx::query_as(
+            r#"SELECT
+                   has_function_privilege(
+                       'hsm_company_reconciler',
+                       'public.company_runtime_stamp_bead_completion(uuid,text,uuid,text)',
+                       'EXECUTE'
+                   ),
+                   has_function_privilege(
+                       'hsm_company_reconciler',
+                       'public.company_runtime_stamp_linked_successes(uuid,uuid,uuid,text)',
+                       'EXECUTE'
+                   ),
+                   has_function_privilege(
+                       'hsm_company_readonly',
+                       'public.company_runtime_stamp_bead_completion(uuid,text,uuid,text)',
+                       'EXECUTE'
+                   )"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(
+            privileges,
+            (true, false, false),
+            "the reconciler gets only the single-row completion procedure; bulk runtime stamping and readonly execution remain denied",
+        );
     }
 }

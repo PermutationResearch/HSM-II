@@ -71,6 +71,7 @@ use super::coding_worker_adapter::{
 use super::execution_log;
 use super::rlm_repl::RlmWorkerRun;
 use super::work_package_governance::{redact_text, redact_value};
+use super::vendor_cli_lane::VendorProvider;
 use super::worker_kill_switch::WorkerKillSwitches;
 use super::worker_lane::WorkerLane;
 use crate::tools::agent_channel_tool::AttestedAgentPrincipal;
@@ -85,6 +86,17 @@ const MAX_TTL_MS: u64 = 3_600_000;
 const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// Operator-visible stderr tail kept for diagnostics (redacted).
 const STDERR_TAIL_BYTES: usize = 8 * 1024;
+
+fn asupersync_runtime_requested() -> bool {
+    std::env::var("HSM_ASUPERSYNC_RUNTIME")
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
 
 /// Read one newline-delimited frame without allowing the worker to force an
 /// unbounded allocation before the caller can enforce [`MAX_LINE_BYTES`].
@@ -142,16 +154,192 @@ fn env_name_is_credential_shaped(name: &str) -> bool {
         .any(|marker| upper.contains(marker))
 }
 
+/// Env var names a lane reads its process configuration from.
+///
+/// The tiers use **disjoint** names on purpose: a vendor CLI must never become
+/// runnable as a side effect of the hardened lane's configuration, and an
+/// operator who configures one tier has not implicitly configured the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LaneVars {
+    cmd: &'static str,
+    exec_allowlist: &'static str,
+    args: &'static str,
+    env: &'static str,
+    ttl_ms: &'static str,
+    version: &'static str,
+}
+
+const HARDENED_VARS: LaneVars = LaneVars {
+    cmd: "HSM_CODING_WORKER_CMD",
+    exec_allowlist: "HSM_CODING_WORKER_EXEC_ALLOWLIST",
+    args: "HSM_CODING_WORKER_ARGS",
+    env: "HSM_CODING_WORKER_ENV",
+    ttl_ms: "HSM_CODING_WORKER_TTL_MS",
+    version: "HSM_CODING_WORKER_VERSION",
+};
+
+const VENDOR_VARS: LaneVars = LaneVars {
+    cmd: "HSM_VENDOR_CLI_SHIM_CMD",
+    exec_allowlist: "HSM_VENDOR_CLI_EXEC_ALLOWLIST",
+    args: "HSM_VENDOR_CLI_ARGS",
+    env: "HSM_VENDOR_CLI_ENV",
+    ttl_ms: "HSM_VENDOR_CLI_TTL_MS",
+    version: "HSM_VENDOR_CLI_VERSION",
+};
+
+/// The vendor tier's extra, resolved-once state.
+#[derive(Clone)]
+struct VendorLaneConfig {
+    provider: VendorProvider,
+    /// Copy-on-write clone the run operates on. Read-only to the CLI.
+    clone_root: PathBuf,
+    /// The run's only writable tree (HOME, temp), outside the clone.
+    scratch_root: PathBuf,
+    /// Vendor binary and the executor MCP runner the shim may launch.
+    exec_paths: Vec<PathBuf>,
+    /// Extra read-only subpaths (the executor MCP source tree).
+    read_paths: Vec<PathBuf>,
+    /// Secrets injected by exact name: the governed provider credential and the
+    /// executor control token. Both are credential-shaped, so neither can
+    /// arrive through the generic operator env allowlist.
+    injected_env: Vec<(String, String)>,
+}
+
+// Hand-written so injected secrets can never reach a log line.
+impl std::fmt::Debug for VendorLaneConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self
+            .injected_env
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        f.debug_struct("VendorLaneConfig")
+            .field("provider", &self.provider)
+            .field("clone_root", &self.clone_root)
+            .field("scratch_root", &self.scratch_root)
+            .field("exec_paths", &self.exec_paths)
+            .field("read_paths", &self.read_paths)
+            .field("injected_env_names", &names)
+            .field("injected_env_values", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Everything that differs between the hardened lane and a vendor-CLI lane.
+///
+/// Resolved once at admission and threaded down unchanged, so both tiers share
+/// one governed path: admission, run authority, frame protocol, tool re-entry,
+/// receipts, and settlement are identical.
+#[derive(Clone, Debug)]
+pub(crate) struct LaneConfig {
+    vars: LaneVars,
+    /// Kill-switch adapter name this run registers under.
+    adapter: String,
+    /// `Some` only on the vendor tier.
+    vendor: Option<VendorLaneConfig>,
+}
+
+impl LaneConfig {
+    /// The hardened `coding_worker` lane.
+    pub(crate) fn hardened() -> Self {
+        Self {
+            vars: HARDENED_VARS,
+            adapter: CODING_WORKER_ADAPTER.to_string(),
+            vendor: None,
+        }
+    }
+
+    /// A vendor-CLI lane driving one provider.
+    pub(crate) fn vendor(
+        provider: VendorProvider,
+        clone_root: PathBuf,
+        scratch_root: PathBuf,
+        exec_paths: Vec<PathBuf>,
+        read_paths: Vec<PathBuf>,
+        injected_env: Vec<(String, String)>,
+    ) -> Self {
+        Self {
+            vars: VENDOR_VARS,
+            adapter: provider.adapter_name(),
+            vendor: Some(VendorLaneConfig {
+                provider,
+                clone_root,
+                scratch_root,
+                exec_paths,
+                read_paths,
+                injected_env,
+            }),
+        }
+    }
+
+    /// Root the governed ToolRegistry scope binds to.
+    ///
+    /// The vendor tier binds to its clone, not the published snapshot, so
+    /// governed writes land in the same tree the CLI is reading. Binding to the
+    /// snapshot would have the agent studying one directory while its edits
+    /// appeared in another.
+    fn bridge_root<'a>(&'a self, workspace_root: &'a str) -> &'a Path {
+        match &self.vendor {
+            None => Path::new(workspace_root),
+            Some(vendor) => vendor.clone_root.as_path(),
+        }
+    }
+
+    /// Prefix used in run-log lines and refusal messages.
+    fn label(&self) -> &str {
+        &self.adapter
+    }
+
+    fn containment(&self) -> Containment<'_> {
+        match &self.vendor {
+            None => Containment::CodingWorker,
+            Some(vendor) => Containment::VendorCli {
+                clone_root: &vendor.clone_root,
+                scratch_root: &vendor.scratch_root,
+                exec_paths: &vendor.exec_paths,
+                read_paths: &vendor.read_paths,
+            },
+        }
+    }
+
+    /// Directory the worker process runs in. The vendor tier runs inside its
+    /// writable clone; the hardened tier runs in the read-only snapshot.
+    fn working_dir<'a>(&'a self, workspace_root: &'a str) -> &'a Path {
+        match &self.vendor {
+            None => Path::new(workspace_root),
+            Some(vendor) => vendor.clone_root.as_path(),
+        }
+    }
+
+    /// Provider instructions the shim needs, appended to the handshake
+    /// manifest. Empty on the hardened tier, whose worker is provider-agnostic.
+    fn manifest_provider(&self) -> Option<Value> {
+        let vendor = self.vendor.as_ref()?;
+        Some(json!({
+            "name": vendor.provider.as_str(),
+            "clone_root": vendor.clone_root.to_string_lossy(),
+            // The shim must refuse these on the vendor CLI so file mutations
+            // cannot bypass governed ToolRegistry re-entry.
+            "disallowed_native_tools": vendor.provider.disallowed_native_tools(),
+            "binary": vendor
+                .exec_paths
+                .first()
+                .map(|path| path.to_string_lossy().into_owned()),
+        }))
+    }
+}
+
 /// Resolves the worker executable + fixed args against the exec allowlist.
 /// Deterministic over an injected getter so tests need no process env.
 fn resolve_worker_command(
     get: impl Fn(&str) -> Option<String>,
+    vars: LaneVars,
 ) -> Result<(PathBuf, Vec<String>), String> {
-    let cmd = get("HSM_CODING_WORKER_CMD")
+    let cmd = get(vars.cmd)
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| "HSM_CODING_WORKER_CMD is not configured".to_string())?;
-    let allowlist = get("HSM_CODING_WORKER_EXEC_ALLOWLIST")
+        .ok_or_else(|| format!("{} is not configured", vars.cmd))?;
+    let allowlist = get(vars.exec_allowlist)
         .map(|v| {
             v.split(':')
                 .map(str::trim)
@@ -161,10 +349,13 @@ fn resolve_worker_command(
         })
         .unwrap_or_default();
     if allowlist.is_empty() {
-        return Err("HSM_CODING_WORKER_EXEC_ALLOWLIST is empty; refusing to spawn".to_string());
+        return Err(format!(
+            "{} is empty; refusing to spawn",
+            vars.exec_allowlist
+        ));
     }
     let canonical_cmd = std::fs::canonicalize(&cmd)
-        .map_err(|error| format!("coding worker executable {cmd:?} unresolvable: {error}"))?;
+        .map_err(|error| format!("worker executable {cmd:?} unresolvable: {error}"))?;
     let allowed = allowlist.iter().any(|entry| {
         std::fs::canonicalize(entry)
             .map(|resolved| resolved == canonical_cmd)
@@ -172,11 +363,12 @@ fn resolve_worker_command(
     });
     if !allowed {
         return Err(format!(
-            "coding worker executable {} is not in HSM_CODING_WORKER_EXEC_ALLOWLIST",
-            canonical_cmd.display()
+            "worker executable {} is not in {}",
+            canonical_cmd.display(),
+            vars.exec_allowlist
         ));
     }
-    let args = get("HSM_CODING_WORKER_ARGS")
+    let args = get(vars.args)
         .map(|v| v.split_whitespace().map(str::to_string).collect())
         .unwrap_or_default();
     Ok((canonical_cmd, args))
@@ -185,9 +377,13 @@ fn resolve_worker_command(
 /// Child environment: cleared, then baseline + operator-allowlisted names.
 /// Credential-shaped names are refused even when allowlisted — the worker's
 /// only credential is the one-time run token in the manifest.
-fn worker_child_env(get: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+///
+/// The vendor tier's provider API key is NOT granted here. It is injected
+/// separately, by exact name, from the governed company vault — so this
+/// refusal still holds for every operator-supplied name.
+fn worker_child_env(get: impl Fn(&str) -> Option<String>, vars: LaneVars) -> Vec<(String, String)> {
     let mut names: Vec<String> = BASELINE_ENV.iter().map(|s| s.to_string()).collect();
-    if let Some(extra) = get("HSM_CODING_WORKER_ENV") {
+    if let Some(extra) = get(vars.env) {
         for name in extra.split([',', ':']).map(str::trim) {
             if name.is_empty() || names.iter().any(|n| n == name) {
                 continue;
@@ -210,34 +406,319 @@ fn escape_macos_sandbox_path(path: &Path) -> Result<String, String> {
         .map(|value| value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// Builds the only production process boundary accepted for an arbitrary
-/// coding worker. The broker-published workspace is readable so the worker can
-/// reason over its snapshot, but every mutation must re-enter ToolRegistry;
-/// direct filesystem writes and all network operations are denied by the OS.
-fn sandboxed_worker_command(
+/// Which OS containment tier a worker process runs under.
+///
+/// These are two deliberately separate trust tiers, not one tier with a knob.
+///
+/// [`Containment::CodingWorker`] is the hardened tier and the only one an
+/// arbitrary operator-supplied worker binary may run in: no network, no
+/// filesystem writes outside `/dev/null`, and `process-exec` restricted to a
+/// single literal path.
+///
+/// [`Containment::VendorCli`] exists because a vendor coding CLI (Claude Code,
+/// Codex, Gemini) cannot run in the hardened tier at all — it must reach its
+/// provider API and must launch itself. Its guarantees are strictly weaker; see
+/// the per-variant notes. It never relaxes the hardened tier.
+#[derive(Clone, Copy, Debug)]
+// Off macOS every tier fails closed before reading the variant payload.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) enum Containment<'a> {
+    /// Hardened tier: read-only snapshot, no network, single-literal exec.
+    CodingWorker,
+    /// Vendor-CLI tier.
+    VendorCli {
+        /// Copy-on-write clone the run operates on — **read-only to the CLI**.
+        ///
+        /// Governed writes still land here, because they are performed by the
+        /// executor service in its own process, outside this sandbox. Denying
+        /// the CLI write access is what makes governance non-cooperative: a
+        /// native `Write`/`apply_patch`/`shell` redirect fails with `EPERM`
+        /// whether or not the CLI honours its own tool-deny flags.
+        clone_root: &'a Path,
+        /// The only writable tree: the run's disposable HOME and scratch. Kept
+        /// outside the clone so a CLI cannot use its own config directory as a
+        /// foothold to modify the code under review.
+        scratch_root: &'a Path,
+        /// Executables the shim may launch beyond itself — the vendor CLI
+        /// binary, and the runner for the executor's MCP server.
+        ///
+        /// This is defence in depth, NOT a hard boundary: the shim is a script
+        /// interpreter and an interpreter can exec arbitrary code. The
+        /// single-literal guarantee exists only in
+        /// [`Containment::CodingWorker`].
+        exec_paths: &'a [PathBuf],
+        /// Extra read-only subpaths — the executor MCP server's source tree,
+        /// which the vendor CLI spawns as its tool source.
+        ///
+        /// Everything outside these, the workspace, and the clone stays
+        /// unreadable. That confinement is the main thing this tier buys: a
+        /// vendor CLI cannot read `~/.ssh` or unrelated repositories.
+        read_paths: &'a [PathBuf],
+    },
+    /// Attended tier: a vendor CLI driven interactively by a human on a real
+    /// pseudoterminal.
+    ///
+    /// **This is the weakest tier and its guarantees differ in kind, not
+    /// degree.** The other two govern at the *tool-call* boundary: the CLI's
+    /// native mutators are refused, the clone is read-only, and every write
+    /// re-enters ToolRegistry. That is impossible here. An interactive session
+    /// is the operator using the CLI as the CLI, so its native edit and shell
+    /// tools must work — which means the clone must be writable, and no
+    /// per-tool governance survives.
+    ///
+    /// What replaces it is governance at the *diff* boundary. The session
+    /// writes only inside a copy-on-write clone, nothing leaves that clone
+    /// implicitly, and the resulting diff is reviewed through
+    /// [`super::governed_diff_review`] before it can reach the workspace. The
+    /// containment claim is therefore narrower and should be stated as such:
+    /// **an attended session cannot affect anything outside its clone**, and it
+    /// makes no claim at all about what it does inside it.
+    AttendedPty {
+        /// Copy-on-write clone the session operates on — **writable**, unlike
+        /// every other tier. Its diff is the reviewable artifact.
+        clone_root: &'a Path,
+        /// Disposable HOME and scratch.
+        ///
+        /// Kept outside the clone for a governance reason here, not just a
+        /// containment one: a CLI's own cache and config churn constantly, and
+        /// inside the clone it would land in the diff an operator has to review
+        /// — burying the actual change in vendor noise.
+        scratch_root: &'a Path,
+        /// Executables the session may launch beyond itself.
+        exec_paths: &'a [PathBuf],
+        /// Extra read-only subpaths.
+        read_paths: &'a [PathBuf],
+        /// The allocated pseudoterminal's slave device.
+        ///
+        /// Granted as a single writable literal rather than by opening `/dev`,
+        /// which is already readable but must stay unwritable: a tier that
+        /// could write anywhere under `/dev` could reach other sessions' ttys.
+        /// The path is only knowable after the pty is allocated, which is why
+        /// allocation must precede profile construction.
+        tty_slave: &'a Path,
+    },
+}
+
+impl Containment<'_> {
+    /// Name used in refusal messages so an operator can tell the tiers apart.
+    fn tier(&self) -> &'static str {
+        match self {
+            Self::CodingWorker => "coding-worker",
+            Self::VendorCli { .. } => "vendor-cli",
+            Self::AttendedPty { .. } => "attended-pty",
+        }
+    }
+
+    /// Whether this tier governs individual tool calls.
+    ///
+    /// False for [`Containment::AttendedPty`], whose only boundary is the
+    /// clone. Exposed so a caller records which guarantee a run actually had
+    /// rather than inferring it from the tier name.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(super) fn governs_tool_calls(&self) -> bool {
+        !matches!(self, Self::AttendedPty { .. })
+    }
+}
+
+/// Builds the production process boundary for a worker.
+///
+/// For [`Containment::CodingWorker`] the broker-published workspace is readable
+/// so the worker can reason over its snapshot, but every mutation must re-enter
+/// ToolRegistry; direct filesystem writes and all network operations are denied
+/// by the OS.
+///
+/// For [`Containment::VendorCli`] writes are confined to the copy-on-write
+/// clone and network is permitted. Seatbelt cannot filter egress by hostname,
+/// so `(allow network*)` is coarse — narrowing it requires pinning the CLI to a
+/// local proxy, which this tier does not yet do.
+pub(super) fn sandboxed_worker_command(
     executable: &Path,
     args: &[String],
     workspace_root: &Path,
+    containment: Containment<'_>,
 ) -> Result<tokio::process::Command, String> {
     #[cfg(target_os = "macos")]
     {
+        let tier = containment.tier();
         let sandbox_exec = Path::new("/usr/bin/sandbox-exec");
         if !sandbox_exec.is_file() {
-            return Err("coding-worker macOS sandbox-exec is unavailable".to_string());
+            return Err(format!("{tier} macOS sandbox-exec is unavailable"));
         }
         let workspace_root = workspace_root
             .canonicalize()
-            .map_err(|error| format!("coding-worker sandbox workspace is invalid: {error}"))?;
+            .map_err(|error| format!("{tier} sandbox workspace is invalid: {error}"))?;
         if !workspace_root.is_dir() {
-            return Err("coding-worker sandbox workspace is not a directory".to_string());
+            return Err(format!("{tier} sandbox workspace is not a directory"));
         }
         let executable = executable
             .canonicalize()
-            .map_err(|error| format!("coding-worker sandbox executable is invalid: {error}"))?;
+            .map_err(|error| format!("{tier} sandbox executable is invalid: {error}"))?;
 
         let mut traversal_paths = BTreeSet::new();
         traversal_paths.extend(workspace_root.ancestors().skip(1).map(Path::to_path_buf));
         traversal_paths.extend(executable.ancestors().skip(1).map(Path::to_path_buf));
+
+        // Tier-specific rules. The hardened tier contributes none, so its
+        // profile string stays byte-identical to the pre-split version.
+        let (write_rules, extra_exec_rules, network_rule) = match containment {
+            Containment::CodingWorker => (String::new(), String::new(), "(deny network*)"),
+            Containment::VendorCli {
+                clone_root,
+                scratch_root,
+                exec_paths,
+                read_paths,
+            } => {
+                let clone_root = clone_root
+                    .canonicalize()
+                    .map_err(|error| format!("{tier} sandbox clone root is invalid: {error}"))?;
+                if !clone_root.is_dir() {
+                    return Err(format!("{tier} sandbox clone root is not a directory"));
+                }
+                let scratch_root = scratch_root
+                    .canonicalize()
+                    .map_err(|error| format!("{tier} sandbox scratch root is invalid: {error}"))?;
+                if !scratch_root.is_dir() {
+                    return Err(format!("{tier} sandbox scratch root is not a directory"));
+                }
+                if scratch_root.starts_with(&clone_root) {
+                    // Otherwise the one writable tree would sit inside the code
+                    // the CLI must not be able to modify.
+                    return Err(format!(
+                        "{tier} sandbox scratch root must live outside the clone"
+                    ));
+                }
+                traversal_paths.extend(clone_root.ancestors().skip(1).map(Path::to_path_buf));
+                traversal_paths.extend(scratch_root.ancestors().skip(1).map(Path::to_path_buf));
+
+                let mut canonical_execs = BTreeSet::new();
+                for path in exec_paths {
+                    let resolved = path.canonicalize().map_err(|error| {
+                        format!("{tier} sandbox exec path {} is invalid: {error}", path.display())
+                    })?;
+                    traversal_paths.extend(resolved.ancestors().skip(1).map(Path::to_path_buf));
+                    canonical_execs.insert(resolved);
+                }
+
+                let mut read_rules = String::new();
+                for path in read_paths {
+                    let resolved = path.canonicalize().map_err(|error| {
+                        format!("{tier} sandbox read path {} is invalid: {error}", path.display())
+                    })?;
+                    traversal_paths.extend(resolved.ancestors().skip(1).map(Path::to_path_buf));
+                    read_rules.push_str(&format!(
+                        " (allow file-read* (subpath \"{}\"))",
+                        escape_macos_sandbox_path(&resolved)?
+                    ));
+                }
+
+                // The clone is READ-only; only the scratch tree is writable.
+                // This is the tier's real containment: the CLI can study the
+                // code but cannot modify it, so every mutation must travel the
+                // governed path through the out-of-process executor.
+                let write_rules = format!(
+                    "{read_rules} (allow file-read* (subpath \"{}\")) \
+                     (allow file-read* file-write* (subpath \"{}\"))",
+                    escape_macos_sandbox_path(&clone_root)?,
+                    escape_macos_sandbox_path(&scratch_root)?
+                );
+                let extra_exec_rules = canonical_execs
+                    .iter()
+                    .map(|path| Ok(format!(" (literal \"{}\")", escape_macos_sandbox_path(path)?)))
+                    .collect::<Result<Vec<_>, String>>()?
+                    .join("");
+                (write_rules, extra_exec_rules, "(allow network*)")
+            }
+            Containment::AttendedPty {
+                clone_root,
+                scratch_root,
+                exec_paths,
+                read_paths,
+                tty_slave,
+            } => {
+                let clone_root = clone_root
+                    .canonicalize()
+                    .map_err(|error| format!("{tier} sandbox clone root is invalid: {error}"))?;
+                if !clone_root.is_dir() {
+                    return Err(format!("{tier} sandbox clone root is not a directory"));
+                }
+                let scratch_root = scratch_root
+                    .canonicalize()
+                    .map_err(|error| format!("{tier} sandbox scratch root is invalid: {error}"))?;
+                if !scratch_root.is_dir() {
+                    return Err(format!("{tier} sandbox scratch root is not a directory"));
+                }
+                if scratch_root.starts_with(&clone_root) {
+                    return Err(format!(
+                        "{tier} sandbox scratch root must live outside the clone"
+                    ));
+                }
+                // The workspace itself must never be writable here. This tier's
+                // entire claim is that an attended session cannot escape its
+                // clone, and the clone is writable — so a workspace that also
+                // landed in the write set would erase the boundary silently.
+                if clone_root == workspace_root || clone_root.starts_with(&workspace_root) {
+                    return Err(format!(
+                        "{tier} sandbox clone root must not sit inside the governed workspace"
+                    ));
+                }
+                // A pty slave outside /dev would mean the caller passed a
+                // regular file, which would make the write grant arbitrary.
+                let tty_slave = tty_slave
+                    .canonicalize()
+                    .map_err(|error| format!("{tier} sandbox tty is invalid: {error}"))?;
+                if !tty_slave.starts_with("/dev/") {
+                    return Err(format!(
+                        "{tier} sandbox tty must be a /dev device, got {}",
+                        tty_slave.display()
+                    ));
+                }
+
+                traversal_paths.extend(clone_root.ancestors().skip(1).map(Path::to_path_buf));
+                traversal_paths.extend(scratch_root.ancestors().skip(1).map(Path::to_path_buf));
+
+                let mut canonical_execs = BTreeSet::new();
+                for path in exec_paths {
+                    let resolved = path.canonicalize().map_err(|error| {
+                        format!("{tier} sandbox exec path {} is invalid: {error}", path.display())
+                    })?;
+                    traversal_paths.extend(resolved.ancestors().skip(1).map(Path::to_path_buf));
+                    canonical_execs.insert(resolved);
+                }
+
+                let mut read_rules = String::new();
+                for path in read_paths {
+                    let resolved = path.canonicalize().map_err(|error| {
+                        format!("{tier} sandbox read path {} is invalid: {error}", path.display())
+                    })?;
+                    traversal_paths.extend(resolved.ancestors().skip(1).map(Path::to_path_buf));
+                    read_rules.push_str(&format!(
+                        " (allow file-read* (subpath \"{}\"))",
+                        escape_macos_sandbox_path(&resolved)?
+                    ));
+                }
+
+                // Writable: the clone (the reviewable artifact), the scratch
+                // tree, and exactly one tty device. Note the clone is granted
+                // `file-write*` here where the vendor tier grants only
+                // `file-read*` — that single difference is what makes this a
+                // separate trust tier rather than a flag on the other one.
+                let write_rules = format!(
+                    "{read_rules} (allow file-read* file-write* (subpath \"{}\")) \
+                     (allow file-read* file-write* (subpath \"{}\")) \
+                     (allow file-write* (literal \"{}\"))",
+                    escape_macos_sandbox_path(&clone_root)?,
+                    escape_macos_sandbox_path(&scratch_root)?,
+                    escape_macos_sandbox_path(&tty_slave)?
+                );
+                let extra_exec_rules = canonical_execs
+                    .iter()
+                    .map(|path| Ok(format!(" (literal \"{}\")", escape_macos_sandbox_path(path)?)))
+                    .collect::<Result<Vec<_>, String>>()?
+                    .join("");
+                (write_rules, extra_exec_rules, "(allow network*)")
+            }
+        };
+
         let traversal_rules = traversal_paths
             .iter()
             .map(|path| {
@@ -258,10 +739,10 @@ fn sandboxed_worker_command(
                (subpath \"/private/etc\") (subpath \"/private/var/db\") \
                (subpath \"/dev\")) \
              (allow file-read* (subpath \"{workspace_root}\") (literal \"{executable}\")) \
-             {traversal_rules} \
+             {traversal_rules}{write_rules} \
              (allow file-write* (literal \"/dev/null\")) \
-             (allow process-exec (literal \"{executable}\")) \
-             (deny network*)"
+             (allow process-exec (literal \"{executable}\"){extra_exec_rules}) \
+             {network_rule}"
         );
         let mut command = tokio::process::Command::new(sandbox_exec);
         command.arg("-p").arg(profile).arg(&executable).args(args);
@@ -270,7 +751,10 @@ fn sandboxed_worker_command(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (executable, args, workspace_root);
-        Err("coding-worker execution requires the configured macOS native sandbox".to_string())
+        Err(format!(
+            "{} execution requires the configured macOS native sandbox",
+            containment.tier()
+        ))
     }
 }
 
@@ -289,12 +773,11 @@ async fn terminate_worker_process_group(
         // it can exit in the narrow window after the caller's initial
         // `try_wait`, leaving a zombie that will otherwise keep returning
         // EPERM for the entire retry window.
-        let mut last_error = None;
-        for _ in 0..25 {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let last_error = loop {
             match guard.terminate() {
                 Ok(()) => return Ok(()),
                 Err(error) if error.contains("Operation not permitted") => {
-                    last_error = Some(error);
                     if !*direct_reaped {
                         match child.try_wait() {
                             Ok(Some(_)) => *direct_reaped = true,
@@ -306,12 +789,15 @@ async fn terminate_worker_process_group(
                             }
                         }
                     }
+                    if tokio::time::Instant::now() >= deadline {
+                        break error;
+                    }
                     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 }
                 Err(error) => return Err(error),
             }
-        }
-        Err(last_error.unwrap_or_else(|| "process-group termination failed".to_string()))
+        };
+        Err(last_error)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -346,8 +832,8 @@ fn lane_capabilities(lane: WorkerLane) -> Vec<String> {
         .collect()
 }
 
-fn resolve_ttl_ms(get: impl Fn(&str) -> Option<String>) -> u64 {
-    get("HSM_CODING_WORKER_TTL_MS")
+fn resolve_ttl_ms(get: impl Fn(&str) -> Option<String>, vars: LaneVars) -> u64 {
+    get(vars.ttl_ms)
         .and_then(|v| v.trim().parse::<u64>().ok())
         .map(|v| v.clamp(MIN_TTL_MS, MAX_TTL_MS))
         .unwrap_or(DEFAULT_TTL_MS)
@@ -378,6 +864,9 @@ struct BridgeReentry {
     bridge_token: String,
     dispatch_generation: Uuid,
     actor: String,
+    /// Lane this run executes in, so a tool receipt attributes the tier and
+    /// provider that actually ran it — never a hardcoded backend name.
+    adapter: String,
     ok_results: Arc<AtomicI32>,
     receipt_failed: Arc<AtomicBool>,
 }
@@ -489,7 +978,7 @@ impl ToolReentry for BridgeReentry {
         // Redacted tool-traffic receipt (redaction ONLY here — the functional
         // outcome returned to the worker stays untouched).
         let receipt = json!({
-            "backend": CODING_WORKER_ADAPTER,
+            "backend": self.adapter,
             "run_id": identity.run_id,
             "dispatch_generation": self.dispatch_generation,
             "tool_call_id": tool_call_id,
@@ -530,7 +1019,7 @@ impl ToolReentry for BridgeReentry {
     }
 }
 
-fn error_run(log: impl Into<String>, reply: impl Into<String>) -> RlmWorkerRun {
+pub(crate) fn error_run(log: impl Into<String>, reply: impl Into<String>) -> RlmWorkerRun {
     RlmWorkerRun {
         run_status: "error".to_string(),
         tool_calls: 0,
@@ -654,6 +1143,63 @@ async fn resolve_completed_workspace(
     )
 }
 
+/// Provisions the writable copy-on-write clone a vendor CLI run mutates.
+///
+/// Goes through the governed broker vault rather than copying by hand, so the
+/// clone is digest-verified against its parent and lands under a governed slug
+/// with the broker's usual exclusive-rename discipline
+/// ([`super::vcs_broker::VcsBrokerVault::clone_published_workspace`]).
+///
+/// The clone slug is derived from the run id, so a retried attempt reuses its
+/// clone instead of provisioning a second one.
+///
+/// The vault is opened with the publication root's own owner. If that directory
+/// is not broker-private, `open` refuses — a vendor run then fails closed
+/// rather than degrading to an ungoverned hand-rolled copy.
+/// Also used by [`super::attended_session`], whose clone needs the identical
+/// discipline — the attended tier's only containment claim is that a session
+/// cannot escape its clone, so a hand-rolled copy there would be strictly worse
+/// than here.
+#[cfg(unix)]
+pub(super) fn clone_workspace_for_vendor_run(
+    workspace_root: &Path,
+    run_id: Uuid,
+) -> Result<PathBuf, String> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let parent_slug = workspace_root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "workspace root has no slug component".to_string())?
+        .to_string();
+    let published_parent = workspace_root
+        .parent()
+        .ok_or_else(|| "workspace root has no publication parent".to_string())?;
+    let vault_root = published_parent
+        .parent()
+        .ok_or_else(|| "publication root has no vault root".to_string())?;
+
+    // 32 lowercase hex — the governed workspace-slug shape the broker enforces.
+    let clone_slug = format!("workspace-{}", run_id.simple());
+    let clone_root = published_parent.join(&clone_slug);
+    if clone_root.is_dir() {
+        // Retry or reconnect of the same attempt: reuse the existing clone
+        // rather than provisioning a second one for the same run.
+        return Ok(clone_root);
+    }
+
+    let owner = std::fs::metadata(vault_root)
+        .map_err(|error| format!("vault root is unreadable: {error}"))?;
+    let vault = super::vcs_broker::VcsBrokerVault::open(vault_root, owner.uid(), owner.gid())?;
+    vault.clone_published_workspace(&parent_slug, &clone_slug, false)?;
+    Ok(clone_root)
+}
+
+#[cfg(not(unix))]
+fn clone_workspace_for_vendor_run(_workspace_root: &Path, _run_id: Uuid) -> Result<PathBuf, String> {
+    Err("vendor CLI workspace cloning requires a Unix host".to_string())
+}
+
 /// Runs one external coding-worker attempt end to end. Mirrors
 /// `rlm_repl::run_execute_worker_rlm`; the returned outcome settles through
 /// the shared finalize path with backend `coding_worker`.
@@ -690,6 +1236,156 @@ pub(crate) async fn run_execute_worker_coding(
         prompt_for_actor,
         workspace_root.to_string_lossy().into_owned(),
         worker_lane,
+        LaneConfig::hardened(),
+    )
+    .await
+}
+
+/// Runs one vendor coding-CLI attempt end to end.
+///
+/// Shares every governed step with [`run_execute_worker_coding`] — admission,
+/// one-time run authority, the typed frame protocol, ToolRegistry re-entry,
+/// redacted receipts, settlement. It differs only in what the plan calls the
+/// vendor tier: a weaker containment profile, a copy-on-write clone the CLI may
+/// write to, and one governed provider credential.
+///
+/// Refuses (never degrades) when the provider is unknown, the company has no
+/// connected credential for it, or the vendor binary is not configured.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_execute_worker_vendor_cli(
+    pool: &PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    run_id: Uuid,
+    dispatch_generation: Uuid,
+    actor: &str,
+    channel_principal: Option<&AttestedAgentPrincipal>,
+    prompt_for_actor: &str,
+    worker_lane: WorkerLane,
+    provider_name: &str,
+) -> RlmWorkerRun {
+    let provider = match VendorProvider::parse(provider_name) {
+        Ok(provider) => provider,
+        Err(error) => {
+            return error_run(
+                format!("vendor_cli: {error}\n"),
+                "Vendor CLI provider is not recognized.",
+            );
+        }
+    };
+    let label = provider.adapter_name();
+
+    // A provider whose CLI flag surface has not been verified refuses here.
+    // Launching it would produce a run that looks governed while its native
+    // tools wrote straight to disk.
+    if !provider.is_enabled() {
+        return error_run(
+            format!("{label}: provider {provider} is not enabled on this build\n"),
+            format!("Vendor CLI provider {provider} is not available yet."),
+        );
+    }
+
+    // The vendor binary must be configured explicitly; there is no PATH search,
+    // so a run cannot silently bind to an unexpected executable.
+    let exec_paths = match provider.binary_env_var() {
+        None => Vec::new(),
+        Some(var) => match std::env::var(var).ok().map(|v| v.trim().to_string()) {
+            Some(path) if !path.is_empty() => vec![PathBuf::from(path)],
+            _ => {
+                return error_run(
+                    format!("{label}: {var} is not configured\n"),
+                    format!("Vendor CLI provider {provider} is not configured on this host."),
+                );
+            }
+        },
+    };
+
+    let credential = match super::vendor_cli_lane::resolve_provider_credential(
+        pool, company_id, provider,
+    )
+    .await
+    {
+        Ok(Some(secret)) => (provider.api_key_env_var().to_string(), secret),
+        Ok(None) => {
+            return error_run(
+                format!("{label}: no connected company credential for {provider}\n"),
+                format!("Company has no connected {provider} credential."),
+            );
+        }
+        Err(error) => {
+            return error_run(
+                format!("{label}: credential resolution failed: {error}\n"),
+                "Vendor CLI credential resolution failed.",
+            );
+        }
+    };
+
+    // The CLI's only tool source is the Company OS executor's MCP server, which
+    // it spawns itself — so the sandbox must permit that runner to exec and its
+    // source tree to be read, and the control token must be injected by name
+    // (it is credential-shaped, so the generic env allowlist refuses it).
+    let executor = match super::vendor_cli_lane::resolve_executor_mcp() {
+        Ok(executor) => executor,
+        Err(error) => {
+            return error_run(
+                format!("{label}: executor MCP is not configured: {error}\n"),
+                "Vendor CLI tool source is not configured on this host.",
+            );
+        }
+    };
+
+    let workspace_root =
+        match resolve_completed_workspace(pool, company_id, task_id, run_id, actor).await {
+            Ok(root) => root,
+            Err(error) => {
+                return error_run(
+                    format!("{label}: workspace admission refused: {error}\n"),
+                    "Vendor CLI requires a verified isolated workspace.",
+                );
+            }
+        };
+
+    // The run operates on a copy-on-write clone, never the broker-published
+    // snapshot. Reconciliation back onto the parent is the caller's step.
+    let clone_root = match clone_workspace_for_vendor_run(&workspace_root, run_id) {
+        Ok(root) => root,
+        Err(error) => {
+            return error_run(
+                format!("{label}: workspace clone failed: {error}\n"),
+                "Vendor CLI could not obtain an isolated workspace.",
+            );
+        }
+    };
+
+    // The CLI's only writable tree, deliberately a sibling of the clone rather
+    // than a child of it — see `Containment::VendorCli`.
+    let scratch_root = std::env::temp_dir().join(format!("hsm-vendor-scratch-{}", run_id.simple()));
+    if let Err(error) = std::fs::create_dir_all(&scratch_root) {
+        return error_run(
+            format!("{label}: scratch creation failed: {error}\n"),
+            "Vendor CLI could not prepare a scratch directory.",
+        );
+    }
+
+    run_execute_worker_coding_in_workspace(
+        pool,
+        task_id,
+        company_id,
+        run_id,
+        dispatch_generation,
+        actor,
+        channel_principal.cloned(),
+        prompt_for_actor,
+        workspace_root.to_string_lossy().into_owned(),
+        worker_lane,
+        LaneConfig::vendor(
+            provider,
+            clone_root,
+            scratch_root,
+            [exec_paths, vec![executor.command.clone()]].concat(),
+            vec![executor.script_root.clone()],
+            [vec![credential], executor.injected_env()].concat(),
+        ),
     )
     .await
 }
@@ -704,11 +1400,20 @@ struct CodingWorkerTurnExecutor {
     channel_principal: Option<AttestedAgentPrincipal>,
     workspace_root: String,
     worker_lane: WorkerLane,
+    lane: LaneConfig,
     outcome: Arc<Mutex<Option<RlmWorkerRun>>>,
     completed_tool_calls: Arc<AtomicI32>,
+    process_cleanup_confirmed: Arc<AtomicBool>,
 }
 
 impl TurnExecutor for CodingWorkerTurnExecutor {
+    fn cancellation_drain_timeout(&self) -> std::time::Duration {
+        // The worker owns a native process group. Cancellation must allow the
+        // executor to terminate descendants, reap the direct child, and
+        // publish cleanup evidence before its future is dropped.
+        std::time::Duration::from_secs(10)
+    }
+
     async fn execute(
         &mut self,
         prompt: Prompt,
@@ -727,10 +1432,12 @@ impl TurnExecutor for CodingWorkerTurnExecutor {
             &prompt.instruction,
             &self.workspace_root,
             self.worker_lane,
+            &self.lane,
             events,
             cancellation,
             Arc::clone(&self.completed_tool_calls),
             Arc::clone(&accepted_assistant_message),
+            Arc::clone(&self.process_cleanup_confirmed),
         )
         .await;
         let final_message = outcome
@@ -810,6 +1517,7 @@ async fn run_execute_worker_coding_in_workspace(
     prompt_for_actor: &str,
     workspace_root: String,
     worker_lane: WorkerLane,
+    lane: LaneConfig,
 ) -> RlmWorkerRun {
     run_execute_worker_coding_in_workspace_with_runtime(
         pool,
@@ -822,8 +1530,11 @@ async fn run_execute_worker_coding_in_workspace(
         prompt_for_actor,
         workspace_root,
         worker_lane,
+        lane,
         |_| Ok(()),
         std::future::pending(),
+        asupersync_runtime_requested(),
+        true,
     )
     .await
 }
@@ -840,15 +1551,33 @@ async fn run_execute_worker_coding_in_workspace_with_runtime<O, C>(
     prompt_for_actor: &str,
     workspace_root: String,
     worker_lane: WorkerLane,
+    lane: LaneConfig,
     observe: O,
     cancel: C,
+    use_asupersync_runtime: bool,
+    persist_asupersync_identity: bool,
 ) -> RlmWorkerRun
 where
     O: FnMut(&AgentEvent) -> anyhow::Result<()>,
     C: std::future::Future<Output = ()>,
 {
+    #[cfg(not(feature = "asupersync-runtime"))]
+    if use_asupersync_runtime {
+        return error_run(
+            "coding_worker: HSM_ASUPERSYNC_RUNTIME requested but the asupersync-runtime feature is not compiled\n",
+            "Coding worker asupersync candidate is unavailable in this build.",
+        );
+    }
+    #[cfg(not(feature = "asupersync-runtime"))]
+    let _ = persist_asupersync_identity;
+
     let outcome = Arc::new(Mutex::new(None));
     let completed_tool_calls = Arc::new(AtomicI32::new(0));
+    let process_cleanup_confirmed = Arc::new(AtomicBool::new(false));
+    // Captured before `lane` moves into the executor; the asupersync region
+    // deadline below still needs this lane's TTL variable.
+    #[cfg(feature = "asupersync-runtime")]
+    let lane_vars = lane.vars;
     let executor = CodingWorkerTurnExecutor {
         pool: pool.clone(),
         task_id,
@@ -859,8 +1588,10 @@ where
         channel_principal,
         workspace_root,
         worker_lane,
+        lane,
         outcome: Arc::clone(&outcome),
         completed_tool_calls: Arc::clone(&completed_tool_calls),
+        process_cleanup_confirmed: Arc::clone(&process_cleanup_confirmed),
     };
     let session_id = format!("coding-worker:{run_id}:{dispatch_generation}");
     let mut runtime =
@@ -873,14 +1604,201 @@ where
                 );
             }
         };
-    let terminal = runtime
-        .run_turn_with_cancel(prompt_for_actor, observe, cancel)
-        .await;
+    #[cfg(feature = "asupersync-runtime")]
+    let (terminal, asupersync_report) = if use_asupersync_runtime {
+        use super::region_runtime::{
+            persist_region_replay, AsupersyncRegionRuntime, RegionOutcome, RegionRuntime,
+        };
+
+        let execution_deadline =
+            std::time::Duration::from_millis(resolve_ttl_ms(|key| std::env::var(key).ok(), lane_vars));
+        let mut region =
+            match AsupersyncRegionRuntime::new_with_deadline("coding-worker", execution_deadline) {
+                Ok(region) => region,
+                Err(error) => {
+                    return error_run(
+                        format!("coding_worker: asupersync region admission failed: {error}\n"),
+                        "Coding worker asupersync region admission failed.",
+                    );
+                }
+            };
+        let region_id = region.durable_identity().region_id;
+        if let Err(error) = region.record_step(
+            "coding_worker_admitted",
+            serde_json::json!({
+                "run_id": run_id,
+                "dispatch_generation": dispatch_generation,
+            }),
+        ) {
+            return error_run(
+                format!(
+                    "coding_worker: record asupersync region {region_id} admission failed: {error}\n"
+                ),
+                "Coding worker asupersync admission evidence failed.",
+            );
+        }
+        if persist_asupersync_identity {
+            if let Err(error) =
+                persist_region_replay(pool, company_id, Some(run_id), &region, "coding-worker")
+                    .await
+            {
+                return error_run(
+                    format!(
+                        "coding_worker: persist asupersync region {region_id} admission replay failed: {error}\n"
+                    ),
+                    "Coding worker asupersync durable replay admission failed.",
+                );
+            }
+        }
+        let (cancellation, region_cancelled) = match region.take_cancellation_bridge() {
+            Ok(bridge) => bridge,
+            Err(error) => {
+                return error_run(
+                    format!("coding_worker: asupersync cancellation bridge failed: {error}\n"),
+                    "Coding worker asupersync cancellation bridge failed.",
+                );
+            }
+        };
+        use super::asupersync_runtime_adapter::AsupersyncCancellationSource;
+        let cancellation_source = Arc::new(Mutex::new(None));
+        let cancellation_source_for_bridge = Arc::clone(&cancellation_source);
+        let bridged_cancel = async move {
+            let mut region_cancelled = region_cancelled;
+            let observed = tokio::select! {
+                () = cancel => {
+                    cancellation.request_cancel();
+                    (&mut region_cancelled).await.ok()
+                }
+                observed = &mut region_cancelled => observed.ok(),
+            };
+            *cancellation_source_for_bridge
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = observed;
+        };
+        let terminal = runtime
+            .run_turn_with_cancel(prompt_for_actor, observe, bridged_cancel)
+            .await;
+
+        // The executor returns only after its process group is terminated and
+        // the direct child is reaped. Only then may the owned region finalize.
+        let observed_cancellation = *cancellation_source
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let candidate_outcome = if observed_cancellation.is_some() {
+            RegionOutcome::Cancelled
+        } else {
+            match &terminal {
+                Ok(RuntimeTerminal::Completed(_)) => RegionOutcome::Completed,
+                Ok(RuntimeTerminal::Failed(_)) => RegionOutcome::Failed,
+                Err(_) => RegionOutcome::Panicked,
+            }
+        };
+        if let Some(source) = observed_cancellation {
+            let source = match source {
+                AsupersyncCancellationSource::External => "external",
+                AsupersyncCancellationSource::Deadline => "deadline",
+            };
+            if let Err(error) = region.record_step(
+                "cancellation_observed",
+                serde_json::json!({ "source": source }),
+            ) {
+                return error_run(
+                    format!(
+                        "coding_worker: record asupersync region {region_id} cancellation failed: {error}\n"
+                    ),
+                    "Coding worker asupersync cancellation evidence failed.",
+                );
+            }
+            if persist_asupersync_identity {
+                if let Err(error) =
+                    persist_region_replay(pool, company_id, Some(run_id), &region, "coding-worker")
+                        .await
+                {
+                    return error_run(
+                        format!(
+                            "coding_worker: persist asupersync region {region_id} cancellation replay failed: {error}\n"
+                        ),
+                        "Coding worker asupersync cancellation replay failed.",
+                    );
+                }
+            }
+        }
+        let report = if process_cleanup_confirmed.load(Ordering::SeqCst) {
+            if let Err(error) = region.record_step(
+                "external_cleanup_confirmed",
+                serde_json::json!({
+                    "process_group_terminated": true,
+                    "direct_child_reaped": true,
+                }),
+            ) {
+                return error_run(
+                    format!(
+                        "coding_worker: record asupersync region {region_id} cleanup failed: {error}\n"
+                    ),
+                    "Coding worker asupersync cleanup evidence failed.",
+                );
+            }
+            region
+                .finish_after_external_cleanup(candidate_outcome, std::time::Duration::from_secs(5))
+                .cloned()
+        } else {
+            Err(
+                "external process-group termination and direct-child reap were not both confirmed"
+                    .to_string(),
+            )
+        };
+        let report = match report {
+            Ok(report) => {
+                if persist_asupersync_identity {
+                    if let Err(error) = persist_region_replay(
+                        pool,
+                        company_id,
+                        Some(run_id),
+                        &region,
+                        "coding-worker",
+                    )
+                    .await
+                    {
+                        return error_run(
+                            format!(
+                                "coding_worker: persist drained asupersync region {region_id} replay failed: {error}\n"
+                            ),
+                            "Coding worker asupersync durable replay finalization failed.",
+                        );
+                    }
+                }
+                report
+            }
+            Err(error) => {
+                return error_run(
+                    format!(
+                        "coding_worker: asupersync region {region_id} failed to drain after external cleanup: {error}\n"
+                    ),
+                    "Coding worker asupersync region failed to drain.",
+                );
+            }
+        };
+        (terminal, Some(report))
+    } else {
+        (
+            runtime
+                .run_turn_with_cancel(prompt_for_actor, observe, cancel)
+                .await,
+            None,
+        )
+    };
+    #[cfg(not(feature = "asupersync-runtime"))]
+    let (terminal, asupersync_report): (_, Option<()>) = (
+        runtime
+            .run_turn_with_cancel(prompt_for_actor, observe, cancel)
+            .await,
+        None,
+    );
     let recorded = outcome
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
-    match (terminal, recorded) {
+    let settled = match (terminal, recorded) {
         (Ok(RuntimeTerminal::Completed(result)), Some(outcome))
             if outcome.run_status == "success"
                 && outcome.agent_reply.as_deref() == Some(result.final_message.as_str()) =>
@@ -910,7 +1828,26 @@ where
             format!("coding_worker: canonical runtime contract failed: {error}\n"),
             "Coding worker runtime contract failed.",
         ),
-    }
+    };
+    #[cfg(feature = "asupersync-runtime")]
+    let settled = match asupersync_report {
+        Some(report) => {
+            let mut settled = settled;
+            settled.log_append.push_str(&format!(
+                "coding_worker: asupersync_region={} upstream_region={} outcome={:?} external_cleanup_confirmed={} runtime_quiescent={}\n",
+                report.region_id,
+                report.upstream_region_id,
+                report.outcome,
+                report.external_cleanup_confirmed,
+                report.runtime_quiescent,
+            ));
+            settled
+        }
+        None => settled,
+    };
+    #[cfg(not(feature = "asupersync-runtime"))]
+    let _ = asupersync_report;
+    settled
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -925,19 +1862,22 @@ async fn execute_coding_worker_in_workspace(
     prompt_for_actor: &str,
     workspace_root: &str,
     worker_lane: WorkerLane,
+    lane: &LaneConfig,
     events: &EventSink,
     cancellation: TurnCancellation,
     completed_tool_calls: Arc<AtomicI32>,
     accepted_assistant_message: Arc<Mutex<Option<String>>>,
+    process_cleanup_confirmed: Arc<AtomicBool>,
 ) -> RlmWorkerRun {
     let get_env = |key: &str| std::env::var(key).ok();
+    let label = lane.label().to_string();
 
-    let (command, args) = match resolve_worker_command(get_env) {
+    let (command, args) = match resolve_worker_command(get_env, lane.vars) {
         Ok(resolved) => resolved,
         Err(error) => {
             return error_run(
-                format!("coding_worker: {error}\n"),
-                "Coding worker lane is not configured; see run log.",
+                format!("{label}: {error}\n"),
+                format!("{label} lane is not configured; see run log."),
             );
         }
     };
@@ -950,15 +1890,15 @@ async fn execute_coding_worker_in_workspace(
         attempt_id: dispatch_generation,
     };
     let switches = WorkerKillSwitches::from_env();
-    let version = get_env("HSM_CODING_WORKER_VERSION");
+    let version = get_env(lane.vars.version);
     let capabilities = lane_capabilities(worker_lane);
     let run_token = Uuid::new_v4().to_string();
     let now = now_epoch_ms();
-    let ttl_ms = resolve_ttl_ms(get_env);
+    let ttl_ms = resolve_ttl_ms(get_env, lane.vars);
     let authority = match admit_run(
         &switches,
         identity.clone(),
-        CODING_WORKER_ADAPTER,
+        &lane.adapter,
         version.as_deref(),
         actor,
         capabilities.clone(),
@@ -969,8 +1909,8 @@ async fn execute_coding_worker_in_workspace(
         Ok(authority) => authority,
         Err(refusal) => {
             return error_run(
-                format!("coding_worker: admission refused: {refusal}\n"),
-                format!("Coding worker run refused: {refusal}"),
+                format!("{label}: admission refused: {refusal}\n"),
+                format!("{label} run refused: {refusal}"),
             );
         }
     };
@@ -979,7 +1919,7 @@ async fn execute_coding_worker_in_workspace(
     let bridge_guard = match super::rlm_tools_bridge::register_rlm_bridge_capability(
         company_id,
         task_id,
-        std::path::Path::new(&workspace_root),
+        lane.bridge_root(workspace_root),
         worker_lane,
         channel_principal,
         Some(run_id),
@@ -988,8 +1928,8 @@ async fn execute_coding_worker_in_workspace(
         Ok(guard) => guard,
         Err(error) => {
             return error_run(
-                format!("coding_worker: workspace scope registration failed: {error}\n"),
-                "Coding worker workspace scope registration failed.",
+                format!("{label}: workspace scope registration failed: {error}\n"),
+                format!("{label} workspace scope registration failed."),
             );
         }
     };
@@ -997,24 +1937,28 @@ async fn execute_coding_worker_in_workspace(
     // ── Spawn: allowlisted exec, cleared + allowlisted env, piped stdio ────
     #[cfg(not(unix))]
     return error_run(
-        "coding_worker: process-tree finality requires a Unix process group\n",
-        "Coding worker process containment is unavailable on this host.",
+        format!("{label}: process-tree finality requires a Unix process group\n"),
+        format!("{label} process containment is unavailable on this host."),
     );
 
-    let mut worker_command =
-        match sandboxed_worker_command(&command, &args, std::path::Path::new(&workspace_root)) {
-            Ok(command) => command,
-            Err(error) => {
-                return error_run(
-                    format!("coding_worker: sandbox admission refused: {error}\n"),
-                    "Coding worker process sandbox is unavailable.",
-                );
-            }
-        };
+    let mut worker_command = match sandboxed_worker_command(
+        &command,
+        &args,
+        std::path::Path::new(&workspace_root),
+        lane.containment(),
+    ) {
+        Ok(command) => command,
+        Err(error) => {
+            return error_run(
+                format!("{label}: sandbox admission refused: {error}\n"),
+                format!("{label} process sandbox is unavailable."),
+            );
+        }
+    };
     worker_command
         .env_clear()
-        .envs(worker_child_env(get_env))
-        .current_dir(workspace_root)
+        .envs(worker_child_env(get_env, lane.vars))
+        .current_dir(lane.working_dir(workspace_root))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -1022,12 +1966,46 @@ async fn execute_coding_worker_in_workspace(
     #[cfg(unix)]
     worker_command.process_group(0);
 
+    // Vendor tier only. Two additions the hardened tier must never get:
+    //   1. secrets injected by exact name — the governed provider credential
+    //      (from the company vault, never ambient) and the executor control
+    //      token the CLI's MCP tool source needs;
+    //   2. a disposable HOME inside the writable clone, because a vendor CLI
+    //      writes its own config/cache and the real home is denied by the
+    //      profile. Per-run and thrown away with the clone.
+    if let Some(vendor) = lane.vendor.as_ref() {
+        for (name, value) in &vendor.injected_env {
+            worker_command.env(name, value);
+        }
+        // HOME lives in the scratch tree, not the clone: the clone is read-only
+        // to the CLI, and a writable config directory inside it would be a
+        // foothold for modifying the code under review.
+        let home = vendor.scratch_root.join("home");
+        if let Err(error) = std::fs::create_dir_all(&home) {
+            return error_run(
+                format!("{label}: isolated home creation failed: {error}\n"),
+                format!("{label} could not prepare an isolated home directory."),
+            );
+        }
+        worker_command.env("HOME", &home);
+        // The ambient TMPDIR is outside the one writable tree, so a CLI writing
+        // a temp file would fail confusingly. Point it at scratch too.
+        let tmp = vendor.scratch_root.join("tmp");
+        if let Err(error) = std::fs::create_dir_all(&tmp) {
+            return error_run(
+                format!("{label}: scratch tmp creation failed: {error}\n"),
+                format!("{label} could not prepare a scratch directory."),
+            );
+        }
+        worker_command.env("TMPDIR", &tmp);
+    }
+
     let mut child = match worker_command.spawn() {
         Ok(child) => child,
         Err(error) => {
             return error_run(
-                format!("coding_worker: spawn failed: {error}\n"),
-                "Coding worker process failed to start.",
+                format!("{label}: spawn failed: {error}\n"),
+                format!("{label} process failed to start."),
             );
         }
     };
@@ -1058,7 +2036,7 @@ async fn execute_coding_worker_in_workspace(
         String::from_utf8_lossy(&buf).to_string()
     });
 
-    let manifest = json!({
+    let mut manifest = json!({
         "protocol_major": 1,
         "identity": identity,
         "agent_id": actor,
@@ -1067,6 +2045,12 @@ async fn execute_coding_worker_in_workspace(
         "expires_at_epoch_ms": authority.expires_at_epoch_ms(),
         "prompt": prompt_for_actor,
     });
+    // The vendor tier tells the shim which CLI to drive and which of its native
+    // tools to refuse. Absent on the hardened tier, whose worker is
+    // provider-agnostic — so its manifest is unchanged.
+    if let Some(provider) = lane.manifest_provider() {
+        manifest["provider"] = provider;
+    }
     if stdin
         .write_all(format!("{manifest}\n").as_bytes())
         .await
@@ -1074,8 +2058,8 @@ async fn execute_coding_worker_in_workspace(
     {
         let _ = child.kill().await;
         return error_run(
-            "coding_worker: manifest write failed\n",
-            "Coding worker rejected the run manifest.",
+            format!("{label}: manifest write failed\n"),
+            format!("{label} rejected the run manifest."),
         );
     }
 
@@ -1088,6 +2072,7 @@ async fn execute_coding_worker_in_workspace(
             bridge_token: bridge_guard.token().to_string(),
             dispatch_generation,
             actor: actor.to_string(),
+            adapter: lane.adapter.clone(),
             ok_results: ok_results.clone(),
             receipt_failed: receipt_failed.clone(),
         },
@@ -1097,6 +2082,18 @@ async fn execute_coding_worker_in_workspace(
     };
     let mut session =
         AdapterSession::new_with_lane(authority, reentry, StreamBounds::default(), worker_lane);
+    // Advertise this run for exactly as long as its loop can drain guidance.
+    // The guard deregisters on every exit path — including panic and
+    // cancellation — so a finished run is never reported as still live.
+    //
+    // The hardened lane's worker speaks the frame protocol, so it can take a
+    // `Steer` by construction. A vendor CLI can only do so if its own process
+    // model accepts a mid-run turn.
+    let accepts_steer = lane
+        .vendor
+        .as_ref()
+        .map_or(true, |vendor| vendor.provider.supports_steer());
+    let (_steer_session, mut steer_rx) = super::run_steer::register(run_id, accepts_steer);
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(ttl_ms);
     let mut stdout = BufReader::new(stdout);
     let mut log_append = String::new();
@@ -1145,11 +2142,32 @@ async fn execute_coding_worker_in_workspace(
 
     if stream_failure.is_none() {
         loop {
+            // Cancellation first, then queued operator guidance, then the
+            // worker's next frame. Steering ahead of the read means guidance
+            // reaches a busy worker promptly instead of waiting for it to speak.
             let read = tokio::select! {
                 biased;
                 () = cancellation.cancelled() => {
                     stream_failure = Some("coding_worker: runtime cancellation requested".to_string());
                     None
+                }
+                Some(text) = steer_rx.recv() => {
+                    let frame = session.emit_steer(text);
+                    match serde_json::to_string(&frame) {
+                        Ok(encoded) => {
+                            if stdin.write_all(format!("{encoded}\n").as_bytes()).await.is_err() {
+                                stream_failure =
+                                    Some("coding_worker: steer write failed".to_string());
+                                break;
+                            }
+                            continue;
+                        }
+                        Err(error) => {
+                            stream_failure =
+                                Some(format!("coding_worker: steer encode failed: {error}"));
+                            break;
+                        }
+                    }
                 }
                 result = tokio::time::timeout_at(
                     deadline,
@@ -1269,23 +2287,38 @@ async fn execute_coding_worker_in_workspace(
             false
         }
     };
-    if let Err(error) =
-        terminate_worker_process_group(&mut process_group, &mut child, &mut direct_reaped).await
-    {
-        stream_failure = Some(format!(
-            "coding_worker: process-tree termination unconfirmed: {error}"
-        ));
-        let _ = child.start_kill();
-    }
-    if !direct_reaped
-        && tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+    let process_group_terminated =
+        match terminate_worker_process_group(&mut process_group, &mut child, &mut direct_reaped)
             .await
-            .is_err()
-    {
-        stream_failure = Some("coding_worker: direct child did not reap after termination".into());
-        let _ = child.start_kill();
-        let _ = child.wait().await;
+        {
+            Ok(()) => true,
+            Err(error) => {
+                stream_failure = Some(format!(
+                    "coding_worker: process-tree termination unconfirmed: {error}"
+                ));
+                let _ = child.start_kill();
+                false
+            }
+        };
+    if !direct_reaped {
+        match tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await {
+            Ok(Ok(_)) => direct_reaped = true,
+            Ok(Err(error)) => {
+                stream_failure = Some(format!(
+                    "coding_worker: direct child reap failed after termination: {error}"
+                ));
+            }
+            Err(_) => {
+                stream_failure =
+                    Some("coding_worker: direct child did not reap after termination".into());
+                let _ = child.start_kill();
+                if child.wait().await.is_ok() {
+                    direct_reaped = true;
+                }
+            }
+        }
     }
+    process_cleanup_confirmed.store(process_group_terminated && direct_reaped, Ordering::SeqCst);
     let stderr_text = stderr_tail.await.unwrap_or_default();
 
     let executed = session.executed_tool_calls() as i32;
@@ -1519,7 +2552,8 @@ int main(void) {
     #[test]
     fn worker_command_requires_a_nonempty_exec_allowlist() {
         let error =
-            resolve_worker_command(getter(&[("HSM_CODING_WORKER_CMD", "/bin/echo")])).unwrap_err();
+            resolve_worker_command(getter(&[("HSM_CODING_WORKER_CMD", "/bin/echo")]), HARDENED_VARS)
+                .unwrap_err();
         assert!(error.contains("ALLOWLIST"), "{error}");
     }
 
@@ -1528,7 +2562,7 @@ int main(void) {
         let error = resolve_worker_command(getter(&[
             ("HSM_CODING_WORKER_CMD", "/bin/echo"),
             ("HSM_CODING_WORKER_EXEC_ALLOWLIST", "/bin/cat"),
-        ]))
+        ]), HARDENED_VARS)
         .unwrap_err();
         assert!(error.contains("not in"), "{error}");
     }
@@ -1539,7 +2573,7 @@ int main(void) {
             ("HSM_CODING_WORKER_CMD", "/bin/echo"),
             ("HSM_CODING_WORKER_EXEC_ALLOWLIST", "/bin/cat:/bin/echo"),
             ("HSM_CODING_WORKER_ARGS", "--ndjson --strict"),
-        ]))
+        ]), HARDENED_VARS)
         .expect("allowlisted");
         assert_eq!(cmd, std::fs::canonicalize("/bin/echo").unwrap());
         assert_eq!(args, vec!["--ndjson".to_string(), "--strict".to_string()]);
@@ -1556,7 +2590,7 @@ int main(void) {
                 "HSM_CODING_WORKER_ENV",
                 "WORKER_MODE, MY_API_TOKEN, MISSING_VAR",
             ),
-        ]));
+        ]), HARDENED_VARS);
         let names: Vec<&str> = env.iter().map(|(name, _)| name.as_str()).collect();
         assert!(names.contains(&"PATH"));
         assert!(names.contains(&"HOME"));
@@ -1591,7 +2625,8 @@ int main(void) {
             home_arg.clone(),
         ];
 
-        let mut command = sandboxed_worker_command(&probe, &args, &workspace).unwrap();
+        let mut command =
+            sandboxed_worker_command(&probe, &args, &workspace, Containment::CodingWorker).unwrap();
         command
             .env_clear()
             .env("HOME", &home_arg)
@@ -1611,6 +2646,406 @@ int main(void) {
             std::fs::read_to_string(&home_secret).unwrap(),
             "must remain unreadable\n"
         );
+    }
+
+    /// Extracts the Seatbelt profile `sandboxed_worker_command` will actually
+    /// hand to `/usr/bin/sandbox-exec` (`-p <profile>`).
+    #[cfg(target_os = "macos")]
+    fn profile_of(command: &tokio::process::Command) -> String {
+        let args: Vec<String> = command
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let flag = args
+            .iter()
+            .position(|arg| arg == "-p")
+            .expect("sandbox-exec is invoked with -p");
+        args[flag + 1].clone()
+    }
+
+    /// The hardened tier is the security baseline for an arbitrary worker
+    /// binary. Splitting containment into tiers must not have loosened it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn coding_worker_tier_still_denies_network_writes_and_extra_exec() {
+        let fixture = tempfile::tempdir().expect("profile fixture");
+        let root = fixture.path().canonicalize().unwrap();
+        let workspace = root.join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let executable = root.join("worker");
+        std::fs::write(&executable, "#!/bin/sh\n").unwrap();
+
+        let command =
+            sandboxed_worker_command(&executable, &[], &workspace, Containment::CodingWorker)
+                .expect("hardened profile builds");
+        let profile = profile_of(&command);
+
+        assert!(profile.contains("(deny default)"));
+        assert!(profile.contains("(deny network*)"));
+        assert!(!profile.contains("(allow network*)"));
+        // The only writable path is /dev/null.
+        assert!(profile.contains("(allow file-write* (literal \"/dev/null\"))"));
+        assert_eq!(profile.matches("file-write*").count(), 1);
+        // process-exec names exactly one literal: the worker itself.
+        let exec_clause = profile
+            .split("(allow process-exec ")
+            .nth(1)
+            .expect("process-exec clause");
+        assert_eq!(exec_clause.matches("(literal ").count(), 1);
+    }
+
+    /// Builds an attended-tier fixture. Returns the profile plus the paths it
+    /// was built from, so a caller can assert on both.
+    #[cfg(target_os = "macos")]
+    fn attended_fixture(
+        root: &std::path::Path,
+        tty: &std::path::Path,
+    ) -> Result<(String, std::path::PathBuf, std::path::PathBuf), String> {
+        let workspace = root.join("workspace");
+        let clone_root = root.join("clone");
+        let scratch_root = root.join("scratch");
+        for dir in [&workspace, &clone_root, &scratch_root] {
+            let _ = std::fs::create_dir(dir);
+        }
+        let shim = root.join("shim");
+        let _ = std::fs::write(&shim, "#!/bin/sh\n");
+        let command = sandboxed_worker_command(
+            &shim,
+            &[],
+            &workspace,
+            Containment::AttendedPty {
+                clone_root: &clone_root,
+                scratch_root: &scratch_root,
+                exec_paths: &[],
+                read_paths: &[],
+                tty_slave: tty,
+            },
+        )?;
+        Ok((profile_of(&command), clone_root, workspace))
+    }
+
+    /// The attended tier's whole claim, stated as an assertion: the clone is
+    /// writable (it must be — the operator drives the CLI's own editor) and
+    /// **the governed workspace is not**. If the workspace ever became writable
+    /// here, an attended session would mutate reviewed code directly and the
+    /// diff boundary would be decorative.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn attended_tier_writes_the_clone_but_never_the_governed_workspace() {
+        let fixture = tempfile::tempdir().expect("profile fixture");
+        let root = fixture.path().canonicalize().unwrap();
+        let (profile, clone_root, workspace) =
+            attended_fixture(&root, std::path::Path::new("/dev/null"))
+                .expect("attended profile builds");
+
+        let clone_display = clone_root.to_string_lossy();
+        assert!(profile.contains(&format!(
+            "(allow file-read* file-write* (subpath \"{clone_display}\"))"
+        )));
+        let workspace_display = workspace.to_string_lossy();
+        assert!(
+            !profile.contains(&format!("file-write* (subpath \"{workspace_display}\")")),
+            "the governed workspace must never be writable from an attended session"
+        );
+        assert!(profile.contains("(deny default)"));
+    }
+
+    /// A tty grant must name one device. Allowing the `/dev` subpath would let
+    /// one attended session write another's terminal.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn attended_tier_grants_exactly_one_tty_device_and_never_all_of_dev() {
+        let fixture = tempfile::tempdir().expect("profile fixture");
+        let root = fixture.path().canonicalize().unwrap();
+        let (profile, _, _) = attended_fixture(&root, std::path::Path::new("/dev/null"))
+            .expect("attended profile builds");
+
+        assert!(
+            !profile.contains("(allow file-write* (subpath \"/dev\"))"),
+            "/dev must never be writable as a subpath"
+        );
+        // /dev stays readable, as it is for every tier.
+        assert!(profile.contains("(subpath \"/dev\")"));
+        assert_eq!(
+            profile.matches("(allow file-write* (literal ").count(),
+            2,
+            "exactly two writable literals: /dev/null and the session's own tty"
+        );
+    }
+
+    /// A tty path outside /dev would turn the single-device write grant into an
+    /// arbitrary-file write grant.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn attended_tier_refuses_a_tty_that_is_not_a_device() {
+        let fixture = tempfile::tempdir().expect("profile fixture");
+        let root = fixture.path().canonicalize().unwrap();
+        let impostor = root.join("not-a-tty");
+        std::fs::write(&impostor, "").unwrap();
+        let error = attended_fixture(&root, &impostor).expect_err("a non-device tty is refused");
+        assert!(error.contains("must be a /dev device"), "{error}");
+    }
+
+    /// A clone nested inside the workspace would be covered by the workspace's
+    /// own rules, collapsing the two into one writable tree.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn attended_tier_refuses_a_clone_inside_the_governed_workspace() {
+        let fixture = tempfile::tempdir().expect("profile fixture");
+        let root = fixture.path().canonicalize().unwrap();
+        let workspace = root.join("workspace");
+        let nested_clone = workspace.join("clone");
+        let scratch_root = root.join("scratch");
+        for dir in [&workspace, &nested_clone, &scratch_root] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let shim = root.join("shim");
+        std::fs::write(&shim, "#!/bin/sh\n").unwrap();
+
+        let error = sandboxed_worker_command(
+            &shim,
+            &[],
+            &workspace,
+            Containment::AttendedPty {
+                clone_root: &nested_clone,
+                scratch_root: &scratch_root,
+                exec_paths: &[],
+                read_paths: &[],
+                tty_slave: std::path::Path::new("/dev/null"),
+            },
+        )
+        .expect_err("a clone inside the workspace is refused");
+        assert!(error.contains("must not sit inside the governed workspace"), "{error}");
+    }
+
+    /// The tiers must not be confusable. Only the attended tier reports that it
+    /// has no per-tool governance, and a caller recording a run's guarantees
+    /// reads this rather than the tier name.
+    #[test]
+    fn only_the_attended_tier_disclaims_tool_call_governance() {
+        assert!(Containment::CodingWorker.governs_tool_calls());
+        assert!(!Containment::AttendedPty {
+            clone_root: std::path::Path::new("/tmp"),
+            scratch_root: std::path::Path::new("/tmp"),
+            exec_paths: &[],
+            read_paths: &[],
+            tty_slave: std::path::Path::new("/dev/null"),
+        }
+        .governs_tool_calls());
+    }
+
+    /// The load-bearing containment claim for this tier: the CLI can READ the
+    /// clone but cannot WRITE it. That is what makes governance independent of
+    /// whether a vendor CLI honours its own tool-deny flags — a native
+    /// `Write`/`apply_patch`/shell redirect fails at the OS, so every mutation
+    /// must travel the governed path through the out-of-process executor.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn vendor_cli_tier_makes_the_clone_readable_but_never_writable() {
+        let fixture = tempfile::tempdir().expect("profile fixture");
+        let root = fixture.path().canonicalize().unwrap();
+        let workspace = root.join("workspace");
+        let clone_root = root.join("clone");
+        let scratch_root = root.join("scratch");
+        for dir in [&workspace, &clone_root, &scratch_root] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let shim = root.join("shim");
+        std::fs::write(&shim, "#!/bin/sh\n").unwrap();
+
+        let command = sandboxed_worker_command(
+            &shim,
+            &[],
+            &workspace,
+            Containment::VendorCli {
+                clone_root: &clone_root,
+                scratch_root: &scratch_root,
+                exec_paths: &[],
+                read_paths: &[],
+            },
+        )
+        .expect("vendor profile builds");
+        let profile = profile_of(&command);
+
+        let clone_display = clone_root.to_string_lossy();
+        assert!(profile.contains(&format!("(allow file-read* (subpath \"{clone_display}\"))")));
+        assert!(
+            !profile.contains(&format!("file-write* (subpath \"{clone_display}\")")),
+            "the clone must never be writable by the CLI itself"
+        );
+
+        // Exactly one writable tree, and it is outside the clone.
+        let scratch_display = scratch_root.to_string_lossy();
+        assert!(profile.contains(&format!(
+            "(allow file-read* file-write* (subpath \"{scratch_display}\"))"
+        )));
+        assert!(!scratch_root.starts_with(&clone_root));
+    }
+
+    /// A scratch tree inside the clone would be a writable foothold in the code
+    /// under review, so it is refused rather than quietly accepted.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn vendor_cli_tier_refuses_a_scratch_root_inside_the_clone() {
+        let fixture = tempfile::tempdir().expect("profile fixture");
+        let root = fixture.path().canonicalize().unwrap();
+        let workspace = root.join("workspace");
+        let clone_root = root.join("clone");
+        let inside = clone_root.join("scratch");
+        for dir in [&workspace, &clone_root, &inside] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let shim = root.join("shim");
+        std::fs::write(&shim, "#!/bin/sh\n").unwrap();
+
+        let error = sandboxed_worker_command(
+            &shim,
+            &[],
+            &workspace,
+            Containment::VendorCli {
+                clone_root: &clone_root,
+                scratch_root: &inside,
+                exec_paths: &[],
+                read_paths: &[],
+            },
+        )
+        .expect_err("scratch inside the clone is refused");
+        assert!(error.contains("outside the clone"), "{error}");
+    }
+
+    /// Network and exec grants stay exactly as narrow as declared.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn vendor_cli_tier_grants_network_and_named_execs_only() {
+        let fixture = tempfile::tempdir().expect("profile fixture");
+        let root = fixture.path().canonicalize().unwrap();
+        let workspace = root.join("workspace");
+        let clone_root = root.join("clone");
+        let scratch_root = root.join("scratch");
+        for dir in [&workspace, &clone_root, &scratch_root] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let shim = root.join("shim");
+        let vendor = root.join("vendor-cli");
+        std::fs::write(&shim, "#!/bin/sh\n").unwrap();
+        std::fs::write(&vendor, "#!/bin/sh\n").unwrap();
+        let exec_paths = vec![vendor.clone()];
+
+        let command = sandboxed_worker_command(
+            &shim,
+            &[],
+            &workspace,
+            Containment::VendorCli {
+                clone_root: &clone_root,
+                scratch_root: &scratch_root,
+                exec_paths: &exec_paths,
+                read_paths: &[],
+            },
+        )
+        .expect("vendor profile builds");
+        let profile = profile_of(&command);
+
+        assert!(profile.contains("(deny default)"));
+        assert!(profile.contains("(allow network*)"));
+        assert!(!profile.contains("(deny network*)"));
+
+        // Neither the clone nor the published workspace is writable; scratch is
+        // the single writable tree.
+        for readonly in [&clone_root, &workspace] {
+            let display = readonly.to_string_lossy();
+            assert!(
+                !profile.contains(&format!("file-write* (subpath \"{display}\")")),
+                "{display} must stay read-only to the CLI"
+            );
+        }
+        assert!(profile.contains(&format!(
+            "(allow file-read* file-write* (subpath \"{}\"))",
+            scratch_root.to_string_lossy()
+        )));
+
+        // process-exec names the shim and the vendor binary — and only those.
+        let exec_clause = profile
+            .split("(allow process-exec ")
+            .nth(1)
+            .expect("process-exec clause");
+        assert_eq!(exec_clause.matches("(literal ").count(), 2);
+        assert!(exec_clause.contains(&*shim.to_string_lossy()));
+        assert!(exec_clause.contains(&*vendor.to_string_lossy()));
+    }
+
+    /// Read confinement is the main thing this tier buys now that tool calls go
+    /// straight to the executor: the CLI may read the workspace, its clone, and
+    /// the executor's source — and nothing else, so `~/.ssh` and unrelated
+    /// repositories stay unreadable.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn vendor_cli_tier_grants_read_only_access_to_named_paths_and_nothing_wider() {
+        let fixture = tempfile::tempdir().expect("profile fixture");
+        let root = fixture.path().canonicalize().unwrap();
+        let workspace = root.join("workspace");
+        let clone_root = root.join("clone");
+        let executor_src = root.join("executor-src");
+        let secrets = root.join("secrets");
+        let scratch_root = root.join("scratch");
+        for dir in [&workspace, &clone_root, &executor_src, &secrets, &scratch_root] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let shim = root.join("shim");
+        std::fs::write(&shim, "#!/bin/sh\n").unwrap();
+        let read_paths = vec![executor_src.clone()];
+
+        let command = sandboxed_worker_command(
+            &shim,
+            &[],
+            &workspace,
+            Containment::VendorCli {
+                clone_root: &clone_root,
+                scratch_root: &scratch_root,
+                exec_paths: &[],
+                read_paths: &read_paths,
+            },
+        )
+        .expect("vendor profile builds");
+        let profile = profile_of(&command);
+
+        // The executor source is readable but NOT writable.
+        let executor_display = executor_src.to_string_lossy();
+        assert!(profile.contains(&format!("(allow file-read* (subpath \"{executor_display}\"))")));
+        assert!(!profile.contains(&format!("file-write* (subpath \"{executor_display}\")")));
+
+        // An unnamed sibling directory appears nowhere, so `deny default` holds.
+        assert!(
+            !profile.contains(&*secrets.to_string_lossy()),
+            "an unnamed path must not appear in the profile at all"
+        );
+    }
+
+    /// A vendor run whose clone root does not exist must refuse rather than
+    /// silently fall back to a profile with no writable path.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn vendor_cli_tier_refuses_a_missing_clone_root() {
+        let fixture = tempfile::tempdir().expect("profile fixture");
+        let root = fixture.path().canonicalize().unwrap();
+        let workspace = root.join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let shim = root.join("shim");
+        std::fs::write(&shim, "#!/bin/sh\n").unwrap();
+
+        let error = sandboxed_worker_command(
+            &shim,
+            &[],
+            &workspace,
+            Containment::VendorCli {
+                clone_root: &root.join("does-not-exist"),
+                scratch_root: &root,
+                exec_paths: &[],
+                read_paths: &[],
+            },
+        )
+        .expect_err("missing clone root refuses");
+        assert!(error.contains("vendor-cli"), "refusal names the tier: {error}");
     }
 
     #[cfg(target_os = "macos")]
@@ -1664,6 +3099,7 @@ int main(void) {
                 "wait until cancelled",
                 workspace_root,
                 WorkerLane::Lite,
+                LaneConfig::hardened(),
                 move |event| {
                     observed_for_runtime
                         .lock()
@@ -1674,6 +3110,8 @@ int main(void) {
                 async move {
                     let _ = cancel_rx.await;
                 },
+                cfg!(feature = "asupersync-runtime"),
+                false,
             )
             .await
         });
@@ -1701,8 +3139,16 @@ int main(void) {
         let cancelled = run.await.expect("runtime cancellation task");
         assert_eq!(cancelled.run_status, "error");
         assert!(
-            cancelled.log_append.contains("canonical runtime failed"),
+            cancelled
+                .log_append
+                .contains("runtime cancellation requested"),
             "{}",
+            cancelled.log_append
+        );
+        #[cfg(feature = "asupersync-runtime")]
+        assert!(
+            cancelled.log_append.contains("asupersync_region="),
+            "feature-gated cancellation did not drain through the asupersync region: {}",
             cancelled.log_append
         );
         for _ in 0..100 {
@@ -1722,7 +3168,11 @@ int main(void) {
             .clone();
         assert_eq!(
             events,
-            vec![AgentEventKind::RunStarted, AgentEventKind::RunFailed]
+            vec![
+                AgentEventKind::RunStarted,
+                AgentEventKind::RunError,
+                AgentEventKind::RunFailed,
+            ]
         );
     }
 
@@ -1745,17 +3195,17 @@ int main(void) {
 
     #[test]
     fn ttl_is_clamped_into_the_safe_band() {
-        assert_eq!(resolve_ttl_ms(getter(&[])), DEFAULT_TTL_MS);
+        assert_eq!(resolve_ttl_ms(getter(&[]), HARDENED_VARS), DEFAULT_TTL_MS);
         assert_eq!(
-            resolve_ttl_ms(getter(&[("HSM_CODING_WORKER_TTL_MS", "1")])),
+            resolve_ttl_ms(getter(&[("HSM_CODING_WORKER_TTL_MS", "1")]), HARDENED_VARS),
             MIN_TTL_MS
         );
         assert_eq!(
-            resolve_ttl_ms(getter(&[("HSM_CODING_WORKER_TTL_MS", "999999999")])),
+            resolve_ttl_ms(getter(&[("HSM_CODING_WORKER_TTL_MS", "999999999")]), HARDENED_VARS),
             MAX_TTL_MS
         );
         assert_eq!(
-            resolve_ttl_ms(getter(&[("HSM_CODING_WORKER_TTL_MS", "60000")])),
+            resolve_ttl_ms(getter(&[("HSM_CODING_WORKER_TTL_MS", "60000")]), HARDENED_VARS),
             60_000
         );
     }
@@ -2085,6 +3535,7 @@ esac
             "fixture prompt",
             workspace_root.to_string_lossy().into_owned(),
             WorkerLane::Lite,
+            LaneConfig::hardened(),
             move |event| {
                 observed_for_runtime
                     .lock()
@@ -2093,6 +3544,8 @@ esac
                 Ok(())
             },
             std::future::pending(),
+            false,
+            false,
         )
         .await;
 
@@ -2133,6 +3586,7 @@ esac
                 "fixture prompt",
                 workspace_root.to_string_lossy().into_owned(),
                 WorkerLane::Lite,
+                LaneConfig::hardened(),
             )
             .await;
             assert_eq!(result.run_status, "error", "mode={mode}");
@@ -2244,6 +3698,7 @@ esac
             "send the governed channel fixture",
             workspace_root.to_string_lossy().into_owned(),
             WorkerLane::Full,
+            LaneConfig::hardened(),
             move |event| {
                 observed_for_runtime
                     .lock()
@@ -2252,6 +3707,8 @@ esac
                 Ok(())
             },
             std::future::pending(),
+            false,
+            false,
         )
         .await;
 

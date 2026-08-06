@@ -177,6 +177,17 @@ async fn main() -> anyhow::Result<()> {
     let mut unattended_workers =
         hyper_stigmergy::company_os::worker_supervisor::WorkerSupervisor::new();
     if let Some(pool) = state.company_db.clone() {
+        // Started before its consumers so the subscription is live by the time
+        // they take their first tick. Ordering is a courtesy rather than a
+        // requirement — a wake published with no loop parked is held as a
+        // permit — but it keeps the boot window free of avoidable backstop
+        // waits.
+        unattended_workers.retain(hyper_stigmergy::company_os::work_wake::start_wake_listener(
+            pool.clone(),
+        ));
+        tracing::info!(
+            "Company OS work-wake listener started (HSM_WORK_WAKE=0 disables; loops fall back to their backstop intervals)"
+        );
         unattended_workers.retain(hyper_stigmergy::company_os::start_automation_worker(
             state.clone(),
         ));
@@ -187,9 +198,11 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("Company OS native worker reclaimer started");
         hyper_stigmergy::company_os::start_oauth_refresh_worker(pool.clone());
         tracing::info!("Company OS OAuth token refresh worker started (2-min interval)");
-        hyper_stigmergy::company_os::start_daemon_scheduler(pool.clone());
+        unattended_workers.retain(hyper_stigmergy::company_os::start_daemon_scheduler(
+            pool.clone(),
+        ));
         tracing::info!(
-            "Company OS daemon scheduler started (60-s interval; HSM_DAEMON_SCHEDULER=0 disables)"
+            "Company OS daemon scheduler started (supervised; 60-s interval; HSM_DAEMON_SCHEDULER=0 disables)"
         );
         unattended_workers.retain(hyper_stigmergy::company_os::replanner::start_replanner(
             pool.clone(),
@@ -207,7 +220,7 @@ async fn main() -> anyhow::Result<()> {
             pool.clone(),
         ));
         tracing::info!(
-            "Company OS sensor poller started (15-s interval; HSM_WAIT_POLLER=0 disables)"
+            "Company OS sensor poller started (wakes on park, else sleeps to the next due condition, 15-s backstop; HSM_WAIT_POLLER=0 disables)"
         );
         let reconciliation_pool = state
             .company_db_reconciliation

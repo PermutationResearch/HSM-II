@@ -1,0 +1,440 @@
+//! Vendor coding-CLI lane: provider registry and governed credential resolution.
+//!
+//! The hardened `coding_worker` lane ([`super::coding_worker_runtime`]) runs an
+//! arbitrary worker binary with no network and no filesystem writes. A vendor
+//! coding CLI cannot live there — it must reach its provider API and must launch
+//! itself — so it gets a **separate, weaker, explicitly documented tier**
+//! ([`super::coding_worker_runtime::Containment::VendorCli`]). This module owns
+//! the provider dimension of that tier.
+//!
+//! ## What is provider-specific
+//!
+//! Only three things: which binary to launch, which credential the CLI needs,
+//! and which of its *native* tools must be refused so mutations cannot bypass
+//! the governed ToolRegistry re-entry. Everything else — admission, run
+//! authority, frame protocol, tool re-entry, receipts, settlement — is shared
+//! with the hardened lane.
+//!
+//! ## Credentials
+//!
+//! [`super::coding_worker_runtime`] refuses credential-shaped env names even
+//! when an operator allowlists them, because a hardened worker's only credential
+//! is its one-time run token. A vendor CLI genuinely needs a provider API key,
+//! so this lane resolves **exactly one** key per provider from the governed
+//! `company_credentials` vault — company-scoped and decrypted through the same
+//! path [`super::model_gateway`] uses for BYO OpenRouter keys — and injects it
+//! under exactly one known name. Arbitrary credential-shaped env passthrough
+//! stays refused.
+
+use std::path::{Path, PathBuf};
+
+use sqlx::PgPool;
+use uuid::Uuid;
+
+/// Adapter family kill switches and receipts identify this lane by. Individual
+/// providers register as `vendor_cli:<provider>` so one can be disabled without
+/// touching the others.
+pub const VENDOR_CLI_ADAPTER: &str = "vendor_cli";
+
+/// A coding agent this lane can drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VendorProvider {
+    ClaudeCode,
+    Codex,
+    Gemini,
+}
+
+impl VendorProvider {
+    /// Parses an operator-supplied provider name. Unknown names fail closed —
+    /// there is no default provider.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "claude_code" | "claude" => Ok(Self::ClaudeCode),
+            "codex" | "openai_codex" => Ok(Self::Codex),
+            "gemini" | "gemini_cli" => Ok(Self::Gemini),
+            // Not a vendor CLI. Driving an OpenRouter model directly is what
+            // the `rlm_repl` backend already does through `model_gateway`;
+            // duplicating it here would be a second implementation of a
+            // working one.
+            "openrouter" | "openrouter_inline" => Err(
+                "openrouter is not a vendor CLI; use the `rlm_repl` backend, \
+                 which drives OpenRouter models through the model gateway"
+                    .to_string(),
+            ),
+            other => Err(format!(
+                "unknown vendor CLI provider {other:?}; expected one of \
+                 claude_code, codex, gemini"
+            )),
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude_code",
+            Self::Codex => "codex",
+            Self::Gemini => "gemini",
+        }
+    }
+
+    /// Kill-switch adapter name. `HSM_WORKER_KILL_ADAPTERS=vendor_cli:codex`
+    /// disables one provider; `vendor_cli` is not itself matched by this, so
+    /// disabling the whole family means listing each provider (or using the
+    /// company/global scope).
+    #[must_use]
+    pub fn adapter_name(self) -> String {
+        format!("{VENDOR_CLI_ADAPTER}:{}", self.as_str())
+    }
+
+    /// Env var naming the vendor binary. Unset means the provider is not
+    /// configured on this host and the lane refuses rather than guessing a path.
+    #[must_use]
+    pub fn binary_env_var(self) -> Option<&'static str> {
+        match self {
+            Self::ClaudeCode => Some("HSM_VENDOR_CLI_CLAUDE_CODE_BIN"),
+            Self::Codex => Some("HSM_VENDOR_CLI_CODEX_BIN"),
+            Self::Gemini => Some("HSM_VENDOR_CLI_GEMINI_BIN"),
+        }
+    }
+
+    /// The single env name the resolved provider credential is injected under.
+    #[must_use]
+    pub fn api_key_env_var(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "ANTHROPIC_API_KEY",
+            Self::Codex => "OPENAI_API_KEY",
+            Self::Gemini => "GEMINI_API_KEY",
+        }
+    }
+
+    /// `company_credentials.provider_key` values accepted for this provider,
+    /// most specific first.
+    #[must_use]
+    pub fn credential_provider_keys(self) -> &'static [&'static str] {
+        match self {
+            Self::ClaudeCode => &["anthropic_api_key", "anthropic"],
+            Self::Codex => &["openai_api_key", "openai"],
+            Self::Gemini => &["gemini_api_key", "google_api_key", "gemini"],
+        }
+    }
+
+    /// Native CLI tools this provider is asked to refuse.
+    ///
+    /// **Defence in depth, not the boundary.** The boundary is the lane's
+    /// sandbox: the clone is read-only to the CLI, so a native `Write`,
+    /// `apply_patch`, or shell redirect fails with `EPERM` whether or not the
+    /// CLI honours these flags. Refusing them anyway saves the model wasted
+    /// turns discovering that the hard way, and keeps edits on the governed
+    /// path by default.
+    ///
+    /// An empty list is therefore acceptable — it costs efficiency, not
+    /// containment. Names are still never guessed: an unmatched entry is inert,
+    /// but a wrong one would imply a refusal that was never configured.
+    ///
+    /// Claude Code's list mirrors `BUILTIN_FILE_MUTATION_TOOLS` in
+    /// `services/claude-harness/src/runner.ts`. Gemini's feeds `excludeTools`
+    /// in the generated `settings.json`, in both documented naming schemes.
+    #[must_use]
+    pub fn disallowed_native_tools(self) -> &'static [&'static str] {
+        match self {
+            Self::ClaudeCode => &["Edit", "Write", "MultiEdit", "NotebookEdit"],
+            Self::Gemini => &[
+                "write_file",
+                "edit",
+                "replace",
+                "run_shell_command",
+                "WriteFileTool",
+                "EditTool",
+                "ShellTool",
+            ],
+            // Codex exposes no documented tool-level disable. That is an
+            // efficiency gap, not a containment gap — see the doc comment.
+            Self::Codex => &[],
+        }
+    }
+
+    /// Whether this provider may actually run.
+    ///
+    /// The requirement is that the CLI accepts **our MCP server as a tool
+    /// source**, so governed tools are reachable. It is deliberately *not*
+    /// "the CLI can disable its native mutators": containment comes from the
+    /// lane's sandbox making the clone read-only, which holds regardless of
+    /// what the CLI is willing to switch off.
+    ///
+    /// Verification status (see `docs/company-os/VENDOR_CLI_LANE.md`):
+    /// - `claude_code`: `--mcp-config`, the surface `services/claude-harness`
+    ///   drives in production.
+    /// - `gemini`: `mcpServers` in `settings.json`, written into the run's
+    ///   disposable `HOME` (no flag exists to point at a settings file).
+    /// - `codex`: `mcp_servers` in `config.toml`, likewise written into the
+    ///   run's `HOME`. It has no tool-level disable, which costs efficiency
+    ///   rather than containment.
+    ///
+    /// Every registered provider is enabled: an unverifiable one is not added
+    /// here in the first place, so there is no disabled-but-present state to
+    /// reason about.
+    #[must_use]
+    pub fn is_enabled(self) -> bool {
+        match self {
+            Self::ClaudeCode | Self::Gemini | Self::Codex => true,
+        }
+    }
+
+    /// Whether this CLI can act on operator guidance injected mid-run.
+    ///
+    /// This is a property of the vendor's process model, not of our delivery:
+    /// a CLI launched in one-shot mode has already stopped reading input by the
+    /// time guidance arrives, so a `Steer` frame would be discarded. Recording
+    /// it lets the steer API refuse honestly rather than report a delivery the
+    /// CLI will drop.
+    ///
+    /// - `claude_code`: yes — `--input-format stream-json` takes further user
+    ///   turns on stdin without relaunching (verified 2026-08-06).
+    /// - `gemini`: no — `--prompt` is one-shot and no streaming-input mode is
+    ///   documented.
+    #[must_use]
+    pub fn supports_steer(self) -> bool {
+        match self {
+            Self::ClaudeCode => true,
+            Self::Gemini | Self::Codex => false,
+        }
+    }
+}
+
+impl std::fmt::Display for VendorProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Reads and decrypts this provider's API key from the governed company vault.
+///
+/// Returns `Ok(None)` when the company has no connected credential for the
+/// provider — the caller decides whether that is fatal (it is, for every
+/// provider that must reach an API).
+///
+/// # Errors
+///
+/// Propagates query and decryption failures; never falls back to process env,
+/// so a missing vault entry cannot be silently satisfied by an ambient key.
+pub async fn resolve_provider_credential(
+    pool: &PgPool,
+    company_id: Uuid,
+    provider: VendorProvider,
+) -> Result<Option<String>, String> {
+    let keys: Vec<String> = provider
+        .credential_provider_keys()
+        .iter()
+        .map(|k| (*k).to_string())
+        .collect();
+    let row: Option<(String, String)> = sqlx::query_as(
+        r#"SELECT provider_key, secret_value FROM company_credentials
+           WHERE company_id = $1
+             AND provider_key = ANY($2)
+             AND status = 'connected'
+           ORDER BY array_position($2, provider_key)
+           LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(&keys)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+
+    let Some((provider_key, encrypted)) = row else {
+        return Ok(None);
+    };
+    let context = super::workspace_catalog::company_credential_context(company_id, &provider_key);
+    let plain = super::workspace_catalog::decrypt_company_secret_stored_for(&context, &encrypted)
+        .map_err(|error| error.to_string())?;
+    let trimmed = plain.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+/// Coordinates of the Company OS executor's MCP server — the vendor CLI's only
+/// tool source, and the same governed registry `services/claude-harness` drives.
+///
+/// The CLI spawns this itself, so the lane must permit `command` to exec and
+/// `script_root` to be read, and must inject the control token by name.
+#[derive(Clone, Debug)]
+pub struct ExecutorMcp {
+    /// Runner for the MCP server (e.g. a pinned `tsx` or `node`).
+    pub command: PathBuf,
+    /// The MCP server entry script.
+    pub script: PathBuf,
+    /// Directory made readable so the runner can load the script and its deps.
+    pub script_root: PathBuf,
+    pub url: String,
+    control_token: String,
+}
+
+impl ExecutorMcp {
+    /// Env the shim needs to describe this server to the CLI. The control token
+    /// is credential-shaped, so it can only arrive through this explicit path.
+    #[must_use]
+    pub fn injected_env(&self) -> Vec<(String, String)> {
+        vec![
+            (
+                "HSM_EXECUTOR_MCP_COMMAND".to_string(),
+                self.command.to_string_lossy().into_owned(),
+            ),
+            (
+                "HSM_EXECUTOR_MCP_SCRIPT".to_string(),
+                self.script.to_string_lossy().into_owned(),
+            ),
+            ("HSM_EXECUTOR_URL".to_string(), self.url.clone()),
+            (
+                "HSM_EXECUTOR_CONTROL_TOKEN".to_string(),
+                self.control_token.clone(),
+            ),
+        ]
+    }
+}
+
+/// Resolves the executor MCP server from operator configuration.
+///
+/// Every field is required and nothing is guessed from `PATH` or a relative
+/// path: the lane also has to name these in its sandbox profile, so a wrong
+/// guess would either fail opaquely or widen containment.
+///
+/// # Errors
+///
+/// Names the first missing or unresolvable setting.
+pub fn resolve_executor_mcp() -> Result<ExecutorMcp, String> {
+    let required = |name: &str| -> Result<String, String> {
+        std::env::var(name)
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| format!("{name} is not configured"))
+    };
+    let command = PathBuf::from(required("HSM_EXECUTOR_MCP_COMMAND")?);
+    let script = PathBuf::from(required("HSM_EXECUTOR_MCP_SCRIPT")?);
+    let script_root = script
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "HSM_EXECUTOR_MCP_SCRIPT has no parent directory".to_string())?;
+    Ok(ExecutorMcp {
+        command,
+        script,
+        script_root,
+        url: required("HSM_EXECUTOR_URL")?,
+        control_token: required("HSM_EXECUTOR_CONTROL_TOKEN")?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_parse_accepts_aliases_and_refuses_unknown() {
+        assert_eq!(
+            VendorProvider::parse("claude-code").unwrap(),
+            VendorProvider::ClaudeCode
+        );
+        assert_eq!(
+            VendorProvider::parse("  OpenAI_Codex ").unwrap(),
+            VendorProvider::Codex
+        );
+        assert_eq!(
+            VendorProvider::parse("gemini_cli").unwrap(),
+            VendorProvider::Gemini
+        );
+        assert!(VendorProvider::parse("").is_err());
+        assert!(VendorProvider::parse("cursor").is_err());
+    }
+
+    /// OpenRouter is not a vendor CLI — `rlm_repl` already drives OpenRouter
+    /// models through the model gateway. The refusal must say so, or an
+    /// operator will read "unknown provider" and assume the capability is
+    /// missing rather than living under a different backend.
+    #[test]
+    fn openrouter_is_refused_with_a_pointer_to_the_backend_that_does_it() {
+        for alias in ["openrouter", "openrouter_inline"] {
+            let error = VendorProvider::parse(alias).expect_err("not a vendor CLI");
+            assert!(error.contains("rlm_repl"), "{error}");
+        }
+    }
+
+    #[test]
+    fn each_provider_has_a_distinct_kill_switch_adapter_name() {
+        let providers = [
+            VendorProvider::ClaudeCode,
+            VendorProvider::Codex,
+            VendorProvider::Gemini,
+        ];
+        let mut names: Vec<String> = providers.iter().map(|p| p.adapter_name()).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), providers.len());
+        assert!(names.iter().all(|n| n.starts_with("vendor_cli:")));
+    }
+
+    /// Every registered provider is a real CLI with a binary to launch.
+    /// Containment is the sandbox's job, not the deny list's — a provider with
+    /// no deny list is merely less efficient, since the read-only clone refuses
+    /// its writes anyway.
+    #[test]
+    fn every_registered_provider_is_a_launchable_cli() {
+        for provider in [
+            VendorProvider::ClaudeCode,
+            VendorProvider::Codex,
+            VendorProvider::Gemini,
+        ] {
+            assert!(provider.is_enabled(), "{provider} is registered but disabled");
+            assert!(
+                provider.binary_env_var().is_some(),
+                "{provider} names no binary"
+            );
+        }
+    }
+
+    /// Codex is enabled on the real requirement — MCP as a tool source. Its
+    /// lack of a tool-level disable is not a containment gap, because the lane
+    /// makes the clone read-only to the CLI regardless.
+    ///
+    /// (That it must also run with its own nested sandbox switched off is the
+    /// Codex adapter's concern in `services/vendor-cli-shim`, which owns the
+    /// config it writes; duplicating the fact here would invite drift.)
+    #[test]
+    fn codex_is_enabled_without_a_tool_level_disable() {
+        assert!(VendorProvider::Codex.is_enabled());
+        assert!(VendorProvider::Codex.disallowed_native_tools().is_empty());
+        assert!(VendorProvider::Codex.binary_env_var().is_some());
+    }
+
+    /// Gemini's docs use two naming schemes for the same tools. Both must be
+    /// present: a missed scheme leaves a native mutator live, and an unmatched
+    /// extra entry is merely inert.
+    #[test]
+    fn gemini_denies_both_documented_tool_naming_schemes() {
+        let denied = VendorProvider::Gemini.disallowed_native_tools();
+        for function_name in ["write_file", "replace", "run_shell_command"] {
+            assert!(denied.contains(&function_name), "missing {function_name}");
+        }
+        for class_name in ["WriteFileTool", "EditTool", "ShellTool"] {
+            assert!(denied.contains(&class_name), "missing {class_name}");
+        }
+    }
+
+    /// The injected credential name must not be one an operator could smuggle
+    /// in through the worker env allowlist.
+    #[test]
+    fn injected_credential_names_are_credential_shaped() {
+        for provider in [
+            VendorProvider::ClaudeCode,
+            VendorProvider::Codex,
+            VendorProvider::Gemini,
+        ] {
+            let name = provider.api_key_env_var();
+            assert!(
+                name.contains("KEY"),
+                "{name} should be refused by the generic env allowlist"
+            );
+        }
+    }
+}

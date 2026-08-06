@@ -18,6 +18,10 @@ mod agent_runtime;
 pub mod agent_transport_adapter;
 mod agents;
 pub mod asupersync_region;
+#[cfg(unix)]
+pub mod attended_session;
+#[cfg(feature = "asupersync-runtime")]
+pub use hsm_asupersync_runtime_adapter as asupersync_runtime_adapter;
 pub mod bead_correlation;
 pub(crate) mod bead_outbox;
 mod blob_artifacts;
@@ -25,6 +29,7 @@ pub mod board;
 mod bundle;
 mod business_data;
 pub mod canonical_promotion;
+mod capability_integrity;
 pub(crate) mod claim_preparation;
 pub mod code_mode_driver;
 pub mod code_mode_receipts;
@@ -47,6 +52,7 @@ pub mod run_fork;
 // decides whether a status stamps `finished_at` derives from `RunStatus::is_finished`
 // (bead `hsm-run-lifecycle-terminality-authority-u2q.1`).
 pub mod run_status;
+pub mod run_steer;
 // Crate-internal so the retrieval benchmark (`src/eval`) can measure the REAL
 // `reciprocal_rank_fusion_weighted` rather than reimplementing it
 // (bead `hsm-memory-retrieval-benchmark-1lq`).
@@ -90,6 +96,7 @@ pub(crate) mod flywheel_selector;
 mod gepa_service;
 pub mod goal_graph;
 pub mod governed_diff_review;
+mod grounded_answer;
 mod hitl_scheduler;
 mod http_api;
 mod http_goals;
@@ -189,12 +196,15 @@ pub mod vcs_backend;
 pub mod vcs_broker;
 mod vcs_rewind;
 pub mod vcs_workspace_ledger;
+pub mod vendor_cli_lane;
 pub mod wait_poller;
+pub(crate) mod weakness_selection;
 pub mod web_run_api;
 pub mod web_run_egress;
 mod work_package_api;
 pub mod work_package_governance;
 pub mod work_packages;
+pub mod work_wake;
 pub mod worker_kill_switch;
 pub mod worker_lane;
 pub mod worker_supervisor;

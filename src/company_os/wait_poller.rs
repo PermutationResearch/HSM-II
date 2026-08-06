@@ -185,6 +185,22 @@ pub async fn park_run_tx(
     .execute(&mut **tx)
     .await?;
 
+    // The row above is due the instant it commits (`next_evaluation_at` is
+    // `now()`), so without this the run's first evaluation waits out however
+    // much of the poller's backstop happens to remain. The notify is queued
+    // until this transaction commits, so a park that rolls back wakes nobody.
+    //
+    // A failure here is deliberately not propagated: the backstop already
+    // guarantees the condition is evaluated, and aborting the park because an
+    // optimization failed would turn a latency problem into a lost park.
+    if let Err(error) = super::work_wake::wake_in_tx(tx, super::work_wake::WAIT_POLLER).await {
+        tracing::warn!(
+            target: "hsm_wait_poller",
+            %run_id,
+            "could not publish a poller wake for a parked condition: {error}"
+        );
+    }
+
     Ok(condition)
 }
 
@@ -419,7 +435,7 @@ pub async fn evaluate_condition_tx(
         Err(error) => {
             return Ok(evaluation_failed(format!(
                 "invalid predicate arguments: {error}"
-            )))
+            )));
         }
     };
 
@@ -498,7 +514,7 @@ pub async fn evaluate_condition_tx(
                 Err(error) => {
                     return Ok(evaluation_failed(format!(
                         "probe client unavailable: {error}"
-                    )))
+                    )));
                 }
             };
             match client.get(&probe.url).send().await {
@@ -545,7 +561,7 @@ pub async fn evaluate_condition_tx(
                     Err(error) => {
                         return Ok(evaluation_failed(format!(
                             "workspace root is not resolvable: {error}"
-                        )))
+                        )));
                     }
                 };
             match super::workspace_files::resolve_under_home(
@@ -591,8 +607,44 @@ pub async fn poll_tick(
     Ok(decisions)
 }
 
-/// How often the poller looks for due conditions.
+/// Longest the poller will sleep with no wake and nothing known to be due.
+///
+/// This is a backstop, not a schedule. Wakes ([`super::work_wake::WAIT_POLLER`])
+/// cover newly parked conditions and [`sleep_until_next_due`] covers ones whose
+/// evaluation time is already known, so reaching this bound means both of those
+/// failed — which is precisely when a fixed sweep needs to happen anyway.
 const TICK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Never sleep less than this, so a condition rescheduled a few milliseconds
+/// out cannot spin the loop against the database.
+const MIN_SLEEP: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// How long to wait before the next sweep, given what is already parked.
+///
+/// A sensor poller is timer-driven, not purely event-driven: most of its work
+/// becomes due because a scheduled instant arrived, and no producer transaction
+/// exists at that moment to send a wake. Sleeping to the earliest known
+/// `next_evaluation_at` therefore does what a notify cannot — it makes a
+/// condition due at T+9s evaluate at T+9s instead of at the next multiple of
+/// the interval.
+///
+/// Falls back to the full backstop when the table is empty or unreadable: with
+/// nothing parked there is nothing to be late for, and an unreadable table is
+/// already reported by the tick that follows.
+async fn sleep_until_next_due(pool: &sqlx::PgPool, now: DateTime<Utc>) -> std::time::Duration {
+    let next: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT min(next_evaluation_at) FROM run_wait_conditions")
+            .fetch_one(pool)
+            .await
+            .unwrap_or(None);
+    let Some(next) = next else {
+        return TICK_INTERVAL;
+    };
+    next.signed_duration_since(now)
+        .to_std()
+        .unwrap_or(std::time::Duration::ZERO)
+        .clamp(MIN_SLEEP, TICK_INTERVAL)
+}
 
 /// Most conditions one tick will handle, so a backlog cannot make a single
 /// transaction unbounded.
@@ -614,15 +666,18 @@ pub fn start_wait_poller(pool: sqlx::PgPool) -> Option<tokio::task::JoinHandle<(
         tracing::info!(target: "hsm_wait_poller", "sensor poller disabled via HSM_WAIT_POLLER=0");
         return None;
     }
+    // Derived from the wake target, as in every other converted loop, so the
+    // supervisor name and the channel the listener routes to cannot drift.
+    const NAME: &str = super::work_wake::WAIT_POLLER.worker();
     Some(super::worker_supervisor::spawn_supervised_loop(
-        "wait_poller",
+        NAME,
         move || {
             let pool = pool.clone();
             async move {
                 loop {
-                    match poll_tick(&pool, Utc::now(), TICK_LIMIT).await {
+                    let tick_succeeded = match poll_tick(&pool, Utc::now(), TICK_LIMIT).await {
                         Ok(decisions) => {
-                            super::worker_supervisor::heartbeat("wait_poller");
+                            super::worker_supervisor::heartbeat(NAME);
                             if !decisions.is_empty() {
                                 tracing::debug!(
                                     target: "hsm_wait_poller",
@@ -630,16 +685,29 @@ pub fn start_wait_poller(pool: sqlx::PgPool) -> Option<tokio::task::JoinHandle<(
                                     "sensor poller tick"
                                 );
                             }
+                            true
                         }
                         Err(error) => {
                             super::worker_supervisor::tick_failed(
-                                "wait_poller",
+                                NAME,
                                 "wait_poller_tick_failed",
                             );
                             tracing::warn!(target: "hsm_wait_poller", "sensor poller tick failed: {error}");
+                            false
                         }
-                    }
-                    tokio::time::sleep(TICK_INTERVAL).await;
+                    };
+                    // A failed tick advances no `next_evaluation_at`, so the
+                    // earliest due time stays in the past and the
+                    // deadline-derived sleep would collapse to `MIN_SLEEP` —
+                    // retrying four times a second against whatever just
+                    // failed. Failure keeps the flat interval the loop had
+                    // before deadline-aware sleeping existed.
+                    let backstop = if tick_succeeded {
+                        sleep_until_next_due(&pool, Utc::now()).await
+                    } else {
+                        TICK_INTERVAL
+                    };
+                    super::worker_supervisor::wait_for_work(NAME, backstop).await;
                 }
             }
         },

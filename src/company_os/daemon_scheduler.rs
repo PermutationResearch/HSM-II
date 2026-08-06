@@ -44,24 +44,52 @@ fn scheduler_enabled() -> bool {
         .unwrap_or(true)
 }
 
-/// Spawn the scheduler loop. Mirrors `start_automation_worker`: one tokio task,
-/// fixed sleep between ticks, tick errors logged and swallowed.
-pub fn start_daemon_scheduler(pool: PgPool) {
+/// Spawn the scheduler loop.
+///
+/// Supervised, unlike the raw `tokio::spawn` this replaces. That loop caught
+/// its own tick errors but nothing caught the loop: a panic inside it detached
+/// silently, and because the scheduler never registered with
+/// [`super::worker_supervisor`] it did not appear in `/api/company/health`
+/// either. Installed daemons would simply stop firing, with every health
+/// surface reporting green.
+///
+/// The interval stays at 60s and is not wake-driven. Cron resolution is one
+/// minute, so a wake could only ever save a fraction of a period the schedule
+/// itself does not distinguish — the wake exists for [`WAKE`], which covers a
+/// daemon installed with an occurrence already due.
+pub fn start_daemon_scheduler(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
     if !scheduler_enabled() {
         tracing::info!(
             target: "hsm_daemon_scheduler",
             "daemon scheduler disabled via HSM_DAEMON_SCHEDULER=0"
         );
-        return;
+        return None;
     }
-    tokio::spawn(async move {
-        loop {
-            if let Err(e) = daemon_scheduler_tick(&pool).await {
-                tracing::warn!(target: "hsm_daemon_scheduler", "scheduler tick failed: {e}");
+    const NAME: &str = super::work_wake::DAEMON_SCHEDULER.worker();
+    Some(super::worker_supervisor::spawn_supervised_loop(
+        NAME,
+        move || {
+            let pool = pool.clone();
+            async move {
+                loop {
+                    match daemon_scheduler_tick(&pool).await {
+                        Ok(()) => super::worker_supervisor::heartbeat(NAME),
+                        Err(e) => {
+                            super::worker_supervisor::tick_failed(
+                                NAME,
+                                "daemon_scheduler_tick_failed",
+                            );
+                            tracing::warn!(
+                                target: "hsm_daemon_scheduler",
+                                "scheduler tick failed: {e}"
+                            );
+                        }
+                    }
+                    super::worker_supervisor::wait_for_work(NAME, TICK_INTERVAL).await;
+                }
             }
-            tokio::time::sleep(TICK_INTERVAL).await;
-        }
-    });
+        },
+    ))
 }
 
 /// Extract a cron expression from a daemon trigger text such as

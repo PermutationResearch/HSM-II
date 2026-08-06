@@ -23,13 +23,14 @@ members = [
     "crates/hsm-api-contract",
     "crates/hsm-core",
     "crates/hsm-hashline",
+    "crates/hsm-session-mux",
     "native/company_os_native",
     "research/hsm-research",
 ]
 # Vendored upstream reference source (see third_party/nanocodex/PROVENANCE.md).
 # Excluded so it is never built, linted, or tested as Company OS code — it exists
 # to be read and diffed against, not compiled.
-exclude = ["third_party"]
+exclude = ["third_party", "crates/hsm-asupersync-runtime-adapter"]
 resolver = "2"
 
 [dependencies]
@@ -64,7 +65,8 @@ tempfile = "3.27.0"
 # Optional because asupersync 0.3.x currently uses unstable Rust features and
 # must not raise the default Company OS build/runtime floor until the gated
 # adapter compile check passes.
-asupersync = { version = "0.3.4", default-features = false, optional = true }
+asupersync = { version = "0.3.9", default-features = false, optional = true }
+hsm-asupersync-runtime-adapter = { path = "crates/hsm-asupersync-runtime-adapter", optional = true }
 
 # Database & Persistence
 mysql_async = { version = "0.34", optional = true }
@@ -103,6 +105,7 @@ rust-s3 = { version = "0.37.2", default-features = false, features = ["tokio-rus
 # Utilities
 anyhow = "1.0"
 libc = "0.2"
+hsm-session-mux = { path = "crates/hsm-session-mux" }
 dotenvy = "0.15"
 async-trait = "0.1"
 uuid = { version = "1.6", features = ["v4", "serde"] }
@@ -185,7 +188,11 @@ ollama-provider = ["dep:ollama-rs"]
 # Alternatively set LBUG_LIBRARY_DIR + LBUG_INCLUDE_DIR (and LBUG_SHARED=1 for dynamic link); see docs on docs.rs/crate/lbug.
 lbug = ["dep:lbug"]
 python-ffi = ["dep:pyo3"]
-asupersync-runtime = ["dep:asupersync"]
+asupersync-runtime = [
+    "dep:asupersync",
+    "dep:hsm-asupersync-runtime-adapter",
+    "hsm-asupersync-runtime-adapter/runtime",
+]
 
 [dev-dependencies]
 axum = { version = "0.7", features = ["json"] }
@@ -346,6 +353,7 @@ path = "src/bin/hsm_hil_eval.rs"
 [[bin]]
 name = "kb_builder"
 path = "src/bin/kb_builder.rs"
+
 # Build-artifact size discipline for a shared near-full disk: full DWARF in
 # dev/test made every rlib and test binary carry variable/type debug data and
 # (macOS unpacked default) retained all codegen .o files — measured ~2 GB per

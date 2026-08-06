@@ -13,6 +13,7 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use tokio::sync::Notify;
 
 struct SupervisorHealthGuard {
     name: &'static str,
@@ -39,6 +40,15 @@ struct WorkerHealth {
     last_exit: Option<String>,
     last_error: Option<String>,
     external_instance_id: Option<String>,
+    /// Ticks entered because a wake arrived (see [`wait_for_work`]).
+    wakes_by_notify: u64,
+    /// Ticks entered because the backstop interval elapsed with no wake.
+    ///
+    /// Reported next to `wakes_by_notify` because the two together are the
+    /// only evidence that the wake path is alive: a loop whose notifications
+    /// silently stopped arriving still ticks on the backstop and is otherwise
+    /// indistinguishable from a healthy one.
+    wakes_by_backstop: u64,
 }
 
 fn registry() -> &'static Mutex<BTreeMap<String, WorkerHealth>> {
@@ -63,8 +73,76 @@ fn with_worker(name: &str, update: impl FnOnce(&mut WorkerHealth)) {
             last_exit: None,
             last_error: None,
             external_instance_id: None,
+            wakes_by_notify: 0,
+            wakes_by_backstop: 0,
         });
     update(worker);
+}
+
+/// Per-worker wake handles, kept out of [`WorkerHealth`] so that projection
+/// stays a plain serializable snapshot.
+fn wake_registry() -> &'static Mutex<BTreeMap<String, Arc<Notify>>> {
+    static WAKES: OnceLock<Mutex<BTreeMap<String, Arc<Notify>>>> = OnceLock::new();
+    WAKES.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn wake_handle(name: &str) -> Arc<Notify> {
+    wake_registry()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(name.to_string())
+        .or_insert_with(|| Arc::new(Notify::new()))
+        .clone()
+}
+
+/// Why a loop stopped waiting. Returned so a caller can log the distinction and
+/// so the health projection can count the two separately.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WakeReason {
+    /// Something published work for this worker.
+    Notified,
+    /// The backstop interval elapsed with no wake.
+    Backstop,
+}
+
+/// Signal that `name` has work waiting, so its next wait returns immediately.
+///
+/// This is edge-triggered but **not** lossy against a busy loop: the underlying
+/// permit is stored when no waiter is parked, so a wake that lands while the
+/// worker is mid-tick is consumed by the wait that follows. That is the whole
+/// reason this uses `notify_one` rather than `notify_waiters`, which drops
+/// signals that arrive with nobody parked — the exact race an insert-then-wake
+/// producer would hit against a worker still draining the previous batch.
+///
+/// A wake is an optimization, never a guarantee: see [`wait_for_work`].
+pub fn wake(name: &str) {
+    wake_handle(name).notify_one();
+}
+
+/// Park until this worker has work or `backstop` elapses.
+///
+/// Replaces a bare `sleep(interval)` at the bottom of a supervised loop. The
+/// interval is retained deliberately rather than removed: PostgreSQL `NOTIFY`
+/// is fire-and-forget and is dropped outright when no session is listening, so
+/// a dropped connection between the producer's commit and the listener's
+/// reconnect loses the signal permanently. The backstop is what converts that
+/// from a stalled queue into added latency, and it is why lengthening these
+/// intervals is a separate decision from introducing the wake.
+pub async fn wait_for_work(name: &'static str, backstop: Duration) -> WakeReason {
+    let handle = wake_handle(name);
+    let reason = tokio::select! {
+        () = handle.notified() => WakeReason::Notified,
+        () = tokio::time::sleep(backstop) => WakeReason::Backstop,
+    };
+    with_worker(name, |worker| match reason {
+        WakeReason::Notified => {
+            worker.wakes_by_notify = worker.wakes_by_notify.saturating_add(1);
+        }
+        WakeReason::Backstop => {
+            worker.wakes_by_backstop = worker.wakes_by_backstop.saturating_add(1);
+        }
+    });
+    reason
 }
 
 /// Register a heartbeat from a separately supervised local Company OS worker.
@@ -343,6 +421,56 @@ mod tests {
         assert_eq!(
             health_json()["workers"]["supervisor-shutdown-test"]["health"]["state"],
             "stopped"
+        );
+    }
+
+    /// The load-bearing race for insert-then-wake producers: a wake published
+    /// while the worker is still draining the previous batch must be consumed
+    /// by the *next* wait, not dropped. If this regresses (typically by
+    /// switching to `notify_waiters`), the symptom is not a stall but a silent
+    /// latency cliff — the work is picked up a whole backstop interval late,
+    /// which looks exactly like the polling behaviour this replaced.
+    #[tokio::test]
+    async fn a_wake_published_with_no_waiter_parked_is_not_lost() {
+        let name = "wake-test-no-waiter";
+        wake(name);
+        let reason = tokio::time::timeout(
+            Duration::from_millis(250),
+            wait_for_work(name, Duration::from_secs(30)),
+        )
+        .await
+        .expect("a wake published before the wait must satisfy it immediately");
+        assert_eq!(reason, WakeReason::Notified);
+        assert_eq!(
+            health_json()["workers"][name]["health"]["wakes_by_notify"],
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn the_backstop_still_fires_when_no_wake_arrives() {
+        let name = "wake-test-backstop";
+        let reason = wait_for_work(name, Duration::from_millis(20)).await;
+        assert_eq!(reason, WakeReason::Backstop);
+        let health = health_json();
+        assert_eq!(health["workers"][name]["health"]["wakes_by_backstop"], 1);
+        assert_eq!(health["workers"][name]["health"]["wakes_by_notify"], 0);
+    }
+
+    /// A wake targets exactly one worker. Cross-waking would make an idle
+    /// loop's counters look healthy while its own producer was silent.
+    #[tokio::test]
+    async fn a_wake_does_not_leak_to_another_worker() {
+        let woken = "wake-test-target";
+        let bystander = "wake-test-bystander";
+        wake(woken);
+        assert_eq!(
+            wait_for_work(bystander, Duration::from_millis(20)).await,
+            WakeReason::Backstop
+        );
+        assert_eq!(
+            wait_for_work(woken, Duration::from_millis(20)).await,
+            WakeReason::Notified
         );
     }
 

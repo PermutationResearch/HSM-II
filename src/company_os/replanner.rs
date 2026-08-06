@@ -143,6 +143,20 @@ pub(crate) async fn enqueue_approved_recovery_tx(
     .await?
     .is_some();
     if inserted {
+        // An approved recovery is a human decision waiting on a machine. The
+        // claim loop that executes it runs on the replanner's interval, so
+        // without this the operator's approval sits in the outbox for up to a
+        // full tick after they granted it. Queued until this transaction
+        // commits, so a rolled-back approval wakes nobody.
+        if let Err(error) =
+            super::work_wake::wake_in_tx(tx, super::work_wake::REPLANNER).await
+        {
+            tracing::warn!(
+                target: "hsm_replanner",
+                %proposal_id,
+                "could not publish a replanner wake for an approved recovery: {error}"
+            );
+        }
         return Ok(true);
     }
     let exact: bool = sqlx::query_scalar(
@@ -178,23 +192,25 @@ pub fn start_replanner(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
         tracing::info!(target: "hsm_replanner", "replanner disabled via HSM_REPLANNER=0");
         return None;
     }
+    // Derived from the wake target rather than written out, so the supervisor
+    // name and the channel the listener routes to cannot drift apart. When they
+    // do drift the loop keeps reporting healthy and simply never receives a
+    // wake, which reads as ordinary backstop latency.
+    const NAME: &str = super::work_wake::REPLANNER.worker();
     Some(super::worker_supervisor::spawn_supervised_loop(
-        "replanner",
+        NAME,
         move || {
             let pool = pool.clone();
             async move {
                 loop {
                     match replanner_tick(&pool).await {
-                        Ok(()) => super::worker_supervisor::heartbeat("replanner"),
+                        Ok(()) => super::worker_supervisor::heartbeat(NAME),
                         Err(error) => {
-                            super::worker_supervisor::tick_failed(
-                                "replanner",
-                                "replanner_tick_failed",
-                            );
+                            super::worker_supervisor::tick_failed(NAME, "replanner_tick_failed");
                             tracing::warn!(target: "hsm_replanner", "replanner tick failed: {error}");
                         }
                     }
-                    tokio::time::sleep(TICK_INTERVAL).await;
+                    super::worker_supervisor::wait_for_work(NAME, TICK_INTERVAL).await;
                 }
             }
         },

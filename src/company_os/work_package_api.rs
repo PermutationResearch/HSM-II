@@ -687,6 +687,23 @@ async fn replace_daemon_trigger_subscriptions_tx(
             "status": row.get::<String, _>("status"),
         }));
     }
+    if !persisted.is_empty() {
+        // A schedule-kind subscription can be due the moment it commits, and
+        // the scheduler is otherwise mid-interval. Queued until commit, so a
+        // failed install wakes nobody. Failure is logged rather than
+        // propagated: the interval already fires the daemon, so refusing the
+        // install because the accelerator failed would be a worse outcome than
+        // one late first run.
+        if let Err(error) =
+            super::work_wake::wake_in_tx(tx, super::work_wake::DAEMON_SCHEDULER).await
+        {
+            tracing::warn!(
+                target: "hsm_daemon_scheduler",
+                %company_id,
+                "could not publish a scheduler wake for an installed daemon: {error}"
+            );
+        }
+    }
     Ok(persisted)
 }
 
