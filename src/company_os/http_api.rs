@@ -1124,6 +1124,13 @@ const NON_MUTATING_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/rewind-points"),
     MutationRoutePattern::template("/api/company/companies/*/workspace/colgrep"),
     MutationRoutePattern::template("/api/company/companies/*/workspace/document-parse"),
+    // zwzy D1: the Beads executor liveness ping. It authenticates the executor
+    // credential and then updates PROCESS-LOCAL supervisor state — no SQL at
+    // all. Releasing early is not just permissible here, it is required for
+    // throughput: the executor heartbeats every two seconds, so holding the
+    // company authority lock across it would serialize every mutation in the
+    // company behind a liveness ping.
+    MutationRoutePattern::template("/api/company/companies/*/beads/outbox/heartbeat"),
     // The four below are not classified as non-mutating, so each declares an explicit
     // `guard_release` argument in the classification document for why the central lock serializes
     // nothing it does. The inventory pins every one of those arguments to a string in the
