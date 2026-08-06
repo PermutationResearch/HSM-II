@@ -367,6 +367,7 @@ async fn validate_and_assume_capability(
         )];
         expected.extend(
             [
+                "hsm_company_migration_owner->hsm_review_ledger_owner|admin=t|inherit=t|set=t",
                 "hsm_company_migration_owner->hsm_vcs_broker|admin=t|inherit=t|set=t",
                 "hsm_company_migration_owner->hsm_vcs_ledger_client|admin=t|inherit=t|set=t",
                 "hsm_company_migration_owner->hsm_vcs_ledger_owner|admin=t|inherit=t|set=t",
@@ -432,6 +433,7 @@ async fn validate_and_assume_capability(
     let expected_capability_memberships: Vec<String> =
         if capability_role == "hsm_company_migration_owner" {
             [
+                "hsm_company_migration_owner->hsm_review_ledger_owner|admin=t|inherit=t|set=t",
                 "hsm_company_migration_owner->hsm_vcs_broker|admin=t|inherit=t|set=t",
                 "hsm_company_migration_owner->hsm_vcs_ledger_client|admin=t|inherit=t|set=t",
                 "hsm_company_migration_owner->hsm_vcs_ledger_owner|admin=t|inherit=t|set=t",
