@@ -28,7 +28,14 @@ use uuid::Uuid;
 pub mod spork_worker_model;
 
 const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(5);
-const DRAIN_POLL: Duration = Duration::from_millis(2);
+/// Quiescence-poll interval after the region task has already finalized.
+///
+/// This is the only remaining poll in the drain path, and it exists because
+/// upstream exposes `Runtime::is_quiescent()` but no blocking wait for it. It
+/// was 2ms, which quantised every drain measurement to multiples of 2ms and
+/// showed up as a ~116x p99 "regression" against Tokio in the held-out
+/// comparison — the adapter's own sleep, not the runtime's cost.
+const DRAIN_POLL: Duration = Duration::from_micros(25);
 const DEFAULT_MAX_CONCURRENT_REGIONS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,6 +184,14 @@ pub struct AsupersyncDrainReport {
 #[derive(Clone)]
 pub struct AsupersyncCancellationHandle {
     cx: Cx,
+    /// Notifies the observer of the *first* cancellation and its source.
+    ///
+    /// The region task used to discover cancellation by polling
+    /// `cx.is_cancel_requested()` in a `yield_now()` loop, which spun the
+    /// scheduler for the whole lifetime of every worker. The canceller already
+    /// knows it cancelled, so it reports the source directly and the task can
+    /// park instead of spin.
+    notify: Arc<Mutex<Option<oneshot::Sender<AsupersyncCancellationSource>>>>,
 }
 
 impl AsupersyncCancellationHandle {
@@ -185,6 +200,7 @@ impl AsupersyncCancellationHandle {
             CancelKind::User,
             Some("Company OS worker cancellation requested"),
         );
+        self.announce(AsupersyncCancellationSource::External);
     }
 
     fn request_deadline(&self) {
@@ -192,6 +208,18 @@ impl AsupersyncCancellationHandle {
             CancelKind::Timeout,
             Some("Company OS worker execution deadline reached"),
         );
+        self.announce(AsupersyncCancellationSource::Deadline);
+    }
+
+    fn announce(&self, source: AsupersyncCancellationSource) {
+        let sender = self
+            .notify
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(sender) = sender {
+            let _ = sender.send(source);
+        }
     }
 }
 
@@ -205,7 +233,7 @@ pub struct AsupersyncWorkerRegion {
     upstream_region_id: String,
     cancellation: AsupersyncCancellationHandle,
     cancel_rx: Option<oneshot::Receiver<AsupersyncCancellationSource>>,
-    cleanup_tx: Option<SyncSender<()>>,
+    cleanup_tx: Option<oneshot::Sender<()>>,
     finalized_rx: Receiver<WorkerRegionOutcome>,
     admission_pool: AsupersyncAdmissionPool,
     _admission_permit: AdmissionPermit,
@@ -240,36 +268,25 @@ impl AsupersyncWorkerRegion {
             .map_err(|error| format!("build asupersync candidate runtime: {error}"))?;
         let (cx_tx, cx_rx) = mpsc::sync_channel(1);
         let (cancel_tx, cancel_rx) = oneshot::channel();
-        let (cleanup_tx, cleanup_rx) = mpsc::sync_channel(1);
+        let (cleanup_tx, cleanup_rx) = oneshot::channel::<()>();
         let (finalized_tx, finalized_rx) = mpsc::sync_channel(1);
 
         runtime
             .handle()
             .try_spawn_with_cx(move |cx| async move {
                 let _ = cx_tx.send(cx.clone());
-                let mut cancel_tx = Some(cancel_tx);
-                let outcome = loop {
-                    if cx.is_cancel_requested() {
-                        if let Some(tx) = cancel_tx.take() {
-                            let source = match cx.cancel_reason().map(|reason| reason.kind) {
-                                Some(CancelKind::Timeout | CancelKind::Deadline) => {
-                                    AsupersyncCancellationSource::Deadline
-                                }
-                                _ => AsupersyncCancellationSource::External,
-                            };
-                            let _ = tx.send(source);
-                        }
-                        if cleanup_rx.try_recv().is_ok() {
-                            break WorkerRegionOutcome::Cancelled;
-                        }
-                    } else if cleanup_rx.try_recv().is_ok() {
-                        break WorkerRegionOutcome::Completed;
-                    }
-                    // This bridge is intentionally independent of an async
-                    // timer driver: external cleanup arrives over a standard
-                    // channel, so cooperatively yield back to the scheduler
-                    // and poll it again.
-                    asupersync::runtime::yield_now().await;
+                // Park until the external executor confirms it terminated its
+                // process group and reaped its direct child. This used to be a
+                // `yield_now()` spin loop polling a sync channel, which kept a
+                // scheduler slot hot for the entire lifetime of every admitted
+                // worker; the cancellation source is now announced by the
+                // canceller, so nothing here needs to observe cancel state
+                // until the region is ready to finalize.
+                let _ = cleanup_rx.await;
+                let outcome = if cx.is_cancel_requested() {
+                    WorkerRegionOutcome::Cancelled
+                } else {
+                    WorkerRegionOutcome::Completed
                 };
                 let _ = finalized_tx.send(outcome);
             })
@@ -279,7 +296,10 @@ impl AsupersyncWorkerRegion {
             .recv_timeout(REGISTRATION_TIMEOUT)
             .map_err(|error| format!("asupersync region registration timed out: {error}"))?;
         let upstream_region_id = format!("{:?}", cx.region_id());
-        let cancellation = AsupersyncCancellationHandle { cx };
+        let cancellation = AsupersyncCancellationHandle {
+            cx,
+            notify: Arc::new(Mutex::new(Some(cancel_tx))),
+        };
         let deadline_triggered = Arc::new(AtomicBool::new(false));
         let (deadline_stop_tx, deadline_thread) = if let Some(deadline) = execution_deadline {
             let (stop_tx, stop_rx) = mpsc::sync_channel(1);
@@ -341,7 +361,7 @@ impl AsupersyncWorkerRegion {
             .take()
             .ok_or_else(|| "asupersync external cleanup already completed".to_string())?
             .send(())
-            .map_err(|error| format!("signal asupersync external cleanup: {error}"))
+            .map_err(|()| "signal asupersync external cleanup: receiver dropped".to_string())
     }
 
     fn stop_deadline_monitor(&mut self) {

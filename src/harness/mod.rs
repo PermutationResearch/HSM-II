@@ -66,6 +66,8 @@ pub mod result_verifier;
 mod resume;
 mod runtime;
 pub mod runtime_baseline;
+#[cfg(feature = "asupersync-runtime")]
+mod runtime_candidate;
 mod scheduler;
 pub mod seb;
 pub mod self_correction;
