@@ -596,10 +596,7 @@ pub async fn bootstrap_owner_principal_tx(
 
     let token = mint_principal_token();
     let row = sqlx::query(
-        r#"INSERT INTO company_principal_tokens
-           (company_id, principal, token_hash, expires_at, created_by, principal_kind, principal_id)
-           VALUES ($1, $2, $3, now() + ($4::bigint * interval '1 hour'), $2, 'company_agent', $5)
-           RETURNING id, expires_at::text AS expires_at"#,
+        "SELECT id, expires_at FROM company_principal_token_issue($1,$2,$3,$4::bigint,$2,'company_agent',$5)",
     )
     .bind(company_id)
     .bind(BOOTSTRAP_OWNER_PRINCIPAL)

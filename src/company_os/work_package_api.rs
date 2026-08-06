@@ -1793,7 +1793,7 @@ async fn create_delegation(
             Json(json!({"error":"only an active owner/admin may grant delegation authority"})),
         ));
     }
-    sqlx::query("UPDATE company_delegations SET status='expired' WHERE company_id=$1 AND status='active' AND expires_at<=now()")
+    sqlx::query("SELECT company_delegation_expire_sweep($1)")
         .bind(company_id).execute(&mut *tx).await.map_err(|e| db_err("work_package_api.delegation.expire", e))?;
     let (grantor_kind, grantor_id) = principal_identity_ref_tx(&mut tx, company_id, grantor)
         .await
@@ -1818,12 +1818,7 @@ async fn create_delegation(
         .await
         .map_err(|e| db_err("work_package_api.delegation.governance", e))?;
     let row = sqlx::query(
-        r#"INSERT INTO company_delegations
-           (company_id, grantor, grantee, action_scope, expires_at, metadata,
-            grantor_kind, grantor_id, grantee_kind, grantee_id)
-           VALUES ($1, $2, $3, $4, now() + ($5::bigint * interval '1 hour'),
-                   $6, $7, $8, $9, $10)
-           RETURNING id, expires_at::text AS expires_at"#,
+        "SELECT id, expires_at FROM company_delegation_grant($1,$2,$3,$4,$5::bigint,$6,$7,$8,$9,$10)",
     )
     .bind(company_id)
     .bind(grantor)
@@ -2098,13 +2093,7 @@ async fn issue_principal_token(
             bad_request("principal must resolve to an active immutable registry identity")
         })?;
     let row = sqlx::query(
-        r#"INSERT INTO company_principal_tokens
-           (company_id, principal, token_hash, expires_at, created_by, principal_kind, principal_id)
-           VALUES ($1, $2, $3,
-                   CASE WHEN $4::bigint IS NULL THEN NULL
-                        ELSE now() + ($4::bigint * interval '1 hour') END,
-                   $5, $6, $7)
-           RETURNING id, expires_at::text AS expires_at"#,
+        "SELECT id, expires_at FROM company_principal_token_issue($1,$2,$3,$4::bigint,$5,$6,$7)",
     )
     .bind(company_id)
     .bind(principal)
@@ -2248,52 +2237,32 @@ pub(crate) async fn bootstrap_owner_principal_in_tx(
     .bind(company_id)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
-        r#"UPDATE company_delegations
-           SET status='expired'
-           WHERE company_id=$1 AND status='active' AND expires_at<=clock_timestamp()"#,
-    )
-    .bind(company_id)
-    .execute(&mut **tx)
-    .await?;
+    sqlx::query("SELECT company_delegation_expire_sweep($1)")
+        .bind(company_id)
+        .execute(&mut **tx)
+        .await?;
     let tenant_scopes = known_scopes()
         .iter()
         .copied()
         .filter(|scope| *scope != SCOPE_ANY)
         .collect::<Vec<_>>();
-    sqlx::query(
-        r#"INSERT INTO company_delegations
-           (company_id, grantor, grantee, action_scope, expires_at, metadata,
-            grantor_kind, grantor_id, grantee_kind, grantee_id)
-           SELECT $1, $2, $2, tenant_scope, now() + interval '720 hours',
-                  $3, 'company_agent', $4, 'company_agent', $4
-           FROM unnest($5::text[]) AS tenant_scope
-           WHERE NOT EXISTS (
-             SELECT 1 FROM company_delegations
-             WHERE company_id=$1 AND grantee_kind='company_agent' AND grantee_id=$4
-               AND action_scope=tenant_scope AND status='active'
-               AND expires_at>clock_timestamp()
-           )"#,
-    )
-    .bind(company_id)
-    .bind(OWNER)
-    .bind(SqlxJson(
-        json!({ "created_by": "company_creation_bootstrap" }),
-    ))
-    .bind(owner_id)
-    .bind(&tenant_scopes)
-    .execute(&mut **tx)
-    .await?;
+    sqlx::query("SELECT company_delegation_bootstrap_seed($1,$2,$3,$4::text[],$5)")
+        .bind(company_id)
+        .bind(OWNER)
+        .bind(owner_id)
+        .bind(&tenant_scopes)
+        .bind(SqlxJson(
+            json!({ "created_by": "company_creation_bootstrap" }),
+        ))
+        .execute(&mut **tx)
+        .await?;
 
     let token = mint_principal_token();
     let auth = json!({ "auth_mode": "root_transport_bootstrap" });
     let governance =
         governance_context_tx(tx, company_id, OWNER, SCOPE_POLICY, Some(&auth)).await?;
     let row = sqlx::query(
-        r#"INSERT INTO company_principal_tokens
-           (company_id, principal, token_hash, expires_at, created_by, principal_kind, principal_id)
-           VALUES ($1, $2, $3, now() + interval '720 hours', $2, 'company_agent', $4)
-           RETURNING id, expires_at::text AS expires_at"#,
+        "SELECT id, expires_at FROM company_principal_token_issue($1,$2,$3,720::bigint,$2,'company_agent',$4)",
     )
     .bind(company_id)
     .bind(OWNER)
@@ -2437,8 +2406,8 @@ async fn revoke_principal_token(
     let principal = row.get::<String, _>("principal");
     let (actor, auth) =
         resolve_lifecycle_actor(&mut tx, company_id, &headers, &claimed, &principal).await?;
-    let changed = sqlx::query("UPDATE company_principal_tokens SET status='revoked', revoked_at=now(), revoked_by=$3, revocation_reason='revoked via lifecycle API' WHERE company_id=$1 AND id=$2 AND status='active'")
-        .bind(company_id).bind(token_id).bind(&actor).execute(&mut *tx).await.map_err(|e| db_err("work_package_api.token_revoke.update", e))?.rows_affected();
+    let changed: i64 = sqlx::query_scalar("SELECT company_principal_token_revoke($1,$2,$3,NULL)")
+        .bind(company_id).bind(token_id).bind(&actor).fetch_one(&mut *tx).await.map_err(|e| db_err("work_package_api.token_revoke.update", e))?;
     if changed == 0 {
         return Err((
             StatusCode::CONFLICT,
@@ -2490,13 +2459,13 @@ async fn rotate_principal_token(
         .begin()
         .await
         .map_err(|e| db_err("work_package_api.token_rotate.begin", e))?;
-    let row = sqlx::query("SELECT principal, principal_kind, principal_id, expires_at FROM company_principal_tokens WHERE company_id=$1 AND id=$2 AND status='active' AND (expires_at IS NULL OR expires_at>now()) FOR UPDATE")
+    // Locks the row so a concurrent rotate or revoke cannot interleave, and
+    // drives the 404. The rotated token's identity columns are no longer read
+    // here: `company_principal_token_rotate` re-reads them itself.
+    let row = sqlx::query("SELECT principal FROM company_principal_tokens WHERE company_id=$1 AND id=$2 AND status='active' AND (expires_at IS NULL OR expires_at>now()) FOR UPDATE")
         .bind(company_id).bind(token_id).fetch_optional(&mut *tx).await.map_err(|e| db_err("work_package_api.token_rotate.lookup", e))?
         .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({"error":"active principal token not found"}))))?;
     let principal = row.get::<String, _>("principal");
-    let expires_at = row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("expires_at");
-    let principal_kind = row.get::<Option<String>, _>("principal_kind");
-    let principal_id = row.get::<Option<Uuid>, _>("principal_id");
     let (actor, auth) =
         resolve_lifecycle_actor(&mut tx, company_id, &headers, &claimed, &principal).await?;
     let token = mint_principal_token();
@@ -2505,17 +2474,18 @@ async fn rotate_principal_token(
         .and_then(Value::as_str)
         .and_then(|s| Uuid::parse_str(s).ok());
     let rotated_authenticated_token = authenticated_token_id == Some(token_id);
-    sqlx::query(
-        "UPDATE company_principal_tokens SET status='revoked', revoked_at=now(), revoked_by=$3, revocation_reason='rotated' WHERE company_id=$1 AND id=$2 AND status='active'",
-    )
-    .bind(company_id)
-    .bind(token_id)
-    .bind(&actor)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| db_err("work_package_api.token_rotate.revoke", e))?;
-    let new_id: Uuid = sqlx::query_scalar("INSERT INTO company_principal_tokens(company_id,principal,token_hash,expires_at,created_by,principal_kind,principal_id,rotated_from) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id")
-        .bind(company_id).bind(&principal).bind(hash_principal_token(&token)).bind(expires_at).bind(&actor).bind(principal_kind).bind(principal_id).bind(token_id).fetch_one(&mut *tx).await.map_err(|e| db_err("work_package_api.token_rotate.insert", e))?;
+    // The routine derives the new token's principal, kind, identity and expiry
+    // from the rotated row itself, so rotation cannot be redirected to a
+    // different principal even by a caller that holds only EXECUTE.
+    let new_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM company_principal_token_rotate($1,$2,$3,$4)")
+            .bind(company_id)
+            .bind(token_id)
+            .bind(hash_principal_token(&token))
+            .bind(&actor)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| db_err("work_package_api.token_rotate.insert", e))?;
     let governance = governance_context_tx(
         &mut tx,
         company_id,
@@ -2569,8 +2539,8 @@ async fn revoke_delegation(
     let scope = row.get::<String, _>("action_scope");
     let (actor, auth) =
         resolve_lifecycle_actor(&mut tx, company_id, &headers, &claimed, &grantor).await?;
-    let changed = sqlx::query("UPDATE company_delegations SET status='revoked', revoked_at=now(), revoked_by=$3, revocation_reason='revoked via lifecycle API' WHERE company_id=$1 AND id=$2 AND status='active'")
-        .bind(company_id).bind(delegation_id).bind(&actor).execute(&mut *tx).await.map_err(|e| db_err("work_package_api.delegation_revoke.update", e))?.rows_affected();
+    let changed: i64 = sqlx::query_scalar("SELECT company_delegation_revoke($1,$2,$3,NULL)")
+        .bind(company_id).bind(delegation_id).bind(&actor).fetch_one(&mut *tx).await.map_err(|e| db_err("work_package_api.delegation_revoke.update", e))?;
     if changed == 0 {
         return Err((
             StatusCode::CONFLICT,
@@ -4478,6 +4448,236 @@ mod governance_bootstrap_tests {
 #[cfg(test)]
 mod authority_hardening_tests {
     use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn runtime_role_cannot_write_company_delegations_directly(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('delegation-narrowing', 'Delegation Narrowing') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        bootstrap_owner_principal(&pool, company_id, true)
+            .await
+            .expect("bootstrap owner");
+        let owner_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name='owner'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("owner id");
+        let worker_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'plain-worker','research','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed worker");
+
+        let mut conn = pool.acquire().await.expect("conn");
+        sqlx::query("SET ROLE hsm_company_runtime")
+            .execute(&mut *conn)
+            .await
+            .expect("assume runtime role");
+
+        for (label, sql) in [
+            (
+                "insert",
+                "INSERT INTO company_delegations
+                   (company_id,grantor,grantee,action_scope,expires_at,
+                    grantor_kind,grantor_id,grantee_kind,grantee_id)
+                 VALUES ($1,'owner','owner','work_packages:daemon',now()+interval '1 hour',
+                         'company_agent',$2,'company_agent',$2)",
+            ),
+            (
+                "update",
+                "UPDATE company_delegations SET status='revoked' WHERE company_id=$1 AND grantee_id=$2",
+            ),
+            (
+                "delete",
+                "DELETE FROM company_delegations WHERE company_id=$1 AND grantee_id=$2",
+            ),
+        ] {
+            let err = sqlx::query(sql)
+                .bind(company_id)
+                .bind(owner_id)
+                .execute(&mut *conn)
+                .await
+                .expect_err(label);
+            let code = err
+                .as_database_error()
+                .and_then(|d| d.code().map(|c| c.to_string()));
+            assert_eq!(
+                code.as_deref(),
+                Some("42501"),
+                "direct {label} must be denied for hsm_company_runtime, got: {err}"
+            );
+        }
+
+        let granted_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_delegation_grant($1,'owner','plain-worker','work_packages:daemon',1,'{}'::jsonb,'company_agent',$2,'company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(owner_id)
+        .bind(worker_id)
+        .fetch_one(&mut *conn)
+        .await
+        .expect("definer grant with owner grantor succeeds");
+
+        let err = sqlx::query(
+            "SELECT id FROM company_delegation_grant($1,'plain-worker','plain-worker','work_packages:halo',1,'{}'::jsonb,'company_agent',$2,'company_agent',$2)",
+        )
+        .bind(company_id)
+        .bind(worker_id)
+        .fetch_one(&mut *conn)
+        .await
+        .expect_err("non-admin grantor must be refused in SQL");
+        let code = err
+            .as_database_error()
+            .and_then(|d| d.code().map(|c| c.to_string()));
+        assert_eq!(
+            code.as_deref(),
+            Some("42501"),
+            "grantor invariant is enforced by the database, got: {err}"
+        );
+
+        let changed: i64 =
+            sqlx::query_scalar("SELECT company_delegation_revoke($1,$2,'owner',NULL)")
+                .bind(company_id)
+                .bind(granted_id)
+                .fetch_one(&mut *conn)
+                .await
+                .expect("definer revoke succeeds");
+        assert_eq!(changed, 1);
+
+        sqlx::query("RESET ROLE")
+            .execute(&mut *conn)
+            .await
+            .expect("reset role");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn runtime_role_cannot_write_company_principal_tokens_directly(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('token-narrowing', 'Token Narrowing') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        bootstrap_owner_principal(&pool, company_id, true)
+            .await
+            .expect("bootstrap owner");
+        let owner_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name='owner'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("owner id");
+        let retired_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'retired-agent','research','inactive') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed retired agent");
+
+        let mut conn = pool.acquire().await.expect("conn");
+        sqlx::query("SET ROLE hsm_company_runtime")
+            .execute(&mut *conn)
+            .await
+            .expect("assume runtime role");
+
+        for (label, sql) in [
+            (
+                "insert",
+                "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id)
+                 VALUES ($1,'owner','beef00',  'forged','company_agent',$2)",
+            ),
+            (
+                "update",
+                "UPDATE company_principal_tokens SET principal='attacker' WHERE company_id=$1 AND principal_id=$2",
+            ),
+            (
+                "delete",
+                "DELETE FROM company_principal_tokens WHERE company_id=$1 AND principal_id=$2",
+            ),
+        ] {
+            let err = sqlx::query(sql)
+                .bind(company_id)
+                .bind(owner_id)
+                .execute(&mut *conn)
+                .await
+                .expect_err(label);
+            let code = err
+                .as_database_error()
+                .and_then(|d| d.code().map(|c| c.to_string()));
+            assert_eq!(
+                code.as_deref(),
+                Some("42501"),
+                "direct {label} must be denied for hsm_company_runtime, got: {err}"
+            );
+        }
+
+        // Issuing for an inactive identity is refused by the database, not
+        // only by the handler that used to be the sole check.
+        let err = sqlx::query(
+            "SELECT id FROM company_principal_token_issue($1,'retired-agent','deadbeef',1::bigint,'owner','company_agent',$2)",
+        )
+        .bind(company_id)
+        .bind(retired_id)
+        .fetch_one(&mut *conn)
+        .await
+        .expect_err("inactive principal must be refused");
+        let code = err
+            .as_database_error()
+            .and_then(|d| d.code().map(|c| c.to_string()));
+        assert_eq!(code.as_deref(), Some("42501"), "got: {err}");
+
+        let issued: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_principal_token_issue($1,'owner','feed0001',1::bigint,'owner','company_agent',$2)",
+        )
+        .bind(company_id)
+        .bind(owner_id)
+        .fetch_one(&mut *conn)
+        .await
+        .expect("issue for the active owner succeeds");
+
+        // Rotation keeps the rotated token's identity: the caller supplies only
+        // the new hash, so it cannot mint a token that authenticates as someone
+        // else.
+        let rotated: Uuid =
+            sqlx::query_scalar("SELECT id FROM company_principal_token_rotate($1,$2,'feed0002','owner')")
+                .bind(company_id)
+                .bind(issued)
+                .fetch_one(&mut *conn)
+                .await
+                .expect("rotate succeeds");
+        let (rotated_principal, rotated_identity, rotated_from): (String, Option<Uuid>, Option<Uuid>) =
+            sqlx::query_as("SELECT principal, principal_id, rotated_from FROM company_principal_tokens WHERE id=$1")
+                .bind(rotated)
+                .fetch_one(&mut *conn)
+                .await
+                .expect("read rotated token");
+        assert_eq!(rotated_principal, "owner");
+        assert_eq!(rotated_identity, Some(owner_id));
+        assert_eq!(rotated_from, Some(issued));
+
+        let changed: i64 =
+            sqlx::query_scalar("SELECT company_principal_token_revoke($1,$2,'owner',NULL)")
+                .bind(company_id)
+                .bind(rotated)
+                .fetch_one(&mut *conn)
+                .await
+                .expect("revoke succeeds");
+        assert_eq!(changed, 1);
+
+        sqlx::query("RESET ROLE")
+            .execute(&mut *conn)
+            .await
+            .expect("reset role");
+    }
 
     #[sqlx::test(migrations = "./migrations")]
     async fn lifecycle_admin_rejects_claimed_actor_once_tokens_exist(pool: sqlx::PgPool) {
