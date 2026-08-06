@@ -11,6 +11,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
@@ -41,6 +42,9 @@ const RECEIPT_CONTEXT_BRANCH: &str = "authored_context_canvas_branch";
 const RECEIPT_HALO_REPORT: &str = "authored_halo_trace_report";
 const RECEIPT_DELEGATION_GRANT: &str = "authored_delegation_grant";
 const RECEIPT_DELEGATION_REVOKE: &str = "authored_delegation_revoked";
+const RECEIPT_SIGNING_KEY_REGISTER: &str = "authored_signing_key_register";
+const RECEIPT_SIGNING_KEY_REVOKE: &str = "authored_signing_key_revoked";
+const SCOPE_SIGNING_KEYS: &str = "work_packages:signing_keys";
 const RECEIPT_PRINCIPAL_TOKEN_REVOKE: &str = "authored_principal_token_revoked";
 const RECEIPT_PRINCIPAL_TOKEN_ROTATE: &str = "authored_principal_token_rotated";
 const RECEIPT_POLICY_CHANGE: &str = "authored_work_package_policy_changed";
@@ -2387,6 +2391,244 @@ async fn list_principal_tokens(
     })))
 }
 
+/// Enrol a public key so a principal can sign the events attributed to them
+/// (bead `hsm-collab-layer-trustworthy-core-eoqe.3`, tier 1).
+///
+/// This is what lets a **human** produce an attributable approval. Before it,
+/// a HITL record was a row the server wrote, so it was only ever as trustworthy
+/// as the server; a signature the server cannot produce is what changes that.
+///
+/// Only the public half is ever sent. Private key custody is the holder's:
+/// `hsm_hygiene generate-verifier-key` writes one and refuses to place it
+/// inside the agent-writable home, which is what keeps it out of reach of the
+/// agents' own file tools.
+///
+/// Owner/admin gated on purpose. Enrolling a key mints the ability to author
+/// events as `principal`, so a self-service route would let anyone holding any
+/// token manufacture an identity. `created_by` records who enrolled it.
+#[derive(Deserialize)]
+struct SigningKeyBody {
+    principal: String,
+    /// `company_agent` | `human` | `service`.
+    principal_kind: String,
+    public_key_base64: String,
+    #[serde(default)]
+    expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    rotated_from: Option<Uuid>,
+    #[serde(default)]
+    actor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SigningKeyRevokeBody {
+    #[serde(default)]
+    actor: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    /// Repudiates the key's PAST signatures too, so it is for suspected
+    /// exfiltration — not for ordinary rotation.
+    #[serde(default)]
+    compromised: Option<bool>,
+}
+
+async fn register_signing_key_route(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<SigningKeyBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let principal = body.principal.trim();
+    if principal.is_empty() {
+        return Err(bad_request("principal is required"));
+    }
+    if !matches!(
+        body.principal_kind.as_str(),
+        "company_agent" | "human" | "service"
+    ) {
+        return Err(bad_request(
+            "principal_kind must be company_agent, human, or service",
+        ));
+    }
+    let claimed = actor_or_default(body.actor.as_deref());
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("work_package_api.signing_key.begin", e))?;
+    let (actor, auth) = resolve_admin_principal(&mut tx, company_id, &headers, &claimed).await?;
+
+    // Resolve the identity the key will be bound to, so attribution points at a
+    // registry row rather than at a free-text label. Humans need not exist in
+    // company_agents, so a missing identity is not an error for them.
+    let principal_id: Option<Uuid> = if body.principal_kind == "company_agent" {
+        let found: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active'",
+        )
+        .bind(company_id)
+        .bind(principal)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| db_err("work_package_api.signing_key.identity", e))?;
+        if found.is_none() {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({"error":"no active company agent with that name"})),
+            ));
+        }
+        found
+    } else {
+        None
+    };
+
+    let (id, key_id) = super::event_signatures::register_signing_key(
+        pool,
+        company_id,
+        principal,
+        &body.principal_kind,
+        principal_id,
+        body.public_key_base64.trim(),
+        &actor,
+        body.expires_at,
+        body.rotated_from,
+    )
+    .await
+    .map_err(|e| match e {
+        super::event_signatures::SignatureError::Malformed(what) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("unusable key material: {what}") })),
+        ),
+        super::event_signatures::SignatureError::Db(db) => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": format!("signing key rejected: {db}") })),
+        ),
+        other => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": other.to_string() })),
+        ),
+    })?;
+
+    let governance =
+        governance_context_tx(&mut tx, company_id, &actor, SCOPE_SIGNING_KEYS, auth_ref(&auth))
+            .await
+            .map_err(|e| db_err("work_package_api.signing_key.governance", e))?;
+    insert_governance_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        RECEIPT_SIGNING_KEY_REGISTER,
+        "signing_key",
+        &key_id,
+        // The public key is deliberately in the receipt: it is public, and an
+        // auditor needs it to reproduce what was enrolled for whom.
+        with_governance(
+            json!({
+                "principal": principal,
+                "principal_kind": body.principal_kind,
+                "public_key_base64": body.public_key_base64.trim(),
+                "expires_at": body.expires_at,
+                "rotated_from": body.rotated_from,
+            }),
+            &governance,
+        ),
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("work_package_api.signing_key.commit", e))?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "id": id,
+        "key_id": key_id,
+        "principal": principal,
+        "principal_kind": body.principal_kind,
+        "governance": governance,
+    })))
+}
+
+async fn revoke_signing_key_route(
+    State(st): State<ConsoleState>,
+    Path((company_id, key_id)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    body: Option<Json<SigningKeyRevokeBody>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let body = body.map(|Json(b)| b);
+    let claimed = actor_or_default(body.as_ref().and_then(|b| b.actor.as_deref()));
+    let compromised = body.as_ref().and_then(|b| b.compromised).unwrap_or(false);
+    let reason = body
+        .as_ref()
+        .and_then(|b| b.reason.as_deref())
+        .unwrap_or("operator revocation");
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("work_package_api.signing_key_revoke.begin", e))?;
+    let (actor, auth) = resolve_admin_principal(&mut tx, company_id, &headers, &claimed).await?;
+
+    let revoked = super::event_signatures::revoke_signing_key(
+        pool,
+        company_id,
+        &key_id,
+        &actor,
+        reason,
+        compromised,
+    )
+    .await
+    .map_err(|e| db_err("work_package_api.signing_key_revoke.update", sqlx_of(e)))?;
+    if !revoked {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"signing key not found or already revoked"})),
+        ));
+    }
+
+    let governance =
+        governance_context_tx(&mut tx, company_id, &actor, SCOPE_SIGNING_KEYS, auth_ref(&auth))
+            .await
+            .map_err(|e| db_err("work_package_api.signing_key_revoke.governance", e))?;
+    insert_governance_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        RECEIPT_SIGNING_KEY_REVOKE,
+        "signing_key",
+        &key_id,
+        with_governance(
+            json!({ "reason": redact_text(reason), "compromised": compromised }),
+            &governance,
+        ),
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("work_package_api.signing_key_revoke.commit", e))?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "key_id": key_id,
+        "compromised": compromised,
+        "governance": governance,
+    })))
+}
+
+/// `db_err` wants a `sqlx::Error`; signature errors that reach here are always
+/// the database variant because the key-id lookup is the only fallible step.
+fn sqlx_of(e: super::event_signatures::SignatureError) -> sqlx::Error {
+    match e {
+        super::event_signatures::SignatureError::Db(db) => db,
+        other => sqlx::Error::Protocol(other.to_string()),
+    }
+}
+
 async fn revoke_principal_token(
     State(st): State<ConsoleState>,
     Path((company_id, token_id)): Path<(Uuid, Uuid)>,
@@ -2669,6 +2911,14 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/work-packages/principal-tokens/:token_id/revoke",
             post(revoke_principal_token),
+        )
+        .route(
+            "/api/company/companies/:company_id/work-packages/signing-keys",
+            post(register_signing_key_route),
+        )
+        .route(
+            "/api/company/companies/:company_id/work-packages/signing-keys/:key_id/revoke",
+            post(revoke_signing_key_route),
         )
         .route(
             "/api/company/companies/:company_id/work-packages/principal-tokens/:token_id/rotate",
@@ -5314,5 +5564,242 @@ mod authority_hardening_tests {
             .await
             .expect_err("duplicate active grant rejected");
         assert_eq!(duplicate.0, StatusCode::CONFLICT);
+    }
+}
+
+#[cfg(test)]
+mod signing_key_enrolment_tests {
+    //! Tier 1 of `hsm-collab-layer-trustworthy-core-eoqe.3`: enrol a public key
+    //! so a HUMAN can produce an attributable event. Before this, a HITL record
+    //! was a row the server wrote, so it was only ever as trustworthy as the
+    //! server.
+    use super::*;
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+    use ed25519_dalek::{Signer, SigningKey};
+
+    async fn owner_company(pool: &sqlx::PgPool, slug: &str) -> (Uuid, HeaderMap) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ($1,$1) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .expect("seed company");
+        let out = bootstrap_owner_principal(pool, company_id, true)
+            .await
+            .expect("bootstrap owner");
+        let token = out["principal_token"].as_str().expect("token").to_string();
+        let mut headers = HeaderMap::new();
+        headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().expect("header"));
+        (company_id, headers)
+    }
+
+    fn keypair(seed: u8) -> (SigningKey, String) {
+        let signing = SigningKey::from_bytes(&[seed; 32]);
+        let public = BASE64.encode(signing.verifying_key().to_bytes());
+        (signing, public)
+    }
+
+    fn body(principal: &str, kind: &str, public_key: &str) -> SigningKeyBody {
+        SigningKeyBody {
+            principal: principal.into(),
+            principal_kind: kind.into(),
+            public_key_base64: public_key.into(),
+            expires_at: None,
+            rotated_from: None,
+            actor: None,
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_enrolled_human_can_produce_an_attributable_event(pool: sqlx::PgPool) {
+        let (company_id, headers) = owner_company(&pool, "enrol-human").await;
+        let (signing, public) = keypair(71);
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-enrol-human"),
+            Some(pool.clone()),
+        );
+
+        let out = register_signing_key_route(
+            State(state),
+            Path(company_id),
+            headers,
+            Json(body("cno", "human", &public)),
+        )
+        .await
+        .expect("an owner may enrol a human key")
+        .0;
+        assert_eq!(out["principal_kind"], json!("human"));
+        let key_id = out["key_id"].as_str().expect("key_id").to_string();
+
+        // The point of the whole tier: a human signs, and a reader with only
+        // the database can establish it was them.
+        let payload = json!({"decision": "approve", "subject": "deploy"});
+        let signature = BASE64.encode(
+            signing
+                .sign(&super::super::event_signatures::signing_payload(
+                    super::super::event_signatures::DOMAIN_HITL_OVERRIDE,
+                    company_id,
+                    &super::super::event_signatures::payload_digest(&payload),
+                ))
+                .to_bytes(),
+        );
+        let signer = super::super::event_signatures::verify_signed_event(
+            &pool,
+            company_id,
+            super::super::event_signatures::DOMAIN_HITL_OVERRIDE,
+            &payload,
+            super::super::event_signatures::SignedEnvelope {
+                key_id: &key_id,
+                signature_base64: &signature,
+                recorded_at: chrono::Utc::now(),
+            },
+        )
+        .await
+        .expect("the human's signature verifies against the registry");
+        assert_eq!(signer.principal, "cno");
+        assert_eq!(signer.principal_kind, "human");
+
+        // And the enrolment itself left a receipt naming who did it.
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action=$2 AND subject_id=$3",
+        )
+        .bind(company_id)
+        .bind(RECEIPT_SIGNING_KEY_REGISTER)
+        .bind(&key_id)
+        .fetch_one(&pool)
+        .await
+        .expect("read receipts");
+        assert_eq!(receipts, 1, "enrolment must be attributable too");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn enrolment_requires_an_authenticated_admin(pool: sqlx::PgPool) {
+        // Enrolling a key mints the ability to author events as `principal`, so
+        // an unauthenticated caller must not be able to manufacture an identity.
+        let (company_id, _) = owner_company(&pool, "enrol-unauth").await;
+        let (_, public) = keypair(72);
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-enrol-unauth"),
+            Some(pool.clone()),
+        );
+        let (status, _) = register_signing_key_route(
+            State(state),
+            Path(company_id),
+            HeaderMap::new(),
+            Json(body("cno", "human", &public)),
+        )
+        .await
+        .expect_err("anonymous enrolment must fail");
+        assert!(
+            status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
+            "got {status}"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_agent_key_must_name_a_real_active_agent(pool: sqlx::PgPool) {
+        // Agent attribution points at a registry row, not a free-text label.
+        let (company_id, headers) = owner_company(&pool, "enrol-ghost").await;
+        let (_, public) = keypair(73);
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-enrol-ghost"),
+            Some(pool.clone()),
+        );
+        let (status, _) = register_signing_key_route(
+            State(state),
+            Path(company_id),
+            headers,
+            Json(body("ghost-agent", "company_agent", &public)),
+        )
+        .await
+        .expect_err("a key for a non-existent agent must be refused");
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn unusable_key_material_is_refused_at_enrolment(pool: sqlx::PgPool) {
+        let (company_id, headers) = owner_company(&pool, "enrol-malformed").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-enrol-malformed"),
+            Some(pool.clone()),
+        );
+        let (status, _) = register_signing_key_route(
+            State(state),
+            Path(company_id),
+            headers,
+            Json(body("cno", "human", "not-base64!!")),
+        )
+        .await
+        .expect_err("unusable key material must be refused at the door");
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn revocation_is_admin_gated_and_leaves_a_receipt(pool: sqlx::PgPool) {
+        let (company_id, headers) = owner_company(&pool, "enrol-revoke").await;
+        let (_, public) = keypair(74);
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-enrol-revoke"),
+            Some(pool.clone()),
+        );
+        let out = register_signing_key_route(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Json(body("cno", "human", &public)),
+        )
+        .await
+        .expect("enrol")
+        .0;
+        let key_id = out["key_id"].as_str().expect("key_id").to_string();
+
+        let (status, _) = revoke_signing_key_route(
+            State(state.clone()),
+            Path((company_id, key_id.clone())),
+            HeaderMap::new(),
+            None,
+        )
+        .await
+        .expect_err("anonymous revocation must fail");
+        assert!(
+            status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
+            "got {status}"
+        );
+
+        revoke_signing_key_route(
+            State(state.clone()),
+            Path((company_id, key_id.clone())),
+            headers.clone(),
+            Some(Json(SigningKeyRevokeBody {
+                actor: None,
+                reason: Some("rotated out".into()),
+                compromised: Some(false),
+            })),
+        )
+        .await
+        .expect("an owner may revoke");
+
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action=$2 AND subject_id=$3",
+        )
+        .bind(company_id)
+        .bind(RECEIPT_SIGNING_KEY_REVOKE)
+        .bind(&key_id)
+        .fetch_one(&pool)
+        .await
+        .expect("read receipts");
+        assert_eq!(receipts, 1);
+
+        // One-shot: the registry refuses a second revocation.
+        let (status, _) = revoke_signing_key_route(
+            State(state),
+            Path((company_id, key_id)),
+            headers,
+            None,
+        )
+        .await
+        .expect_err("re-revocation must be refused");
+        assert_eq!(status, StatusCode::CONFLICT);
     }
 }
