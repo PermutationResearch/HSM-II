@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::company_os::work_package_governance::redact_text;
 use crate::eval::CompactionFailurePair;
 use crate::lcm::semantic_quality::{
     self, admit_compaction, CompactionProposal, GuidelineRule, Marker, MarkerKind,
@@ -35,6 +36,16 @@ use crate::lcm::semantic_quality::{
 };
 
 pub const COMPACTION_GUIDELINE_SURFACE: &str = "compaction_guideline";
+
+/// Minimum rule pattern length, in CHARACTERS — the unit
+/// `compaction_guidelines_pattern_nonempty` counts. Keep these two in step.
+const MIN_RULE_PATTERN_CHARS: usize = 3;
+
+/// Cap on how much of a transcript span is persisted into `proposed_patch`.
+const MAX_PERSISTED_SPAN_CHARS: usize = 600;
+
+/// Cap on how many spans of each kind are persisted with a proposal.
+const MAX_PERSISTED_SPANS: usize = 20;
 
 /// Deterministically derive a candidate rule from one failure pair: the
 /// first missed keyword of length >= 3 becomes the pattern. Returns `None`
@@ -54,10 +65,14 @@ pub fn derive_rule(pair: &CompactionFailurePair) -> Option<GuidelineRule> {
     if pair.needed_spans.is_empty() {
         return None;
     }
+    // Characters, not bytes (08o5.6). Postgres `length()` in the table's
+    // CHECK counts characters, so a 2-character multibyte keyword ("日本", 6
+    // bytes) passed here and was then rejected by the database at apply time,
+    // stranding the proposal. Count the same unit the constraint counts.
     let keyword = pair
         .missed_keywords
         .iter()
-        .find(|k| k.trim().len() >= 3)?
+        .find(|k| k.trim().chars().count() >= MIN_RULE_PATTERN_CHARS)?
         .trim()
         .to_lowercase();
     Some(GuidelineRule {
@@ -167,7 +182,7 @@ pub async fn ingest_failure_pairs(
         let Some(rule) = derive_rule(pair) else {
             continue;
         };
-        let patch = serde_json::json!({ "rule": rule, "pair": pair });
+        let patch = serde_json::json!({ "rule": rule, "pair": bounded_pair_for_patch(pair)? });
         let rationale = format!(
             "Paired-run divergence: task {} turn {} scored {:.2} with full context but {:.2} compacted; \
              {} dropped span(s) carried the missed evidence.",
@@ -196,34 +211,80 @@ pub async fn ingest_failure_pairs(
     Ok(created)
 }
 
+/// Redact and bound a pair before it is persisted into `proposed_patch`.
+///
+/// The pair carries raw transcript spans. Stored verbatim (08o5.6) that put
+/// unbounded, unredacted conversation content — including whatever secrets a
+/// transcript happened to contain — into a governance row that is read back by
+/// operators and replayed later. Redaction runs over every free-text field, and
+/// span lists are capped in both count and length.
+///
+/// The replay only ever asks whether a rule's pattern appears in these spans,
+/// and the pattern is a single keyword, so bounded spans preserve the decision
+/// as long as the keyword survives — which the per-span cap is sized for.
+fn bounded_pair_for_patch(pair: &CompactionFailurePair) -> anyhow::Result<serde_json::Value> {
+    let bound = |spans: &[String]| -> Vec<String> {
+        spans
+            .iter()
+            .take(MAX_PERSISTED_SPANS)
+            .map(|span| {
+                let redacted = redact_text(span);
+                redacted.chars().take(MAX_PERSISTED_SPAN_CHARS).collect()
+            })
+            .collect()
+    };
+    let mut value = serde_json::to_value(pair)?;
+    value["failing_step"] = serde_json::json!(redact_text(&pair.failing_step));
+    value["compacted_response"] = serde_json::json!(redact_text(&pair.compacted_response));
+    value["dropped_spans"] = serde_json::json!(bound(&pair.dropped_spans));
+    value["needed_spans"] = serde_json::json!(bound(&pair.needed_spans));
+    Ok(value)
+}
+
 /// Run the static replay for a stored proposal and persist the verdict
 /// (`replay_passed` / `replay_failed` + report). Returns the verdict.
 pub async fn replay_proposal(pool: &PgPool, proposal_id: Uuid) -> anyhow::Result<bool> {
-    let patch: serde_json::Value = sqlx::query_scalar(
+    // One transaction, row locked for its duration, and the write guarded on
+    // the same status the read required (08o5.6). Previously the SELECT and the
+    // UPDATE were separate unguarded statements: two concurrent replays, or a
+    // replay racing an apply, could observe 'proposed', have the row move to
+    // 'applied' underneath them, and then stamp it back to 'replay_passed' —
+    // regressing an already-adopted guideline to an un-applied state while its
+    // compaction_guidelines row stayed active.
+    let mut tx = pool.begin().await?;
+    let patch: Option<serde_json::Value> = sqlx::query_scalar(
         r#"SELECT proposed_patch FROM self_improvement_proposals
-           WHERE id = $1 AND target_surface = $2 AND status = 'proposed'"#,
+           WHERE id = $1 AND target_surface = $2 AND status = 'proposed'
+           FOR UPDATE"#,
     )
     .bind(proposal_id)
     .bind(COMPACTION_GUIDELINE_SURFACE)
-    .fetch_one(pool)
+    .fetch_optional(&mut *tx)
     .await?;
+    let Some(patch) = patch else {
+        anyhow::bail!("proposal {proposal_id} is not a proposed compaction guideline");
+    };
     let rule: GuidelineRule = serde_json::from_value(patch["rule"].clone())?;
     let pair: CompactionFailurePair = serde_json::from_value(patch["pair"].clone())?;
     let replay = replay_rule(&pair, &rule);
-    sqlx::query(
+    let updated = sqlx::query(
         r#"UPDATE self_improvement_proposals
            SET replay_report = $2,
                replay_passed = $3,
                status = CASE WHEN $3 THEN 'replay_passed' ELSE 'replay_failed' END,
                replayed_at = now(),
                updated_at = now()
-           WHERE id = $1"#,
+           WHERE id = $1 AND status = 'proposed'"#,
     )
     .bind(proposal_id)
     .bind(serde_json::to_value(&replay)?)
     .bind(replay.passed)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    if updated.rows_affected() == 0 {
+        anyhow::bail!("proposal {proposal_id} left 'proposed' during replay; verdict not recorded");
+    }
+    tx.commit().await?;
     Ok(replay.passed)
 }
 
@@ -245,21 +306,42 @@ pub async fn apply_proposal(pool: &PgPool, proposal_id: Uuid) -> anyhow::Result<
         anyhow::bail!("proposal {proposal_id} is not a replay-passed compaction guideline");
     };
     let rule: GuidelineRule = serde_json::from_value(patch["rule"].clone())?;
-    let kind = serde_json::to_value(rule.kind)?
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_default();
-    let guideline_id: Uuid = sqlx::query_scalar(
+    // An unserializable kind used to coerce to "" (08o5.6). That empty string
+    // would be stored, then fail to deserialize back in `load_active_rules` —
+    // which returns Err for the WHOLE company, disabling every other guideline
+    // it had legitimately adopted. Refuse the single bad row instead.
+    let kind = rule_kind_str(rule.kind)?;
+    // The active-rule index is partial and UNIQUE, so a second proposal deriving
+    // the same (company, kind, pattern) used to abort the transaction and strand
+    // its proposal in 'replay_passed' forever. Adoption is idempotent: the
+    // desired end state — that rule active for that company — already holds.
+    let inserted: Option<Uuid> = sqlx::query_scalar(
         r#"INSERT INTO compaction_guidelines (company_id, proposal_id, rule_kind, rule_pattern)
            VALUES ($1, $2, $3, $4)
+           ON CONFLICT (company_id, rule_kind, rule_pattern) WHERE active DO NOTHING
            RETURNING id"#,
     )
     .bind(company_id)
     .bind(proposal_id)
     .bind(&kind)
     .bind(&rule.pattern)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
+    let (guideline_id, duplicate_of) = match inserted {
+        Some(id) => (id, None),
+        None => {
+            let existing: Uuid = sqlx::query_scalar(
+                r#"SELECT id FROM compaction_guidelines
+                   WHERE company_id = $1 AND rule_kind = $2 AND rule_pattern = $3 AND active"#,
+            )
+            .bind(company_id)
+            .bind(&kind)
+            .bind(&rule.pattern)
+            .fetch_one(&mut *tx)
+            .await?;
+            (existing, Some(existing))
+        }
+    };
     sqlx::query(
         r#"UPDATE self_improvement_proposals
            SET status = 'applied', applied_at = now(), updated_at = now()
@@ -268,8 +350,42 @@ pub async fn apply_proposal(pool: &PgPool, proposal_id: Uuid) -> anyhow::Result<
     .bind(proposal_id)
     .execute(&mut *tx)
     .await?;
+    // Without this row the adopted guideline is invisible to the effectiveness
+    // sweep, so it is never scored and never auto-rolled-back — rollback was
+    // manual-only (08o5.6). `pre_failure_count` is the paired-run divergence
+    // this rule was learned from, which is the baseline the sweep measures
+    // against.
+    let pre_failure_count = patch["pair"]["needed_spans"]
+        .as_array()
+        .map(|spans| spans.len() as i32)
+        .unwrap_or(0);
+    sqlx::query(
+        r#"INSERT INTO self_improvement_applies
+             (company_id, proposal_id, gate_mode, approved_by, outcome, evidence, pre_failure_count)
+           VALUES ($1, $2, 'governed_manual', $3, 'applied', $4, $5)"#,
+    )
+    .bind(company_id)
+    .bind(proposal_id)
+    .bind(COMPACTION_GUIDELINE_SURFACE)
+    .bind(sqlx::types::Json(serde_json::json!({
+        "guideline_id": guideline_id,
+        "rule_kind": kind,
+        "rule_pattern": rule.pattern,
+        "duplicate_of_active_guideline": duplicate_of,
+    })))
+    .bind(pre_failure_count)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(guideline_id)
+}
+
+/// The stored `rule_kind`, or an error rather than a silent empty string.
+fn rule_kind_str(kind: MarkerKind) -> anyhow::Result<String> {
+    serde_json::to_value(kind)?
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow::anyhow!("marker kind {kind:?} does not serialize to a string"))
 }
 
 /// Roll an ineffective rule back: deactivate the guideline and mark its
@@ -536,5 +652,197 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(status, "rolled_back");
+    }
+
+    // ── 08o5.6: guideline lifecycle hardening ────────────────────────────
+
+    async fn company(pool: &PgPool, slug: &str) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO companies (slug, display_name, metadata)
+               VALUES ($1, $1, '{}'::jsonb) RETURNING id"#,
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn replay_cannot_regress_a_proposal_that_left_proposed(pool: PgPool) {
+        let company_id = company(&pool, "cg-regress").await;
+        let proposals = ingest_failure_pairs(
+            &pool,
+            company_id,
+            &[pair(&["postgres"], &["assistant: we chose postgres"])],
+        )
+        .await
+        .unwrap();
+        let proposal_id = proposals[0];
+        assert!(replay_proposal(&pool, proposal_id).await.unwrap());
+        apply_proposal(&pool, proposal_id).await.unwrap();
+
+        // The proposal is now 'applied' with an active guideline. A second
+        // replay must refuse rather than stamp it back to 'replay_passed',
+        // which would leave an adopted rule active under an un-applied proposal.
+        assert!(
+            replay_proposal(&pool, proposal_id).await.is_err(),
+            "replaying an applied proposal must not regress its status"
+        );
+        let status: String =
+            sqlx::query_scalar(r#"SELECT status FROM self_improvement_proposals WHERE id = $1"#)
+                .bind(proposal_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "applied", "status must survive the refused replay");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_duplicate_derived_rule_applies_idempotently_instead_of_stranding(pool: PgPool) {
+        let company_id = company(&pool, "cg-dupe").await;
+        // Two different failure pairs deriving the SAME (kind, pattern).
+        let proposals = ingest_failure_pairs(
+            &pool,
+            company_id,
+            &[
+                pair(&["postgres"], &["assistant: we chose postgres"]),
+                pair(&["postgres"], &["assistant: postgres again, elsewhere"]),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(proposals.len(), 2);
+
+        assert!(replay_proposal(&pool, proposals[0]).await.unwrap());
+        let first = apply_proposal(&pool, proposals[0]).await.unwrap();
+        assert!(replay_proposal(&pool, proposals[1]).await.unwrap());
+        // Previously this aborted the transaction on the partial unique index
+        // and stranded the proposal in 'replay_passed' forever.
+        let second = apply_proposal(&pool, proposals[1])
+            .await
+            .expect("a duplicate rule must not strand its proposal");
+        assert_eq!(second, first, "adoption converges on the existing active rule");
+
+        let status: String =
+            sqlx::query_scalar(r#"SELECT status FROM self_improvement_proposals WHERE id = $1"#)
+                .bind(proposals[1])
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "applied");
+        assert_eq!(
+            load_active_rules(&pool, company_id).await.unwrap().len(),
+            1,
+            "still exactly one active rule"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn applying_records_an_applies_row_so_the_sweep_can_see_it(pool: PgPool) {
+        let company_id = company(&pool, "cg-applies").await;
+        let proposals = ingest_failure_pairs(
+            &pool,
+            company_id,
+            &[pair(&["postgres"], &["assistant: we chose postgres"])],
+        )
+        .await
+        .unwrap();
+        let proposal_id = proposals[0];
+        assert!(replay_proposal(&pool, proposal_id).await.unwrap());
+        let guideline_id = apply_proposal(&pool, proposal_id).await.unwrap();
+
+        // Without this row the adopted guideline is never effectiveness-scored
+        // and never auto-rolled-back.
+        let (outcome, evidence): (String, serde_json::Value) = sqlx::query_as(
+            r#"SELECT outcome, evidence FROM self_improvement_applies WHERE proposal_id = $1"#,
+        )
+        .bind(proposal_id)
+        .fetch_one(&pool)
+        .await
+        .expect("apply must record a self_improvement_applies row");
+        assert_eq!(outcome, "applied");
+        assert_eq!(evidence["guideline_id"].as_str().unwrap(), guideline_id.to_string());
+        assert_eq!(evidence["rule_pattern"].as_str().unwrap(), "postgres");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_active_guideline_cannot_be_deleted_out_from_under_its_proposal(pool: PgPool) {
+        let company_id = company(&pool, "cg-fk").await;
+        let proposals = ingest_failure_pairs(
+            &pool,
+            company_id,
+            &[pair(&["postgres"], &["assistant: we chose postgres"])],
+        )
+        .await
+        .unwrap();
+        let proposal_id = proposals[0];
+        assert!(replay_proposal(&pool, proposal_id).await.unwrap());
+        apply_proposal(&pool, proposal_id).await.unwrap();
+
+        // ON DELETE CASCADE used to silently remove the ACTIVE guideline here,
+        // stopping a rule from applying with no deactivated_at and no trace.
+        let deleted = sqlx::query(r#"DELETE FROM self_improvement_proposals WHERE id = $1"#)
+            .bind(proposal_id)
+            .execute(&pool)
+            .await;
+        assert!(
+            deleted.is_err(),
+            "deleting a proposal must be restricted while its guideline is active"
+        );
+        assert_eq!(load_active_rules(&pool, company_id).await.unwrap().len(), 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rule_kind_is_constrained_at_the_database(pool: PgPool) {
+        let company_id = company(&pool, "cg-kind").await;
+        let proposals = ingest_failure_pairs(
+            &pool,
+            company_id,
+            &[pair(&["postgres"], &["assistant: we chose postgres"])],
+        )
+        .await
+        .unwrap();
+        // An empty kind is what the old unwrap_or_default() would have stored;
+        // one such row made load_active_rules fail for the entire company.
+        let bad = sqlx::query(
+            r#"INSERT INTO compaction_guidelines (company_id, proposal_id, rule_kind, rule_pattern)
+               VALUES ($1, $2, '', 'postgres')"#,
+        )
+        .bind(company_id)
+        .bind(proposals[0])
+        .execute(&pool)
+        .await;
+        assert!(bad.is_err(), "an unknown rule_kind must be refused by the CHECK");
+    }
+
+    #[test]
+    fn multibyte_patterns_are_measured_in_the_unit_postgres_counts() {
+        // 2 characters, 6 bytes: under the CHECK's minimum, so deriving it would
+        // produce a proposal the database refuses at apply time.
+        assert!(derive_rule(&pair(&["日本"], &["assistant: 日本"])).is_none());
+        // 3 characters, 9 bytes: acceptable to both.
+        let rule = derive_rule(&pair(&["日本語"], &["assistant: 日本語"])).expect("3 chars");
+        assert_eq!(rule.pattern, "日本語");
+    }
+
+    #[test]
+    fn persisted_pairs_are_redacted_and_bounded() {
+        let mut p = pair(&["postgres"], &["assistant: we chose postgres"]);
+        p.dropped_spans = (0..50).map(|i| format!("assistant: span {i} postgres")).collect();
+        p.compacted_response = "x".repeat(5_000);
+        let value = bounded_pair_for_patch(&p).unwrap();
+        assert_eq!(
+            value["dropped_spans"].as_array().unwrap().len(),
+            MAX_PERSISTED_SPANS,
+            "span count is capped"
+        );
+        for span in value["dropped_spans"].as_array().unwrap() {
+            assert!(span.as_str().unwrap().chars().count() <= MAX_PERSISTED_SPAN_CHARS);
+        }
+        // Redaction runs over free text rather than storing the transcript raw.
+        assert_eq!(
+            value["compacted_response"].as_str().unwrap(),
+            redact_text(&p.compacted_response)
+        );
     }
 }
