@@ -49,13 +49,6 @@ SECURITY INVOKER
 SET search_path = pg_catalog, public
 AS $$
 BEGIN
-    -- Preserve supported company erasure. During a company cascade the tenant
-    -- parent is already absent; ordinary direct event deletion is forbidden.
-    IF TG_OP = 'DELETE' AND NOT EXISTS (
-        SELECT 1 FROM public.companies WHERE id = OLD.company_id
-    ) THEN
-        RETURN OLD;
-    END IF;
     RAISE EXCEPTION 'task_events is append-only; % is forbidden', TG_OP
         USING ERRCODE = 'check_violation';
 END

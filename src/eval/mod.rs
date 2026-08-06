@@ -146,7 +146,8 @@ pub use run_store::{
     row_count, search_fts, sync_index_line_to_sqlite, RunRow,
 };
 pub use runner::{
-    BaselineRunner, DomainMemoryProfile, HarnessPolicy, HsmRunner, HsmRunnerConfig,
+    compaction_failure_pairs_from, write_compaction_failure_pairs, BaselineRunner,
+    CompactionFailurePair, DomainMemoryProfile, HarnessPolicy, HsmRunner, HsmRunnerConfig,
     ResolvedMemoryInjection,
 };
 pub use suites::{eval_tasks_for_suite, filter_tasks, parse_weighted_suites, WeightedEvalSuite};

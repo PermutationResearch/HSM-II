@@ -10176,27 +10176,37 @@ mod centralized_mutation_admission_tests {
             "POST",
             "/api/company/companies/44444444-4444-4444-4444-444444444444/agent-channels"
         ));
-        // Five routes end in `/rollback`; four are now handler-owned and one is not. That mix is
-        // exactly why the registry matches whole templates and never suffixes.
+        // Every route ending in `/rollback` is now handler-owned. This list used to carry a
+        // real non-owned sibling as the counterexample for "whole templates, never suffixes",
+        // and admission-control/overrides/rollback was it until zwzy D1 (06a9d5a) moved it:
+        // rollback_override now takes lock_mutation_authority_tx inside its own transaction and
+        // revalidates through require_company_admin in that same transaction, which is exactly
+        // what registration asserts. Pinning the old posture made this test fail for a change it
+        // does not describe.
         for owned_rollback in [
             "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/context-repo/rollback",
             "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/self-improvement/patch-versions/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/rollback",
             "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/promotion-experiments/cccccccc-cccc-cccc-cccc-cccccccccccc/rollback",
             "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/runtime-policy/versions/dddddddd-dddd-dddd-dddd-dddddddddddd/rollback",
+            "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/admission-control/overrides/rollback",
         ] {
             assert!(
                 handler_owns_admission("POST", owned_rollback),
                 "{owned_rollback} owns its admission and must be registered, or the guard deadlocks it"
             );
         }
-        for foreign_rollback in [
-            "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/admission-control/overrides/rollback",
-        ] {
-            assert!(
-                !handler_owns_admission("POST", foreign_rollback),
-                "{foreign_rollback} must keep the central guard"
-            );
-        }
+        // With no non-owned sibling left, the suffix property is asserted against the mechanism
+        // instead of against whichever real route happens not to have migrated yet — the
+        // contingency that broke the previous form. An unregistered family ending in the same
+        // segment must not match, so a `contains`/`ends_with` implementation fails here even
+        // when every real `/rollback` route is legitimately owned.
+        assert!(
+            !handler_owns_admission(
+                "POST",
+                "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/not-a-registered-family/rollback"
+            ),
+            "an unregistered family ending in /rollback must not suffix-match into the registry"
+        );
         // A `*` stands for exactly one segment and must not swallow a longer path.
         assert!(!handler_owns_admission(
             "POST",

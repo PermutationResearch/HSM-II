@@ -16,7 +16,8 @@ use rusqlite::Connection;
 use hyper_stigmergy::eval::{
     self, append_runs_index, calibration_report, compare, default_runs_index, eval_tasks_for_suite,
     filter_tasks, ingest_json_file, init_eval_env, load_gold_labels, parse_weighted_suites,
-    sync_index_line_to_sqlite, write_jsonl, write_manifest, write_turn_metrics_jsonl,
+    sync_index_line_to_sqlite, write_compaction_failure_pairs, write_jsonl, write_manifest,
+    write_turn_metrics_jsonl,
     ArtifactPaths, BaselineRunner, BipartiteMemoryGraph, ComparisonReport, EvalTask, HsmRunner,
     HsmRunnerConfig, RunManifest, RunManifestParams, RunnerMetrics, WeightedEvalSuite,
 };
@@ -76,6 +77,20 @@ struct Cli {
 
     #[arg(long)]
     hsm_compaction_keep_tail: Option<usize>,
+
+    /// Run the ACON paired collector and write `CompactionFailurePair` evidence
+    /// to this path (bead hsm-ogts).
+    ///
+    /// This is the producer for the learned-guideline loop: the same tasks run
+    /// twice, once with session compaction off and once on, and every turn the
+    /// full-context run passed while the compacted run failed becomes a pair.
+    /// Without it nothing ever emits the artifact, so the whole surface —
+    /// ingest, replay, adoption — sits dormant no matter how well it is tested.
+    ///
+    /// Overrides `--hsm-no-session-compaction`, which is meaningless here: the
+    /// paired run needs one of each.
+    #[arg(long, value_name = "PATH")]
+    hsm_compaction_pairs_out: Option<PathBuf>,
 
     /// After HSM run, write bipartite entity–fact JSON (`<artifacts>/<suite>/memory_graph.json`, or `memory_graph_<suite>.json` without `--artifacts`).
     #[arg(long, default_value_t = false)]
@@ -430,7 +445,56 @@ async fn main() -> anyhow::Result<()> {
             None
         };
 
-        let hsm_metrics = if !cli.baseline_only {
+        // ── ACON paired collector (hsm-ogts) ──────────────────────────────
+        // Runs before the ordinary HSM pass and returns its compacted metrics,
+        // so enabling the collector costs one extra full-context run rather
+        // than duplicating the whole suite. Two freshly constructed runners are
+        // required: `run_compaction_pairs` asserts their configs differ only in
+        // `session_compaction_enabled`, so a misconfigured pair cannot silently
+        // yield empty evidence.
+        let paired = if let Some(out) = cli.hsm_compaction_pairs_out.as_ref() {
+            println!("  HSM-II paired compaction collector…");
+            let mut full_cfg = hsm_cfg.clone();
+            full_cfg.session_compaction_enabled = false;
+            let mut compacted_cfg = hsm_cfg.clone();
+            compacted_cfg.session_compaction_enabled = true;
+
+            let mut full = HsmRunner::with_config(LlmClient::new()?, full_cfg);
+            let mut compacted = HsmRunner::with_config(LlmClient::new()?, compacted_cfg);
+            let (_full_metrics, compacted_metrics, pairs) =
+                HsmRunner::run_compaction_pairs(&mut full, &mut compacted, &ws.tasks).await;
+
+            // Scope per suite the same way the other artifacts do, so running
+            // several suites does not have them overwrite each other.
+            let path = if suites.len() > 1 {
+                let stem = out
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "compaction_pairs".to_string());
+                out.with_file_name(format!("{stem}_{}.json", ws.name))
+            } else {
+                out.clone()
+            };
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            write_compaction_failure_pairs(&path, &pairs)?;
+            println!(
+                "    {} compaction failure pair(s) -> {}",
+                pairs.len(),
+                path.display()
+            );
+            Some(compacted_metrics)
+        } else {
+            None
+        };
+
+        // The paired collector already ran the compacted configuration, so its
+        // metrics stand in for the ordinary HSM pass rather than running the
+        // suite a third time.
+        let hsm_metrics = if let Some(m) = paired {
+            Some(m)
+        } else if !cli.baseline_only {
             println!("  HSM-II…");
             let mut runner = HsmRunner::with_config(LlmClient::new()?, hsm_cfg.clone());
             if cli.trace {

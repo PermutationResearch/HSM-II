@@ -79,6 +79,66 @@ pub(crate) async fn require_governed_principal_tx(
     Ok((principal, governance))
 }
 
+/// Read-only counterpart to [`require_governed_principal_tx`].
+///
+/// Authentication must not stamp token usage or take delegation row locks when
+/// a projection endpoint has declared its transaction read-only.
+pub(crate) async fn require_governed_principal_read_only_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    scope: &str,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    let token = headers
+        .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"principal token required"})),
+            )
+        })?;
+    let Some((token_id, principal)) =
+        super::work_package_governance::verify_principal_token_read_only_tx(tx, company_id, token)
+            .await
+            .map_err(|error| db_err("tool governance", error))?
+    else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"invalid principal token"})),
+        ));
+    };
+    let governance = super::work_package_governance::governance_context_preflight_tx(
+        tx,
+        company_id,
+        &principal,
+        scope,
+        Some(&json!({
+            "auth_mode":"principal_token",
+            "principal_token_id":token_id,
+            "authenticated_principal":principal,
+        })),
+    )
+    .await
+    .map_err(|error| db_err("tool governance", error))?;
+    if super::work_package_governance::delegation_enforced_tx(tx, company_id)
+        .await
+        .map_err(|error| db_err("tool governance", error))?
+        && governance
+            .pointer("/delegation/mode")
+            .and_then(Value::as_str)
+            != Some("delegated")
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":format!("delegation required for {scope}")})),
+        ));
+    }
+    Ok((principal, governance))
+}
+
 pub(crate) async fn record_governed_receipt_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,

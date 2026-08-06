@@ -53,6 +53,11 @@ impl AgentLoop {
     }
 
     /// Add a single tool
+    /// Names of every registered tool, in registration order.
+    pub fn tool_names(&self) -> Vec<String> {
+        self.tools.iter().map(|tool| tool.name.clone()).collect()
+    }
+
     pub fn add_tool(&mut self, tool: Tool) {
         self.tools.push(tool);
     }
