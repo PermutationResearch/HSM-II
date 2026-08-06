@@ -1,0 +1,65 @@
+name: Committed tree compiles
+
+# Prove that what is COMMITTED builds — not what happens to sit in a working tree.
+#
+# Bead hsm-nc6j. Everyone develops in a checkout carrying uncommitted work, and a
+# dirty tree compiles for reasons that are not in git, so a commit can reference a
+# callee, a module, or a symbol that exists only on someone's disk and every local
+# build still passes. This repo has shipped all three: a caller committed without
+# its callee (44a8e2b), a module file left untracked while committed code called
+# it, and two files committed as syntactically invalid Rust by a partial stage.
+#
+# Feature branches are included deliberately. Gating only main and PRs is what let
+# a non-compiling HEAD survive long enough to block an incident rebuild.
+
+on:
+  push:
+    branches: [main, "feat/**", "fix/**", "chore/**"]
+    paths:
+      - "**/*.rs"
+      - "**/Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/check-committed-tree-compiles.sh"
+      - ".github/workflows/committed-tree-compiles.yml"
+  pull_request:
+    paths:
+      - "**/*.rs"
+      - "**/Cargo.toml"
+      - "Cargo.lock"
+  workflow_dispatch:
+
+concurrency:
+  group: committed-tree-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  committed-tree-compiles:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The check extracts the commit itself; history is only needed so the
+          # rev resolves.
+          fetch-depth: 1
+
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install stable
+
+      # Debug info is the bulk of a Rust target dir; the script disables it so a
+      # dedicated target costs ~1 GB rather than ~14 GB. Caching what remains
+      # keeps the common case to a few minutes.
+      - name: Cache cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ runner.temp }}/committed-tree-target
+          key: committed-tree-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: committed-tree-${{ runner.os }}-
+
+      - name: Check the committed tree compiles
+        env:
+          HSM_COMMITTED_TREE_TARGET_DIR: ${{ runner.temp }}/committed-tree-target
+        run: ./scripts/check-committed-tree-compiles.sh HEAD
