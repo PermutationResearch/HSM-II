@@ -177,6 +177,48 @@ pub struct ChannelMessage {
     pub reply_to_message_id: Option<Uuid>,
     pub receipt_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
+    /// `company_signing_keys.key_id` of the principal that signed this message.
+    /// `None` means the message predates signing or the company has not enabled
+    /// enforcement — it is not evidence of authorship.
+    pub signing_key_id: Option<String>,
+    pub signature_base64: Option<String>,
+}
+
+/// A detached signature presented with a channel send.
+#[derive(Clone, Copy, Debug)]
+pub struct ChannelMessageSignature<'a> {
+    pub key_id: &'a str,
+    pub signature_base64: &'a str,
+}
+
+/// The exact facts a channel author covers when signing.
+///
+/// One definition, used by the author and by verification — two that differ by
+/// a field name verify nothing.
+///
+/// Deliberately only what the author can know at signing time. `sequence` and
+/// `created_at` are assigned by the database during the insert, so a signer
+/// cannot commit to them; they are also not the author's claim. The claim is
+/// "I wrote this text, in this channel, under this idempotency key". Ordering
+/// is the ledger's assertion and is protected by the append-only sequence and
+/// by signed checkpoints, not by this signature.
+///
+/// `company_id` is bound structurally by `signing_payload`, so a signature
+/// cannot be replayed into another tenant.
+pub fn channel_message_signing_payload(
+    channel_id: Uuid,
+    sender: &str,
+    body: &str,
+    idempotency_key: &str,
+    reply_to_message_id: Option<Uuid>,
+) -> Value {
+    json!({
+        "body": body,
+        "channel_id": channel_id,
+        "idempotency_key": idempotency_key,
+        "reply_to_message_id": reply_to_message_id,
+        "sender": sender,
+    })
 }
 
 #[derive(Clone, Debug, Serialize, sqlx::FromRow)]
@@ -477,6 +519,46 @@ pub async fn add_named_channel_member(
     principal: &str,
     added_by: &str,
 ) -> Result<bool, ChannelError> {
+    add_named_channel_member_of_kind(
+        pool,
+        company_id,
+        channel_id,
+        principal,
+        PRINCIPAL_KIND_AGENT,
+        added_by,
+    )
+    .await
+}
+
+/// Principal kinds a channel member may have. These match
+/// `company_signing_keys.principal_kind`, so a member and their signing key
+/// describe the same principal without a translation layer.
+pub const PRINCIPAL_KIND_AGENT: &str = "company_agent";
+pub const PRINCIPAL_KIND_HUMAN: &str = "human";
+pub const PRINCIPAL_KIND_SERVICE: &str = "service";
+
+/// Seat a member of an explicit kind.
+///
+/// A human joins a channel exactly the way an agent does — same membership row,
+/// same receipt, same authority rules. The kind is recorded so readers can tell
+/// who is in the room, not so the room can treat them differently
+/// (bead `hsm-collab-layer-trustworthy-core-eoqe.2`).
+pub async fn add_named_channel_member_of_kind(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    principal: &str,
+    principal_kind: &str,
+    added_by: &str,
+) -> Result<bool, ChannelError> {
+    if !matches!(
+        principal_kind,
+        PRINCIPAL_KIND_AGENT | PRINCIPAL_KIND_HUMAN | PRINCIPAL_KIND_SERVICE
+    ) {
+        return Err(ChannelError::Invalid(format!(
+            "unknown principal_kind `{principal_kind}`"
+        )));
+    }
     if principal.trim().is_empty() || added_by.trim().is_empty() {
         return Err(ChannelError::Invalid(
             "member and added_by are required".into(),
@@ -492,8 +574,8 @@ pub async fn add_named_channel_member(
         ));
     }
     let inserted = sqlx::query_scalar::<_, String>(
-        "INSERT INTO agent_channel_members(company_id,channel_id,principal,added_by) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING principal",
-    ).bind(company_id).bind(channel_id).bind(principal.trim()).bind(added_by.trim()).fetch_optional(&mut *tx).await?;
+        "INSERT INTO agent_channel_members(company_id,channel_id,principal,principal_kind,added_by) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING principal",
+    ).bind(company_id).bind(channel_id).bind(principal.trim()).bind(principal_kind).bind(added_by.trim()).fetch_optional(&mut *tx).await?;
     if inserted.is_some() {
         insert_receipt_tx(
             &mut tx,
@@ -505,6 +587,7 @@ pub async fn add_named_channel_member(
                 "schema": "company_os.channel_membership.v1",
                 "channel_id": channel_id,
                 "member": principal.trim(),
+                "principal_kind": principal_kind,
             }),
         )
         .await?;
@@ -663,6 +746,45 @@ pub async fn send_message_with_reply(
     attachment_refs: Value,
     scope: &EnvelopeScope,
 ) -> Result<(ChannelMessage, bool), ChannelError> {
+    send_message_with_reply_signed(
+        pool,
+        company_id,
+        channel_id,
+        sender,
+        idempotency_key,
+        body,
+        reply_to_message_id,
+        attachment_refs,
+        scope,
+        None,
+    )
+    .await
+}
+
+/// Send a message carrying a detached per-actor signature.
+///
+/// The signature is verified inside the same transaction that writes the
+/// message, so an unverifiable message never commits, and the key must belong
+/// to the principal named in `sender` — a valid signature from someone else
+/// does not let a message land under another member's name.
+///
+/// This is what makes the room's attribution evidence rather than a label: a
+/// reader with only the database can establish who wrote a message without
+/// trusting the process that stored it. Build the signed payload with
+/// [`channel_message_signing_payload`].
+#[allow(clippy::too_many_arguments)]
+pub async fn send_message_with_reply_signed(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    sender: &str,
+    idempotency_key: &str,
+    body: &str,
+    reply_to_message_id: Option<Uuid>,
+    attachment_refs: Value,
+    scope: &EnvelopeScope,
+    signature: Option<ChannelMessageSignature<'_>>,
+) -> Result<(ChannelMessage, bool), ChannelError> {
     let mut tx = pool.begin().await?;
     let outcome = send_message_with_reply_tx(
         &mut tx,
@@ -675,6 +797,7 @@ pub async fn send_message_with_reply(
         attachment_refs,
         scope,
         false,
+        signature,
     )
     .await;
     match outcome {
@@ -714,6 +837,7 @@ pub(crate) async fn send_message_tx(
         attachment_refs,
         scope,
         true,
+        None,
     )
     .await
 }
@@ -730,6 +854,7 @@ async fn send_message_with_reply_tx(
     attachment_refs: Value,
     scope: &EnvelopeScope,
     channel_prelocked: bool,
+    signature: Option<ChannelMessageSignature<'_>>,
 ) -> Result<(ChannelMessage, bool), ChannelError> {
     if sender.trim().is_empty() {
         return Err(ChannelError::Invalid("sender is required".into()));
@@ -897,8 +1022,8 @@ async fn send_message_with_reply_tx(
         r#"INSERT INTO agent_channel_messages
                (company_id, channel_id, sequence, sender, idempotency_key, body,
                 attachment_refs, task_id, run_id, attempt, bead_id,
-                reply_to_message_id, receipt_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                reply_to_message_id, receipt_id, signing_key_id, signature_base64)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
            RETURNING *"#,
     )
     .bind(company_id)
@@ -914,8 +1039,52 @@ async fn send_message_with_reply_tx(
     .bind(scope.bead_id.as_deref())
     .bind(reply_to_message_id)
     .bind(receipt_id)
+    .bind(signature.map(|s| s.key_id))
+    .bind(signature.map(|s| s.signature_base64))
     .fetch_one(&mut **tx)
     .await?;
+
+    // Verified inside the writing transaction, against the row's own
+    // server-assigned created_at, so an unverifiable message never commits and
+    // a stolen key cannot be presented with a timestamp from before its
+    // revocation. The signature covers the REDACTED body, which is what is
+    // stored and therefore what any later reader can re-verify.
+    if let Some(signature) = signature {
+        let payload = channel_message_signing_payload(
+            channel_id,
+            sender.trim(),
+            &redacted_body,
+            idempotency_key.trim(),
+            reply_to_message_id,
+        );
+        let signer = super::event_signatures::verify_signed_event(
+            &mut **tx,
+            company_id,
+            super::event_signatures::DOMAIN_CHANNEL_MESSAGE,
+            &payload,
+            super::event_signatures::SignedEnvelope {
+                key_id: signature.key_id,
+                signature_base64: signature.signature_base64,
+                recorded_at: insert.created_at,
+            },
+        )
+        .await
+        .map_err(|e| ChannelError::Refused(format!("message signature rejected: {e}")))?;
+
+        // `sender` is caller-supplied here, unlike the governed HITL path where
+        // the actor is derived from a verified token. So the signature proving
+        // someone signed these facts is not enough — the key must belong to the
+        // principal the message is attributed to, or any key holder could
+        // author a message that lands under another member's name.
+        if signer.principal != sender.trim() {
+            return Err(ChannelError::Refused(format!(
+                "message signed by `{}` but sent as `{}`",
+                signer.principal,
+                sender.trim()
+            )));
+        }
+    }
+
     Ok((insert, true))
 }
 
@@ -1667,11 +1836,21 @@ struct MessageBody {
     scope: EnvelopeScope,
     #[serde(default)]
     actor: Option<String>,
+    /// `company_signing_keys.key_id` of the author. Supplied together with
+    /// `signature_base64` or not at all.
+    #[serde(default)]
+    signing_key_id: Option<String>,
+    #[serde(default)]
+    signature_base64: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct MemberBody {
     principal: String,
+    /// Agent, human, or service. Defaults to `company_agent` so existing
+    /// callers keep their meaning; a human seat is added by naming it.
+    #[serde(default)]
+    principal_kind: Option<String>,
 }
 
 async fn post_member(
@@ -1734,12 +1913,27 @@ async fn post_member(
             Json(json!({ "error": "named-channel creator or active owner/admin required" })),
         ));
     }
+    let principal_kind = body
+        .principal_kind
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or(PRINCIPAL_KIND_AGENT);
+    if !matches!(
+        principal_kind,
+        PRINCIPAL_KIND_AGENT | PRINCIPAL_KIND_HUMAN | PRINCIPAL_KIND_SERVICE
+    ) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("unknown principal_kind `{principal_kind}`") })),
+        ));
+    }
     let inserted = sqlx::query_scalar::<_, String>(
-        "INSERT INTO agent_channel_members(company_id,channel_id,principal,added_by) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING principal",
+        "INSERT INTO agent_channel_members(company_id,channel_id,principal,principal_kind,added_by) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING principal",
     )
     .bind(company_id)
     .bind(channel_id)
     .bind(member)
+    .bind(principal_kind)
     .bind(&actor)
     .fetch_optional(&mut *tx)
     .await
@@ -1791,6 +1985,20 @@ async fn post_message(
     super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
     super::http_api::revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS)
         .await?;
+    // Both halves or neither; the column CHECK enforces the same pairing at
+    // rest, and a lone key id reads as "signed" to a careless query.
+    let signature = match (&body.signing_key_id, &body.signature_base64) {
+        (Some(key_id), Some(signature_base64)) => Some(ChannelMessageSignature {
+            key_id,
+            signature_base64,
+        }),
+        (None, None) => None,
+        _ => {
+            return Err(channel_api_error(ChannelError::Invalid(
+                "signing_key_id and signature_base64 must be supplied together".into(),
+            )))
+        }
+    };
     let (message, created) = send_message_with_reply_tx(
         &mut tx,
         company_id,
@@ -1802,6 +2010,7 @@ async fn post_message(
         body.attachment_refs.unwrap_or_else(|| json!([])),
         &body.scope,
         false,
+        signature,
     )
     .await
     .map_err(channel_api_error)?;
@@ -2454,6 +2663,7 @@ mod tests {
             }),
             Json(MemberBody {
                 principal: "bob".into(),
+                principal_kind: None,
             }),
         )
         .await
@@ -2471,6 +2681,7 @@ mod tests {
             }),
             Json(MemberBody {
                 principal: "bob".into(),
+                principal_kind: None,
             }),
         )
         .await
@@ -2492,6 +2703,7 @@ mod tests {
             }),
             Json(MemberBody {
                 principal: "bob".into(),
+                principal_kind: None,
             }),
         )
         .await
@@ -2513,6 +2725,7 @@ mod tests {
             }),
             Json(MemberBody {
                 principal: "eve".into(),
+                principal_kind: None,
             }),
         )
         .await
@@ -2530,6 +2743,7 @@ mod tests {
             }),
             Json(MemberBody {
                 principal: "carol".into(),
+                principal_kind: None,
             }),
         )
         .await
@@ -3654,5 +3868,267 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(messages, 2);
+    }
+
+    // ── Per-actor identity in the room (eoqe.2) ─────────────────────────────
+
+    fn channel_keypair(seed: u8) -> (ed25519_dalek::SigningKey, String) {
+        let signing = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+        let public = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            signing.verifying_key().to_bytes(),
+        );
+        (signing, public)
+    }
+
+    fn sign_channel_message(
+        signing: &ed25519_dalek::SigningKey,
+        company_id: Uuid,
+        channel_id: Uuid,
+        sender: &str,
+        body: &str,
+        idempotency_key: &str,
+    ) -> String {
+        use ed25519_dalek::Signer;
+        let payload = channel_message_signing_payload(
+            channel_id,
+            sender,
+            body,
+            idempotency_key,
+            None,
+        );
+        base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            signing
+                .sign(&super::super::event_signatures::signing_payload(
+                    super::super::event_signatures::DOMAIN_CHANNEL_MESSAGE,
+                    company_id,
+                    &super::super::event_signatures::payload_digest(&payload),
+                ))
+                .to_bytes(),
+        )
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_signed_channel_message_is_independently_verifiable(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("c".into()), "alice")
+            .await
+            .expect("channel");
+        let (signing, public) = channel_keypair(51);
+        super::super::event_signatures::register_signing_key(
+            &pool, company_id, "alice", "company_agent", None, &public, "test", None, None,
+        )
+        .await
+        .expect("register alice's key");
+        let key_id = super::super::event_signatures::key_id_for(&public);
+
+        let signature =
+            sign_channel_message(&signing, company_id, channel.id, "alice", "hello room", "k1");
+        let (message, created) = send_message_with_reply_signed(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "k1",
+            "hello room",
+            None,
+            json!([]),
+            &EnvelopeScope::default(),
+            Some(ChannelMessageSignature {
+                key_id: &key_id,
+                signature_base64: &signature,
+            }),
+        )
+        .await
+        .expect("a signed send is accepted");
+        assert!(created);
+        assert_eq!(message.signing_key_id.as_deref(), Some(key_id.as_str()));
+
+        // The property the room needs: a reader with only the database can
+        // establish who wrote this, without trusting the process that stored it.
+        let signer = super::super::event_signatures::verify_signed_event(
+            &pool,
+            company_id,
+            super::super::event_signatures::DOMAIN_CHANNEL_MESSAGE,
+            &channel_message_signing_payload(
+                channel.id,
+                &message.sender,
+                &message.body,
+                "k1",
+                None,
+            ),
+            super::super::event_signatures::SignedEnvelope {
+                key_id: message.signing_key_id.as_deref().unwrap(),
+                signature_base64: message.signature_base64.as_deref().unwrap(),
+                recorded_at: message.created_at,
+            },
+        )
+        .await
+        .expect("the stored message re-verifies from the database alone");
+        assert_eq!(signer.principal, "alice");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_message_signed_by_another_principal_is_refused(pool: PgPool) {
+        // `sender` is caller-supplied on this path, so a valid signature from
+        // the wrong key must not let a message land under another member's name.
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("c".into()), "alice")
+            .await
+            .expect("channel");
+        add_named_channel_member(&pool, company_id, channel.id, "bob", "alice")
+            .await
+            .expect("seat bob");
+        let (signing, public) = channel_keypair(52);
+        super::super::event_signatures::register_signing_key(
+            &pool, company_id, "bob", "company_agent", None, &public, "test", None, None,
+        )
+        .await
+        .expect("register bob's key");
+        let key_id = super::super::event_signatures::key_id_for(&public);
+
+        // Bob signs, but the message claims to be from alice.
+        let signature =
+            sign_channel_message(&signing, company_id, channel.id, "alice", "impostor", "k2");
+        let err = send_message_with_reply_signed(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "k2",
+            "impostor",
+            None,
+            json!([]),
+            &EnvelopeScope::default(),
+            Some(ChannelMessageSignature {
+                key_id: &key_id,
+                signature_base64: &signature,
+            }),
+        )
+        .await
+        .expect_err("a signature from another principal must be refused");
+        assert!(matches!(err, ChannelError::Refused(_)), "got {err:?}");
+
+        let stored: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM agent_channel_messages WHERE channel_id=$1")
+                .bind(channel.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, 0, "the refused send must leave no message");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_tampered_body_is_refused_and_leaves_no_message(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("c".into()), "alice")
+            .await
+            .expect("channel");
+        let (signing, public) = channel_keypair(53);
+        super::super::event_signatures::register_signing_key(
+            &pool, company_id, "alice", "company_agent", None, &public, "test", None, None,
+        )
+        .await
+        .expect("register");
+        let key_id = super::super::event_signatures::key_id_for(&public);
+        let signature =
+            sign_channel_message(&signing, company_id, channel.id, "alice", "approved", "k3");
+
+        let err = send_message_with_reply_signed(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "k3",
+            "denied",
+            None,
+            json!([]),
+            &EnvelopeScope::default(),
+            Some(ChannelMessageSignature {
+                key_id: &key_id,
+                signature_base64: &signature,
+            }),
+        )
+        .await
+        .expect_err("a substituted body must not verify");
+        assert!(matches!(err, ChannelError::Refused(_)), "got {err:?}");
+
+        let stored: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM agent_channel_messages WHERE channel_id=$1")
+                .bind(channel.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, 0, "the insert must roll back with its signature");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn unsigned_messages_are_accepted_by_default(pool: PgPool) {
+        // KNOWN GAP, pinned deliberately: signing is opt-in while the room is
+        // adopted, and humans cannot sign at all until WebAuthn enrollment
+        // (eoqe.3) lands. This asserts the CURRENT posture, not the desired
+        // one — when signing becomes required, this assertion fails and that
+        // failure is the signal the posture moved.
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("c".into()), "alice")
+            .await
+            .expect("channel");
+        let (message, _) = send_message(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "k4",
+            "unsigned",
+            json!([]),
+            &EnvelopeScope::default(),
+        )
+        .await
+        .expect("unsigned sends are still accepted");
+        assert!(message.signing_key_id.is_none() && message.signature_base64.is_none());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn humans_and_agents_are_seated_in_the_same_channel(pool: PgPool) {
+        // The structural half of "humans and agents in the same room": one
+        // membership table, one receipt shape, no privileged kind.
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("c".into()), "alice")
+            .await
+            .expect("channel");
+        assert!(add_named_channel_member_of_kind(
+            &pool, company_id, channel.id, "bob", PRINCIPAL_KIND_AGENT, "alice"
+        )
+        .await
+        .expect("seat an agent"));
+        assert!(add_named_channel_member_of_kind(
+            &pool, company_id, channel.id, "cno", PRINCIPAL_KIND_HUMAN, "alice"
+        )
+        .await
+        .expect("seat a human"));
+
+        let seated: Vec<(String, String)> = sqlx::query_as(
+            "SELECT principal, principal_kind FROM agent_channel_members
+              WHERE channel_id=$1 AND principal IN ('bob','cno') ORDER BY principal",
+        )
+        .bind(channel.id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            seated,
+            vec![
+                ("bob".to_string(), PRINCIPAL_KIND_AGENT.to_string()),
+                ("cno".to_string(), PRINCIPAL_KIND_HUMAN.to_string()),
+            ]
+        );
+
+        let bad = add_named_channel_member_of_kind(
+            &pool, company_id, channel.id, "x", "sysadmin", "alice",
+        )
+        .await
+        .expect_err("unknown kinds are refused");
+        assert!(matches!(bad, ChannelError::Invalid(_)), "got {bad:?}");
     }
 }
