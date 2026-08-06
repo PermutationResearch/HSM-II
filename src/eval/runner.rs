@@ -290,10 +290,27 @@ pub struct HsmRunner<P: HarnessPolicy = HsmRunnerConfig> {
     /// Task currently being executed (drop attribution for the paired-run
     /// compaction collector).
     active_task_id: String,
+    /// Turn currently being executed, stamped onto dropped spans so evidence
+    /// can be ordered against the failing turn (08o5.6).
+    active_turn_index: usize,
     /// Spans removed by session snips, keyed by `(task_id, session)` — the
     /// evidence base for `compaction_failure_pairs_from` (bead
     /// hsm-lcm-frontier-compaction-08o5.4).
-    pub compaction_dropped: HashMap<(String, u32), Vec<String>>,
+    pub compaction_dropped: HashMap<(String, u32), Vec<DroppedSpan>>,
+}
+
+/// A transcript span a session snip removed, tagged with the turn it was
+/// dropped at.
+///
+/// The turn index is the whole point: drops accumulate across a session, so
+/// attributing every drop to every failing turn in that session lets a pair
+/// cite evidence that did not exist yet at the moment of failure (08o5.6).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DroppedSpan {
+    /// Index of the turn being executed when the snip removed this span.
+    pub turn_index: usize,
+    /// `role: content`, as the collector reports it.
+    pub text: String,
 }
 
 /// Optional per-domain overrides for retrieval-backed memory injection (merge order: file → builtin → global).
@@ -664,6 +681,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
             traces: Vec::new(),
             embedding_index: InMemoryEmbeddingIndex::default(),
             active_task_id: String::new(),
+            active_turn_index: 0,
             compaction_dropped: HashMap::new(),
         }
     }
@@ -1383,6 +1401,11 @@ impl<P: HarnessPolicy> HsmRunner<P> {
     pub async fn run(&mut self, tasks: &[EvalTask]) -> RunnerMetrics {
         let mut metrics = RunnerMetrics::new("hsm-ii");
         let run_start = Instant::now();
+        // Drop evidence belongs to THIS run. Left uncleared it accumulates
+        // across successive run() calls on the same runner and leaks spans
+        // between tasks and runs, so a later pair can cite a span dropped by an
+        // earlier, unrelated run (08o5.6).
+        self.compaction_dropped.clear();
         let mut harness = HarnessRuntime::from_env("hsm-ii").unwrap_or_else(|e| {
             tracing::warn!(target: "harness", "hsm-ii harness init failed: {}", e);
             HarnessRuntime::noop()
@@ -1395,6 +1418,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
 
             for (turn_idx, turn) in task.turns.iter().enumerate() {
                 let turn_start = Instant::now();
+                self.active_turn_index = turn_idx;
                 harness.turn_begin(&task.id, turn_idx);
 
                 // ── SESSION BOUNDARY DETECTION ──
@@ -1617,6 +1641,9 @@ impl<P: HarnessPolicy> HsmRunner<P> {
     }
 
     /// Snip-style in-session compaction: summarize and drop older turns, insert a `<compact_boundary>` user turn.
+    //
+    // (`is_synthetic_compact_boundary` is a free function below so the drop
+    // filter and its tests share one definition of the marker.)
     fn maybe_compact_session_history(&mut self, history: &mut Vec<Message>, session: u32) -> bool {
         let cfg = self.cfg();
         if !cfg.session_compaction_enabled {
@@ -1629,10 +1656,24 @@ impl<P: HarnessPolicy> HsmRunner<P> {
         };
         // Record the exact dropped spans: divergence analysis in the paired
         // collector needs what the compacted run lost, not just that it lost.
+        //
+        // Synthetic boundaries are excluded (08o5.6): a `<compact_boundary>` we
+        // inserted ourselves is our own summary, not evidence the run lost, and
+        // later snips re-drain earlier boundaries — recording them would report
+        // our own compaction output back to us as dropped context.
+        let turn_index = self.active_turn_index;
         self.compaction_dropped
             .entry((self.active_task_id.clone(), session))
             .or_default()
-            .extend(prefix.iter().map(|m| format!("{}: {}", m.role, m.content)));
+            .extend(
+                prefix
+                    .iter()
+                    .filter(|m| !is_synthetic_compact_boundary(&m.content))
+                    .map(|m| DroppedSpan {
+                        turn_index,
+                        text: format!("{}: {}", m.role, m.content),
+                    }),
+            );
         let summary = self.summarize_session(&prefix);
         let body = memory_snippet_one_line(&summary, 4000);
         let boundary = format!(
@@ -2155,25 +2196,62 @@ pub struct CompactionFailurePair {
     pub needed_spans: Vec<String>,
 }
 
+/// True for a `<compact_boundary …>` message this runner inserted itself.
+///
+/// Matched on the opening tag rather than an exact string because the tag
+/// carries a session attribute, and on the prefix after trimming because the
+/// boundary is always the whole message.
+pub fn is_synthetic_compact_boundary(content: &str) -> bool {
+    content.trim_start().starts_with("<compact_boundary")
+}
+
 /// Derive divergences from two completed passes. Pure: metrics in, pairs out.
 pub fn compaction_failure_pairs_from(
     tasks: &[EvalTask],
     full: &RunnerMetrics,
     compacted: &RunnerMetrics,
-    dropped: &HashMap<(String, u32), Vec<String>>,
+    dropped: &HashMap<(String, u32), Vec<DroppedSpan>>,
     divergence_threshold: f64,
 ) -> Vec<CompactionFailurePair> {
-    let index = |metrics: &RunnerMetrics| -> HashMap<(String, usize), (f64, String)> {
-        metrics
-            .turns
-            .iter()
-            .map(|t| {
-                (
-                    (t.task_id.clone(), t.turn_index),
-                    (t.keyword_score, t.response.clone()),
-                )
-            })
-            .collect()
+    /// One side's per-turn outcome. `error` is carried because a turn that
+    /// errored says nothing about compaction (08o5.6).
+    struct Outcome {
+        keyword_score: f64,
+        response: String,
+        error: Option<String>,
+    }
+    // Collecting straight into a map would let a duplicate (task_id, turn_index)
+    // silently overwrite its predecessor and quietly change which response the
+    // pair is derived from. Detect instead: duplicates mean the metrics are
+    // malformed, and dropping those keys is safer than picking a winner.
+    let index = |metrics: &RunnerMetrics| -> HashMap<(String, usize), Outcome> {
+        let mut out: HashMap<(String, usize), Outcome> = HashMap::new();
+        let mut duplicated: Vec<(String, usize)> = Vec::new();
+        for t in &metrics.turns {
+            let key = (t.task_id.clone(), t.turn_index);
+            if out.contains_key(&key) {
+                duplicated.push(key);
+                continue;
+            }
+            out.insert(
+                key,
+                Outcome {
+                    keyword_score: t.keyword_score,
+                    response: t.response.clone(),
+                    error: t.error.clone(),
+                },
+            );
+        }
+        for key in duplicated {
+            tracing::warn!(
+                target: "eval.compaction_pairs",
+                task_id = %key.0,
+                turn_index = key.1,
+                "duplicate turn metrics for one key; excluding it from divergence analysis"
+            );
+            out.remove(&key);
+        }
+        out
     };
     let full_by_key = index(full);
     let compacted_by_key = index(compacted);
@@ -2182,24 +2260,48 @@ pub fn compaction_failure_pairs_from(
     for task in tasks {
         for (turn_idx, turn) in task.turns.iter().enumerate() {
             let key = (task.id.clone(), turn_idx);
-            let (Some((full_score, _)), Some((compacted_score, compacted_response))) =
+            let (Some(full_turn), Some(compacted_turn)) =
                 (full_by_key.get(&key), compacted_by_key.get(&key))
             else {
                 continue;
             };
-            if *full_score < divergence_threshold || *compacted_score >= divergence_threshold {
+            // A provider or LLM failure on either side is not evidence that
+            // compaction lost context; attributing it to compaction would teach
+            // the guideline surface from an unrelated outage (08o5.6).
+            if full_turn.error.is_some() || compacted_turn.error.is_some() {
+                continue;
+            }
+            let (full_score, compacted_score) = (full_turn.keyword_score, compacted_turn.keyword_score);
+            let compacted_response = &compacted_turn.response;
+            if full_score < divergence_threshold || compacted_score >= divergence_threshold {
                 continue;
             }
             let compacted_lower = compacted_response.to_lowercase();
+            let full_lower = full_turn.response.to_lowercase();
+            // Differential, not absolute: a keyword the FULL run also missed was
+            // never something compaction took away, so counting it would credit
+            // compaction with a loss it did not cause (08o5.6).
             let missed_keywords: Vec<String> = turn
                 .expected_keywords
                 .iter()
-                .filter(|k| !compacted_lower.contains(&k.to_lowercase()))
+                .filter(|k| {
+                    let needle = k.to_lowercase();
+                    !compacted_lower.contains(&needle) && full_lower.contains(&needle)
+                })
                 .cloned()
                 .collect();
-            let dropped_spans = dropped
+            // Only spans dropped at or before the failing turn. Drops accumulate
+            // over a session, so the unfiltered set includes spans removed AFTER
+            // this turn — evidence that did not exist when it failed (08o5.6).
+            let dropped_spans: Vec<String> = dropped
                 .get(&(task.id.clone(), turn.session))
-                .cloned()
+                .map(|spans| {
+                    spans
+                        .iter()
+                        .filter(|span| span.turn_index <= turn_idx)
+                        .map(|span| span.text.clone())
+                        .collect()
+                })
                 .unwrap_or_default();
             let needed_spans: Vec<String> = dropped_spans
                 .iter()
@@ -2218,8 +2320,8 @@ pub fn compaction_failure_pairs_from(
                 failing_step: turn.user.clone(),
                 expected_keywords: turn.expected_keywords.clone(),
                 missed_keywords,
-                full_score: *full_score,
-                compacted_score: *compacted_score,
+                full_score,
+                compacted_score,
                 compacted_response: truncate(compacted_response, 600).to_string(),
                 dropped_spans,
                 needed_spans,
@@ -2384,6 +2486,16 @@ mod compaction_pair_tests {
     }
 
     fn turn_metric(task_id: &str, turn_index: usize, score: f64, response: &str) -> TurnMetrics {
+        turn_metric_with_error(task_id, turn_index, score, response, None)
+    }
+
+    fn turn_metric_with_error(
+        task_id: &str,
+        turn_index: usize,
+        score: f64,
+        response: &str,
+        error: Option<&str>,
+    ) -> TurnMetrics {
         serde_json::from_value(serde_json::json!({
             "task_id": task_id,
             "turn_index": turn_index,
@@ -2395,9 +2507,20 @@ mod compaction_pair_tests {
             "completion_tokens": 0,
             "keyword_score": score,
             "llm_calls": 1,
-            "error": null,
+            "error": error,
         }))
         .expect("turn metric literal")
+    }
+
+    /// Dropped spans all attributed to turn 0 unless a test needs ordering.
+    fn spans(texts: &[&str]) -> Vec<DroppedSpan> {
+        texts
+            .iter()
+            .map(|text| DroppedSpan {
+                turn_index: 0,
+                text: (*text).to_string(),
+            })
+            .collect()
     }
 
     fn metrics(turns: Vec<TurnMetrics>) -> RunnerMetrics {
@@ -2436,10 +2559,10 @@ mod compaction_pair_tests {
         let mut dropped = HashMap::new();
         dropped.insert(
             ("t1".to_string(), 1u32),
-            vec![
-                "assistant: after review we chose Postgres for the ledger".to_string(),
-                "user: unrelated smalltalk".to_string(),
-            ],
+            spans(&[
+                "assistant: after review we chose Postgres for the ledger",
+                "user: unrelated smalltalk",
+            ]),
         );
         let pairs = compaction_failure_pairs_from(&tasks, &full, &compacted, &dropped, 0.5);
         assert_eq!(pairs.len(), 1);
@@ -2451,6 +2574,147 @@ mod compaction_pair_tests {
             pair.needed_spans,
             vec!["assistant: after review we chose Postgres for the ledger".to_string()],
             "only the span carrying the missed evidence is 'needed'"
+        );
+    }
+
+    // ── 08o5.6: attribution correctness ──────────────────────────────────
+    // Each of these asserts that a pair is NOT manufactured from evidence the
+    // compaction did not actually cause. A false pair is worse than a missing
+    // one here: it becomes a derived guideline rule the system then trusts.
+
+    #[test]
+    fn a_turn_that_errored_on_either_side_is_not_compaction_evidence() {
+        let tasks = vec![task("t1", vec![turn("q", &["postgres"], 1)])];
+        let mut dropped = HashMap::new();
+        dropped.insert(("t1".to_string(), 1u32), spans(&["assistant: postgres"]));
+
+        // The compacted run failed because the provider errored, not because
+        // context was lost.
+        let full = metrics(vec![turn_metric("t1", 0, 1.0, "we chose postgres")]);
+        let errored = metrics(vec![turn_metric_with_error(
+            "t1",
+            0,
+            0.0,
+            "",
+            Some("provider 503"),
+        )]);
+        assert!(
+            compaction_failure_pairs_from(&tasks, &full, &errored, &dropped, 0.5).is_empty(),
+            "a provider failure in the compacted run is not a compaction loss"
+        );
+
+        // Symmetrically, an errored full run cannot establish the baseline.
+        let full_errored = metrics(vec![turn_metric_with_error(
+            "t1",
+            0,
+            1.0,
+            "we chose postgres",
+            Some("provider 503"),
+        )]);
+        let compacted = metrics(vec![turn_metric("t1", 0, 0.0, "not sure")]);
+        assert!(
+            compaction_failure_pairs_from(&tasks, &full_errored, &compacted, &dropped, 0.5)
+                .is_empty(),
+            "an errored full run cannot establish that context was sufficient"
+        );
+    }
+
+    #[test]
+    fn spans_dropped_after_the_failing_turn_are_not_cited() {
+        let tasks = vec![task(
+            "t1",
+            vec![
+                turn("first", &["postgres"], 1),
+                turn("second", &["redis"], 1),
+            ],
+        )];
+        let full = metrics(vec![
+            turn_metric("t1", 0, 1.0, "postgres"),
+            turn_metric("t1", 1, 1.0, "redis"),
+        ]);
+        let compacted = metrics(vec![
+            turn_metric("t1", 0, 0.0, "unsure"),
+            turn_metric("t1", 1, 0.0, "unsure"),
+        ]);
+        let mut dropped = HashMap::new();
+        dropped.insert(
+            ("t1".to_string(), 1u32),
+            vec![
+                DroppedSpan {
+                    turn_index: 0,
+                    text: "assistant: we picked postgres".to_string(),
+                },
+                // Dropped while turn 1 ran — it did not exist when turn 0 failed.
+                DroppedSpan {
+                    turn_index: 1,
+                    text: "assistant: we also picked redis".to_string(),
+                },
+            ],
+        );
+        let pairs = compaction_failure_pairs_from(&tasks, &full, &compacted, &dropped, 0.5);
+        assert_eq!(pairs.len(), 2);
+        let first = pairs.iter().find(|p| p.turn_index == 0).expect("turn 0");
+        assert_eq!(
+            first.dropped_spans.len(),
+            1,
+            "turn 0 must not cite a span dropped during turn 1: {:?}",
+            first.dropped_spans
+        );
+        assert!(first.needed_spans.iter().all(|s| !s.contains("redis")));
+        let second = pairs.iter().find(|p| p.turn_index == 1).expect("turn 1");
+        assert_eq!(second.dropped_spans.len(), 2, "turn 1 sees both");
+    }
+
+    #[test]
+    fn a_keyword_the_full_run_also_missed_is_not_a_compaction_loss() {
+        let tasks = vec![task(
+            "t1",
+            vec![turn("q", &["postgres", "kafka"], 1)],
+        )];
+        // The full run never said "kafka" either, so only "postgres" was lost.
+        let full = metrics(vec![turn_metric("t1", 0, 1.0, "we chose postgres")]);
+        let compacted = metrics(vec![turn_metric("t1", 0, 0.0, "not sure")]);
+        let mut dropped = HashMap::new();
+        dropped.insert(
+            ("t1".to_string(), 1u32),
+            spans(&["assistant: postgres and kafka were discussed"]),
+        );
+        let pairs = compaction_failure_pairs_from(&tasks, &full, &compacted, &dropped, 0.5);
+        assert_eq!(
+            pairs[0].missed_keywords,
+            vec!["postgres".to_string()],
+            "kafka was absent from the full run too, so compaction did not lose it"
+        );
+    }
+
+    #[test]
+    fn duplicate_turn_keys_are_excluded_rather_than_silently_collapsed() {
+        let tasks = vec![task("t1", vec![turn("q", &["postgres"], 1)])];
+        // Two metrics for the same (task, turn): malformed input. Picking one
+        // would silently decide which response the pair is derived from.
+        let full = metrics(vec![
+            turn_metric("t1", 0, 1.0, "we chose postgres"),
+            turn_metric("t1", 0, 1.0, "a different response"),
+        ]);
+        let compacted = metrics(vec![turn_metric("t1", 0, 0.0, "not sure")]);
+        let dropped = HashMap::new();
+        assert!(
+            compaction_failure_pairs_from(&tasks, &full, &compacted, &dropped, 0.5).is_empty(),
+            "a duplicated key must not yield a pair derived from an arbitrary winner"
+        );
+    }
+
+    #[test]
+    fn synthetic_compact_boundaries_are_not_dropped_evidence() {
+        assert!(is_synthetic_compact_boundary(
+            "<compact_boundary type=\"session_snip\" session=1>\nsummary\n</compact_boundary>"
+        ));
+        assert!(is_synthetic_compact_boundary(
+            "  <compact_boundary session=2>x</compact_boundary>"
+        ));
+        assert!(
+            !is_synthetic_compact_boundary("assistant: we chose postgres"),
+            "real transcript content must still count as dropped evidence"
         );
     }
 
