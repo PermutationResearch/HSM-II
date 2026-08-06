@@ -1,0 +1,331 @@
+/*
+ * Every rule is scoped under the attunement's own root so it cannot leak into the host app's
+ * styles. The sidecar removes this stylesheet on detach.
+ */
+
+[data-attune-root="company-os-kanban"] {
+  --cos-bg: #ffffff;
+  --cos-panel: #f6f6f4;
+  --cos-border: rgba(0, 0, 0, 0.12);
+  --cos-text: #1b1b19;
+  --cos-muted: #6b6b66;
+  --cos-accent: #b8552a;
+  --cos-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+  position: fixed;
+  inset: auto 0 0 0;
+  z-index: 2147483000;
+  font-family: ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif;
+  color: var(--cos-text);
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-attune-root="company-os-kanban"] {
+    --cos-bg: #191917;
+    --cos-panel: #232320;
+    --cos-border: rgba(255, 255, 255, 0.14);
+    --cos-text: #ecebe6;
+    --cos-muted: #9d9c95;
+    --cos-accent: #e08a5f;
+    --cos-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+  }
+}
+
+[data-attune-root="company-os-kanban"] .cos-toggle {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--cos-border);
+  background: var(--cos-bg);
+  color: var(--cos-text);
+  box-shadow: var(--cos-shadow);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+
+[data-attune-root="company-os-kanban"] .cos-toggle:hover {
+  border-color: var(--cos-accent);
+  color: var(--cos-accent);
+}
+
+[data-attune-root="company-os-kanban"] .cos-panel {
+  position: fixed;
+  inset: auto 12px 68px 12px;
+  max-height: min(62vh, 640px);
+  display: flex;
+  flex-direction: column;
+  background: var(--cos-bg);
+  border: 1px solid var(--cos-border);
+  border-radius: 14px;
+  box-shadow: var(--cos-shadow);
+  overflow: hidden;
+}
+
+[data-attune-root="company-os-kanban"] .cos-panel[hidden] {
+  display: none;
+}
+
+[data-attune-root="company-os-kanban"] .cos-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--cos-border);
+}
+
+[data-attune-root="company-os-kanban"] .cos-title {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+[data-attune-root="company-os-kanban"] .cos-status {
+  font-size: 11px;
+  color: var(--cos-muted);
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-attune-root="company-os-kanban"] .cos-columns {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(180px, 1fr);
+  gap: 1px;
+  background: var(--cos-border);
+  overflow: auto;
+  flex: 1;
+}
+
+[data-attune-root="company-os-kanban"] .cos-columns[hidden] {
+  display: none;
+}
+
+[data-attune-root="company-os-kanban"] .cos-column {
+  background: var(--cos-bg);
+  padding: 10px;
+  min-height: 120px;
+}
+
+[data-attune-root="company-os-kanban"] .cos-column-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--cos-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding-bottom: 8px;
+}
+
+[data-attune-root="company-os-kanban"] .cos-card {
+  background: var(--cos-panel);
+  border: 1px solid var(--cos-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+[data-attune-root="company-os-kanban"] .cos-card:hover,
+[data-attune-root="company-os-kanban"] .cos-card:focus-visible {
+  border-color: var(--cos-accent);
+  outline: none;
+}
+
+[data-attune-root="company-os-kanban"] .cos-card-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+[data-attune-root="company-os-kanban"] .cos-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 10px;
+  color: var(--cos-muted);
+}
+
+[data-attune-root="company-os-kanban"] .cos-badge {
+  border: 1px solid var(--cos-border);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+[data-attune-root="company-os-kanban"] .cos-badge.cos-human {
+  border-color: var(--cos-accent);
+  color: var(--cos-accent);
+  font-weight: 600;
+}
+
+[data-attune-root="company-os-kanban"] .cos-badge.cos-run {
+  border-style: dashed;
+}
+
+[data-attune-root="company-os-kanban"] .cos-badge-btn {
+  cursor: pointer;
+}
+
+[data-attune-root="company-os-kanban"] .cos-badge-btn:hover,
+[data-attune-root="company-os-kanban"] .cos-badge-btn:focus-visible {
+  border-color: var(--cos-accent);
+  color: var(--cos-accent);
+  outline: none;
+}
+
+[data-attune-root="company-os-kanban"] .cos-log {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  max-height: 180px;
+}
+
+[data-attune-root="company-os-kanban"] .cos-run-events {
+  margin: 4px 0 0 12px;
+  border-left: 2px solid var(--cos-border);
+  padding-left: 10px;
+}
+
+[data-attune-root="company-os-kanban"] .cos-empty,
+[data-attune-root="company-os-kanban"] .cos-error {
+  padding: 16px;
+  font-size: 12px;
+  color: var(--cos-muted);
+}
+
+[data-attune-root="company-os-kanban"] .cos-error {
+  color: var(--cos-accent);
+  white-space: pre-wrap;
+}
+
+[data-attune-root="company-os-kanban"] .cos-detail {
+  flex: 1;
+  overflow: auto;
+  padding: 12px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+[data-attune-root="company-os-kanban"] .cos-detail[hidden] {
+  display: none;
+}
+
+[data-attune-root="company-os-kanban"] .cos-detail-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+[data-attune-root="company-os-kanban"] .cos-back {
+  border: 1px solid var(--cos-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--cos-text);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 12px;
+  cursor: pointer;
+}
+
+[data-attune-root="company-os-kanban"] .cos-back:hover {
+  border-color: var(--cos-accent);
+  color: var(--cos-accent);
+}
+
+[data-attune-root="company-os-kanban"] .cos-detail-title {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+[data-attune-root="company-os-kanban"] .cos-section-head {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--cos-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin-top: 6px;
+}
+
+[data-attune-root="company-os-kanban"] .cos-spec {
+  white-space: pre-wrap;
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--cos-panel);
+  border: 1px solid var(--cos-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  max-height: 300px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+[data-attune-root="company-os-kanban"] .cos-events {
+  font-size: 12px;
+  color: var(--cos-muted);
+}
+
+[data-attune-root="company-os-kanban"] .cos-event {
+  border-bottom: 1px solid var(--cos-border);
+  padding: 8px 0;
+}
+
+[data-attune-root="company-os-kanban"] .cos-event:last-child {
+  border-bottom: none;
+}
+
+[data-attune-root="company-os-kanban"] .cos-event-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+[data-attune-root="company-os-kanban"] .cos-event-type {
+  font-weight: 600;
+  color: var(--cos-text);
+}
+
+[data-attune-root="company-os-kanban"] .cos-event-actor {
+  font-size: 11px;
+}
+
+[data-attune-root="company-os-kanban"] .cos-event-time {
+  font-size: 11px;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-attune-root="company-os-kanban"] .cos-event-payload {
+  font-size: 11px;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+
+/*
+ * Overlay mode: inside the sidecar's own floating window (native hosts like the ChatGPT
+ * app get this instead of CDP injection) the kanban IS the window — fill it, drop the
+ * toggle pill, and let the column count follow the window width.
+ */
+:root[data-attune-host="overlay"] [data-attune-root="company-os-kanban"] .cos-toggle {
+  display: none;
+}
+
+:root[data-attune-host="overlay"] [data-attune-root="company-os-kanban"] .cos-panel {
+  inset: 10px;
+  max-height: none;
+}
+
+:root[data-attune-host="overlay"] [data-attune-root="company-os-kanban"] .cos-columns {
+  grid-auto-columns: minmax(160px, 1fr);
+}
+
+[data-attune-root="company-os-kanban"] .cos-column-extra .cos-column-head {
+  color: var(--cos-accent);
+}
