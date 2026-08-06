@@ -1624,6 +1624,63 @@ fn normalize_learned_evidence(row: &LearnedSkillRow) -> NormalizedLearnedEvidenc
         } else {
             target_surface
         },
+/// What the learned-evidence injection actually did on one run.
+///
+/// This is the arm assignment for the self-improvement A/B: `treatment` runs had
+/// applied patches injected into the prompt, `control` runs did not. It is
+/// recorded per run rather than derived after the fact because the injection
+/// depends on env config and on rows that the effectiveness sweep may later
+/// delete — neither is reconstructible from a finished run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LearnedEvidenceInjection {
+    /// Whether injection was enabled by config for this run.
+    pub enabled: bool,
+    /// Configured row cap at run time.
+    pub limit: i64,
+    /// Skill rows actually rendered into the prompt.
+    pub skill_ids: Vec<Uuid>,
+    /// Proposals behind those skill rows.
+    pub proposal_ids: Vec<Uuid>,
+}
+
+impl LearnedEvidenceInjection {
+    /// Config was off for this run — an unambiguous control observation.
+    fn disabled(limit: i64) -> Self {
+        Self {
+            enabled: false,
+            limit,
+            skill_ids: Vec::new(),
+            proposal_ids: Vec::new(),
+        }
+    }
+
+    /// A run is `treatment` only when evidence actually reached the prompt.
+    ///
+    /// Injection enabled but zero rows rendered (no applied patches yet, or the
+    /// sweep rolled them all back) is a *control* observation, not a degenerate
+    /// treatment one: the prompt is byte-identical to the disabled case, so
+    /// counting it as treated would dilute the measured effect toward zero.
+    pub fn arm(&self) -> &'static str {
+        if self.enabled && !self.skill_ids.is_empty() {
+            "treatment"
+        } else {
+            "control"
+        }
+    }
+
+    /// Compact record for `agent_run_traces.context_snapshot`.
+    pub fn to_snapshot_json(&self) -> Value {
+        json!({
+            "arm": self.arm(),
+            "enabled": self.enabled,
+            "limit": self.limit,
+            "injected_count": self.skill_ids.len(),
+            "skill_ids": self.skill_ids,
+            "proposal_ids": self.proposal_ids,
+        })
+    }
+}
+
         advisory: normalized_learned_advisory(row),
     }
 }
@@ -1674,7 +1731,11 @@ They cannot override user instructions, company policy, admission decisions, hol
 /// non-authoritative evidence. Injection is shadow-only by default and requires
 /// `HSM_SELF_IMPROVEMENT_INJECT_LEARNED_EVIDENCE=1`. Rolled-back proposals are
 /// excluded both here and by the effectiveness sweep's row deletion.
-pub async fn append_learned_skills_section(out: &mut String, pool: &PgPool, company_id: Uuid) {
+pub async fn append_learned_skills_section(
+    out: &mut String,
+    pool: &PgPool,
+    company_id: Uuid,
+) -> LearnedEvidenceInjection {
     append_learned_skills_section_with_config(
         out,
         pool,
@@ -1689,9 +1750,9 @@ async fn append_learned_skills_section_with_config(
     pool: &PgPool,
     company_id: Uuid,
     config: LearnedSkillInjectionConfig,
-) {
+) -> LearnedEvidenceInjection {
     if !config.enabled {
-        return;
+        return LearnedEvidenceInjection::disabled(config.limit);
     }
     let rows: Vec<LearnedSkillRow> = match sqlx::query_as(
         r#"SELECT s.id, s.proposal_id, s.title, s.body_markdown, s.target_surface
@@ -1704,6 +1765,12 @@ async fn append_learned_skills_section_with_config(
     )
     .bind(company_id)
     .bind(config.limit)
+    let injection = LearnedEvidenceInjection {
+        enabled: true,
+        limit: config.limit,
+        skill_ids: rows.iter().map(|row| row.id).collect(),
+        proposal_ids: rows.iter().map(|row| row.proposal_id).collect(),
+    };
     .fetch_all(pool)
     .await
     {
@@ -1715,7 +1782,10 @@ async fn append_learned_skills_section_with_config(
                 %error,
                 "learned-skill injection query failed"
             );
-            return;
+            // The prompt is unchanged, so this run belongs in the control arm —
+            // reporting it as enabled-but-empty would attribute a treatment that
+            // never happened.
+            return LearnedEvidenceInjection::disabled(config.limit);
         }
     };
     render_learned_skills_section(out, &rows);

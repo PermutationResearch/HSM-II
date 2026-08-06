@@ -14,6 +14,7 @@ pub mod backfill;
 pub mod calculator;
 pub mod evidence;
 pub mod human_effort;
+pub mod pilot_metrics;
 pub mod sensitivity;
 pub mod value_procurement;
 

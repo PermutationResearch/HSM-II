@@ -2022,6 +2022,20 @@ pub(crate) async fn build_worker_context_prefix(
     }
     if let Ok(active) = sqlx::query_as::<_, TaskSummaryRow>(
         "SELECT title, state, owner_persona FROM tasks
+    build_worker_context_prefix_with_report(pool, task, actor)
+        .await
+        .0
+}
+
+/// As [`build_worker_context_prefix`], but also reports what the learned-evidence
+/// injection did, so the run can be assigned to an A/B arm at the point of
+/// injection. Callers that do not measure the self-improvement loop should keep
+/// using the plain variant.
+pub(crate) async fn build_worker_context_prefix_with_report(
+    pool: &PgPool,
+    task: &ExecuteTaskRow,
+    actor: &str,
+) -> (String, crate::company_os::self_improvement::LearnedEvidenceInjection) {
          WHERE company_id = $1 AND state IN ('open','in_progress')
          ORDER BY priority DESC, updated_at DESC LIMIT 10",
     )
@@ -2163,9 +2177,11 @@ pub(crate) async fn build_worker_context_prefix(
     // run's behavior. Only skills whose proposal is still `applied` (not rolled
     // back by the effectiveness sweep) are shown. Bounded for prompt/cost
     // discipline.
-    crate::company_os::self_improvement::append_learned_skills_section(&mut out, pool, cid).await;
+    let learned_evidence =
+        crate::company_os::self_improvement::append_learned_skills_section(&mut out, pool, cid)
+            .await;
 
-    out
+    (out, learned_evidence)
 }
 
 pub(crate) fn truncate_worker_log(s: &str, max_chars: usize) -> String {
@@ -2387,10 +2403,15 @@ pub(crate) async fn execute_worker_inner_for_surface(
         .as_ref()
         .map(|envelope| envelope.context_prefix.clone())
         .unwrap_or_else(String::new);
-    let context_prefix = if resumed_envelope.is_some() {
-        context_prefix
+    // A resumed run replays a prefix built by an earlier run, so no injection
+    // happens here and this run carries no observable arm. `None` keeps it out
+    // of the paired comparison rather than mislabelling it as control.
+    let (context_prefix, learned_evidence_arm) = if resumed_envelope.is_some() {
+        (context_prefix, None)
     } else {
-        build_worker_context_prefix(pool, &task, &actor).await
+        let (prefix, injection) =
+            build_worker_context_prefix_with_report(pool, &task, &actor).await;
+        (prefix, Some(injection))
     };
     let context_digest = resumed_envelope
         .as_ref()
@@ -2783,6 +2804,7 @@ pub(crate) async fn execute_worker_inner_for_surface(
                     tracing::error!(
                         target: "hsm_worker_receipts",
                         task_id = %task_id,
+    let learned_evidence_arm_bg = learned_evidence_arm.clone();
                         company_id = %task_company_id,
                         run_id = %run_id,
                         dispatch_generation = %dispatch_identity.dispatch_generation,
@@ -3182,6 +3204,11 @@ pub(crate) async fn execute_worker_inner_for_surface(
                             }
                             Err(
                                 super::native_runtime_adapter::NativeRuntimeTurnError::TimedOut(_),
+                    // Arm assignment for the self-improvement A/B. Absent on
+                    // resumed runs, which the collector then skips.
+                    if let Some(ref injection) = learned_evidence_arm_bg {
+                        obj.insert("learned_evidence".into(), injection.to_snapshot_json());
+                    }
                             ) => (
                                 "error".to_string(),
                                 0i32,
