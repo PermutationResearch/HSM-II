@@ -27,6 +27,30 @@ async fn seed_admission(
     .execute(pool)
     .await
     .unwrap();
+    // tbh.1 fail-closed default: grant the context-canvas scope.
+    let grantor_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active', role='owner' RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO company_delegations
+           (company_id,grantor,grantee,action_scope,expires_at,
+            grantor_kind,grantor_id,grantee_kind,grantee_id)
+           VALUES ($1,'delegation-root',$2,$3,now()+interval '1 hour',
+                   'company_agent',$4,'company_agent',$5)
+           ON CONFLICT DO NOTHING"#,
+    )
+    .bind(company_id)
+    .bind(name)
+    .bind(crate::company_os::work_package_governance::SCOPE_CONTEXT)
+    .bind(grantor_id)
+    .bind(principal_id)
+    .execute(pool)
+    .await
+    .unwrap();
     let mut headers = HeaderMap::new();
     headers.insert(
         crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,

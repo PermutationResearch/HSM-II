@@ -62,6 +62,29 @@ struct AgentRunRow {
 
 impl AgentRunRow {
     fn public_projection(mut self) -> Self {
+        if let Some(meta) = self.meta.0.as_object_mut() {
+            if let Some(envelope) = meta.remove("execution_envelope") {
+                meta.insert(
+                    "execution_envelope_evidence".into(),
+                    json!({
+                        "schema": envelope.get("schema"),
+                        "runtime_surface": envelope.get("runtime_surface"),
+                        "context_digest": envelope.get("context_digest"),
+                        "prompt_digest": envelope.get("prompt_digest"),
+                        "worker_lane": envelope.get("worker_lane"),
+                        "execution_backend": envelope.get("execution_backend"),
+                        "skill_slug": envelope.get("skill_slug"),
+                        "risk_level": envelope.get("risk_level"),
+                        "ralph_iterations": envelope.get("ralph_iterations"),
+                        "high_risk": envelope.get("high_risk"),
+                        "budget_agent_id": envelope.get("budget_agent_id"),
+                        "approval_snapshot": envelope.get("approval_snapshot"),
+                        "envelope_digest": meta.get("execution_envelope_digest"),
+                        "redacted": true,
+                    }),
+                );
+            }
+        }
         if self.status != "settlement_pending" {
             return self;
         }
@@ -74,6 +97,8 @@ impl AgentRunRow {
                 .and_then(|meta| meta.get("task_lifecycle_authority")),
             "dispatch_generation": source.and_then(|meta| meta.get("dispatch_generation")),
             "execution_backend": source.and_then(|meta| meta.get("execution_backend")),
+            "execution_envelope_evidence": source
+                .and_then(|meta| meta.get("execution_envelope_evidence")),
             "external_close_required": true,
             "result_withheld_until_settlement": true,
         }));
@@ -1231,6 +1256,30 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+        // tbh.1 fail-closed default: a live token is not authority on its own.
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active', role='owner' RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'delegation-root',$2,$3,now()+interval '1 hour',
+                       'company_agent',$4,'company_agent',$5)
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(super::super::work_package_governance::SCOPE_TASKS)
+        .bind(grantor_id)
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(
             super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
@@ -1351,6 +1400,51 @@ mod tests {
             assert_eq!(projected.finished_at, row.finished_at, "status={status}");
             assert_eq!(projected.meta, row.meta, "status={status}");
         }
+    }
+
+    #[test]
+    fn native_execution_envelope_projects_only_integrity_and_policy_evidence() {
+        let projected = AgentRunRow {
+            id: Uuid::new_v4(),
+            company_id: Uuid::new_v4(),
+            task_id: Some(Uuid::new_v4()),
+            company_agent_id: None,
+            external_run_id: None,
+            external_system: "hsm".into(),
+            status: "running".into(),
+            started_at: "2026-07-30T00:00:00Z".into(),
+            finished_at: None,
+            summary: None,
+            meta: SqlxJson(json!({
+                "execution_envelope_digest":"sha256:envelope",
+                "execution_envelope":{
+                    "schema":"company_os.native_worker_execution_envelope.v1",
+                    "runtime_surface":"console",
+                    "context_digest":"sha256:context",
+                    "prompt_digest":"sha256:prompt",
+                    "worker_lane":"restricted",
+                    "execution_backend":"native_hermes",
+                    "skill_slug":"private-skill",
+                    "risk_level":"high",
+                    "ralph_iterations":2,
+                    "high_risk":true,
+                    "budget_agent_id":Uuid::new_v4(),
+                    "approval_snapshot":{"requires_human":false},
+                    "prompt_raw":"secret prompt and context",
+                    "base_task":"secret task",
+                    "context_prefix":"secret context",
+                }
+            })),
+        }
+        .public_projection();
+
+        assert!(projected.meta.0.get("execution_envelope").is_none());
+        let evidence = &projected.meta.0["execution_envelope_evidence"];
+        assert_eq!(evidence["envelope_digest"], "sha256:envelope");
+        assert_eq!(evidence["prompt_digest"], "sha256:prompt");
+        assert_eq!(evidence["redacted"], true);
+        assert!(evidence.get("prompt_raw").is_none());
+        assert!(projected.meta.0.to_string().find("secret").is_none());
     }
 
     #[test]

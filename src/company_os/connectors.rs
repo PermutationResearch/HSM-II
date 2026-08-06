@@ -1060,6 +1060,22 @@ mod tests {
         sqlx::query("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'connector-owner',$2,'connector-owner','company_agent',$3)")
             .bind(company_id).bind(super::super::work_package_governance::hash_principal_token(&raw))
             .bind(principal_id).execute(pool).await.unwrap();
+        // tbh.1 fail-closed default: grant the connectors scope.
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active', role='owner' RETURNING id",
+        )
+        .bind(company_id).fetch_one(pool).await.unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'delegation-root','connector-owner',$2,now()+interval '1 hour',
+                       'company_agent',$3,'company_agent',$4)
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::SCOPE_CONNECTORS)
+        .bind(grantor_id).bind(principal_id).execute(pool).await.unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(
             super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
