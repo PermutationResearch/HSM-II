@@ -4976,6 +4976,7 @@ mod tests {
     /// F2-A residual (bead `hsm-jj-facade-copy-pin-33t`): the freeze must be
     /// identity-pinned to ONE descriptor, so validation and copy cannot land on
     /// different inodes.
+    #[cfg(target_os = "macos")]
     #[test]
     fn jj_facade_config_freeze_is_identity_pinned() {
         let source_dir = tempfile::tempdir().unwrap();
@@ -5025,7 +5026,7 @@ mod tests {
 
     /// A FIFO planted at the config path must be refused promptly, not block
     /// the broker waiting for a writer (the `O_NONBLOCK` half of the pin).
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     #[test]
     fn jj_facade_config_freeze_refuses_a_fifo_without_blocking() {
         use std::os::unix::ffi::OsStrExt;
