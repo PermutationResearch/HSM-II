@@ -162,6 +162,7 @@ pub mod searxng;
 pub mod self_improvement;
 mod sentinel;
 mod separate_verifier;
+pub mod signing_broker;
 mod snapshot_service;
 mod spend;
 pub(crate) mod spend_identity;
