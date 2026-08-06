@@ -4340,6 +4340,71 @@ mod governance_adoption_tests {
         .execute(pool)
         .await
         .unwrap();
+        // tbh.1 fail-closed default: a live token is no longer authority on its
+        // own — the principal needs a scoped delegation from an owner/admin.
+        delegate_task_scope(pool, company_id, name, owner_id).await;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        headers
+    }
+
+    /// Grant `company_os:tasks` to a company_agent grantee. The grantor is a
+    /// dedicated owner agent because the delegation lookup requires the
+    /// grantor to be an ACTIVE company_agent whose role is owner or admin.
+    async fn delegate_task_scope(pool: &PgPool, company_id: Uuid, grantee: &str, grantee_id: Uuid) {
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active', role='owner' RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'delegation-root',$2,$3,now()+interval '1 hour',
+                       'company_agent',$4,'company_agent',$5)
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(company_id)
+        .bind(grantee)
+        .bind(super::super::work_package_governance::SCOPE_TASKS)
+        .bind(grantor_id)
+        .bind(grantee_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// Seed a fully governed company_agent principal (agent + token +
+    /// `company_os:tasks` delegation) and return its header map. Used by tests
+    /// that previously called handlers with a bare `HeaderMap::new()`, which
+    /// stopped being mutation authority under tbh.1's fail-closed default.
+    async fn governed_task_headers(pool: &PgPool, company_id: Uuid, name: &str) -> HeaderMap {
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'worker','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let token = format!("hsmp_tasks_{}_{}", name, Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4)",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(super::super::work_package_governance::hash_principal_token(&token))
+        .bind(agent_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        delegate_task_scope(pool, company_id, name, agent_id).await;
         let mut headers = HeaderMap::new();
         headers.insert(
             super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
@@ -4698,6 +4763,33 @@ mod governance_adoption_tests {
         .execute(state.company_db.as_ref().unwrap())
         .await
         .unwrap();
+        // tbh.1 fail-closed default: the authenticated half of this test needs a
+        // delegation too. Grantee kind is agent_binding here (matched on label),
+        // not company_agent — the delegation lookup supports both.
+        {
+            let pool = state.company_db.as_ref().unwrap();
+            let grantor_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active', role='owner' RETURNING id",
+            )
+            .bind(company_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                r#"INSERT INTO company_delegations
+                   (company_id,grantor,grantee,action_scope,expires_at,
+                    grantor_kind,grantor_id,grantee_kind,grantee_id)
+                   VALUES ($1,'delegation-root','task-admin',$2,now()+interval '1 hour',
+                           'company_agent',$3,'agent_binding',$4)"#,
+            )
+            .bind(company_id)
+            .bind(super::super::work_package_governance::SCOPE_TASKS)
+            .bind(grantor_id)
+            .bind(principal_id)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
         let request = Request::builder()
             .method(Method::PATCH)
             .uri(format!("/api/company/tasks/{task_id}/sla"))
@@ -4959,6 +5051,22 @@ mod governance_adoption_tests {
             std::path::PathBuf::from("/tmp/hsm-task-retry-idempotency"),
             Some(pool.clone()),
         );
+        // tbh.1 fail-closed default: these routes go through the full router,
+        // so each request must carry a governed principal token. The handoff
+        // route additionally requires the authenticated actor to be the sender
+        // or an owner/admin, so this operator is seeded privileged.
+        let governed = governed_task_headers(&pool, company_id, "operator").await;
+        sqlx::query("UPDATE company_agents SET role='owner' WHERE company_id=$1 AND name='operator'")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let principal_token = governed
+            .get(super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
         let cases = [
             (
                 "create",
@@ -4986,6 +5094,10 @@ mod governance_adoption_tests {
                     .uri(uri.as_str())
                     .header("content-type", "application/json")
                     .header("Idempotency-Key", format!("{name}-key"))
+                    .header(
+                        super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                        principal_token.as_str(),
+                    )
                     .body(Body::from(body.to_string()))
                     .unwrap();
                 let status = router()
@@ -5039,8 +5151,7 @@ mod governance_adoption_tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn checkout_snapshot_failure_rolls_back_checkout(pool: PgPool) {
-        let (company_id, task_id) =
-            test_company_and_task(&pool, "checkout-snapshot-atomic").await;
+        let (company_id, task_id) = test_company_and_task(&pool, "checkout-snapshot-atomic").await;
         seed_active_test_agent(&pool, company_id, "worker").await;
         sqlx::query("DROP TABLE task_run_snapshots")
             .execute(&pool)
@@ -5050,10 +5161,11 @@ mod governance_adoption_tests {
             std::path::PathBuf::from("/tmp/hsm-checkout-snapshot-atomic"),
             Some(pool.clone()),
         );
+        let governed = governed_task_headers(&pool, company_id, "worker").await;
         let result = checkout_task(
             State(state),
             Path(task_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(CheckoutBody {
                 agent_ref: "worker".into(),
                 ttl_sec: 3600,
@@ -5094,10 +5206,11 @@ mod governance_adoption_tests {
             std::path::PathBuf::from("/tmp/hsm-checkout-dependency-gate"),
             Some(pool.clone()),
         );
+        let governed = governed_task_headers(&pool, company_id, "worker").await;
         let refused = checkout_task(
             State(state.clone()),
             Path(task_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(CheckoutBody {
                 agent_ref: "worker".into(),
                 ttl_sec: 3600,
@@ -5131,7 +5244,7 @@ mod governance_adoption_tests {
         let admitted = checkout_task(
             State(state),
             Path(task_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(CheckoutBody {
                 agent_ref: "worker".into(),
                 ttl_sec: 3600,
@@ -5158,6 +5271,7 @@ mod governance_adoption_tests {
             std::path::PathBuf::from("/tmp/hsm-task-governance"),
             Some(pool.clone()),
         );
+        let governed = governed_task_headers(&pool, company_id, "operator").await;
         // A real credential shape (known prefix): scrubbed from functional fields
         // and receipts by deterministic redaction. Legitimate high-entropy
         // identifiers (addresses, hashes) are intentionally preserved — see the
@@ -5166,7 +5280,7 @@ mod governance_adoption_tests {
         let created = create_task(
             State(state),
             Path(company_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(CreateTaskBody {
                 title: format!("Investigate {secret}"),
                 specification: Some(format!("Trace the failing integration with {secret}.")),
@@ -5206,9 +5320,13 @@ mod governance_adoption_tests {
         .unwrap()
         .0;
         assert!(!payload.to_string().contains(secret));
+        // tbh.1 fail-closed default: task creation now requires a governed
+        // principal, so the receipt records a registered agent. The old
+        // "unverified" actor_kind was only reachable while a tokenless caller
+        // could still mutate — that posture is gone.
         assert_eq!(
             payload["governance"]["identity"]["actor_kind"],
-            json!("unverified")
+            json!("registered_agent")
         );
         assert!(payload["governance"]["auth_mode"].is_string());
     }
@@ -5842,6 +5960,7 @@ mod governance_adoption_tests {
     async fn task_creation_rejects_cross_company_parent(pool: PgPool) {
         let (company_id, _) = test_company_and_task(&pool, "task-parent-local").await;
         let (_, foreign_task_id) = test_company_and_task(&pool, "task-parent-foreign").await;
+        let governed = governed_task_headers(&pool, company_id, "operator").await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-task-parent-scope"),
             Some(pool),
@@ -5849,7 +5968,7 @@ mod governance_adoption_tests {
         let result = create_task(
             State(state),
             Path(company_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(CreateTaskBody {
                 title: "child".into(),
                 specification: None,
@@ -6010,11 +6129,12 @@ mod governance_adoption_tests {
             std::path::PathBuf::from("/tmp/hsm-spawn-redaction"),
             Some(pool.clone()),
         );
+        let governed = governed_task_headers(&pool, company_id, "operator").await;
         let secret = "sk_live_spawn_rule_secret_123456789";
         let created = create_spawn_rule(
             State(state.clone()),
             Path(company_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(CreateSpawnRuleBody {
                 trigger_state: "open".into(),
                 title_pattern: Some(format!("launch {secret}")),
@@ -6065,16 +6185,17 @@ mod governance_adoption_tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn concurrent_stigmergic_notes_preserve_both_accepted_writes(pool: PgPool) {
-        let (_, task_id) = test_company_and_task(&pool, "task-note-concurrency").await;
+        let (company_id, task_id) = test_company_and_task(&pool, "task-note-concurrency").await;
         install_slow_task_update_trigger(&pool).await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-task-note-concurrency"),
             Some(pool.clone()),
         );
+        let governed = governed_task_headers(&pool, company_id, "operator").await;
         let first = post_task_stigmergic_note(
             State(state.clone()),
             Path(task_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(PostStigmergicNoteBody {
                 text: "first concurrent note".into(),
                 actor: "operator".into(),
@@ -6084,7 +6205,7 @@ mod governance_adoption_tests {
         let second = post_task_stigmergic_note(
             State(state),
             Path(task_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(PostStigmergicNoteBody {
                 text: "second concurrent note".into(),
                 actor: "operator".into(),
@@ -6121,10 +6242,11 @@ mod governance_adoption_tests {
             std::path::PathBuf::from("/tmp/hsm-task-blocker-concurrency"),
             Some(pool.clone()),
         );
+        let governed = governed_task_headers(&pool, company_id, "operator").await;
         let a_on_b = patch_task_blocker(
             State(state.clone()),
             Path(task_a),
-            HeaderMap::new(),
+            governed.clone(),
             Json(PatchTaskBlockerBody {
                 blocked_by_task_id: Some(task_b),
                 actor: "operator".into(),
@@ -6133,7 +6255,7 @@ mod governance_adoption_tests {
         let b_on_a = patch_task_blocker(
             State(state),
             Path(task_b),
-            HeaderMap::new(),
+            governed.clone(),
             Json(PatchTaskBlockerBody {
                 blocked_by_task_id: Some(task_a),
                 actor: "operator".into(),
@@ -6160,16 +6282,17 @@ mod governance_adoption_tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn stigmergic_event_never_persists_an_unknown_prefix_secret(pool: PgPool) {
-        let (_, task_id) = test_company_and_task(&pool, "task-note-event-redaction").await;
+        let (company_id, task_id) = test_company_and_task(&pool, "task-note-event-redaction").await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-task-note-event-redaction"),
             Some(pool.clone()),
         );
+        let governed = governed_task_headers(&pool, company_id, "operator").await;
         let secret = "aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY";
         let _ = post_task_stigmergic_note(
             State(state),
             Path(task_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(PostStigmergicNoteBody {
                 text: format!("credential observed: {secret}"),
                 actor: "operator".into(),
