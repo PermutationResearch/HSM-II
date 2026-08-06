@@ -1992,16 +1992,19 @@ async fn patch_work_package_policy(
             Json(json!({"error":"principal token required for policy changes"})),
         ));
     };
-    let is_admin: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))")
-        .bind(company_id).bind(&actor).fetch_one(&mut *tx).await.map_err(|e| db_err("work_package_api.policy.admin", e))?;
-    if !is_admin {
+    // Resolve the admin's registry id rather than just asserting the boolean:
+    // the definer routine re-checks owner/admin standing itself, so the
+    // identity has to travel with the request.
+    let actor_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin')")
+        .bind(company_id).bind(&actor).fetch_optional(&mut *tx).await.map_err(|e| db_err("work_package_api.policy.admin", e))?;
+    let Some(actor_id) = actor_id else {
         return Err((
             StatusCode::FORBIDDEN,
             Json(json!({"error":"active owner/admin principal required for policy changes"})),
         ));
-    }
-    sqlx::query(r#"UPDATE companies SET metadata=jsonb_set(metadata,'{work_package_policy}',COALESCE(metadata->'work_package_policy','{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object('enforce_delegation',$2::boolean,'require_principal_token',$3::boolean)),true) WHERE id=$1"#)
-        .bind(company_id).bind(body.enforce_delegation).bind(body.require_principal_token).execute(&mut *tx).await.map_err(|e| db_err("work_package_api.policy.update", e))?;
+    };
+    sqlx::query("SELECT company_work_package_policy_set($1,$2,$3,$4)")
+        .bind(company_id).bind(actor_id).bind(body.enforce_delegation).bind(body.require_principal_token).execute(&mut *tx).await.map_err(|e| db_err("work_package_api.policy.update", e))?;
     let policy = policy_payload(&mut tx, company_id).await?;
     let governance =
         governance_context_tx(&mut tx, company_id, &actor, SCOPE_POLICY, auth_ref(&auth))
@@ -2224,19 +2227,11 @@ pub(crate) async fn bootstrap_owner_principal_in_tx(
     // control-plane objects. Seed every explicit tenant scope; `*` is reserved
     // for the separately configured platform principal and is never
     // self-grantable through company bootstrap or tenant delegation APIs.
-    sqlx::query(
-        r#"UPDATE companies
-           SET metadata = jsonb_set(
-             COALESCE(metadata, '{}'::jsonb),
-             '{work_package_policy}',
-             COALESCE(metadata->'work_package_policy', '{}'::jsonb)
-               || jsonb_build_object('require_principal_token', true, 'enforce_delegation', true),
-             true)
-           WHERE id=$1"#,
-    )
-    .bind(company_id)
-    .execute(&mut **tx)
-    .await?;
+    sqlx::query("SELECT company_work_package_policy_bootstrap($1,$2)")
+        .bind(company_id)
+        .bind(owner_id)
+        .execute(&mut **tx)
+        .await?;
     sqlx::query("SELECT company_delegation_expire_sweep($1)")
         .bind(company_id)
         .execute(&mut **tx)
@@ -4550,6 +4545,93 @@ mod authority_hardening_tests {
                 .await
                 .expect("definer revoke succeeds");
         assert_eq!(changed, 1);
+
+        sqlx::query("RESET ROLE")
+            .execute(&mut *conn)
+            .await
+            .expect("reset role");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn runtime_role_cannot_disable_delegation_enforcement_directly(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('policy-narrowing', 'Policy Narrowing') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        bootstrap_owner_principal(&pool, company_id, true)
+            .await
+            .expect("bootstrap owner");
+        let owner_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name='owner'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("owner id");
+        let worker_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'plain-worker','research','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed worker");
+
+        let mut conn = pool.acquire().await.expect("conn");
+        sqlx::query("SET ROLE hsm_company_runtime")
+            .execute(&mut *conn)
+            .await
+            .expect("assume runtime role");
+
+        // The tbh.1 opt-out path: switching enforce_delegation off tenant-wide
+        // by writing metadata directly must no longer be reachable.
+        let err = sqlx::query(
+            "UPDATE companies SET metadata=jsonb_set(COALESCE(metadata,'{}'::jsonb),'{work_package_policy,enforce_delegation}','false'::jsonb,true) WHERE id=$1",
+        )
+        .bind(company_id)
+        .execute(&mut *conn)
+        .await
+        .expect_err("direct metadata write must be denied");
+        let code = err
+            .as_database_error()
+            .and_then(|d| d.code().map(|c| c.to_string()));
+        assert_eq!(code.as_deref(), Some("42501"), "got: {err}");
+
+        // Ordinary columns stay writable — the narrowing is column-level.
+        sqlx::query("UPDATE companies SET context_markdown='ok' WHERE id=$1")
+            .bind(company_id)
+            .execute(&mut *conn)
+            .await
+            .expect("non-authority columns remain writable");
+
+        // A non-admin principal cannot reach the policy through the routine.
+        let err = sqlx::query("SELECT company_work_package_policy_set($1,$2,false,NULL)")
+            .bind(company_id)
+            .bind(worker_id)
+            .execute(&mut *conn)
+            .await
+            .expect_err("non-admin must be refused");
+        let code = err
+            .as_database_error()
+            .and_then(|d| d.code().map(|c| c.to_string()));
+        assert_eq!(code.as_deref(), Some("42501"), "got: {err}");
+
+        // An owner still can.
+        sqlx::query("SELECT company_work_package_policy_set($1,$2,false,NULL)")
+            .bind(company_id)
+            .bind(owner_id)
+            .execute(&mut *conn)
+            .await
+            .expect("owner may change policy");
+        let enforced: Option<bool> = sqlx::query_scalar(
+            "SELECT (metadata->'work_package_policy'->>'enforce_delegation')::boolean FROM companies WHERE id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(&mut *conn)
+        .await
+        .expect("read policy");
+        assert_eq!(enforced, Some(false), "owner's policy change applied");
 
         sqlx::query("RESET ROLE")
             .execute(&mut *conn)
