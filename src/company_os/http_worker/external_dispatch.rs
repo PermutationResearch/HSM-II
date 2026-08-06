@@ -214,6 +214,7 @@ mod tests {
             capability_refs: json!([]),
             primary_goal_id: None,
             parent_task_id: None,
+            requires_human: false,
         };
         let body = ExecuteTaskWorkerBody {
             actor: Some("forged-request-actor".to_string()),
@@ -285,6 +286,7 @@ mod tests {
             capability_refs: json!([]),
             primary_goal_id: None,
             parent_task_id: None,
+            requires_human: false,
         };
 
         let dispatched = try_dispatch(
@@ -348,6 +350,7 @@ mod tests {
             capability_refs: json!([]),
             primary_goal_id: None,
             parent_task_id: None,
+            requires_human: false,
         };
 
         let dispatched = try_dispatch(
