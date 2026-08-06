@@ -15,7 +15,11 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use sqlx::{FromRow, Postgres, Transaction};
+// Production paths take the caller's transaction (D1b); only the test helper still
+// needs the pool type by name.
+#[cfg(test)]
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;

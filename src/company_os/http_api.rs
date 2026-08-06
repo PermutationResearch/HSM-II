@@ -321,7 +321,20 @@ fn require_company_api_transport(headers: &HeaderMap, path: &str) -> Result<(), 
     Ok(())
 }
 
-async fn require_company_api_auth(request: Request, next: Next) -> Result<Response, StatusCode> {
+/// Transport-bearer gate.
+///
+/// `pub(crate)` because it is layered in two places, and the second one is not
+/// optional: this middleware is the LAST line of [`router`], so it covers only
+/// routes registered on that sub-router. Routes registered directly on
+/// `console_router` before it merges this one — `/api/console/*` — are NOT
+/// reached by it, and the mutation-admission layer above skips them too because
+/// [`is_company_mutation`] requires an `/api/company/` prefix. That combination
+/// left three console POST routes completely unauthenticated (hsm-cjq0), so the
+/// console mounts this explicitly over its own mutations.
+pub(crate) async fn require_company_api_auth(
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
     require_company_api_transport(request.headers(), request.uri().path())?;
     Ok(next.run(request).await)
 }
@@ -9224,6 +9237,52 @@ mod centralized_mutation_admission_tests {
         std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", TEST_TRANSPORT_BEARER);
         std::env::remove_var("HSM_COMPANY_API_ALLOW_NO_AUTH");
         guard
+    }
+
+    /// hsm-cjq0. The console router registers its own mutations BEFORE merging this
+    /// module's router, and `require_company_api_auth` is layered *inside* that merged
+    /// router — so it never reached them. The admission layer above skipped them too,
+    /// because `is_company_mutation` requires an `/api/company/` prefix. The result was
+    /// three POST routes on the operator's listener with no authentication at all, and
+    /// no gate could see them because the inventory only walked `src/company_os`.
+    ///
+    /// This asserts the property the layering must keep: an unauthenticated or
+    /// wrongly-authenticated console mutation is refused BEFORE its handler runs. It is
+    /// deliberately a 401-only assertion — the authenticated path would build a real
+    /// agent and call a model, which is not this test's business.
+    #[tokio::test]
+    async fn console_mutations_refuse_an_unauthenticated_caller() {
+        let _transport = pinned_transport_env();
+        let state = ConsoleState::new(std::path::PathBuf::from("/tmp/hsm-console-auth"), None);
+        for path in [
+            "/api/console/email-draft",
+            "/api/console/anti-sycophancy",
+            "/api/console/council-socratic",
+        ] {
+            for (label, bearer) in [("absent", None), ("wrong", Some("not-the-transport-token"))] {
+                let mut request = Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("content-type", "application/json");
+                if let Some(bearer) = bearer {
+                    request = request.header("authorization", format!("Bearer {bearer}"));
+                }
+                let response = crate::console::console_router(state.clone())
+                    .oneshot(
+                        request
+                            .body(Body::from(json!({ "text": "probe" }).to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    response.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{path} accepted a request whose transport credential was {label}; \
+                     the console's own mutations must sit behind the transport bearer",
+                );
+            }
+        }
     }
 
     fn improvement_run_body() -> Body {

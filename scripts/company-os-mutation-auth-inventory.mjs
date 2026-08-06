@@ -4,7 +4,34 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
-const sourceRoot = join(root, 'src/company_os')
+// The inventory must walk the SERVED application, not one subtree of it.
+//
+// hsm-cjq0: this was `src/company_os` alone, but hsm_console serves
+// `console_router` (src/console/mod.rs), which registers its own POST routes
+// before merging the Company OS router. Those routes could never appear here in
+// any status — not guarded, not an exception, not review_required — so
+// "the inventory has no unexplained mutation route" was a statement about the
+// subtree this constant happened to name. Any new mutation root must be added
+// here or it is invisible to every gate below.
+const sourceRoots = [join(root, 'src/company_os'), join(root, 'src/console')]
+
+// The runtime's FIRST gate is `is_company_mutation` (src/company_os/http_api.rs), not
+// the bypass list further down. A path outside `/api/company/` (and not the runtime
+// chat path) never reaches `admit_company_mutation_guard` at all, so counting it as
+// "holds the central guard across its handler" would be false in both directions.
+// Such routes are guarded by the transport bearer instead and must carry their own
+// classification — which is what makes them visible here rather than invisible, as
+// every `/api/console/*` route was before this scan root was widened.
+const COMPANY_RUNTIME_CHAT_PATH = '/api/company/companies/:company_id/runtime/v1/chat/completions'
+const reachesCentralAdmission = (path) =>
+  path.startsWith('/api/company/') || path === COMPANY_RUNTIME_CHAT_PATH
+
+// A shared runtime scope rule names a COMPANY scope, so demanding one from a route
+// that never reaches company admission would force a meaningless label. Such a route
+// is exempt from the scope rule ONLY when it is explicitly classified — being outside
+// `/api/company/` must never become a way to escape the requirement, or registering a
+// route under any other prefix would silently bypass this gate entirely.
+const scopeExempt = (row) => !reachesCentralAdmission(row.path) && Boolean(row.classification)
 const classificationPath = join(root, 'config/company-os-mutation-auth-classifications.json')
 const apiContractSource = readFileSync(join(root, 'crates/company-os-api/src/http.rs'), 'utf8')
 const routeConstants = new Map(
@@ -221,7 +248,7 @@ for (const [key, entry] of classifications) {
   }
 }
 
-const sourceFiles = rustFiles(sourceRoot)
+const sourceFiles = sourceRoots.flatMap((dir) => rustFiles(dir))
 const sources = new Map(sourceFiles.map((file) => [file, productionSource(readFileSync(file, 'utf8'))]))
 const defsByFile = new Map(sourceFiles.map((file) => [file, functions(sources.get(file))]))
 const functionRefs = new Map()
@@ -750,7 +777,7 @@ for (const row of rows.filter((candidate) => !matchesHandlerOwned(candidate.meth
 for (const key of classifications.keys()) {
   if (!usedClassifications.has(key)) classificationErrors.push(`stale classification: ${key}`)
 }
-for (const row of rows.filter((candidate) => !candidate.route_scope_matched)) {
+for (const row of rows.filter((candidate) => !candidate.route_scope_matched && !scopeExempt(candidate))) {
   classificationErrors.push(
     `mutation route has no explicit shared runtime scope rule: ${row.method} ${row.path} ${row.handler}`,
   )
@@ -776,7 +803,8 @@ const bypassBody = bypassBlock.slice(0, bypassBlock.indexOf('\n}'))
 // literals it contains: the suffixes are only meaningful paired with their prefixes, and a naive
 // "ends_with any of these" reading credits every `/reconcile` route in the tree as bypassed.
 const guardBypassed = (path) =>
-  path === '/api/company/companies'
+  !reachesCentralAdmission(path)
+  || path === '/api/company/companies'
   || path === '/api/company/import'
   || path === '/api/company/onboarding/apply'
   || path === '/api/company/task-handoffs/actions/verify'
@@ -866,7 +894,8 @@ const output = {
     global_object_id_review: reviewRequired.filter((row) => row.object_id_route).length,
     classification_errors: classificationErrors.length,
     wildcard_scope_routes: rows.filter((row) => row.route_scope === '*').length,
-    unmatched_scope_routes: rows.filter((row) => !row.route_scope_matched).length,
+    unmatched_scope_routes: rows.filter((row) => !row.route_scope_matched && !scopeExempt(row))
+      .length,
   },
   classification_errors: classificationErrors,
   undiscovered_locking_helpers: undiscoveredLockingHelpers,
@@ -895,7 +924,7 @@ const renderedOutput = process.argv.includes('--summary')
       summary: output.summary,
       classification_errors: output.classification_errors,
       unmatched_scope_routes: rows
-        .filter((row) => !row.route_scope_matched)
+        .filter((row) => !row.route_scope_matched && !scopeExempt(row))
         .map((row) => `${row.method} ${row.path} -> ${row.handler}`),
       review_required_by_file: Object.entries(
         reviewRequired.reduce((grouped, row) => {

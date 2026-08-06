@@ -383,6 +383,37 @@
       "evidence": [
         "resolve_effective_policy"
       ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/console/email-draft",
+      "handler": "post_email_draft",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "hsm-cjq0. Operator-local console utility on the console router, not a Company OS mutation: there is no company in its path, so is_company_mutation is false and it never reaches central admission — counting it as centrally guarded in either direction would be false. Its authority is the transport bearer, which src/console/mod.rs now layers explicitly over this route (it was unauthenticated before hsm-cjq0, because require_company_api_auth is layered inside company_os::router() and cannot reach routes registered on the console router). Its effect is external only: it drafts a reply through EnhancedPersonalAgent and performs no database mutation, verified by scanning the handler body for INSERT/UPDATE/DELETE/sqlx::query (zero hits). This entry exists so the route is explained rather than invisible; the classification fails closed the moment the handler starts writing.",
+      "evidence": [
+        "EnhancedPersonalAgent::initialize",
+        "draft_email_reply"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/console/anti-sycophancy",
+      "handler": "post_anti_sycophancy",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "hsm-cjq0. Same lane as /api/console/email-draft: operator-local console utility with no company in its path, so it never reaches central admission; its authority is the transport bearer now layered explicitly in src/console/mod.rs. Effect is a model call only, with zero DML in the handler body.",
+      "evidence": [
+        "anti_sycophancy"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/console/council-socratic",
+      "handler": "post_council_socratic",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "hsm-cjq0. Same lane as /api/console/email-draft: operator-local console utility with no company in its path, so it never reaches central admission; its authority is the transport bearer now layered explicitly in src/console/mod.rs. Effect is a model call only, with zero DML in the handler body.",
+      "evidence": [
+        "council"
+      ]
     }
   ]
 }

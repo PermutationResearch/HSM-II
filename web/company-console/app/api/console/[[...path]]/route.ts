@@ -39,7 +39,19 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
       headers.set(key, value);
     }
   });
+  // The browser authenticates to Next with OPERATOR_SECRET (verifyOperatorToken
+  // above). Rust has a separate transport credential which must never reach
+  // browser JavaScript, so replace — never forward — the browser's own
+  // Authorization header here. Same contract as the /api/company proxy.
+  //
+  // hsm-cjq0: the console's POST routes now require this bearer upstream. Before
+  // that they were unauthenticated at the Rust listener, and this proxy was the
+  // only thing checking anything at all.
   const safeHeaders = sanitizeProxyRequestHeaders(headers);
+  const upstreamBearer = (
+    process.env.HSM_COMPANY_API_BEARER_TOKEN ?? process.env.HSM_COMPANY_API_TOKEN ?? ""
+  ).trim();
+  if (upstreamBearer) safeHeaders.set("authorization", `Bearer ${upstreamBearer}`);
   const init: RequestInit = {
     method: req.method,
     headers: safeHeaders,

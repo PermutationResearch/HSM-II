@@ -372,17 +372,37 @@ pub fn console_router(state: ConsoleState) -> Router {
         .route("/api/console/graph/hypergraph", get(get_graph_hypergraph))
         .route("/api/console/search", get(get_search))
         .route("/api/console/autodream", get(get_autodream))
-        .route(
-            "/api/console/email-draft",
-            post(post_email_draft).layer(DefaultBodyLimit::max(EMAIL_DRAFT_MAX_BYTES)),
-        )
-        .route(
-            "/api/console/anti-sycophancy",
-            post(post_anti_sycophancy).layer(DefaultBodyLimit::max(ANTI_SYC_MAX_BYTES)),
-        )
-        .route(
-            "/api/console/council-socratic",
-            post(post_council_socratic).layer(DefaultBodyLimit::max(COUNCIL_SOCRATIC_MAX_BYTES)),
+        // hsm-cjq0: the console's own mutations, behind the transport bearer.
+        //
+        // These three were previously registered directly on this router, which
+        // left them completely unauthenticated: `require_company_api_auth` is
+        // layered INSIDE `company_os::router()`, so merging that router does not
+        // extend the check backwards over routes registered here, and the
+        // mutation-admission layer below returns early for any path that is not
+        // `/api/company/*`. CORS does not constrain non-browser clients, so the
+        // effective guard was none at all.
+        //
+        // They are grouped into their own sub-router so the bearer layer applies
+        // to exactly these three and not to the intentionally public `/` landing
+        // page or `/api/health`.
+        .merge(
+            Router::new()
+                .route(
+                    "/api/console/email-draft",
+                    post(post_email_draft).layer(DefaultBodyLimit::max(EMAIL_DRAFT_MAX_BYTES)),
+                )
+                .route(
+                    "/api/console/anti-sycophancy",
+                    post(post_anti_sycophancy).layer(DefaultBodyLimit::max(ANTI_SYC_MAX_BYTES)),
+                )
+                .route(
+                    "/api/console/council-socratic",
+                    post(post_council_socratic)
+                        .layer(DefaultBodyLimit::max(COUNCIL_SOCRATIC_MAX_BYTES)),
+                )
+                .layer(axum::middleware::from_fn(
+                    crate::company_os::require_company_api_auth,
+                )),
         )
         .merge(crate::company_os::router())
         .layer(from_fn_with_state(

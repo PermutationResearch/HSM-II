@@ -254,6 +254,7 @@ pub fn start_paperclip_reconcile_worker(_state: ConsoleState) {
 
 pub use daemon_scheduler::start_daemon_scheduler;
 pub use execution_controller::start_execution_controller_supervisor;
+pub(crate) use http_api::require_company_api_auth;
 pub(crate) use http_api::require_company_mutation_admission;
 pub(super) use http_api::{build_llm_vision_alignment_addon, derive_issue_key_prefix};
 pub use http_api::{
