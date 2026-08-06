@@ -486,6 +486,64 @@ async fn plan_frontier(
 
 #[cfg(test)]
 mod tests {
+
+    /// tbh.1 fail-closed default: seed a governed principal (agent + token +
+    /// scoped delegation) so mutating handlers are reachable in tests.
+    async fn governed_headers_for(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        name: &str,
+        scope: &str,
+    ) -> HeaderMap {
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active', role='owner' RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'worker','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let token = format!("hsmp_gov_{}_{}", name, Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4)",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(crate::company_os::work_package_governance::hash_principal_token(&token))
+        .bind(agent_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'delegation-root',$2,$3,now()+interval '1 hour',
+                       'company_agent',$4,'company_agent',$5)
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(scope)
+        .bind(grantor_id)
+        .bind(agent_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        headers
+    }
     use super::*;
 
     fn atom(key: &str, deps: &[&str]) -> PlanAtom {
@@ -517,6 +575,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("seed company");
+        let governed = governed_headers_for(&pool, company_id, "operator", crate::company_os::work_package_governance::SCOPE_TASKS).await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-goal-graph-test"),
             Some(pool.clone()),
@@ -525,7 +584,7 @@ mod tests {
         let (status, Json(resp)) = materialize_plan(
             State(state.clone()),
             Path(company_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(MaterializePlanBody {
                 goal_title: "Launch in Quebec".to_string(),
                 goal_description: None,
@@ -588,7 +647,7 @@ mod tests {
         let denied = materialize_plan(
             State(state),
             Path(company_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(MaterializePlanBody {
                 goal_title: "Cycle".to_string(),
                 goal_description: None,
@@ -664,13 +723,14 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
+        let governed = governed_headers_for(&pool, company_id, "operator", crate::company_os::work_package_governance::SCOPE_TASKS).await;
         let mut human = atom("approval", &[]);
         human.requires_human = true;
         let state = ConsoleState::new("/tmp/hsm-goal-human-frontier".into(), Some(pool));
         let (_, Json(response)) = materialize_plan(
             State(state),
             Path(company_id),
-            HeaderMap::new(),
+            governed.clone(),
             Json(MaterializePlanBody {
                 goal_title: "Human gated".into(),
                 goal_description: None,

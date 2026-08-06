@@ -16,14 +16,14 @@
 //! cannot be forged from outside.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
@@ -31,7 +31,7 @@ use crate::console::ConsoleState;
 
 use super::no_db;
 use super::work_package_governance::{
-    SCOPE_TASKS, redact_text, resolve_admin_principal_tx, resolve_principal_tx,
+    redact_text, resolve_admin_principal_tx, resolve_principal_tx, SCOPE_TASKS,
 };
 
 pub const SEND_RECEIPT_ACTION: &str = "authored_channel_send";
@@ -1290,7 +1290,8 @@ pub async fn heartbeat(
     now: DateTime<Utc>,
 ) -> Result<DateTime<Utc>, ChannelError> {
     let mut tx = pool.begin().await?;
-    let expires_at = heartbeat_tx(&mut tx, company_id, channel_id, principal, ttl_secs, now).await?;
+    let expires_at =
+        heartbeat_tx(&mut tx, company_id, channel_id, principal, ttl_secs, now).await?;
     tx.commit().await?;
     Ok(expires_at)
 }
@@ -2184,11 +2185,9 @@ mod tests {
             .await
             .expect("list bounded channels");
         assert_eq!(bounded.len(), 2);
-        assert!(
-            bounded
-                .iter()
-                .all(|channel| channel.company_id == company_a)
-        );
+        assert!(bounded
+            .iter()
+            .all(|channel| channel.company_id == company_a));
         assert!(bounded[0].created_at >= bounded[1].created_at);
 
         let clamped = list_channels(&pool, company_a, 0)
@@ -2303,20 +2302,18 @@ mod tests {
             visible.iter().map(|c| c.id).collect::<Vec<_>>(),
             vec![thread.id]
         );
-        assert!(
-            send_message(
-                &pool,
-                company_id,
-                direct.id,
-                "charlie",
-                "forged",
-                "no",
-                json!([]),
-                &EnvelopeScope::default()
-            )
-            .await
-            .is_err()
-        );
+        assert!(send_message(
+            &pool,
+            company_id,
+            direct.id,
+            "charlie",
+            "forged",
+            "no",
+            json!([]),
+            &EnvelopeScope::default()
+        )
+        .await
+        .is_err());
         assert!(
             read_since_for_principal(&pool, company_id, named.id, "charlie", -1, 10)
                 .await
@@ -2342,21 +2339,17 @@ mod tests {
                 .len(),
             1
         );
-        assert!(
-            acknowledge(&pool, company_id, message.id, "charlie")
-                .await
-                .is_err()
-        );
-        assert!(
-            acknowledge(&pool, company_id, message.id, "bob")
-                .await
-                .unwrap()
-        );
+        assert!(acknowledge(&pool, company_id, message.id, "charlie")
+            .await
+            .is_err());
+        assert!(acknowledge(&pool, company_id, message.id, "bob")
+            .await
+            .unwrap());
     }
 
     #[sqlx::test(migrations = "./migrations")]
     async fn membership_http_is_authenticated_authorized_and_receipt_backed(pool: PgPool) {
-        use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
+        use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
 
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -2393,6 +2386,31 @@ mod tests {
             .execute(&pool)
             .await
             .expect("token");
+            // tbh.1 fail-closed default: a live token is not authority on
+            // its own; every channel principal needs company_os:tasks.
+            let grantor_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active', role='owner' RETURNING id",
+            )
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .expect("grantor");
+            sqlx::query(
+                r#"INSERT INTO company_delegations
+                   (company_id,grantor,grantee,action_scope,expires_at,
+                    grantor_kind,grantor_id,grantee_kind,grantee_id)
+                   VALUES ($1,'delegation-root',$2,$3,now()+interval '1 hour',
+                           'company_agent',$4,'company_agent',$5)
+                   ON CONFLICT DO NOTHING"#,
+            )
+            .bind(company_id)
+            .bind(name)
+            .bind(super::super::work_package_governance::SCOPE_TASKS)
+            .bind(grantor_id)
+            .bind(agent_id)
+            .execute(&pool)
+            .await
+            .expect("delegation");
             let mut principal_headers = HeaderMap::new();
             principal_headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().expect("header"));
             headers.insert(name, principal_headers);
@@ -3022,16 +3040,12 @@ mod tests {
         assert_eq!(overdue[0]["message_id"], json!(m.id));
 
         // Ack once, then again (idempotent).
-        assert!(
-            acknowledge(&pool, company_id, m.id, "bob")
-                .await
-                .expect("ack")
-        );
-        assert!(
-            !acknowledge(&pool, company_id, m.id, "bob")
-                .await
-                .expect("re-ack")
-        );
+        assert!(acknowledge(&pool, company_id, m.id, "bob")
+            .await
+            .expect("ack"));
+        assert!(!acknowledge(&pool, company_id, m.id, "bob")
+            .await
+            .expect("re-ack"));
         assert_eq!(
             receipt_count(&pool, company_id, ACK_RECEIPT_ACTION).await,
             1
@@ -3192,12 +3206,10 @@ mod tests {
         assert_eq!(hidden.action, "hide");
         assert_eq!(hidden.sequence, 0);
         assert!(hidden.receipt_id.is_some());
-        assert!(
-            read_since(&pool, company_id, channel.id, -1, 10)
-                .await
-                .expect("read hidden")
-                .is_empty()
-        );
+        assert!(read_since(&pool, company_id, channel.id, -1, 10)
+            .await
+            .expect("read hidden")
+            .is_empty());
 
         let restored = moderate_message(
             &pool,
@@ -3231,12 +3243,10 @@ mod tests {
         .await
         .expect("expire");
         assert_eq!(expired.sequence, 2);
-        assert!(
-            read_since(&pool, company_id, channel.id, -1, 10)
-                .await
-                .expect("read expired")
-                .is_empty()
-        );
+        assert!(read_since(&pool, company_id, channel.id, -1, 10)
+            .await
+            .expect("read expired")
+            .is_empty());
         let mut tx = pool.begin().await.expect("moderation ledger transaction");
         let ledger = list_active_moderation_tx(&mut tx, company_id, channel.id, 100)
             .await
@@ -3382,7 +3392,7 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn moderation_http_requires_authenticated_admin_principal(pool: PgPool) {
-        use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
+        use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
 
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -3435,6 +3445,24 @@ mod tests {
             .execute(&pool)
             .await
             .expect("principal token");
+            // tbh.1 fail-closed default: moderation needs the tasks scope
+            // delegated; the owner grantor here is the seeded 'owner' agent.
+            sqlx::query(
+                r#"INSERT INTO company_delegations
+                   (company_id,grantor,grantee,action_scope,expires_at,
+                    grantor_kind,grantor_id,grantee_kind,grantee_id)
+                   VALUES ($1,'owner',$2,$3,now()+interval '1 hour',
+                           'company_agent',$4,'company_agent',$5)
+                   ON CONFLICT DO NOTHING"#,
+            )
+            .bind(company_id)
+            .bind(principal)
+            .bind(super::super::work_package_governance::SCOPE_TASKS)
+            .bind(owner_id)
+            .bind(principal_id)
+            .execute(&pool)
+            .await
+            .expect("delegation");
         }
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-channel-moderation"),

@@ -477,6 +477,64 @@ async fn evaluate_policy(
 
 #[cfg(test)]
 mod governance_boundary_tests {
+
+    /// tbh.1 fail-closed default: seed a governed principal (agent + token +
+    /// scoped delegation) so mutating handlers are reachable in tests.
+    async fn governed_headers_for(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        name: &str,
+        scope: &str,
+    ) -> HeaderMap {
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active', role='owner' RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'worker','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let token = format!("hsmp_gov_{}_{}", name, Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4)",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(crate::company_os::work_package_governance::hash_principal_token(&token))
+        .bind(agent_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'delegation-root',$2,$3,now()+interval '1 hour',
+                       'company_agent',$4,'company_agent',$5)
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(scope)
+        .bind(grantor_id)
+        .bind(agent_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        headers
+    }
     use super::*;
 
     #[sqlx::test(migrations = "./migrations")]
@@ -487,6 +545,7 @@ mod governance_boundary_tests {
         .fetch_one(&pool)
         .await
         .expect("seed company");
+        let governed = governed_headers_for(&pool, company_id, "operator", crate::company_os::work_package_governance::SCOPE_POLICY).await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-governance-boundary-test"),
             Some(pool.clone()),
@@ -495,7 +554,7 @@ mod governance_boundary_tests {
         let (_, response) = post_governance(
             State(state),
             Path(company_id),
-            axum::http::HeaderMap::new(),
+            governed.clone(),
             Json(PostGovBody {
                 actor: "operator".to_string(),
                 action: "boundary_test".to_string(),
@@ -522,9 +581,14 @@ mod governance_boundary_tests {
             response["event"]["payload"]["governance"]["auth_mode"],
             json!("forged")
         );
+        // tbh.1 fail-closed default: posting a governance event now requires a
+        // governed principal, so the receipt names a registered agent. The
+        // "unverified" actor_kind was only reachable while a tokenless caller
+        // could still write — that posture is gone. The forgery guard above
+        // (auth_mode != "forged") is what this test actually protects.
         assert_eq!(
             response["event"]["payload"]["governance"]["identity"]["actor_kind"],
-            json!("unverified")
+            json!("registered_agent")
         );
         let stored: SqlxJson<Value> = sqlx::query_scalar(
             "SELECT payload FROM governance_events WHERE company_id = $1 AND action = 'boundary_test'",
@@ -544,6 +608,7 @@ mod governance_boundary_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
+        let governed = governed_headers_for(&pool, company_id, "operator", crate::company_os::work_package_governance::SCOPE_POLICY).await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-governance-forgery-test"),
             Some(pool.clone()),
@@ -553,7 +618,7 @@ mod governance_boundary_tests {
         let (status, _) = post_governance(
             State(state),
             Path(company_id),
-            axum::http::HeaderMap::new(),
+            governed.clone(),
             Json(PostGovBody {
                 actor: "operator".into(),
                 action: "task_created".into(),
