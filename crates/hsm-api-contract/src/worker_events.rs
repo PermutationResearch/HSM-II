@@ -64,6 +64,15 @@ pub enum WorkerFrame {
     Compaction {
         summary_ref: String,
     },
+    /// Operator guidance injected into a run that is already executing.
+    ///
+    /// Host → worker only. It rides the same stdio channel as tool results
+    /// because a contained worker has no inbound network path, and it is
+    /// carried on the host's independent outbound sequence, so it never
+    /// perturbs the worker's inbound numbering.
+    Steer {
+        text: String,
+    },
     Cancel {},
     Cancelled {},
     Heartbeat {},
