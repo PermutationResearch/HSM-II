@@ -240,6 +240,11 @@ fn sample_config(rng: &mut StdRng) -> HsmRunnerConfig {
         session_compaction_enabled: rng.gen_bool(0.75),
         session_compaction_trigger_messages: rng.gen_range(8..=24),
         session_compaction_keep_tail_messages: rng.gen_range(2..=8),
+        // Held at the default rather than sampled: this harness never runs the
+        // paired collector, and sampling the divergence threshold would vary a
+        // knob that cannot affect its objective.
+        compaction_pair_divergence_threshold:
+            HsmRunnerConfig::default().compaction_pair_divergence_threshold,
     }
 }
 

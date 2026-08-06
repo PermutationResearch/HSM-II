@@ -19,7 +19,10 @@
 //! - Idempotency keys are `{session_id}:{turn}` per the Company OS
 //!   `CycleKey` contract.
 
-use hsm_agent_context::{ContextConfig, ContextManager, MessageRole, OutputPart, TranscriptItem};
+use hsm_agent_context::{
+    CompactionGate, ContextConfig, ContextManager, DeferredCompactor, DeferredConfig,
+    DeferredOutcome, MessageRole, OutputPart, SummaryProvider, TranscriptItem,
+};
 use hsm_agent_core::{
     AgentError, AgentEventKind, EventSink, Prompt, TurnCancellation, TurnExecutor,
 };
@@ -105,6 +108,30 @@ impl DurableTurnCursor {
     }
 }
 
+/// The deferred-compaction lane injected into the executor: the crate-side
+/// state machine plus the monolith-bound gate and summary provider. The
+/// executor drives it at turn boundaries; the gate remains the authority.
+pub struct DeferredCompactionLane {
+    compactor: DeferredCompactor,
+    gate: Arc<dyn CompactionGate + Send + Sync>,
+    provider: Arc<dyn SummaryProvider + Send + Sync>,
+}
+
+impl DeferredCompactionLane {
+    #[must_use]
+    pub fn new(
+        config: DeferredConfig,
+        gate: Arc<dyn CompactionGate + Send + Sync>,
+        provider: Arc<dyn SummaryProvider + Send + Sync>,
+    ) -> Self {
+        Self {
+            compactor: DeferredCompactor::new(config),
+            gate,
+            provider,
+        }
+    }
+}
+
 /// Turn executor dispatching through a capability-gated Tower retry stack.
 ///
 /// `S` is the base provider service (an HTTP adapter, or a fake in tests). It
@@ -120,6 +147,7 @@ where
     context: ContextManager,
     tools: Tools,
     tool_journal: Option<Arc<dyn ToolExecutionJournal>>,
+    deferred: Option<DeferredCompactionLane>,
     turn: u64,
     max_attempts: u32,
     max_model_calls: u32,
@@ -153,6 +181,7 @@ where
                 .build()
                 .expect("an empty tool registry is valid"),
             tool_journal: None,
+            deferred: None,
             turn: durable_cursor.last_allocated,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
             max_model_calls: DEFAULT_MAX_MODEL_CALLS,
@@ -195,6 +224,58 @@ where
     pub fn tool_journal(mut self, journal: Arc<dyn ToolExecutionJournal>) -> Self {
         self.tool_journal = Some(journal);
         self
+    }
+
+    /// Installs the deferred-compaction lane. Without it the executor never
+    /// compacts — only the receipted truncation paths run (status quo).
+    #[must_use]
+    pub fn deferred_compaction(mut self, lane: DeferredCompactionLane) -> Self {
+        self.deferred = Some(lane);
+        self
+    }
+
+    /// Drives the deferred lane once and emits a `context.compaction` event
+    /// for every significant outcome. Quiet states (idle/observing) stay
+    /// silent so the event stream carries signal, not polling noise.
+    fn drive_deferred(&mut self, events: &EventSink, phase: &str, forced: bool) {
+        let Some(lane) = &mut self.deferred else {
+            return;
+        };
+        let outcome = if forced {
+            lane.compactor
+                .force(&mut self.context, lane.gate.as_ref(), lane.provider.as_ref())
+        } else {
+            lane.compactor
+                .tick(&mut self.context, lane.gate.as_ref(), lane.provider.as_ref())
+        };
+        let payload = match &outcome {
+            DeferredOutcome::Idle
+            | DeferredOutcome::Observing { .. }
+            | DeferredOutcome::NotPlannable => None,
+            DeferredOutcome::Planned => Some(serde_json::json!({ "outcome": "planned" })),
+            DeferredOutcome::Repaired { misses } => {
+                Some(serde_json::json!({ "outcome": "repaired", "misses": misses }))
+            }
+            DeferredOutcome::Installed {
+                receipt,
+                validation,
+            } => Some(serde_json::json!({
+                "outcome": "installed",
+                "receipt": receipt,
+                "validation": validation,
+            })),
+            DeferredOutcome::Refused { reason } => {
+                Some(serde_json::json!({ "outcome": "refused", "reason": reason }))
+            }
+            DeferredOutcome::Invalidated => {
+                Some(serde_json::json!({ "outcome": "invalidated" }))
+            }
+        };
+        if let Some(mut payload) = payload {
+            payload["turn"] = serde_json::json!(self.turn);
+            payload["phase"] = serde_json::json!(phase);
+            drop(events.emit(AgentEventKind::ContextCompaction, payload));
+        }
     }
 
     /// Overrides the per-call attempt budget.
@@ -309,11 +390,21 @@ where
                 return Err(AgentError::Cancelled);
             }
             self.turn += 1;
+            // Over the actual window (not merely the compact threshold): the
+            // deferred lane must settle now — this is the blocking path.
+            if self.context.active_context_tokens() >= self.context.config().context_window_tokens {
+                self.drive_deferred(events, "pre_call", true);
+            }
             // Budgeting governs the committed history. Pending calls/results
             // belong to this atomic turn and are never rewritten before the
             // provider has consumed them.
             let trimmed = self.context.trim_tool_outputs_to_fit_window();
             if trimmed > 0 {
+                // Host contract: any external history mutation drops the
+                // pending candidate; the lane re-plans from live state.
+                if let Some(lane) = &mut self.deferred {
+                    lane.compactor.invalidate();
+                }
                 drop(events.emit(
                     AgentEventKind::ModelCallStarted,
                     serde_json::json!({
@@ -379,6 +470,9 @@ where
                 // History advances only after a final response. Any provider or
                 // tool-loop failure leaves no half-recorded exchange behind.
                 self.context.record_items(pending_transcript);
+                // Turn committed: drive the deferred lane (plan at the soft
+                // threshold, observe, validate, install through the gate).
+                self.drive_deferred(events, "turn_commit", false);
                 return Ok(response.message);
             }
             if response.tool_calls.len() > MAX_TOOL_CALLS_PER_RESPONSE {
