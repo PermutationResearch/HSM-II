@@ -1426,15 +1426,24 @@ async fn database_rejects_forged_control_receipt_and_control_mutation(pool: PgPo
         .execute(&mut *runtime)
         .await
         .unwrap();
-    let attacker_id: Uuid = sqlx::query_scalar(
+    // Same reasoning as the token mint below, one gate earlier again: hsm-7pr8
+    // slice 4 refuses privileged company_agents roles written by the runtime,
+    // so the runtime may not even be able to CREATE the attacker identity. That
+    // satisfies the invariant too, so tolerate it rather than reading a
+    // tightened posture as a regression.
+    sqlx::query("SAVEPOINT forged_runtime_agent")
+        .execute(&mut *runtime)
+        .await
+        .unwrap();
+    let attacker_agent = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO company_agents(company_id,name,role,status,adapter_config)
            VALUES($1,'runtime-attacker','admin','active','{}') RETURNING id"#,
     )
     .bind(company_id)
     .fetch_one(&mut *runtime)
-    .await
-    .unwrap();
+    .await;
     let attacker_token = "runtime-minted-canary-admin-token";
+    if let Ok(attacker_id) = attacker_agent {
     sqlx::query("SAVEPOINT forged_runtime_admin")
         .execute(&mut *runtime)
         .await
@@ -1472,6 +1481,11 @@ async fn database_rejects_forged_control_receipt_and_control_mutation(pool: PgPo
         );
     }
     sqlx::query("ROLLBACK TO SAVEPOINT forged_runtime_admin")
+        .execute(&mut *runtime)
+        .await
+        .unwrap();
+    }
+    sqlx::query("ROLLBACK TO SAVEPOINT forged_runtime_agent")
         .execute(&mut *runtime)
         .await
         .unwrap();
