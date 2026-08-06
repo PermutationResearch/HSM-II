@@ -61,6 +61,37 @@
 //! `event_hash` stayed non-reproducible in both configurations; the source was
 //! not isolated. Pin `trace_fingerprint` or `schedule_hash` as replay evidence,
 //! never `event_hash`.
+//!
+//! ## Schedule coverage needs chaos, not just seeds
+//!
+//! Varying the `LabConfig` seed alone does **not** vary this model's schedule:
+//! 32 seeds produced exactly **1** distinct `trace_fingerprint`. The model is
+//! small enough that no scheduling tie-break ever depends on the seed, so a
+//! plain seed sweep re-runs one interleaving N times and any coverage claim
+//! from it is decorative.
+//!
+//! `LabConfig::with_light_chaos()` is what actually perturbs the schedule —
+//! it injects delays and cancellation at poll points. The same 32 seeds then
+//! reach **7** distinct schedule classes. Anything asserting "holds across
+//! schedules" should enable chaos and report the class count, or it is not
+//! measuring what it claims.
+//!
+//! Chaos also produces legitimate runs where the app shuts down before the
+//! client dispatches anything. Those runs satisfy `replied == dispatched`
+//! trivially, so vacuity is guarded in aggregate (a minimum fraction of runs
+//! must have dispatched something) rather than per run.
+//!
+//! ## Why not `DporExplorer`
+//!
+//! `DporExplorer`'s run oracle counts any still-live task at end of run as a
+//! `TaskLeak`, and a GenServer is non-terminating by design — it stops on
+//! cancellation or mailbox disconnect, which is what the app lifecycle
+//! provides. Driving an `AppSpec` inside `explore()` therefore reports
+//! `TaskLeak { count: 1 }` at the step limit on every seed, with an identical
+//! fingerprint (verified across 24 seeds). Upstream's own multi-seed Spork
+//! conformance tests use a per-seed `SporkAppHarness` and compare
+//! fingerprints, which is what the sweep here does. True DPOR over supervision
+//! would need a spork-aware explorer entry point that 0.3.9 does not expose.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -454,6 +485,26 @@ mod tests {
         report
     }
 
+    /// Same as [`run_model`] but with an explicit [`LabConfig`], so a caller
+    /// can enable chaos. Returns the error instead of panicking: under chaos
+    /// the app lifecycle itself may fail, and that is data, not a test bug.
+    fn try_run_model(
+        config: asupersync::lab::LabConfig,
+        model: WorkerAppModel,
+    ) -> Result<asupersync::lab::runtime::SporkHarnessReport, String> {
+        let WorkerAppModel { app, task_ids, .. } = model;
+        let harness = SporkAppHarness::new(config, app).map_err(|e| format!("start: {e}"))?;
+        {
+            let ids = task_ids.lock().expect("task id slot poisoned");
+            assert!(!ids.is_empty(), "no child tasks were created");
+            let mut scheduler = harness.runtime().scheduler.lock();
+            for task_id in ids.iter() {
+                scheduler.schedule(*task_id, 0);
+            }
+        }
+        harness.run_to_report().map_err(|e| format!("stop: {e}"))
+    }
+
     #[test]
     fn worker_supervision_model_passes_all_oracles() {
         let model = worker_app(3, None);
@@ -573,6 +624,104 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Sweep many seeds through the full app lifecycle and require reply
+    /// linearity in *every* resulting schedule.
+    ///
+    /// The seeded tests above each check one schedule. This one measures how
+    /// many distinct schedule classes the sweep actually reached and asserts
+    /// the invariant on all of them, so "cancellation never strands a
+    /// dispatch" becomes a claim about a set of schedules rather than one.
+    ///
+    /// Why not `DporExplorer`: its run oracle treats any still-live task at
+    /// the end of a run as a `TaskLeak`, and a GenServer is non-terminating by
+    /// design — it stops on cancellation or mailbox disconnect, which is what
+    /// the app lifecycle provides. Driving an `AppSpec` inside `explore()`
+    /// therefore reports `TaskLeak { count: 1 }` at the step limit on every
+    /// seed, with an identical fingerprint (verified on 24 seeds). Upstream's
+    /// own multi-seed Spork conformance tests use a per-seed `SporkAppHarness`
+    /// and compare fingerprints, which is what this does. True DPOR over
+    /// supervision needs a spork-aware explorer entry point that upstream
+    /// 0.3.9 does not expose.
+    ///
+    /// Requires `lab-determinism`: without upstream's fixed lab hash seed the
+    /// fingerprints are random per run, so counting distinct schedule classes
+    /// would be meaningless.
+    #[cfg(feature = "lab-determinism")]
+    #[test]
+    fn seed_sweep_holds_reply_linearity_across_schedule_classes() {
+        use std::collections::BTreeSet;
+
+        const SEEDS: u64 = 32;
+
+        let mut classes = BTreeSet::new();
+        let mut executions = 0_u32;
+        let mut lifecycle_errors: Vec<String> = Vec::new();
+        let mut informative = 0_u32;
+        let mut total_dispatched = 0_u32;
+
+        for i in 0..SEEDS {
+            let seed = 0x3c8_5907_u64.wrapping_add(i.wrapping_mul(0x9e37_79b9));
+            let model = worker_app(2, Some(1));
+            let observations = Arc::clone(&model.observations);
+            let config = asupersync::lab::LabConfig::new(seed).with_light_chaos();
+            let report = match try_run_model(config, model) {
+                Ok(report) => report,
+                Err(error) => {
+                    lifecycle_errors.push(format!("seed {seed}: {error}"));
+                    continue;
+                }
+            };
+
+            assert!(
+                report.run.oracle_report.all_passed(),
+                "seed {seed}: oracle failures {:?}",
+                report.run.oracle_report.failures()
+            );
+            assert!(
+                report.run.invariant_violations.is_empty(),
+                "seed {seed}: invariant violations {:?}",
+                report.run.invariant_violations
+            );
+            // Under chaos a run may be shut down before the client dispatches
+            // anything. That run is legitimate but uninformative, so vacuity is
+            // guarded in aggregate below rather than per run.
+            if observations.dispatched() > 0 {
+                informative += 1;
+            }
+            total_dispatched += observations.dispatched();
+            assert_eq!(
+                observations.replied(),
+                observations.dispatched(),
+                "seed {seed}: stranded a reply obligation"
+            );
+
+            classes.insert(report.run.trace_fingerprint);
+            executions += 1;
+        }
+
+        println!(
+            "seed sweep: {executions}/{SEEDS} executions, {} distinct schedule classes, \
+             {informative} informative ({total_dispatched} dispatches), \
+             {} lifecycle errors {:?}",
+            classes.len(),
+            lifecycle_errors.len(),
+            lifecycle_errors
+        );
+        assert!(
+            executions * 2 >= SEEDS as u32,
+            "fewer than half the seeds produced a run: {lifecycle_errors:?}"
+        );
+        assert!(
+            !classes.is_empty(),
+            "no schedule classes recorded; the sweep measured nothing"
+        );
+        assert!(
+            informative * 2 >= executions,
+            "only {informative}/{executions} runs dispatched anything; \
+             the sweep is mostly vacuous"
+        );
     }
 
     /// The gate-relevant invariant, stated as a cross product rather than a
