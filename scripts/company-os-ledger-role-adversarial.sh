@@ -3,6 +3,19 @@
 # backup/restore, and the explicitly documented owner-rewrite residual.
 set -euo pipefail
 
+# macOS: without a pinned locale the postmaster dies during startup with
+#   FATAL: postmaster became multithreaded during startup
+#   HINT:  Set the LC_ALL environment variable to a valid locale.
+# because libc's locale resolution spawns a thread before Postgres forks, and
+# Postgres refuses to run multithreaded. Every cluster this script creates uses
+# initdb --no-locale (C collation), so pinning LC_ALL=C matches them exactly
+# rather than imposing a second, conflicting collation. Without this the whole
+# proof exits at its first `pg_ctl ... start` with only "could not start server"
+# on stdout, which reads as an environment problem rather than the one-variable
+# fix it is — and the tbh.1.2.3 acceptance clause that requires rerunning this
+# proof cannot be satisfied at all.
+export LC_ALL=C
+
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PG_BIN="${HSM_TEST_POSTGRES_BIN:-/opt/homebrew/opt/postgresql@16/bin}"
 for executable in initdb pg_ctl createdb psql pg_dump dropdb; do
