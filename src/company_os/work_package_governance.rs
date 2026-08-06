@@ -585,9 +585,12 @@ pub async fn bootstrap_owner_principal_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
 ) -> Result<OwnerBootstrap, sqlx::Error> {
+    // Through a SECURITY DEFINER routine: hsm-7pr8 slice 4 refuses privileged
+    // company_agents roles written directly by the runtime, because a column
+    // grant cannot restrict an inserted VALUE. The routine seeds the first
+    // owner and only the first.
     let owner_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO company_agents (company_id, name, role, title, status)
-           VALUES ($1, $2, 'owner', 'Company owner', 'active') RETURNING id"#,
+        "SELECT company_agent_seed_owner($1,$2)",
     )
     .bind(company_id)
     .bind(BOOTSTRAP_OWNER_PRINCIPAL)

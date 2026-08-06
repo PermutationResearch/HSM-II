@@ -2218,9 +2218,10 @@ pub(crate) async fn bootstrap_owner_principal_in_tx(
     }
 
     if !has_owner {
+        // SECURITY DEFINER (hsm-7pr8 slice 4): privileged roles cannot be
+        // written directly by the runtime role.
         sqlx::query(
-            r#"INSERT INTO company_agents (company_id, name, role, title, status)
-               VALUES ($1, $2, 'owner', 'Company owner', 'active')"#,
+            "SELECT company_agent_seed_owner($1,$2)",
         )
         .bind(company_id)
         .bind(OWNER)
