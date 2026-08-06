@@ -263,13 +263,19 @@ pub async fn revoke_signing_key(
 ///
 /// Fails closed on every ambiguity. The lookup is scoped by `company_id`, so a
 /// key belonging to another tenant reports `UnknownKey` rather than verifying.
-pub async fn verify_signed_event(
-    pool: &PgPool,
+/// Generic over the executor so a caller can verify inside the same
+/// transaction that writes the event — the write and its proof should commit
+/// or roll back together, never separately.
+pub async fn verify_signed_event<'e, E>(
+    executor: E,
     company_id: Uuid,
     domain: &[u8],
     payload: &Value,
     envelope: SignedEnvelope<'_>,
-) -> Result<VerifiedSigner, SignatureError> {
+) -> Result<VerifiedSigner, SignatureError>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     let row = sqlx::query_as::<
         _,
         (
@@ -290,7 +296,7 @@ pub async fn verify_signed_event(
     )
     .bind(company_id)
     .bind(envelope.key_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?
     .ok_or(SignatureError::UnknownKey)?;
 

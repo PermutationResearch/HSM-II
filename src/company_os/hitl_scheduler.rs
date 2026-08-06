@@ -116,6 +116,38 @@ pub struct RecordOverrideBody {
     #[serde(default)]
     pub context: Value,
     pub workflow_id: Option<Uuid>,
+    /// `company_signing_keys.key_id` of the principal asserting this override.
+    #[serde(default)]
+    pub signing_key_id: Option<String>,
+    /// Detached Ed25519 signature over [`hitl_override_signing_payload`].
+    #[serde(default)]
+    pub signature_base64: Option<String>,
+}
+
+/// The exact facts a signer covers when authorising an override.
+///
+/// Both the client and the handler build the payload through this function —
+/// if they disagree by so much as a field name, nothing verifies, so there
+/// must be exactly one definition of it.
+///
+/// Deliberately only the *asserted* facts. `company_id` is bound structurally
+/// by `signing_payload`, `direction` is derived server-side from the decision
+/// pair, and the actor is established by which key verified rather than by
+/// anything the payload claims about itself.
+pub fn hitl_override_signing_payload(
+    action_kind: &str,
+    os_decision: &str,
+    human_override: &str,
+    context: &Value,
+    workflow_id: Option<Uuid>,
+) -> Value {
+    json!({
+        "action_kind": action_kind,
+        "context": context,
+        "human_override": human_override,
+        "os_decision": os_decision,
+        "workflow_id": workflow_id,
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -229,13 +261,54 @@ async fn record_override(
     )
     .await?;
 
+    // An override may only be presented as signed if both halves are present;
+    // the column CHECK enforces the same pairing at rest.
+    let signed = match (&body.signing_key_id, &body.signature_base64) {
+        (Some(key_id), Some(signature)) => Some((key_id.clone(), signature.clone())),
+        (None, None) => None,
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "signing_key_id and signature_base64 must be supplied together"
+                })),
+            ))
+        }
+    };
+
+    // KNOWN GAP, deliberately: unsigned overrides are accepted by default, so
+    // the signing lane can be adopted incrementally. Companies opt in via
+    // `work_package_policy.require_signed_hitl_overrides`. When the default
+    // flips to true, `unsigned_overrides_are_accepted_by_default` fails — that
+    // failure is the signal the posture moved, not a regression. Same shape
+    // tbh.1 used to close the `enforce_delegation` fail-open.
+    let require_signature = super::work_package_governance::policy_setting_named_tx(
+        &mut tx,
+        body.company_id,
+        "require_signed_hitl_overrides",
+        "HSM_COMPANY_REQUIRE_SIGNED_HITL_OVERRIDES",
+        false,
+    )
+    .await
+    .map_err(db_err)?;
+    if require_signature.effective && signed.is_none() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "this company requires human overrides to be signed",
+                "policy": "require_signed_hitl_overrides",
+            })),
+        ));
+    }
+
     // Insert override event
-    let event_id: Uuid = sqlx::query_scalar(
+    let (event_id, recorded_at): (Uuid, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
         r#"
         INSERT INTO hitl_override_events
-            (company_id, user_ref, action_kind, os_decision, human_override, direction, context, workflow_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-        RETURNING id
+            (company_id, user_ref, action_kind, os_decision, human_override, direction, context, workflow_id,
+             signing_key_id, signature_base64)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        RETURNING id, created_at
         "#,
     )
     .bind(body.company_id)
@@ -246,9 +319,58 @@ async fn record_override(
     .bind(&direction)
     .bind(&body.context)
     .bind(body.workflow_id)
+    .bind(signed.as_ref().map(|(key_id, _)| key_id.as_str()))
+    .bind(signed.as_ref().map(|(_, signature)| signature.as_str()))
     .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
+
+    // Verified inside the transaction and against the row's own server-assigned
+    // `created_at`. A client-supplied timestamp would let a stolen key be used
+    // after revocation while claiming an instant from before it, and verifying
+    // outside the transaction would let the record commit without its proof.
+    if let Some((key_id, signature)) = signed.as_ref() {
+        let payload = hitl_override_signing_payload(
+            &body.action_kind,
+            &body.os_decision,
+            &body.human_override,
+            &body.context,
+            body.workflow_id,
+        );
+        let signer = super::event_signatures::verify_signed_event(
+            &mut *tx,
+            body.company_id,
+            super::event_signatures::DOMAIN_HITL_OVERRIDE,
+            &payload,
+            super::event_signatures::SignedEnvelope {
+                key_id,
+                signature_base64: signature,
+                recorded_at,
+            },
+        )
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": format!("override signature rejected: {e}") })),
+            )
+        })?;
+
+        // The signature proves someone holding that key signed these facts. It
+        // does not by itself prove they are the principal the row is recorded
+        // against — without this check, any key holder could sign an override
+        // that lands attributed to whoever presented the request token.
+        if signer.principal != actor {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "override signature belongs to a different principal",
+                    "signed_by": signer.principal,
+                    "recorded_as": actor,
+                })),
+            ));
+        }
+    }
 
     // Load or create the preference, then apply learning
     let pref =
@@ -1026,6 +1148,306 @@ mod mutation_authorization_tests {
             )
             .await,
             StatusCode::UNAUTHORIZED
+        );
+    }
+}
+
+#[cfg(test)]
+mod override_signature_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{HeaderValue, Method, Request, StatusCode as Code};
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+    use ed25519_dalek::{Signer, SigningKey};
+    use tower::ServiceExt;
+
+    use super::super::event_signatures::{
+        payload_digest, register_signing_key, signing_payload, verify_signed_event, SignedEnvelope,
+        DOMAIN_HITL_OVERRIDE,
+    };
+
+    struct Fixture {
+        company_id: Uuid,
+        owner_token: String,
+        signing: SigningKey,
+        public_key: String,
+    }
+
+    async fn fixture(pool: &PgPool, slug: &str, require_signature: bool) -> Fixture {
+        let policy = if require_signature {
+            r#"jsonb_build_object('work_package_policy',
+                 jsonb_build_object('require_signed_hitl_overrides',true))"#
+        } else {
+            "'{}'::jsonb"
+        };
+        let company_id: Uuid = sqlx::query_scalar(&format!(
+            "INSERT INTO companies(slug,display_name,metadata) VALUES($1,$1,{policy}) RETURNING id"
+        ))
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        let bootstrap = super::super::work_package_api::bootstrap_owner_principal(
+            pool, company_id, true,
+        )
+        .await
+        .unwrap();
+        let owner_token = bootstrap["principal_token"].as_str().unwrap().to_string();
+
+        let signing = SigningKey::from_bytes(&[42u8; 32]);
+        let public_key = BASE64.encode(signing.verifying_key().to_bytes());
+
+        Fixture {
+            company_id,
+            owner_token,
+            signing,
+            public_key,
+        }
+    }
+
+    fn headers(token: &str, company_id: Uuid) -> (String, String) {
+        (token.to_string(), company_id.to_string())
+    }
+
+    fn sign_override(fx: &Fixture, body: &Value) -> String {
+        let payload = hitl_override_signing_payload(
+            body["action_kind"].as_str().unwrap(),
+            body["os_decision"].as_str().unwrap(),
+            body["human_override"].as_str().unwrap(),
+            &body["context"],
+            None,
+        );
+        BASE64.encode(
+            fx.signing
+                .sign(&signing_payload(
+                    DOMAIN_HITL_OVERRIDE,
+                    fx.company_id,
+                    &payload_digest(&payload),
+                ))
+                .to_bytes(),
+        )
+    }
+
+    async fn post_override(pool: &PgPool, fx: &Fixture, body: Value, dir: &str) -> Code {
+        let state = ConsoleState::new(std::path::PathBuf::from(dir), Some(pool.clone()));
+        let (token, company) = headers(&fx.owner_token, fx.company_id);
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/company/hitl/record-override")
+            .header("content-type", "application/json")
+            .header(
+                super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                HeaderValue::from_str(&token).unwrap(),
+            )
+            .header(
+                super::super::http_api::PRINCIPAL_COMPANY_HEADER,
+                HeaderValue::from_str(&company).unwrap(),
+            )
+            .body(Body::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap();
+        router()
+            .with_state(state)
+            .oneshot(request)
+            .await
+            .unwrap()
+            .status()
+    }
+
+    fn override_body(fx: &Fixture) -> Value {
+        json!({
+            "company_id": fx.company_id,
+            "user_ref": "ignored-server-derives-actor",
+            "action_kind": "tool_execution",
+            "os_decision": "pause",
+            "human_override": "confirmed",
+            "context": {"note": "operator approved the deploy"},
+        })
+    }
+
+    async fn stored_signature(pool: &PgPool, company_id: Uuid) -> (Option<String>, Option<String>) {
+        sqlx::query_as::<_, (Option<String>, Option<String>)>(
+            "SELECT signing_key_id, signature_base64 FROM hitl_override_events WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_signed_override_is_stored_and_independently_verifiable(pool: PgPool) {
+        let fx = fixture(&pool, "hitl-sig-happy", false).await;
+        register_signing_key(
+            &pool, fx.company_id, "owner", "company_agent", None, &fx.public_key, "test", None,
+            None,
+        )
+        .await
+        .expect("register the operator's key");
+
+        let mut body = override_body(&fx);
+        let signature = sign_override(&fx, &body);
+        body["signing_key_id"] = json!(super::super::event_signatures::key_id_for(&fx.public_key));
+        body["signature_base64"] = json!(signature);
+
+        assert_eq!(
+            post_override(&pool, &fx, body.clone(), "/tmp/hsm-hitl-sig-happy").await,
+            Code::OK
+        );
+
+        let (key_id, stored) = stored_signature(&pool, fx.company_id).await;
+        let key_id = key_id.expect("the key id is persisted");
+        let stored = stored.expect("the signature is persisted");
+
+        // The property that matters: an auditor with only the database can
+        // re-establish who authorised this, without trusting the writer.
+        let (recorded_at, action_kind, os_decision, human_override, context) = sqlx::query_as::<
+            _,
+            (
+                chrono::DateTime<chrono::Utc>,
+                String,
+                String,
+                String,
+                Value,
+            ),
+        >(
+            "SELECT created_at, action_kind, os_decision, human_override, context
+               FROM hitl_override_events WHERE company_id=$1",
+        )
+        .bind(fx.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let signer = verify_signed_event(
+            &pool,
+            fx.company_id,
+            DOMAIN_HITL_OVERRIDE,
+            &hitl_override_signing_payload(
+                &action_kind,
+                &os_decision,
+                &human_override,
+                &context,
+                None,
+            ),
+            SignedEnvelope {
+                key_id: &key_id,
+                signature_base64: &stored,
+                recorded_at,
+            },
+        )
+        .await
+        .expect("the stored record re-verifies from the database alone");
+        assert_eq!(signer.principal, "owner");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn unsigned_overrides_are_accepted_by_default(pool: PgPool) {
+        // KNOWN GAP, pinned deliberately. Signing is opt-in while the lane is
+        // adopted, so this asserts the CURRENT posture, not the desired one.
+        // When the default flips to required, this assertion fails — and that
+        // failure is the signal the posture moved, not a regression. Same
+        // pattern tbh.1 used to close the enforce_delegation fail-open.
+        let fx = fixture(&pool, "hitl-sig-default-open", false).await;
+        assert_eq!(
+            post_override(&pool, &fx, override_body(&fx), "/tmp/hsm-hitl-sig-open").await,
+            Code::OK
+        );
+        let (key_id, signature) = stored_signature(&pool, fx.company_id).await;
+        assert!(key_id.is_none() && signature.is_none());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_enforcing_company_refuses_an_unsigned_override(pool: PgPool) {
+        let fx = fixture(&pool, "hitl-sig-enforced", true).await;
+        assert_eq!(
+            post_override(&pool, &fx, override_body(&fx), "/tmp/hsm-hitl-sig-enforced").await,
+            Code::FORBIDDEN
+        );
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM hitl_override_events WHERE company_id=$1")
+                .bind(fx.company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(count, 0, "a refused override must leave no record");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_tampered_override_is_refused_and_leaves_no_record(pool: PgPool) {
+        let fx = fixture(&pool, "hitl-sig-tamper", false).await;
+        register_signing_key(
+            &pool, fx.company_id, "owner", "company_agent", None, &fx.public_key, "test", None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let signed_body = override_body(&fx);
+        let signature = sign_override(&fx, &signed_body);
+
+        // Sign "confirmed", submit "blocked" — the decision flip the whole
+        // lane exists to make impossible.
+        let mut submitted = signed_body;
+        submitted["human_override"] = json!("blocked");
+        submitted["signing_key_id"] =
+            json!(super::super::event_signatures::key_id_for(&fx.public_key));
+        submitted["signature_base64"] = json!(signature);
+
+        assert_eq!(
+            post_override(&pool, &fx, submitted, "/tmp/hsm-hitl-sig-tamper").await,
+            Code::FORBIDDEN
+        );
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM hitl_override_events WHERE company_id=$1")
+                .bind(fx.company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            count, 0,
+            "the insert must roll back with its rejected signature"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_signature_from_a_different_principal_is_refused(pool: PgPool) {
+        let fx = fixture(&pool, "hitl-sig-wrong-principal", false).await;
+        // A validly signed payload, but the key belongs to someone else. The
+        // row would otherwise be attributed to whoever presented the token.
+        register_signing_key(
+            &pool,
+            fx.company_id,
+            "some-other-agent",
+            "company_agent",
+            None,
+            &fx.public_key,
+            "test",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let mut body = override_body(&fx);
+        let signature = sign_override(&fx, &body);
+        body["signing_key_id"] = json!(super::super::event_signatures::key_id_for(&fx.public_key));
+        body["signature_base64"] = json!(signature);
+
+        assert_eq!(
+            post_override(&pool, &fx, body, "/tmp/hsm-hitl-sig-wrong-principal").await,
+            Code::FORBIDDEN
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_half_supplied_signature_is_refused(pool: PgPool) {
+        let fx = fixture(&pool, "hitl-sig-half", false).await;
+        let mut body = override_body(&fx);
+        body["signing_key_id"] = json!("k_whatever");
+        assert_eq!(
+            post_override(&pool, &fx, body, "/tmp/hsm-hitl-sig-half").await,
+            Code::BAD_REQUEST
         );
     }
 }
