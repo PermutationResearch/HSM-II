@@ -53,15 +53,36 @@ const MAX_MESSAGES_PER_SENDER_PER_MINUTE: i64 = 30;
 const MAX_PRESENCE_TTL_SECS: i64 = 300;
 const DEFAULT_PRESENCE_TTL_SECS: i64 = 60;
 
+/// Scoped to the installing test's company: these statics are process-global
+/// while `cargo test` runs one test per core, so an unscoped barrier is also
+/// visible to the ~20 other tests sending messages concurrently and can pair
+/// two unrelated senders.
 #[cfg(test)]
 static SEND_BETWEEN_LOCKS_BARRIER: tokio::sync::Mutex<
-    Option<std::sync::Arc<tokio::sync::Barrier>>,
+    Option<(Uuid, std::sync::Arc<tokio::sync::Barrier>)>,
 > = tokio::sync::Mutex::const_new(None);
 
 #[cfg(test)]
 pub(crate) static MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER: tokio::sync::Mutex<
     Option<std::sync::Arc<tokio::sync::Barrier>>,
 > = tokio::sync::Mutex::const_new(None);
+
+/// Wait on a test-injected interleaving barrier, but never indefinitely.
+///
+/// An unpaired wait does not just stall its own test: it stalls inside the
+/// production send path while holding `pg_advisory_xact_lock`, so the run
+/// leaves a backend idle in transaction, pinning the vacuum horizon until
+/// someone kills it by hand. Bounding the wait turns a silent hung run into a
+/// named failure.
+#[cfg(test)]
+async fn wait_for_test_barrier(barrier: &tokio::sync::Barrier, label: &str) {
+    if tokio::time::timeout(std::time::Duration::from_secs(30), barrier.wait())
+        .await
+        .is_err()
+    {
+        panic!("test interleaving barrier `{label}` was never paired within 30s");
+    }
+}
 
 #[derive(Debug)]
 pub enum ChannelError {
@@ -753,7 +774,7 @@ async fn send_message_with_reply_tx(
         {
             let barrier = MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await.clone();
             if let Some(barrier) = barrier {
-                barrier.wait().await;
+                wait_for_test_barrier(&barrier, "message_before_channel_lock").await;
             }
         }
         let channel_exists: Option<Uuid> = sqlx::query_scalar(
@@ -781,8 +802,10 @@ async fn send_message_with_reply_tx(
     #[cfg(test)]
     {
         let barrier = SEND_BETWEEN_LOCKS_BARRIER.lock().await.clone();
-        if let Some(barrier) = barrier {
-            barrier.wait().await;
+        if let Some((scoped_company, barrier)) = barrier {
+            if scoped_company == company_id {
+                wait_for_test_barrier(&barrier, "send_between_locks").await;
+            }
         }
     }
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
@@ -3590,8 +3613,10 @@ mod tests {
         let alice_scope = EnvelopeScope::default();
         let bob_scope = EnvelopeScope::default();
 
-        *SEND_BETWEEN_LOCKS_BARRIER.lock().await =
-            Some(std::sync::Arc::new(tokio::sync::Barrier::new(2)));
+        *SEND_BETWEEN_LOCKS_BARRIER.lock().await = Some((
+            company_id,
+            std::sync::Arc::new(tokio::sync::Barrier::new(2)),
+        ));
         let (alice, bob) = tokio::join!(
             send_message(
                 &pool,
