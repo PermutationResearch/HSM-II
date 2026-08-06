@@ -319,6 +319,21 @@ fn auth_ref(auth: &Value) -> Option<&Value> {
     (!auth.is_null()).then_some(auth)
 }
 
+/// Auth modes that identify the platform acting on its own timer rather than a
+/// caller presenting a credential.
+///
+/// Safe to exempt from delegation enforcement because they are not
+/// caller-reachable: every HTTP entry point derives its auth context from
+/// `resolve_principal_tx`, which reads the principal-token HEADER and never the
+/// request body, so no client can present one of these strings.
+///
+/// An internal tick has no bearer to scope. Labelling it `unscoped_bearer` and
+/// denying it means a company that enables delegation enforcement silently
+/// loses its scheduled wakes — a latent defect that became the default when
+/// bead hsm-verified-local-identity-ledger-convergence-tbh.1 made
+/// `enforce_delegation` fail closed.
+pub(crate) const PLATFORM_INTERNAL_AUTH_MODES: &[&str] = &["daemon_scheduler_internal"];
+
 async fn enforce_delegation_or_deny<'p>(
     mut tx: Transaction<'p, Postgres>,
     company_id: Uuid,
@@ -332,7 +347,13 @@ async fn enforce_delegation_or_deny<'p>(
         .and_then(|d| d.get("mode"))
         .and_then(Value::as_str)
         == Some("unscoped_bearer");
-    if !(enforced && unscoped) {
+    // governance_context_tx FLATTENS the auth map into the context, so the key
+    // is "auth_mode" at the top level — not nested under "auth".
+    let platform_internal = governance
+        .get("auth_mode")
+        .and_then(Value::as_str)
+        .is_some_and(|mode| PLATFORM_INTERNAL_AUTH_MODES.contains(&mode));
+    if !(enforced && unscoped) || platform_internal {
         return Ok(tx);
     }
     insert_governance_tx(
@@ -3389,6 +3410,76 @@ deny:
         let g = gate(state.clone()).await;
         assert_eq!(g["trailing_clean_streak"], json!(2));
         assert_eq!(g["promotion_ready"], json!(true));
+    }
+
+    /// The platform-internal delegation exemption must not be reachable from
+    /// an HTTP caller.
+    ///
+    /// `PLATFORM_INTERNAL_AUTH_MODES` lets the scheduler's own timer fire a
+    /// wake without a delegation. That is only sound because every HTTP entry
+    /// point builds its auth context from `resolve_principal_tx`, which reads
+    /// the principal-token HEADER — a request body can never set `auth_mode`.
+    /// This pins the consequence: a tokened principal WITHOUT a delegation is
+    /// still refused, so the exemption did not widen into a bypass.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn platform_internal_exemption_does_not_reach_http_callers(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('wake-exemption', 'Wake Exemption') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let agent_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO company_agents (company_id,name,role,status) VALUES ($1,'waker','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // A live principal token, deliberately WITHOUT any delegation.
+        let token = "hsmp_wake_exemption_probe";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES ($1,'waker',$2,'test','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            token,
+        ))
+        .bind(agent_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().unwrap());
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-wake-exemption"),
+            Some(pool.clone()),
+        );
+
+        // The body carries an auth_mode that matches the internal allowlist
+        // verbatim. It must be ignored: auth is header-derived.
+        let refused = persist_daemon_wake(
+            State(state),
+            Path(company_id),
+            headers,
+            Json(wake_body(
+                "waker",
+                json!({ "kind": "manual", "auth_mode": "daemon_scheduler_internal" }),
+            )),
+        )
+        .await
+        .expect_err("an undelegated HTTP caller must not inherit the platform exemption");
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
+
+        let denials: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action=$2",
+        )
+        .bind(company_id)
+        .bind(RECEIPT_WORK_PACKAGE_DENIED)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(denials, 1, "the refusal must leave a denial receipt");
     }
 
     #[sqlx::test(migrations = "./migrations")]
