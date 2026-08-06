@@ -73,6 +73,7 @@ pub mod dynamic_workflow;
 mod env_flags;
 mod eval_harness;
 mod eval_packs;
+pub mod event_signatures;
 pub mod execution_controller;
 pub mod execution_log;
 mod executor_bridge;
