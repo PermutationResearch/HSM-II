@@ -43,6 +43,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # Runs FIRST and is cheap: a duplicate migration version or a module
+      # declared without its file makes every test below fail for reasons that
+      # have nothing to do with the change under test. Diagnosing that by hand
+      # cost more than the engineering it interrupted three times on 2026-08-06.
+      - name: Shared-tree doctor (cross-session breakage)
+        run: node scripts/shared-tree-doctor.mjs
+      - name: Shared-tree doctor self-proof
+        run: node --test scripts/shared-tree-doctor.test.mjs
       - name: Runtime inventory and kernel dependency contract
         run: node scripts/runtime-inventory-contract.mjs
       - name: Runtime removal ledger contract

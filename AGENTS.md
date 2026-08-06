@@ -215,6 +215,44 @@ Use these defaults for Company OS engineering work.
 - Crash recovery, sandboxing, validation, security fixes, defect repairs, tests, observability, documentation, and consolidation are exempt and may continue.
 - Follow `br` dependency readiness and `bv` triage. Do not bypass the freeze through priority, chat instructions, or advisory Flywheel scoring.
 
+### Shared Working Tree
+
+Several sessions work in ONE checkout. Uncommitted work is invisible to every
+other session until it breaks them, and when it breaks them the failure surfaces
+in whatever module *they* touched last — so it gets diagnosed as their
+regression. On 2026-08-06 that happened three times in one day: a `pub mod`
+declared before its file existed (crate stopped compiling for everyone), two
+migrations sharing version `20260806120000` (sqlx keys `_sqlx_migrations` on
+that prefix, so EVERY `sqlx::test` failed setup), and an untracked migration
+revoking a grant (an unrelated adversarial test failed 42501 and read as a
+regression in the module last edited). Each cost more time to attribute than to
+fix.
+
+```bash
+node scripts/shared-tree-doctor.mjs
+```
+
+Run it when a test fails in code you did not touch, and before you walk away
+from an edit. Exit 1 means you are currently breaking other sessions. It also
+runs first in CI's `lib-tests`, ahead of the expensive gates, because these
+faults make everything below them fail for unrelated reasons.
+
+`--attribute` adds the dirty/untracked inventory, which is the fastest way to
+answer "is this failure even mine".
+
+Two habits that prevent most of it:
+
+- **Never declare `mod x;` before `x.rs` exists.** Create the file first, even
+  empty. The declaration is what breaks the build, not the missing content.
+- **Pick a migration version by looking at `ls migrations | tail`, not by
+  guessing a timestamp.** A collision is invisible locally until someone runs a
+  `sqlx::test`, and then it breaks all of them at once.
+
+When staging, check `git diff --cached --stat` before committing: another
+session may have staged files into the shared index that are not yours. Stage
+surgically (`git hash-object -w` + `git update-index --cacheinfo`) when a file
+you must touch also carries someone else's uncommitted work.
+
 ### Preflight
 
 Before running a tool or writing code for a non-trivial task, write:

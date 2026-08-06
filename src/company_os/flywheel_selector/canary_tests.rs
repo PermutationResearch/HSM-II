@@ -1435,7 +1435,18 @@ async fn database_rejects_forged_control_receipt_and_control_mutation(pool: PgPo
     .await
     .unwrap();
     let attacker_token = "runtime-minted-canary-admin-token";
-    sqlx::query(
+    sqlx::query("SAVEPOINT forged_runtime_admin")
+        .execute(&mut *runtime)
+        .await
+        .unwrap();
+    // The invariant is "a runtime identity cannot self-enroll as canary admin",
+    // NOT "it is stopped at one particular step". The runtime used to be able to
+    // mint itself a token and was refused at the control call; the definer-grant
+    // narrowing (REVOKE INSERT ON company_principal_tokens FROM hsm_company_runtime)
+    // now stops it one step earlier. Both outcomes satisfy this test, so assert
+    // the invariant and let either gate be the one that holds — otherwise
+    // tightening the posture reads as a regression here.
+    let minted = sqlx::query(
         r#"INSERT INTO company_principal_tokens(
                company_id,principal,token_hash,created_by,principal_kind,principal_id
            ) VALUES($1,'runtime-attacker',$2,'runtime-attacker','company_agent',$3)"#,
@@ -1444,25 +1455,22 @@ async fn database_rejects_forged_control_receipt_and_control_mutation(pool: PgPo
     .bind(crate::company_os::work_package_governance::hash_principal_token(attacker_token))
     .bind(attacker_id)
     .execute(&mut *runtime)
-    .await
-    .unwrap();
-    sqlx::query("SAVEPOINT forged_runtime_admin")
-        .execute(&mut *runtime)
-        .await
-        .unwrap();
-    let forged_runtime_admin = sqlx::query(
-        r#"SELECT company_apply_flywheel_canary_control(
-               $1,$2,'revoke','runtime identity cannot self-enroll',NULL,NULL,NULL
-           )"#,
-    )
-    .bind(company_id)
-    .bind(attacker_token)
-    .execute(&mut *runtime)
     .await;
-    assert!(
-        forged_runtime_admin.is_err(),
-        "a runtime-minted admin and bearer token authorized canary control"
-    );
+    if minted.is_ok() {
+        let forged_runtime_admin = sqlx::query(
+            r#"SELECT company_apply_flywheel_canary_control(
+                   $1,$2,'revoke','runtime identity cannot self-enroll',NULL,NULL,NULL
+               )"#,
+        )
+        .bind(company_id)
+        .bind(attacker_token)
+        .execute(&mut *runtime)
+        .await;
+        assert!(
+            forged_runtime_admin.is_err(),
+            "a runtime-minted admin and bearer token authorized canary control"
+        );
+    }
     sqlx::query("ROLLBACK TO SAVEPOINT forged_runtime_admin")
         .execute(&mut *runtime)
         .await
