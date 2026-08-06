@@ -44,12 +44,26 @@ sidecar does **not** close it; only quitting the host app does. `overlay` mode h
 
 ## Usage
 
+From nothing to a board on screen:
+
+```bash
+./scripts/start.sh
+```
+
+It installs dependencies, builds, compiles the native panel, starts `hsm_console` if Company OS
+is not already answering, asks which company to show, and runs. Every step is skipped when
+already satisfied, so it is also the normal way to start it day to day. Set `HSM_COMPANY_ID` to
+skip the prompt. Needs Node 22+, macOS with the Xcode command line tools for the floating panel
+(without them it still serves the page for a browser), and a Company OS to talk to.
+
+### Doing it by hand
+
 ```bash
 npm install
 npm run build            # or use `node --import tsx/esm src/index.ts` during development
 
-# start here: checks Node, the API, your company id, and a real read — and if no company id
-# is set, lists the ones this API can serve
+# checks Node, the API, your company id, and a real read — and if no company id is set,
+# lists the ones this API can serve
 node dist/index.js doctor
 export HSM_COMPANY_ID=<one of the ids it printed>
 ```
