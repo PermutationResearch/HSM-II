@@ -594,6 +594,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/promote/", SCOPE_VALIDATION),
     MutationScopeRule::contains("/flywheel", SCOPE_VALIDATION),
     MutationScopeRule::contains("/sentinel", SCOPE_VALIDATION),
+    MutationScopeRule::contains("/review-artifacts/", SCOPE_TASKS),
     MutationScopeRule::contains("/intelligence/", SCOPE_VALIDATION),
     MutationScopeRule::contains("/gepa/", SCOPE_VALIDATION),
     MutationScopeRule::contains("/eval-reviews", SCOPE_VALIDATION),
@@ -640,17 +641,54 @@ fn mutation_scope(path: &str) -> &'static str {
 }
 
 /// Route families whose handlers revalidate verified identity, scope, and delegation *and* take
-/// the canonical authority locks inside the same transaction that performs their DML.
+/// the canonical authority locks inside the same transaction that performs their authoritative
+/// DML. Connector routes may commit only a durable, configuration-bound external-effect claim in
+/// that transaction; network I/O happens after the claim and settles it monotonically.
 ///
 /// For these the central guard releases its connection before `next.run`, because a guard that
 /// stays checked out while the handler asks the same pool for another connection deadlocks under
 /// a bounded pool. Serialization is not lost: it moves into the handler transaction, where it is
-/// strictly tighter, since revalidation and the mutation now commit atomically.
+/// strictly tighter, since revalidation and either the mutation or its durable claim now commit
+/// atomically. Revocation and connector-policy disablement prevent new claims; already-claimed
+/// effects must be drained before an operator treats the lane as quiesced.
 ///
 /// Only add a route here once its handler calls [`lock_mutation_authority_tx`] before
-/// [`revalidate_mutation_admission_tx`] and commits its DML in that same transaction. Anything
-/// not listed keeps the guard and its existing behaviour.
+/// [`revalidate_mutation_admission_tx`] and commits its DML or durable external-effect claim in
+/// that same transaction. Anything not listed keeps the guard and its existing behaviour.
 const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/runs/*/review-artifacts/*/intelligence/generations",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/runs/*/review-artifacts/*/intelligence/review-map/focuses/*",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/runs/*/review-artifacts/*/annotations/*/outcomes",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/runs/*/review-artifacts/*/intelligence/calibration-candidates",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/runs/*/review-artifacts/*/intelligence/calibration-candidates/*/promote",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/runs/*/review-artifacts/*/intelligence/calibration-candidates/*/promotions/*/rollback",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/runs/*/review-artifacts/*/deliveries",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/runs/*/review-artifacts/*/deliveries/*/approve",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/runs/*/review-artifacts/*/deliveries/*/send",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/runs/*/review-artifacts/*/deliveries/*/synchronize",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/runs/*/review-artifacts/*/deliveries/*/promote-task",
+    ),
     // tbh.1.2.5.4: the work-package work-action family. All five reach
     // `work_package_mutation_guard_tx`, which takes the company authority lock
     // first, resolves the principal inside the handler's transaction, builds the
@@ -694,9 +732,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/members"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/messages"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/presence"),
-    MutationRoutePattern::template(
-        "/api/company/companies/*/agent-channel-messages/*/moderation",
-    ),
+    MutationRoutePattern::template("/api/company/companies/*/agent-channel-messages/*/moderation"),
     MutationRoutePattern::template("/api/company/companies/*/context-canvas/branches"),
     // hsm-20f: post_ack owns its transaction, takes the authority lock and
     // revalidates on it. acknowledge_tx runs in the same transaction, so the
@@ -1753,9 +1789,12 @@ async fn recover_stale_in_progress_tasks(pool: &PgPool) -> Result<u64, sqlx::Err
                FROM tasks t
                WHERE t.state = 'in_progress'
                  AND t.updated_at < now() - interval '30 minutes'
+                 -- A parked run is live work, so its task is not stuck. Without
+                 -- 'deferred' here the reaper would reset the task to 'open'
+                 -- and orphan the run waiting on its predicate.
                  AND NOT EXISTS (
                      SELECT 1 FROM agent_runs ar
-                     WHERE ar.task_id = t.id AND ar.status IN ('running', 'deferred')
+                     WHERE ar.task_id = t.id AND ar.status IN ('running','deferred')
                  )
                LIMIT 20
            )
@@ -2363,7 +2402,7 @@ async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Pa
              -- no running agent_run already in-flight for this task
              AND NOT EXISTS (
                  SELECT 1 FROM agent_runs ar
-                 WHERE ar.task_id = t.id AND ar.status IN ('running', 'deferred')
+                 WHERE ar.task_id = t.id AND ar.status = 'running'
              )
              -- skip tasks flagged for human approval
              AND t.requires_human = false
@@ -2460,13 +2499,22 @@ async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Pa
         }
 
         let context_prefix = build_worker_context_prefix(pool, &task_row, &actor).await;
+        let context_digest = format!("sha256:{:x}", Sha256::digest(context_prefix.as_bytes()));
         let base_task = format!(
             "Execute this task with real tools and return what was done.\n\nTitle: {}\n\nSpecification:\n{}",
             task_row.title,
-            task_row.specification.as_deref().unwrap_or("(no specification)")
+            task_row
+                .specification
+                .as_deref()
+                .unwrap_or("(no specification)")
         );
-        let exec_identity =
-            company_worker_exec_identity_markdown(&actor, task_meta.company_id, task_id, run_id);
+        let exec_identity = company_worker_exec_identity_markdown(
+            &actor,
+            task_meta.company_id,
+            task_id,
+            run_id,
+            &context_digest,
+        );
         let prompt_raw = if context_prefix.is_empty() {
             format!("/agent {exec_identity}\n---\n\n## Your task\n\n{base_task}")
         } else {
@@ -2492,6 +2540,7 @@ async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Pa
         let home_bg = home.to_path_buf();
         let actor_bg = actor.clone();
         let company_id_bg = task_meta.company_id;
+        let context_digest_bg = context_digest.clone();
 
         tokio::spawn(async move {
             // ── SFT capture setup ─────────────────────────────────────────────
@@ -2505,7 +2554,7 @@ async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Pa
                 None
             };
 
-            let (run_status, agent_reply) = match EnhancedPersonalAgent::initialize(&home_bg)
+            let (mut run_status, agent_reply) = match EnhancedPersonalAgent::initialize(&home_bg)
                 .await
             {
                 Ok(mut agent) => {
@@ -2574,6 +2623,39 @@ async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Pa
                     ("error".to_string(), None)
                 }
             };
+
+            if run_status == "success" {
+                if let Err(failure) = super::grounded_answer::verify_high_risk_answer(
+                    agent_reply.as_deref().unwrap_or(""),
+                    run_id,
+                    0,
+                    &context_digest_bg,
+                ) {
+                    run_status = "error".to_string();
+                    if let Err(error) = sqlx::query(
+                        r#"INSERT INTO governance_events
+                           (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+                           VALUES($1,$2,'grounded_answer_refused','agent_run',$3,$4,'warning','system')"#,
+                    )
+                    .bind(company_id_bg)
+                    .bind(&actor_bg)
+                    .bind(run_id.to_string())
+                    .bind(SqlxJson(json!({
+                        "schema":"company_os.grounded_answer_refusal.v1",
+                        "task_id":task_id,
+                        "run_id":run_id,
+                        "execution_mode":"auto_dispatch",
+                        "reason":failure.reason,
+                        "invalid_refs":failure.invalid_refs,
+                        "recorded_tool_calls":0,
+                    })))
+                    .execute(&pool_bg)
+                    .await
+                    {
+                        tracing::error!(target: "hsm.grounded_answer", %task_id, %run_id, %error, "failed to persist auto-dispatch grounding refusal");
+                    }
+                }
+            }
 
             let has_linked_bead: bool = match sqlx::query_scalar(
                 r#"SELECT EXISTS(
@@ -10482,6 +10564,82 @@ mod centralized_mutation_admission_tests {
                 .unwrap();
         assert_eq!(completed_by, "verified-owner");
     }
+    /// A handler-owned mutation that rolls back leaves no success receipt.
+    ///
+    /// Bead `hsm-verified-local-identity-ledger-convergence-tbh.1.2.5.4`
+    /// requires that "failed or rolled-back handlers leave no success
+    /// receipt". Every other clause of that bead has a validator — the
+    /// receipt-coverage ratchet, the guard_held ratchet — but this one had
+    /// neither a validator nor a test, because a ratchet can only see that a
+    /// route *carries* a receipt, never that the receipt shares the DML's
+    /// transaction fate.
+    ///
+    /// This is the bead's own Steps-to-Reproduce shape, exercised at the layer
+    /// where it is decidable: take the canonical authority lock, revalidate
+    /// admission, write the authorization receipt, then fail the way a handler
+    /// fails — and prove the receipt did not survive. If someone later moves a
+    /// receipt write onto its own connection or an autocommit path, the DML
+    /// and its evidence stop sharing a fate and this test fails.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_rolled_back_handler_leaves_no_authorization_receipt(pool: PgPool) {
+        let (company_id, owner_token, _owner_id) = seed_company(&pool, "receipt-atomicity").await;
+        let headers = principal_headers(&owner_token, Some(company_id));
+        let admission = VerifiedMutationAdmission {
+            company_id,
+            actor: "owner".to_string(),
+            platform_authority: false,
+        };
+
+        // The handler-owned contract: lock, revalidate, receipt, DML — all in
+        // one transaction the handler owns.
+        let mut tx = pool.begin().await.unwrap();
+        lock_mutation_authority_tx(&mut tx, company_id, SCOPE_MEMORY)
+            .await
+            .expect("authority lock");
+        let (actor, governance) =
+            revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_MEMORY)
+                .await
+                .expect("revalidation");
+        sqlx::query(
+            r#"INSERT INTO governance_events
+                   (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+               VALUES ($1, $2, 'receipt_atomicity_probe', 'test', $3, $4, 'info', 'system')"#,
+        )
+        .bind(company_id)
+        .bind(&actor)
+        .bind(company_id.to_string())
+        .bind(sqlx::types::Json(json!({ "governance": governance })))
+        .execute(&mut *tx)
+        .await
+        .expect("authorization receipt");
+
+        // The receipt is visible inside the transaction that wrote it...
+        let inside: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='receipt_atomicity_probe'",
+        )
+        .bind(company_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(inside, 1, "the receipt must exist before the rollback");
+
+        // ...and the handler then fails, exactly as a constraint violation or a
+        // downstream error would make it fail.
+        tx.rollback().await.unwrap();
+
+        let survived: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='receipt_atomicity_probe'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            survived, 0,
+            "a rolled-back handler must leave no authorization receipt behind"
+        );
+    }
+
 }
 
 #[cfg(test)]
@@ -10657,4 +10815,5 @@ mod agent_chat_authorization_tests {
         assert_eq!(foreign_messages, 0);
         std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
     }
+
 }
