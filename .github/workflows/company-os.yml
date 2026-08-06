@@ -16,6 +16,10 @@ on:
       - "docs/company-os/**"
       - "config/company-os-harness-constitution.json"
       - "config/company-os-instruction-line-baseline.json"
+      # tbh.1.2.3: the mutation-auth gate reads this document, so a change that
+      # weakens a classification must itself trigger the gate. Without it the
+      # only file an attacker-or-a-hurry would edit is the one CI ignores.
+      - "config/company-os-mutation-auth-classifications.json"
       - "infrastructure/docker/**"
       - "migrations/**"
       - "scripts/company-os*"
@@ -41,6 +45,10 @@ on:
       - "docs/company-os/**"
       - "config/company-os-harness-constitution.json"
       - "config/company-os-instruction-line-baseline.json"
+      # tbh.1.2.3: the mutation-auth gate reads this document, so a change that
+      # weakens a classification must itself trigger the gate. Without it the
+      # only file an attacker-or-a-hurry would edit is the one CI ignores.
+      - "config/company-os-mutation-auth-classifications.json"
       - "infrastructure/docker/**"
       - "migrations/**"
       - "scripts/company-os*"
@@ -85,6 +93,18 @@ jobs:
         run: node scripts/check-sqlx-bind-arity.mjs
       - name: sqlx bind arity self-tests
         run: node --test scripts/check-sqlx-bind-arity.test.mjs
+      # Bead tbh.1.2.3. The mutation-authorization inventory was a hand-run gate:
+      # nothing re-ran it after a merge, so "no unexplained mutation route" and the
+      # guard_held_across_handler ratchet held only as long as someone remembered.
+      # It is pure static analysis over the served routers plus the classification
+      # document, so it needs no database and belongs with the other contract gates.
+      # It fails closed on an unexplained route, a stale or unbound classification,
+      # a handler-owned route that stopped taking the authority lock, and on any
+      # rise in the guard-held ratchet.
+      - name: Mutation authorization inventory
+        run: node scripts/company-os-mutation-auth-inventory.mjs --check
+      - name: Mutation authorization inventory self-tests
+        run: node --test scripts/company-os-mutation-auth-inventory.test.mjs
       - name: Pinned reads on agent-writable-file mediators
         run: bash scripts/check-pinned-reads.sh
       - name: Pinned reads self-tests
