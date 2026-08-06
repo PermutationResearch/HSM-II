@@ -32,6 +32,13 @@ const reachesCentralAdmission = (path) =>
 // `/api/company/` must never become a way to escape the requirement, or registering a
 // route under any other prefix would silently bypass this gate entirely.
 const scopeExempt = (row) => !reachesCentralAdmission(row.path) && Boolean(row.classification)
+
+// Phrases by which a guard_release argument asserts the route makes no durable write.
+// The assertion is what gets verified below — an argument resting on something else
+// (an advisory lock ordering the writes it does make, say) is not caught by this and
+// should not be: the check tests the claim actually made, not a blanket rule.
+const WRITE_FREE_CLAIM =
+  /commits nothing|writes nothing durable|performs no (?:database )?mutation|no durable write/i
 const classificationPath = join(root, 'config/company-os-mutation-auth-classifications.json')
 const apiContractSource = readFileSync(join(root, 'crates/company-os-api/src/http.rs'), 'utf8')
 const routeConstants = new Map(
@@ -259,6 +266,27 @@ for (const [file, defs] of defsByFile) {
     functionEntries.set(key, { file, name, fn })
     functionRefs.set(name, [...(functionRefs.get(name) ?? []), key])
   }
+}
+
+// Bodies of the functions a given body calls, resolved one level deep and ACROSS
+// files. The handler-owned binding check resolves same-file delegates only, which is
+// right for it — but a claim about what a route WRITES has to follow the call, because
+// a helper in another module is exactly where the rewind-restore write was (tbh.1.2.3).
+// Callee names are extracted from the body first and then looked up, so this stays
+// proportional to the calls made rather than to the size of the function index.
+const calledHelperBodies = (body, selfName) => {
+  const bodies = []
+  const seen = new Set([selfName])
+  for (const match of body.matchAll(/\b([a-z_][A-Za-z0-9_]*)\s*\(/g)) {
+    const name = match[1]
+    if (seen.has(name)) continue
+    seen.add(name)
+    for (const key of functionRefs.get(name) ?? []) {
+      const entry = functionEntries.get(key)
+      if (entry) bodies.push(entry.fn.body)
+    }
+  }
+  return bodies
 }
 const guardedFunctions = new Set(
   [...functionEntries]
@@ -523,6 +551,22 @@ for (const entry of nonMutatingPatterns) {
       }
       if (!Array.isArray(release.evidence) || release.evidence.length === 0) {
         classificationErrors.push(`guard_release has no source evidence: ${row.handler}`)
+      }
+      // tbh.1.2.3: pinning evidence strings proves the argument still DESCRIBES live
+      // code; it does not prove the argument is TRUE. The rewind-restore entry asserted
+      // the handler was write-free while a helper one call away committed a refusal
+      // receipt, and every existing check passed. So when an argument makes the
+      // write-free claim, verify that claim against the code it describes — including
+      // one level of called helpers resolved ACROSS files, because the handler body
+      // alone is exactly where the false argument hid.
+      if (WRITE_FREE_CLAIM.test(release.reason ?? '')) {
+        const bodies = [fn?.body ?? '', ...calledHelperBodies(fn?.body ?? '', row.handler)]
+        if (bodies.some((body) => /\.commit\s*\(/.test(body))) {
+          classificationErrors.push(
+            'guard_release argument claims this route performs no durable write, but a commit is '
+            + `reachable from its handler or a helper it calls: ${row.method} ${row.path} ${row.handler}`,
+          )
+        }
       }
     }
     if (matchesHandlerOwned(row.method, row.path)) {
