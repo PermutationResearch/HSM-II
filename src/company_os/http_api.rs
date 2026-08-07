@@ -10386,21 +10386,18 @@ mod centralized_mutation_admission_tests {
             "POST",
             "/api/company/companies/44444444-4444-4444-4444-444444444444/agent-channels"
         ));
-        // Every route ending in `/rollback` that exists today owns its admission. The registry
-        // still matches whole templates rather than the `/rollback` suffix — proven by the
-        // unregistered path below, not by this list.
+        // Every route ending in `/rollback` is now handler-owned. This list used to carry a
+        // real non-owned sibling as the counterexample for "whole templates, never suffixes",
+        // and admission-control/overrides/rollback was it until zwzy D1 (06a9d5a) moved it:
+        // rollback_override now takes lock_mutation_authority_tx inside its own transaction and
+        // revalidates through require_company_admin in that same transaction, which is exactly
+        // what registration asserts. Pinning the old posture made this test fail for a change it
+        // does not describe.
         for owned_rollback in [
             "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/context-repo/rollback",
             "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/self-improvement/patch-versions/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/rollback",
             "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/promotion-experiments/cccccccc-cccc-cccc-cccc-cccccccccccc/rollback",
             "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/runtime-policy/versions/dddddddd-dddd-dddd-dddd-dddddddddddd/rollback",
-            // hsm-5w6j: this one is handler-owned too. `rollback_override` takes
-            // `lock_mutation_authority_tx` itself (admission_control.rs:1415), as do its two
-            // admin-only siblings. It does NOT call `revalidate_mutation_admission_tx` — admin
-            // authority is the model there, not delegation scope — and this test previously read
-            // that absence as "centrally guarded" and asserted the opposite of the registry.
-            // Leaving it to the central guard makes the guard take a lock the handler already
-            // holds, which is the deadlock the assertion below warns about.
             "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/admission-control/overrides/rollback",
         ] {
             assert!(
@@ -10408,14 +10405,17 @@ mod centralized_mutation_admission_tests {
                 "{owned_rollback} owns its admission and must be registered, or the guard deadlocks it"
             );
         }
-        // The registry keys on whole templates, so an unregistered route does not become
-        // handler-owned merely by ending in `/rollback`.
+        // With no non-owned sibling left, the suffix property is asserted against the mechanism
+        // instead of against whichever real route happens not to have migrated yet — the
+        // contingency that broke the previous form. An unregistered family ending in the same
+        // segment must not match, so a `contains`/`ends_with` implementation fails here even
+        // when every real `/rollback` route is legitimately owned.
         assert!(
             !handler_owns_admission(
                 "POST",
-                "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/context-repo/nested/rollback"
+                "/api/company/companies/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/not-a-registered-family/rollback"
             ),
-            "an unregistered /rollback path must keep the central guard"
+            "an unregistered family ending in /rollback must not suffix-match into the registry"
         );
         // A `*` stands for exactly one segment and must not swallow a longer path.
         assert!(!handler_owns_admission(

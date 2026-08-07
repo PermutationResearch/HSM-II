@@ -44,5 +44,8 @@ pub use attempt::{
     BoundaryOutcome, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
     TransportError,
 };
-pub use executor::{DurableTurnCursor, ProviderTurnExecutor, ToolAdmission, ToolExecutionJournal};
+pub use executor::{
+    DeferredCompactionLane, DurableTurnCursor, ProviderTurnExecutor, ToolAdmission,
+    ToolExecutionJournal,
+};
 pub use retry::{ProviderRetryPolicy, RecoveryCapability};

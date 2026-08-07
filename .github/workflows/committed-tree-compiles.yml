@@ -1,6 +1,7 @@
 name: Committed tree compiles
 
-# Prove that what is COMMITTED builds — not what happens to sit in a working tree.
+# Prove that what is COMMITTED builds and runs — not what happens to sit in a
+# working tree.
 #
 # Bead hsm-nc6j. Everyone develops in a checkout carrying uncommitted work, and a
 # dirty tree compiles for reasons that are not in git, so a commit can reference a
@@ -11,6 +12,13 @@ name: Committed tree compiles
 #
 # Feature branches are included deliberately. Gating only main and PRs is what let
 # a non-compiling HEAD survive long enough to block an incident rebuild.
+#
+# The second job exists because compiling is necessary but NOT sufficient, and
+# hsm-nc6j's own closing note asks for it. hsm-q9sc: a clean worktree at the branch
+# tip compiled, exit 0 — and the binary built from it then refused to START against
+# the database, first on a fail-closed role-membership check whose expectation list
+# was uncommitted, then on a migration the database had and the binary lacked. A
+# green compile gate passed the entire time the system was unrunnable.
 
 on:
   push:
@@ -19,13 +27,16 @@ on:
       - "**/*.rs"
       - "**/Cargo.toml"
       - "Cargo.lock"
+      - "migrations/**"
       - "scripts/check-committed-tree-compiles.sh"
+      - "scripts/check-committed-tree-starts.sh"
       - ".github/workflows/committed-tree-compiles.yml"
   pull_request:
     paths:
       - "**/*.rs"
       - "**/Cargo.toml"
       - "Cargo.lock"
+      - "migrations/**"
   workflow_dispatch:
 
 concurrency:
@@ -63,3 +74,57 @@ jobs:
         env:
           HSM_COMMITTED_TREE_TARGET_DIR: ${{ runner.temp }}/committed-tree-target
         run: ./scripts/check-committed-tree-compiles.sh HEAD
+
+  committed-tree-starts:
+    # Gated on the compile job: this one pays for a full binary link, and every
+    # failure the cheap gate catches would surface here as the same error after
+    # several more minutes.
+    needs: committed-tree-compiles
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        # pgvector, not plain postgres: the ledger bootstrap creates the vector
+        # extension, and stock postgres:16 cannot.
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: hsm
+          POSTGRES_PASSWORD: hsm
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hsm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install stable
+
+      - name: Install psql client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Cache cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ runner.temp }}/committed-starts-target
+          key: committed-starts-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: committed-starts-${{ runner.os }}-
+
+      # The runner's cluster is fresh, so the gate provisions the whole role
+      # graph itself — capability roles, per-run LOGIN principals, and the four
+      # admin/inherit/set edges the validator expects — then drops its principals
+      # on exit. Roles are cluster-global and survive DROP DATABASE.
+      - name: Check the committed tree starts
+        env:
+          HSM_STARTUP_GATE_TARGET_DIR: ${{ runner.temp }}/committed-starts-target
+          HSM_STARTUP_GATE_PG_BASE: postgres://hsm:hsm@127.0.0.1:5432
+        run: ./scripts/check-committed-tree-starts.sh HEAD

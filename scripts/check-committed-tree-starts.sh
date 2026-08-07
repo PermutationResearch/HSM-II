@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# Prove that what is COMMITTED *starts* — not merely that it compiles.
+#
+# Why this exists (bead hsm-nc6j's own closing note, and hsm-q9sc): compiling is
+# necessary but not sufficient, and this repo has the receipts.
+# hsm-head-does-not-compile-arity-igeo was fixed and verified — a clean worktree at
+# the branch tip compiled, exit 0. A binary built from that same verified-compiling
+# tree then REFUSED TO START against the live database, twice over:
+#
+#   - crates/company-os-core/src/database.rs fails closed on an unexpected role
+#     membership, and the expectation update was uncommitted.
+#   - the database carried migration 20260805130000, absent from that binary's
+#     embedded set: "previously applied but is missing in the resolved migrations".
+#
+# A green compile gate passed the entire time the system was unrunnable, which is
+# precisely the condition that caused the outage: the only working console was a
+# working-tree artifact nobody could reconstruct.
+#
+#   scripts/check-committed-tree-starts.sh            # HEAD
+#   scripts/check-committed-tree-starts.sh <rev>
+#
+# Run scripts/check-committed-tree-compiles.sh first — it fails in seconds on the
+# cheap cases, where this one pays for a full binary link before learning anything.
+#
+# Needs a reachable PostgreSQL the connecting role may CREATE DATABASE on. In CI
+# that is the pgvector/pgvector:pg16 service company-os.yml already runs.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+REV="${1:-HEAD}"
+PG_BASE="${HSM_STARTUP_GATE_PG_BASE:-postgres://hsm:hsm@127.0.0.1:5432}"
+TREE="$(git rev-parse "$REV^{tree}")"
+LABEL="$REV ($(git rev-parse --short "$REV"))"
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/committed-starts-XXXXXX")"
+TARGET="${HSM_STARTUP_GATE_TARGET_DIR:-$WORK/target}"
+SCRATCH_DB="hsm_startup_gate_$$_${RANDOM}"
+SUFFIX="$$_${RANDOM}"
+CAPABILITIES=(migration_owner runtime executor reconciler readonly)
+CONSOLE_PID=""
+
+cleanup() {
+  [[ -n "$CONSOLE_PID" ]] && kill "$CONSOLE_PID" 2>/dev/null && wait "$CONSOLE_PID" 2>/dev/null || true
+  # Terminate stragglers before DROP, or it fails 55006 "is being accessed by
+  # other users" and leaves the scratch database behind on every run.
+  psql "$PG_BASE/postgres" -qAt -c \
+    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$SCRATCH_DB'" \
+    >/dev/null 2>&1 || true
+  psql "$PG_BASE/postgres" -q -c "DROP DATABASE IF EXISTS $SCRATCH_DB" >/dev/null 2>&1 || true
+  # Roles are cluster-global and survive DROP DATABASE, so a gate that only drops
+  # the database leaks a LOGIN principal per run — and the validator refuses to
+  # start once duplicates accumulate on a lane. Drop them after the database, or
+  # DROP ROLE fails on objects still owned inside it.
+  #
+  # Names are rebuilt from CAPABILITIES/SUFFIX rather than collected as the lanes
+  # are created: lane_url runs inside $( ), so anything it appends to an array
+  # lives and dies in that subshell and cleanup would silently drop nothing.
+  for cap in "${CAPABILITIES[@]}"; do
+    psql "$PG_BASE/postgres" -q -c "DROP ROLE IF EXISTS gate_${cap}_login_${SUFFIX}" >/dev/null 2>&1 || true
+  done
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+command -v psql >/dev/null || { echo "FAIL: psql is not on PATH"; exit 2; }
+psql "$PG_BASE/postgres" -qAt -c 'SELECT 1' >/dev/null 2>&1 || {
+  echo "FAIL: cannot reach PostgreSQL at ${PG_BASE%%:*}://…  (set HSM_STARTUP_GATE_PG_BASE)"; exit 2; }
+
+echo "==> extracting $LABEL into a clean tree"
+git archive "$TREE" | tar -x -C "$WORK"
+# No .env is extracted — it is gitignored — so the gate cannot inherit a developer's
+# credentials or, worse, their HSM_COMPANY_API_ALLOW_NO_AUTH=1. Every setting the
+# binary sees below is one this script chose.
+
+echo "==> building hsm_console from committed content"
+( cd "$WORK" && CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR="$TARGET" \
+    cargo build --bin hsm_console --quiet ) || {
+  echo; echo "FAIL: $LABEL does not build. Run check-committed-tree-compiles.sh for the diagnosis."
+  exit 1; }
+CONSOLE="$TARGET/debug/hsm_console"
+
+echo "==> provisioning capability roles and scratch database $SCRATCH_DB"
+
+# ── Provision the five authority lanes ───────────────────────────────────────
+# Startup rejects a missing executor, reconciliation or read-only URL, shared
+# runtime credentials, and auto-migration without a separate migration URL. There
+# is no single-URL mode: a runtime connection cannot execute executor-only
+# procedures, so cloning it advertises a lane that is actually broken. Every
+# connection also rejects a LOGIN that is INHERIT, superuser, create-role,
+# create-database, replication or bypass-RLS.
+#
+# Capability roles are cluster-global and deliberately live OUTSIDE migrations —
+# a transactional restore does not recreate them — so the gate creates any that
+# are missing and reuses the rest. Its LOGIN principals are per-run and dropped
+# on exit, so the gate never borrows an operator's credentials and never leaves
+# one behind. Contract: docs/company-os/DATABASE_ROLE_AND_TERMINAL_RECEIPTS.md.
+GATE_PW="g$(head -c 18 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+adm() { psql "$PG_BASE/postgres" -q -v ON_ERROR_STOP=1 -c "$1"; }
+admdb() { psql "$PG_BASE/$SCRATCH_DB" -q -v ON_ERROR_STOP=1 -c "$1"; }
+
+NOAUTH="NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+for cap in migration_owner runtime executor reconciler readonly; do
+  adm "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='hsm_company_$cap')
+       THEN CREATE ROLE hsm_company_$cap NOLOGIN $NOAUTH; END IF; END \$\$;"
+done
+for r in hsm_vcs_ledger_owner hsm_vcs_ledger_client hsm_vcs_broker hsm_review_ledger_owner; do
+  adm "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='$r')
+       THEN CREATE ROLE $r NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT; END IF; END \$\$;"
+done
+adm "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='hsm_admin')
+     THEN CREATE ROLE hsm_admin NOLOGIN BYPASSRLS; END IF; END \$\$;"
+# These four edges are the ONLY intentional admin/inherit/set edges in the graph.
+# The validator hardcodes exactly this set (company-os-core database.rs) and fails
+# closed on any extra or any missing one, so the options are spelled out rather
+# than left to defaults — that mismatch is precisely the hsm-q9sc refusal-to-start.
+adm "GRANT hsm_vcs_ledger_owner, hsm_vcs_ledger_client, hsm_vcs_broker, hsm_review_ledger_owner
+     TO hsm_company_migration_owner WITH ADMIN OPTION, INHERIT TRUE, SET TRUE;"
+
+# The migration owner owns the database, so it owns `public` through
+# pg_database_owner. Migration 20260803200000 grants CREATE on that schema to
+# hsm_review_ledger_owner, which only its owner may do.
+psql "$PG_BASE/postgres" -q -v ON_ERROR_STOP=1 \
+  -c "CREATE DATABASE $SCRATCH_DB OWNER hsm_company_migration_owner" >/dev/null
+
+lane_url() { # capability -> a fresh NOINHERIT login principal bound to it
+  local cap="$1" login="gate_${1}_login_${SUFFIX}"
+  adm "CREATE ROLE $login LOGIN NOINHERIT $NOAUTH PASSWORD '$GATE_PW';"
+  # Live LOGIN edges are non-delegable, non-inheriting and set-role-only. The
+  # validator checks admin/inherit/set on every edge, so these are not defaults.
+  adm "GRANT hsm_company_$cap TO $login WITH INHERIT FALSE, SET TRUE;"
+  echo "postgres://$login:$GATE_PW@${PG_BASE#postgres://*@}/$SCRATCH_DB"
+}
+export HSM_COMPANY_OS_MIGRATION_DATABASE_URL="$(lane_url migration_owner)"
+export HSM_COMPANY_OS_DATABASE_URL="$(lane_url runtime)"
+export HSM_COMPANY_OS_EXECUTOR_DATABASE_URL="$(lane_url executor)"
+export HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL="$(lane_url reconciler)"
+export HSM_COMPANY_OS_READ_ONLY_DATABASE_URL="$(lane_url readonly)"
+
+admdb "GRANT USAGE, CREATE ON SCHEMA public TO hsm_company_migration_owner;"
+admdb "GRANT USAGE, CREATE ON SCHEMA public TO hsm_vcs_ledger_owner;"
+admdb "CREATE EXTENSION IF NOT EXISTS vector;"
+export HSM_COMPANY_OS_AUTO_MIGRATE=1
+export HSM_COMPANY_API_BEARER_TOKEN="startup-gate-$RANDOM$RANDOM"
+unset HSM_COMPANY_API_ALLOW_NO_AUTH   # the bypass fails OPEN; never let it decide this gate
+export HSMII_HOME="$WORK/.hsmii"
+
+# ── 1. Migrations apply to an empty database, and the role validator accepts ──
+# This is the half that a compile gate can never reach. It fails on a migration
+# the database has but the binary lacks, on a duplicate version, and on the
+# fail-closed role-membership check whose expectation list lives in Rust.
+echo "==> applying migrations from empty (--migrate-only)"
+if ! MIGRATE_LOG="$( "$CONSOLE" --migrate-only 2>&1 )"; then
+  echo; echo "FAIL: $LABEL cannot migrate a fresh database."
+  echo "$MIGRATE_LOG" | tail -20 | sed 's/^/    /'
+  exit 1
+fi
+echo "    migrations applied"
+
+# ── 2. It actually boots and serves ──────────────────────────────────────────
+port_free() { ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+PORT=""
+for _ in $(seq 1 40); do
+  candidate=$(( 20000 + RANDOM % 20000 ))
+  if port_free "$candidate"; then PORT="$candidate"; break; fi
+done
+[[ -n "$PORT" ]] || { echo "FAIL: no free port found"; exit 2; }
+
+echo "==> booting hsm_console on 127.0.0.1:$PORT"
+"$CONSOLE" --port "$PORT" >"$WORK/console.log" 2>&1 &
+CONSOLE_PID=$!
+
+READY=0
+for _ in $(seq 1 60); do
+  if ! kill -0 "$CONSOLE_PID" 2>/dev/null; then
+    echo; echo "FAIL: hsm_console exited during startup."
+    tail -25 "$WORK/console.log" | sed 's/^/    /'
+    exit 1
+  fi
+  if curl -fsS -m 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then READY=1; break; fi
+  sleep 1
+done
+[[ "$READY" == "1" ]] || {
+  echo; echo "FAIL: hsm_console never became healthy within 60s."
+  tail -25 "$WORK/console.log" | sed 's/^/    /'; exit 1; }
+echo "    /health responded"
+
+# ── 3. The bearer is actually enforced, not merely configured ────────────────
+# hsm-cjq0 shipped a correct fix that was inert in practice because the bypass was
+# on. Asserting only the happy path would have passed then too.
+code() { curl -s -o /dev/null -w '%{http_code}' -m 5 "$@"; }
+UNAUTH="$(code "http://127.0.0.1:$PORT/api/company/companies")"
+if [[ "$UNAUTH" == "200" ]]; then
+  echo; echo "FAIL: an unauthenticated read of /api/company/companies returned 200."
+  echo "      Transport auth is not enforcing. This is the hsm-8op1 condition."
+  exit 1
+fi
+echo "    unauthenticated read refused ($UNAUTH)"
+
+AUTHED="$(code -H "Authorization: Bearer $HSM_COMPANY_API_BEARER_TOKEN" \
+               "http://127.0.0.1:$PORT/api/company/companies")"
+if [[ "$AUTHED" != "200" ]]; then
+  echo; echo "FAIL: an authenticated read of /api/company/companies returned $AUTHED, expected 200."
+  tail -25 "$WORK/console.log" | sed 's/^/    /'
+  exit 1
+fi
+echo "    authenticated read served (200)"
+
+echo
+echo "OK: $LABEL migrates a fresh database, boots, and serves an authenticated read."
+exit 0
