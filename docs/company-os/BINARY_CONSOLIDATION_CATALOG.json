@@ -1,6 +1,6 @@
 {
   "source": "plans/UNIFIED-MASTER-REVIEW.md A8",
-  "binary_count": 48,
+  "binary_count": 49,
   "target_count": 9,
   "targets": [
     "canonical",
@@ -254,6 +254,11 @@
       "file": "runtime_baseline.rs",
       "target": "eval",
       "notes": "Structured-runtime incumbent/candidate evidence harness; keep in the eval family, never a product entrypoint."
+    },
+    {
+      "file": "runtime_promotion_compare.rs",
+      "target": "eval",
+      "notes": "Fail-closed comparator over paired `hsm.runtime_baseline_evidence.v3` artifacts produced by runtime_baseline.rs; prints the evaluate_promotion verdict for the structured-runtime promotion gate (bead hsm-3c8). Reads two JSON files and exits, owning no runtime lifecycle; keep in the eval family, never a product entrypoint."
     },
     {
       "file": "teamd.rs",
