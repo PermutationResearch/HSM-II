@@ -430,8 +430,15 @@ export function FirstRunOnboarding() {
         </div>
       </section>
 
+      {/*
+        `lg:grid-cols-[250px_minmax(0,1fr)_340px]` reserved 590px of fixed rails
+        on a `lg:` VIEWPORT check. Inside the console chrome this section is
+        ~789px, so the middle pane was left 197px and its own contents were
+        clipped by the `overflow-hidden` below. auto-fit sizes against the
+        container: 2 columns at this width, 3 when there is genuinely room.
+      */}
       <section
-        className="grid min-h-[620px] overflow-hidden rounded-lg border border-[#24272d] bg-[#050608] shadow-[0_18px_60px_rgba(0,0,0,0.32)] lg:grid-cols-[250px_minmax(0,1fr)_340px]"
+        className="grid min-h-[620px] overflow-hidden rounded-lg border border-[#24272d] bg-[#050608] shadow-[0_18px_60px_rgba(0,0,0,0.32)] [grid-template-columns:repeat(auto-fit,minmax(280px,1fr))]"
         data-testid="advanced-proof-trace"
       >
         <aside className="border-b border-[#24272d] bg-[#080a0d] lg:border-b-0 lg:border-r">
@@ -502,7 +509,14 @@ export function FirstRunOnboarding() {
             </div>
           </header>
 
-          <div className="grid min-h-0 flex-1 gap-3 p-3 xl:grid-cols-[minmax(0,1fr)_320px]">
+          {/*
+            Same fault one level down: `xl:` fired on a 1440px viewport and
+            forced a fixed 320px aside beside the main pane, inside a parent that
+            was only 197px wide — scrollWidth 344 against clientWidth 197, which
+            is the clipped "Subagents" / "Background processes" column. Stacks
+            below ~520px of container, sits side by side above it.
+          */}
+          <div className="grid min-h-0 flex-1 gap-3 p-3 [grid-template-columns:repeat(auto-fit,minmax(260px,1fr))]">
             <div className="flex min-h-0 flex-col gap-3">
               <div className="rounded-lg border border-[#24272d] bg-[#0b0e13] p-3" data-testid="agentchat-flat-bead-routing">
                 <div className="flex flex-wrap items-start justify-between gap-2">
