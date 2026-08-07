@@ -32,11 +32,19 @@ export const DEFAULT_MAX_SPANS_PER_ROW = 120;
 /** Target tick count; the ladder below picks the nearest nice step. */
 const TARGET_TICKS = 6;
 
+const DAY_MS = 86_400_000;
+
 const TICK_LADDER_MS = [
   1, 2, 5, 10, 25, 50, 100, 250, 500,
   1_000, 2_000, 5_000, 10_000, 15_000, 30_000,
   60_000, 120_000, 300_000, 600_000, 900_000, 1_800_000,
-  3_600_000, 7_200_000, 21_600_000, 43_200_000, 86_400_000,
+  3_600_000, 7_200_000, 21_600_000, 43_200_000, DAY_MS,
+  // The ladder used to stop at 24h. A run index covering several weeks — the
+  // default view is a 50-run window, which reached 896h here — then fell
+  // through to the 24h step, asked for ~37 ticks, and got cut off by the bound
+  // in `buildTicks`. The axis rendered 19 overlapping labels across the left
+  // half and left the right half unlabelled entirely.
+  2 * DAY_MS, 3 * DAY_MS, 7 * DAY_MS, 14 * DAY_MS, 30 * DAY_MS, 90 * DAY_MS,
 ];
 
 export type TimeWindow = { startMs: number; endMs: number };
@@ -88,6 +96,15 @@ export function formatDuration(ms: number | null): string {
 /** Offset from the domain start, for axis labels. Never a wall-clock time. */
 export function formatOffset(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return "0";
+  // Axis labels only. `formatDuration` tops out at hours, which is right for a
+  // run's own duration but unreadable as a scale marker on a multi-week window —
+  // it produced "336h", "360h", "384h" where "14d", "15d", "16d" is legible at a
+  // glance. Two days is the threshold so a one-day window still reads "24h".
+  if (ms >= 2 * DAY_MS) {
+    const days = ms / DAY_MS;
+    const rounded = Math.round(days);
+    return Math.abs(days - rounded) < 0.05 ? `${rounded}d` : `${days.toFixed(1)}d`;
+  }
   return formatDuration(ms);
 }
 
@@ -96,7 +113,12 @@ function niceStep(domainMs: number): number {
   for (const step of TICK_LADDER_MS) {
     if (step >= raw) return step;
   }
-  return TICK_LADDER_MS[TICK_LADDER_MS.length - 1];
+  // Past the end of the ladder, round up to a whole number of days rather than
+  // returning its largest entry. The old fallback made the step SMALLER than
+  // the domain needed, so the tick count grew without bound and `buildTicks`
+  // truncated the axis mid-window. This keeps ~TARGET_TICKS labels for any
+  // domain, however long, so the ladder can never be outgrown again.
+  return Math.max(DAY_MS, Math.ceil(raw / DAY_MS) * DAY_MS);
 }
 
 function clampPercent(value: number): number {
