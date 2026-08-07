@@ -32,22 +32,54 @@ import {
 
 // ── shared pieces ────────────────────────────────────────────────────────────
 
-function AxisTicks({
-  ticks,
-}: {
-  ticks: { offsetPercent: number; atMs: number; label: string }[];
-}) {
+type Tick = { offsetPercent: number; atMs: number; label: string };
+
+function AxisTicks({ ticks }: { ticks: Tick[] }) {
   return (
     <div className="relative h-4 border-b border-admin-border/60" aria-hidden>
-      {ticks.map((tick) => (
+      {ticks.map((tick, index) => (
         <span
           key={`${tick.atMs}-${tick.label}`}
-          className="absolute top-0 -translate-x-1/2 font-mono text-[9px] text-muted-foreground"
+          className={[
+            "absolute top-0 font-mono text-[9px] text-muted-foreground",
+            // The first and last labels sit ON the chart edges, so centring them
+            // pushes half the glyphs outside the plot and they get clipped.
+            // Anchor the ends inward and centre only the interior ticks.
+            index === 0
+              ? "translate-x-0"
+              : index === ticks.length - 1
+                ? "-translate-x-full"
+                : "-translate-x-1/2",
+          ].join(" ")}
           style={{ left: `${tick.offsetPercent}%` }}
         >
           {tick.label}
         </span>
       ))}
+    </div>
+  );
+}
+
+/**
+ * Vertical rules under the bars, one per axis tick.
+ *
+ * Without these a bar is a floating rectangle: you can see that one run is
+ * longer than another but not *when* either started, because there is nothing
+ * to read its edges against. Offsets come from the same tick objects the axis
+ * labels use, so a rule cannot drift from the label above it.
+ */
+function GridLines({ ticks }: { ticks: Tick[] }) {
+  return (
+    <div className="pointer-events-none absolute inset-0 overflow-hidden rounded" aria-hidden>
+      {ticks.map((tick, index) =>
+        index === 0 ? null : (
+          <span
+            key={`grid-${tick.atMs}`}
+            className="absolute inset-y-0 w-px bg-admin-border/35"
+            style={{ left: `${tick.offsetPercent}%` }}
+          />
+        ),
+      )}
     </div>
   );
 }
@@ -276,8 +308,17 @@ export function RunGridChart({
             <AxisTicks ticks={grid.ticks} />
           </div>
 
-          {grid.rows.map((row) => (
-            <div key={row.id} className="grid grid-cols-[11rem_1fr] items-center gap-2">
+          {grid.rows.map((row, rowIndex) => (
+            <div
+              key={row.id}
+              className={[
+                "group grid grid-cols-[11rem_1fr] items-center gap-2 rounded",
+                // Banding. Fifty rows of identical background make it easy to
+                // read a bar against the wrong label; the stripe gives the eye a
+                // rail to follow across the full width.
+                rowIndex % 2 === 1 ? "bg-foreground/[0.02]" : "",
+              ].join(" ")}
+            >
               <Link
                 href={`/workspace/runs/${row.id}`}
                 className="min-w-0 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
@@ -291,6 +332,7 @@ export function RunGridChart({
               </Link>
 
               <div className="relative h-6 rounded border border-admin-border/50 bg-black/20">
+                <GridLines ticks={grid.ticks} />
                 <Link
                   href={`/workspace/runs/${row.id}`}
                   aria-label={`Run ${row.id.slice(0, 8)}, status ${row.status}, ${
@@ -298,9 +340,18 @@ export function RunGridChart({
                       ? "still open with no measured duration"
                       : `duration ${formatDuration(row.durationMs)}`
                   }`}
+                  // A sub-second run is a ~3px sliver at this scale — correct,
+                  // but too small to read. Hover states the duration rather than
+                  // making the bar lie about its length.
+                  title={`${row.id.slice(0, 8)} · ${row.status} · ${
+                    row.open ? "open, no measured duration" : formatDuration(row.durationMs)
+                  }`}
                   className={[
                     "absolute inset-y-0 rounded-[2px] border transition-colors motion-reduce:transition-none",
                     "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2",
+                    // Keeps a hairline bar clickable: the hit area grows on
+                    // hover/focus without changing the rendered geometry.
+                    "min-w-[3px] hover:z-10",
                     row.status === "error"
                       ? "border-destructive/70 bg-destructive/40 hover:bg-destructive/55"
                       : row.open
@@ -314,11 +365,39 @@ export function RunGridChart({
               </div>
             </div>
           ))}
+
+          {/*
+            Repeat the scale under the plot. With fifty rows the header axis has
+            scrolled well out of view by the time you reach the bottom, so the
+            bars down there had nothing to be read against.
+          */}
+          <div className="grid grid-cols-[11rem_1fr] gap-2 pt-1">
+            <span aria-hidden />
+            <div className="relative h-4 border-t border-admin-border/60" aria-hidden>
+              {grid.ticks.map((tick, index) => (
+                <span
+                  key={`foot-${tick.atMs}`}
+                  className={[
+                    "absolute top-0.5 font-mono text-[9px] text-muted-foreground",
+                    index === 0
+                      ? "translate-x-0"
+                      : index === grid.ticks.length - 1
+                        ? "-translate-x-full"
+                        : "-translate-x-1/2",
+                  ].join(" ")}
+                  style={{ left: `${tick.offsetPercent}%` }}
+                >
+                  {tick.label}
+                </span>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
 
       <p className="font-mono text-[9px] text-muted-foreground">
         ▬ measured duration · ▭ dashed = still open, extends to now · glyphs encode status without colour
+        · vertical rules mark the axis ticks · elapsed time is measured from the first run in the window
       </p>
     </div>
   );
