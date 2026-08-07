@@ -368,7 +368,12 @@ export default function WorkspaceQualityPage() {
         </div>
       ) : null}
 
-      <div className="grid gap-4 xl:grid-cols-[360px_1fr]">
+      {/*
+        `xl:grid-cols-[360px_1fr]` pins 360px of unshrinkable track on a VIEWPORT
+        check, inside a ~789px container — the `1fr` then could not hold its
+        content and overflowed by 87px. auto-fit sizes against the container.
+      */}
+      <div className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(320px,1fr))]">
         <section className="space-y-4">
           <div className="rounded-2xl border border-[#2c2c2e] bg-[#1c1c1e]">
             <div className="border-b border-[#2c2c2e] px-4 py-3">
@@ -476,14 +481,25 @@ export default function WorkspaceQualityPage() {
               </Button>
             </div>
 
-            <div className="grid gap-0 border-b border-[#2c2c2e] md:grid-cols-4 md:divide-x md:divide-[#2c2c2e]">
+            {/*
+              `md:grid-cols-4` split this strip four ways on a 768px VIEWPORT
+              check while the column itself is ~385px — 95px per tile, which
+              truncated "Waiting for evidence" to "W..". Container-relative, so
+              the tiles wrap to two rows rather than shredding their own values.
+            */}
+            <div className="grid gap-0 border-b border-[#2c2c2e] [grid-template-columns:repeat(auto-fit,minmax(150px,1fr))] md:divide-x md:divide-[#2c2c2e]">
               <QualityMetric icon={Gauge} label="Trust score" value={meanScore == null ? "--" : `${Math.round(meanScore * 100)}%`} />
               <QualityMetric icon={ShieldCheck} label="Promotion" value={verdict.label} />
               <QualityMetric icon={Clock3} label="Latency" value={runState === "idle" ? "--" : "Trace-backed"} />
               <QualityMetric icon={Wrench} label="Evidence" value={scores.length > 0 ? `${scores.length} scored` : "Waiting"} />
             </div>
 
-            <div className="grid gap-0 lg:grid-cols-[1fr_340px]">
+            {/*
+              Nested inside the auto-fit grid above, so this sits in a ~385px
+              column while `lg:` (a 1024px VIEWPORT check) pinned a 340px track
+              here — 113px of overflow. Same container-relative sizing.
+            */}
+            <div className="grid gap-0 [grid-template-columns:repeat(auto-fit,minmax(300px,1fr))]">
               <div className="p-5">
                 <div className="flex items-center justify-between">
                   <h3 className="font-sans text-[13px] font-semibold text-[#f5f5f7]">Run story</h3>

@@ -692,12 +692,15 @@ body {
   display: grid;
   gap: 0.75rem;
   padding: 0.75rem;
-}
-
-@media (min-width: 900px) {
-  .pc-page-pattern__summary {
-    grid-template-columns: minmax(0, 1.2fr) repeat(3, minmax(0, 1fr));
-  }
+  /*
+    Was `@media (min-width: 900px) { grid-template-columns: minmax(0,1.2fr)
+    repeat(3, minmax(0,1fr)) }`. That is a VIEWPORT query, but this grid renders
+    inside the console chrome — left nav plus agent rail — so at a 1440px
+    viewport the container is 787px and each of the four columns got ~173px
+    against 192px of content. auto-fit measures the container instead, so the
+    column count follows the width this element actually has.
+  */
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
 }
 
 .pc-page-pattern__state {

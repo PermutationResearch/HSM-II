@@ -581,11 +581,30 @@ export function WorkspaceFilesPanel() {
         </div>
       ) : null}
 
-      <div className="grid min-h-[680px] gap-4 xl:grid-cols-[320px_minmax(0,1fr)_360px]">
+      {/*
+        `xl:grid-cols-[320px_minmax(0,1fr)_360px]` demands 680px of unshrinkable
+        track the moment the VIEWPORT passes 1280px. Inside the console chrome
+        this panel is ~789px, so the middle column collapsed and its children
+        overflowed by up to 251px in a 294px box. auto-fit sizes against the
+        container, so the column count follows the room that exists.
+
+        420px, not 300px: the file table below carries 388px of fixed metadata
+        columns, so a 385px pane still clipped it by 35px. At 420px the panes
+        stack inside the console chrome (~789px) and split into two or three
+        once the agent rail is collapsed — measured 0 clipped elements either way.
+      */}
+      <div className="grid min-h-[680px] gap-4 [grid-template-columns:repeat(auto-fit,minmax(420px,1fr))]">
         <section className="min-w-0 overflow-hidden border border-admin-border bg-card">
           <div className="border-b border-admin-border p-3">
             <div className="flex items-center justify-between gap-2">
-              <div>
+              {/*
+                `min-w-0` is load-bearing. A flex item defaults to
+                `min-width: auto`, so this div refused to shrink below the full
+                width of the home path — 497px inside a 361px row — and the
+                `truncate` below never engaged, because there was nothing to
+                truncate into. Measured: 184px of overflow on a real path.
+              */}
+              <div className="min-w-0">
                 <p className="text-xs font-medium uppercase text-muted-foreground">File system</p>
                 <p className="truncate text-sm text-foreground">{listData?.hsmii_home ?? "workspace root"}</p>
               </div>
