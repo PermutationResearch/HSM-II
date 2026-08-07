@@ -44,7 +44,9 @@ const RECEIPT_DELEGATION_GRANT: &str = "authored_delegation_grant";
 const RECEIPT_DELEGATION_REVOKE: &str = "authored_delegation_revoked";
 const RECEIPT_SIGNING_KEY_REGISTER: &str = "authored_signing_key_register";
 const RECEIPT_SIGNING_KEY_REVOKE: &str = "authored_signing_key_revoked";
-const SCOPE_SIGNING_KEYS: &str = "work_packages:signing_keys";
+// hsm-20f: moved to `work_package_governance` so the shared-runtime scope table
+// can name it; re-exported here so the call sites below read unchanged.
+use super::work_package_governance::SCOPE_SIGNING_KEYS;
 const RECEIPT_PRINCIPAL_TOKEN_REVOKE: &str = "authored_principal_token_revoked";
 const RECEIPT_PRINCIPAL_TOKEN_ROTATE: &str = "authored_principal_token_rotated";
 const RECEIPT_POLICY_CHANGE: &str = "authored_work_package_policy_changed";
@@ -150,6 +152,18 @@ struct DelegationBody {
     expires_in_hours: Option<i64>,
     #[serde(default)]
     actor: Option<String>,
+    /// Names the grant this one is carved from. Present means the caller is
+    /// sub-delegating: authority then comes from holding that parent and from the
+    /// grantee sitting inside the grantor's `reports_to` subtree, not from being an
+    /// owner/admin. Absent means a root grant, which keeps the owner/admin rule.
+    #[serde(default)]
+    #[serde(alias = "parent_delegation_id")]
+    parent_delegation_id: Option<Uuid>,
+    /// Whether the grantee may in turn carve grants out of this one for its own
+    /// reports. Defaults to false, so authority never becomes re-grantable by
+    /// accident — a caller has to ask for it.
+    #[serde(default)]
+    redelegable: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1800,19 +1814,61 @@ async fn create_delegation(
             Json(json!({ "error": "authenticated principal must match delegation grantor" })),
         ));
     }
-    let grantor_admin: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
-    )
-    .bind(company_id)
-    .bind(&actor)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| db_err("work_package_api.delegation.authority", e))?;
-    if !grantor_admin {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({"error":"only an active owner/admin may grant delegation authority"})),
-        ));
+    // Two ways to hold granting authority, and exactly one applies per request.
+    //
+    // A root grant still requires owner/admin rank — unchanged. A carve-out instead
+    // requires *holding the parent grant*, which is what makes a middle manager able to
+    // delegate at all. Checking rank for a carve-out would defeat the whole point;
+    // skipping the holder check would let anyone carve from anyone's grant. The
+    // remaining invariants (scope equality, lifetime, subtree containment, the
+    // redelegable flag, the depth cap) are asserted by the row trigger, so they hold
+    // even for a writer that never comes through this handler.
+    match body.parent_delegation_id {
+        None => {
+            let grantor_admin: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+            )
+            .bind(company_id)
+            .bind(&actor)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| db_err("work_package_api.delegation.authority", e))?;
+            if !grantor_admin {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({"error":"only an active owner/admin may grant delegation authority"})),
+                ));
+            }
+        }
+        Some(parent_id) => {
+            let holds_parent: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS(
+                     SELECT 1 FROM company_delegations d
+                      JOIN company_agents a
+                        ON a.company_id = d.company_id AND a.id = d.grantee_id
+                     WHERE d.id = $1
+                       AND d.company_id = $2
+                       AND d.grantee_kind = 'company_agent'
+                       AND a.name = $3
+                       AND a.status = 'active'
+                   )"#,
+            )
+            .bind(parent_id)
+            .bind(company_id)
+            .bind(&actor)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| db_err("work_package_api.delegation.subauthority", e))?;
+            if !holds_parent {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "only the holder of a delegation may carve a sub-delegation out of it",
+                        "parent_delegation_id": parent_id,
+                    })),
+                ));
+            }
+        }
     }
     sqlx::query("SELECT company_delegation_expire_sweep($1)")
         .bind(company_id).execute(&mut *tx).await.map_err(|e| db_err("work_package_api.delegation.expire", e))?;
@@ -1839,7 +1895,7 @@ async fn create_delegation(
         .await
         .map_err(|e| db_err("work_package_api.delegation.governance", e))?;
     let row = sqlx::query(
-        "SELECT id, expires_at FROM company_delegation_grant($1,$2,$3,$4,$5::bigint,$6,$7,$8,$9,$10)",
+        "SELECT id, expires_at FROM company_delegation_grant($1,$2,$3,$4,$5::bigint,$6,$7,$8,$9,$10,$11,$12)",
     )
     .bind(company_id)
     .bind(grantor)
@@ -1851,6 +1907,8 @@ async fn create_delegation(
     .bind(grantor_id)
     .bind(grantee_kind)
     .bind(grantee_id)
+    .bind(body.parent_delegation_id)
+    .bind(body.redelegable)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("work_package_api.delegation.insert", e))?;
@@ -1869,6 +1927,10 @@ async fn create_delegation(
                 "grantee": grantee,
                 "action_scope": scope,
                 "expires_at": expires_at,
+                // On the receipt because these are the two facts that decide how far
+                // this authority reaches: where it came from, and whether it spreads.
+                "parent_delegation_id": body.parent_delegation_id,
+                "redelegable": body.redelegable,
             }),
             &governance,
         ),
@@ -1888,6 +1950,8 @@ async fn create_delegation(
             "action_scope": scope,
             "expires_at": expires_at,
             "status": "active",
+            "parent_delegation_id": body.parent_delegation_id,
+            "redelegable": body.redelegable,
         },
         "persisted": { "governance_receipt": RECEIPT_DELEGATION_GRANT },
         "governance": governance,

@@ -11,6 +11,12 @@ web/company-console/tsconfig.tsbuildinfo
 /target/
 **/*.rs.bk
 Cargo.lock
+# ...but NOT the vendored upstream lockfile. `MANIFEST.sha256` hashes it, so a
+# bare `Cargo.lock` pattern made `check-vendored-nanocodex.sh` fail on every
+# clean checkout ("./Cargo.lock: No such file or directory") while passing
+# locally, where the untracked file happens to exist. The vendored tree must be
+# byte-identical to upstream, which means the lockfile is part of the pin.
+!third_party/nanocodex/Cargo.lock
 
 # =============================================================================
 # Environment & Secrets
@@ -141,7 +147,9 @@ __pycache__/
 # =============================================================================
 # Docker
 # =============================================================================
-.dockerignore
+# `.dockerignore` is tracked on purpose: it is the build-context allowlist the
+# image build depends on. Ignoring it sent the whole repo — target/ included —
+# to the daemon on any clean checkout.
 
 # =============================================================================
 # Local config
@@ -232,6 +240,8 @@ docs/e2e-snapshots/
 # committed evidence: updates to it are deliberate, reviewed actions.
 .bv/*
 !.bv/baseline.json
+# br doctor per-run artifacts
+.doctor/
 
 # Local credentials and machine-local agent config. `company-os-api.bearer`
 # is a live bearer token — it was untracked but NOT ignored, so any blanket

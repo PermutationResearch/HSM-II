@@ -14,6 +14,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(trigger_delivery::public_webhook_router())
         .merge(super::control_plane::router())
         .merge(agent_channel::router())
+        .merge(super::run_steer::router())
         .merge(bead_correlation::router())
         .merge(bead_outbox::router())
         .merge(web_run_api::router())
@@ -46,6 +47,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(super::flywheel_dynamics::router())
         .merge(super::goal_graph::router())
         .merge(super::model_governance::router())
+        .merge(super::quality_ratchet::router())
         .merge(dead_star::router())
         .merge(agents::router())
         .merge(agent_runs::router())
@@ -528,8 +530,9 @@ impl MutationScopeRule {
 
 use super::work_package_governance::{
     SCOPE_ANY, SCOPE_CONNECTORS, SCOPE_CONTEXT, SCOPE_CUSTOMERS, SCOPE_DAEMON, SCOPE_HALO,
-    SCOPE_MEMORY, SCOPE_POLICY, SCOPE_SCENARIO, SCOPE_SELF_IMPROVEMENT, SCOPE_TASKS, SCOPE_TOOLS,
-    SCOPE_TRACE_PROMOTION, SCOPE_VALIDATION, SCOPE_WORKFLOW, SCOPE_WORKSPACE_FILES,
+    SCOPE_MEMORY, SCOPE_POLICY, SCOPE_SCENARIO, SCOPE_SELF_IMPROVEMENT, SCOPE_SIGNING_KEYS,
+    SCOPE_TASKS, SCOPE_TOOLS, SCOPE_TRACE_PROMOTION, SCOPE_VALIDATION, SCOPE_WORKFLOW,
+    SCOPE_WORKSPACE_FILES,
 };
 
 const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
@@ -628,6 +631,21 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/work-packages/daemon", SCOPE_DAEMON),
     MutationScopeRule::contains("/work-packages/halo", SCOPE_HALO),
     MutationScopeRule::contains("/work-packages/workflow", SCOPE_WORKFLOW),
+    // hsm-20f: four routes reached `company_root`'s SCOPE_ANY fallback, which the
+    // inventory reports as "no explicit shared runtime scope rule" — a wildcard
+    // scope on a mutation route means any scoped principal can reach it. Each
+    // scope below is the one the handler itself already enforces, not a fresh
+    // judgement: `release_bound` locks on SCOPE_VALIDATION, and both signing-key
+    // routes build their governance context with SCOPE_SIGNING_KEYS. `post_run_steer`
+    // mutates a live `agent_runs` row, which is SCOPE_TASKS like every other
+    // run-directed route.
+    //
+    // Deliberately placed immediately before the `company_root` catch-all: these
+    // patterns are narrow, but appending them here means no route that already
+    // matched an earlier rule can have its scope changed by this addition.
+    MutationScopeRule::contains("/quality-ratchet", SCOPE_VALIDATION),
+    MutationScopeRule::contains("/work-packages/signing-keys", SCOPE_SIGNING_KEYS),
+    MutationScopeRule::contains("/runs/", SCOPE_TASKS),
     MutationScopeRule::company_root(SCOPE_ANY),
 ];
 
@@ -1001,6 +1019,22 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // transaction before the FOR UPDATE re-read / delete.
     MutationRoutePattern::method_template("PUT", "/api/company/context-policies/*"),
     MutationRoutePattern::method_template("DELETE", "/api/company/context-policies/*"),
+    // hsm-20f: the quality-ratchet release. `release_bound` already owns its
+    // admission end to end — it opens its own transaction, calls
+    // `lock_mutation_authority_tx` on SCOPE_VALIDATION, then
+    // `revalidate_mutation_admission_tx`, and commits the release with the
+    // admitted principal as the bound actor. It was simply never listed here,
+    // so the central guard kept its connection across a handler that then asks
+    // the same pool for another one *and* waits on the very lock the guard
+    // holds. Under a bounded pool that is the deadlock the registry exists to
+    // prevent, and the inventory reported it as such
+    // ("takes the canonical authority lock but is absent from the
+    // handler-owned registry"). Registering it moves serialization into the
+    // handler transaction, where it is strictly tighter.
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/quality-ratchet/release",
+    ),
 ];
 
 /// Deliberately a separate match kind from [`MutationScopeRule`]. Scope rules are intentionally
@@ -1771,6 +1805,23 @@ async fn automation_tick(pool: &PgPool, state: &ConsoleState) -> Result<(), sqlx
     canonical_auto_dispatch_eligible_tasks(pool, state).await;
     if let Err(e) = auto_complete_finished_goals(pool).await {
         tracing::warn!(target: "hsm_company_automation", "goal auto-completion failed: {e}");
+    }
+    // Kill criteria BEFORE the self-improvement cycle: they are the company's
+    // pre-registered absolute standard, and a cycle that applies patches while
+    // a breach sits unevaluated is deciding against stale state. Until this
+    // call existed the only evaluator was a shell script that logged and moved
+    // on, so the standard never actually bound anything.
+    match super::eval_packs::kill_criteria_tick(pool).await {
+        Ok((0, _)) => {}
+        Ok((evaluated, with_firing)) => tracing::debug!(
+            target: "hsm.eval_packs",
+            evaluated,
+            with_firing,
+            "kill-criteria tick complete"
+        ),
+        Err(e) => {
+            tracing::warn!(target: "hsm.eval_packs", "kill-criteria tick failed: {e}");
+        }
     }
     // Closed self-improvement loop: drain run_failure_events into
     // generate → replay → apply(auto-eligible) → effectiveness-sweep every tick,
@@ -6074,11 +6125,44 @@ async fn decide_improvement_run(
                 Json(json!({"error":"promotion gate failed: actor (verifier) required"})),
             ));
         }
+        // The absolute half of the gate. Everything above this point compares
+        // the candidate against numbers the proposer supplied — `baseline_meta`
+        // at run creation, `metrics.improved` at decision time. The ratchet is
+        // the one term in the comparison that the proposer cannot restate.
+        let primary_metric = promotion_gates::primary_metric_key(&current.gate_contract.0).to_string();
+        let ratchet_verdict = match current
+            .candidate_meta
+            .0
+            .get(&primary_metric)
+            .and_then(|v| v.as_f64())
+        {
+            Some(value) => quality_ratchet::evaluate(
+                pool,
+                current.company_id,
+                quality_ratchet::METRIC_IMPROVEMENT_RUN,
+                &primary_metric,
+                // The relative gate already reads this metric as
+                // higher-is-better (`candidate > baseline` promotes), so the
+                // ratchet must read it the same way or the two disagree.
+                true,
+                value,
+                quality_ratchet::default_tolerance(),
+            )
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": e.to_string()})),
+                )
+            })?,
+            None => quality_ratchet::BoundVerdict::Unbounded,
+        };
         promotion_gates::require_promotion_evidence(
             &current.baseline_meta.0,
             &current.candidate_meta.0,
             &current.metrics_meta.0,
             &current.gate_contract.0,
+            &ratchet_verdict,
         )?;
         if let Some(proposer) = separate_verifier::proposer_from_meta(&current.candidate_meta.0)
             .or_else(|| separate_verifier::proposer_from_meta(&current.metrics_meta.0))
@@ -6133,6 +6217,36 @@ async fn decide_improvement_run(
     .bind(run.status.clone())
     .execute(pool)
     .await;
+    // A promoted candidate is a demonstrated level, so it sets the bar the next
+    // promotion has to clear. `observe` only ever moves the bound toward better.
+    if run.status == "promoted" {
+        let primary_metric = promotion_gates::primary_metric_key(&run.gate_contract.0).to_string();
+        if let Some(value) = run
+            .candidate_meta
+            .0
+            .get(&primary_metric)
+            .and_then(|v| v.as_f64())
+        {
+            if let Err(e) = quality_ratchet::observe(
+                pool,
+                run.company_id,
+                quality_ratchet::METRIC_IMPROVEMENT_RUN,
+                &primary_metric,
+                true,
+                value,
+                None,
+                json!({ "source": "improvement_run", "run_id": run.id }),
+            )
+            .await
+            {
+                tracing::warn!(
+                    target: "hsm.quality_ratchet",
+                    run_id = %run.id, error = %e,
+                    "failed to record promoted candidate as a demonstrated level"
+                );
+            }
+        }
+    }
     Ok(Json(json!({ "run": run })))
 }
 
