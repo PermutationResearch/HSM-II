@@ -2257,3 +2257,163 @@ mod governance_adoption_tests {
         assert_eq!(origin, "system");
     }
 }
+
+#[cfg(test)]
+mod project_scoped_memory_tests {
+    //! A project can own knowledge, and a child project inherits its parents'.
+    //!
+    //! Before this, `scope` was CHECK-constrained to ('shared','agent'): memory was
+    //! either the whole company's or one agent's, with nothing in between. The
+    //! inheritance half matters as much as the scoping half — a sub-project that
+    //! could not read its parent would force operators to copy context downward,
+    //! which is worse than having no project scope at all.
+    use super::*;
+    use sqlx::PgPool;
+
+    async fn seed_company(pool: &PgPool, slug: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO companies (slug, display_name) VALUES ($1,$1) RETURNING id")
+            .bind(slug)
+            .fetch_one(pool)
+            .await
+            .expect("seed company")
+    }
+
+    // ── Project-scoped memory ───────────────────────────────────────────────
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_child_project_inherits_its_parents_knowledge_but_not_a_siblings(pool: PgPool) {
+        let company_id = seed_company(&pool, "project-memory-inheritance").await;
+
+        //   Work
+        //    ├── Platform ── Storage
+        //    └── Frontend
+        let mut ids = std::collections::HashMap::new();
+        for (title, parent) in [
+            ("Work", None),
+            ("Platform", Some("Work")),
+            ("Storage", Some("Platform")),
+            ("Frontend", Some("Work")),
+        ] {
+            let id = sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO projects (company_id,title,kind,parent_project_id) \
+                 VALUES ($1,$2,'work',$3) RETURNING id",
+            )
+            .bind(company_id)
+            .bind(title)
+            .bind(parent.map(|p| ids[p]))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            ids.insert(title, id);
+        }
+
+        for (title, project) in [
+            ("top-level note", "Work"),
+            ("platform note", "Platform"),
+            ("frontend note", "Frontend"),
+        ] {
+            sqlx::query(
+                "INSERT INTO company_memory_entries (company_id,scope,project_id,title,body) \
+                 VALUES ($1,'project',$2,$3,'body')",
+            )
+            .bind(company_id)
+            .bind(ids[project])
+            .bind(title)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let visible = |project: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT title FROM company_memory_entries \
+                      WHERE company_id=$1 AND scope='project' \
+                        AND project_id = ANY(company_project_ancestry($1,$2)) \
+                      ORDER BY title",
+                )
+                .bind(company_id)
+                .bind(project)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+            }
+        };
+
+        // The deepest project sees its own chain, all the way to the top.
+        assert_eq!(
+            visible(ids["Storage"]).await,
+            vec!["platform note", "top-level note"],
+            "a child project must inherit knowledge placed on its parents"
+        );
+        // And nothing from the branch beside it.
+        assert_eq!(
+            visible(ids["Frontend"]).await,
+            vec!["frontend note", "top-level note"],
+            "but a sibling branch stays invisible"
+        );
+        // A top-level project sees only its own.
+        assert_eq!(visible(ids["Work"]).await, vec!["top-level note"]);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_scope_must_name_the_thing_it_is_scoped_to(pool: PgPool) {
+        let company_id = seed_company(&pool, "project-memory-pairing").await;
+        let project_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO projects (company_id,title) VALUES ($1,'Solo') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let orphan = sqlx::query(
+            "INSERT INTO company_memory_entries (company_id,scope,title,body) \
+             VALUES ($1,'project','no project','body')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await;
+        assert!(
+            orphan.is_err(),
+            "project scope without a project would leave retrieval guessing"
+        );
+
+        let mislabelled = sqlx::query(
+            "INSERT INTO company_memory_entries (company_id,scope,project_id,title,body) \
+             VALUES ($1,'shared',$2,'shared but scoped','body')",
+        )
+        .bind(company_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await;
+        assert!(
+            mislabelled.is_err(),
+            "a non-project scope must not carry a project either"
+        );
+
+        // Deleting the project takes its knowledge with it, rather than stranding a
+        // row whose scope points at something that no longer exists.
+        sqlx::query("INSERT INTO company_memory_entries (company_id,scope,project_id,title,body) \
+                     VALUES ($1,'project',$2,'doomed','body')")
+            .bind(company_id)
+            .bind(project_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM projects WHERE id=$1")
+            .bind(project_id)
+            .execute(&pool)
+            .await
+            .expect("deleting a project must not be blocked by its own memory");
+        let left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_memory_entries_stored WHERE company_id=$1 AND scope='project'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 0);
+    }
+}

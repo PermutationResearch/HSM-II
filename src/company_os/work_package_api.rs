@@ -5664,6 +5664,7 @@ mod signing_key_enrolment_tests {
     //! was a row the server wrote, so it was only ever as trustworthy as the
     //! server.
     use super::*;
+    use crate::company_os::work_package_governance::{SCOPE_MEMORY, SCOPE_TASKS};
     use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
     use ed25519_dalek::{Signer, SigningKey};
 
@@ -5891,5 +5892,467 @@ mod signing_key_enrolment_tests {
         .await
         .expect_err("re-revocation must be refused");
         assert_eq!(status, StatusCode::CONFLICT);
+    }
+}
+
+#[cfg(test)]
+mod org_chart_authority_tests {
+    //! Sub-delegation bounded by `company_agents.reports_to`.
+    //!
+    //! Before this, every delegation check required the grantor to be an active
+    //! owner/admin, so the authority graph was one hop deep and a manager in the
+    //! middle of a chart could grant nothing to anyone. These tests pin the shape
+    //! that replaced it: a grant may be carved from a grant, but only by whoever
+    //! holds it, only for someone beneath them, and only for as long and as wide
+    //! as what they hold.
+    //!
+    //! Most of them write to `company_delegations` directly rather than through
+    //! the HTTP handler. That is deliberate — it proves the invariants live in the
+    //! row trigger and therefore hold for any writer, not just the one endpoint.
+    use super::*;
+    use crate::company_os::work_package_governance::{SCOPE_ANY, SCOPE_MEMORY, SCOPE_TASKS};
+
+    // ── Org-chart sub-delegation (hsm org-chart-authority) ──────────────────
+    //
+    // Fixture shape, shared by the tests below:
+    //
+    //     exec (owner)
+    //      └── cos
+    //           ├── mgr ── builder
+    //           └── other_mgr ── other_builder
+    //
+    // Returns (company_id, [exec, cos, mgr, builder, other_mgr, other_builder]).
+    async fn org_chart_fixture(pool: &sqlx::PgPool, slug: &str) -> (Uuid, Vec<Uuid>) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ($1,$1) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .expect("seed company");
+
+        let mut ids = Vec::new();
+        for (name, role, parent) in [
+            ("exec", "owner", None),
+            ("cos", "Chief of Staff", Some(0usize)),
+            ("mgr", "Engineering Lead", Some(1)),
+            ("builder", "worker", Some(2)),
+            ("other-mgr", "Research Lead", Some(1)),
+            ("other-builder", "worker", Some(4)),
+        ] {
+            let reports_to = parent.map(|i| ids[i]);
+            let id = sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO company_agents (company_id,name,role,status,reports_to) \
+                 VALUES ($1,$2,$3,'active',$4) RETURNING id",
+            )
+            .bind(company_id)
+            .bind(name)
+            .bind(role)
+            .bind(reports_to)
+            .fetch_one(pool)
+            .await
+            .unwrap_or_else(|e| panic!("seed agent {name}: {e}"));
+            ids.push(id);
+        }
+        (company_id, ids)
+    }
+
+    /// Issue a grant straight at the table, bypassing the HTTP handler, so these tests
+    /// exercise the row trigger rather than the handler's own checks. That is the
+    /// stronger assertion: the invariants have to hold for any writer.
+    #[allow(clippy::too_many_arguments)]
+    async fn grant(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        grantor: (&str, Uuid),
+        grantee: (&str, Uuid),
+        scope: &str,
+        days: i64,
+        parent: Option<Uuid>,
+        depth: i16,
+        redelegable: bool,
+    ) -> Result<Uuid, sqlx::Error> {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO company_delegations \
+               (company_id, grantor, grantee, action_scope, status, expires_at, \
+                grantor_kind, grantor_id, grantee_kind, grantee_id, \
+                parent_delegation_id, depth, redelegable) \
+             VALUES ($1,$2,$3,$4,'active', now() + make_interval(days => $5::int), \
+                     'company_agent',$6,'company_agent',$7,$8,$9,$10) \
+             RETURNING id",
+        )
+        .bind(company_id)
+        .bind(grantor.0)
+        .bind(grantee.0)
+        .bind(scope)
+        .bind(days as i32)
+        .bind(grantor.1)
+        .bind(grantee.1)
+        .bind(parent)
+        .bind(depth)
+        .bind(redelegable)
+        .fetch_one(pool)
+        .await
+    }
+
+    async fn resolves(pool: &sqlx::PgPool, company_id: Uuid, actor: &str, scope: &str) -> bool {
+        let mut tx = pool.begin().await.unwrap();
+        let found = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM company_active_delegation($1,$2,$3,true)",
+        )
+        .bind(company_id)
+        .bind(actor)
+        .bind(scope)
+        .fetch_optional(&mut *tx)
+        .await
+        .expect("delegation lookup");
+        tx.rollback().await.unwrap();
+        found.is_some()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_manager_can_carve_a_grant_for_its_own_report(pool: sqlx::PgPool) {
+        let (company_id, a) = org_chart_fixture(&pool, "subdel-happy").await;
+        let (exec, cos, mgr, builder) = (a[0], a[1], a[2], a[3]);
+
+        let root = grant(
+            &pool, company_id, ("exec", exec), ("cos", cos),
+            SCOPE_TASKS, 30, None, 0, true,
+        )
+        .await
+        .expect("owner may issue a root grant");
+
+        let carved = grant(
+            &pool, company_id, ("cos", cos), ("mgr", mgr),
+            SCOPE_TASKS, 20, Some(root), 1, true,
+        )
+        .await
+        .expect("the CoS holds a redelegable grant, so it may carve one for its report");
+
+        grant(
+            &pool, company_id, ("mgr", mgr), ("builder", builder),
+            SCOPE_TASKS, 10, Some(carved), 2, false,
+        )
+        .await
+        .expect("and the manager may carve one for its own report");
+
+        // The whole point: authority reaches the bottom of the chart, three hops from
+        // the only owner/admin in the company.
+        assert!(resolves(&pool, company_id, "builder", SCOPE_TASKS).await);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_carve_out_can_widen_neither_scope_nor_lifetime(pool: sqlx::PgPool) {
+        let (company_id, a) = org_chart_fixture(&pool, "subdel-widen").await;
+        let (exec, cos, mgr) = (a[0], a[1], a[2]);
+        let root = grant(
+            &pool, company_id, ("exec", exec), ("cos", cos),
+            SCOPE_TASKS, 30, None, 0, true,
+        )
+        .await
+        .unwrap();
+
+        let wider_scope = grant(
+            &pool, company_id, ("cos", cos), ("mgr", mgr),
+            SCOPE_MEMORY, 10, Some(root), 1, false,
+        )
+        .await;
+        assert!(
+            wider_scope.is_err(),
+            "a carve-out must not reach a scope the parent never held"
+        );
+
+        let wildcard = grant(
+            &pool, company_id, ("cos", cos), ("mgr", mgr),
+            SCOPE_ANY, 10, Some(root), 1, false,
+        )
+        .await;
+        assert!(
+            wildcard.is_err(),
+            "platform authority must not be reachable by sub-delegation"
+        );
+
+        let longer = grant(
+            &pool, company_id, ("cos", cos), ("mgr", mgr),
+            SCOPE_TASKS, 90, Some(root), 1, false,
+        )
+        .await;
+        assert!(
+            longer.is_err(),
+            "a carve-out must not outlive the grant it came from"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_grant_cannot_leave_the_grantors_subtree(pool: sqlx::PgPool) {
+        let (company_id, a) = org_chart_fixture(&pool, "subdel-subtree").await;
+        let (exec, cos, mgr, other_builder) = (a[0], a[1], a[2], a[5]);
+        let root = grant(
+            &pool, company_id, ("exec", exec), ("cos", cos),
+            SCOPE_TASKS, 30, None, 0, true,
+        )
+        .await
+        .unwrap();
+        let carved = grant(
+            &pool, company_id, ("cos", cos), ("mgr", mgr),
+            SCOPE_TASKS, 20, Some(root), 1, true,
+        )
+        .await
+        .unwrap();
+
+        // other_builder reports to other_mgr, a sibling branch under the same CoS.
+        let sideways = grant(
+            &pool, company_id, ("mgr", mgr), ("other-builder", other_builder),
+            SCOPE_TASKS, 10, Some(carved), 2, false,
+        )
+        .await;
+        assert!(
+            sideways.is_err(),
+            "a manager must not reach into a sibling branch"
+        );
+
+        // Upward is refused for the same reason, from the other direction.
+        let upward = grant(
+            &pool, company_id, ("mgr", mgr), ("cos", cos),
+            SCOPE_TASKS, 10, Some(carved), 2, false,
+        )
+        .await;
+        assert!(upward.is_err(), "a manager must not grant to its own manager");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn revoking_a_root_grant_collapses_everything_beneath_it(pool: sqlx::PgPool) {
+        let (company_id, a) = org_chart_fixture(&pool, "subdel-revoke").await;
+        let (exec, cos, mgr, builder) = (a[0], a[1], a[2], a[3]);
+        let root = grant(
+            &pool, company_id, ("exec", exec), ("cos", cos),
+            SCOPE_TASKS, 30, None, 0, true,
+        )
+        .await
+        .unwrap();
+        let carved = grant(
+            &pool, company_id, ("cos", cos), ("mgr", mgr),
+            SCOPE_TASKS, 20, Some(root), 1, true,
+        )
+        .await
+        .unwrap();
+        let leaf = grant(
+            &pool, company_id, ("mgr", mgr), ("builder", builder),
+            SCOPE_TASKS, 10, Some(carved), 2, false,
+        )
+        .await
+        .unwrap();
+        assert!(resolves(&pool, company_id, "builder", SCOPE_TASKS).await);
+
+        sqlx::query("UPDATE company_delegations SET status='revoked', revoked_at=now() WHERE id=$1")
+            .bind(root)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        assert!(
+            !resolves(&pool, company_id, "builder", SCOPE_TASKS).await,
+            "revoking the root must collapse the whole subtree"
+        );
+        assert!(
+            !resolves(&pool, company_id, "mgr", SCOPE_TASKS).await,
+            "and every intermediate link with it"
+        );
+
+        // Collapse is a read-time property, not a cascade of writes: the leaf row is
+        // untouched, so the ledger never claims the builder's grant was independently
+        // revoked when it was only orphaned.
+        let leaf_status: String =
+            sqlx::query_scalar("SELECT status FROM company_delegations WHERE id=$1")
+                .bind(leaf)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(leaf_status, "active");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_locking_and_preflight_paths_agree(pool: sqlx::PgPool) {
+        // These were two hand-copied predicates before sub-delegation and are now one
+        // SQL function behind a flag. Drift here does not fail loudly — it makes the
+        // preflight guard admit what the handler refuses — so it is worth asserting
+        // rather than assuming.
+        let (company_id, a) = org_chart_fixture(&pool, "subdel-parity").await;
+        let (exec, cos, mgr, builder) = (a[0], a[1], a[2], a[3]);
+        let root = grant(
+            &pool, company_id, ("exec", exec), ("cos", cos),
+            SCOPE_TASKS, 30, None, 0, true,
+        )
+        .await
+        .unwrap();
+        let carved = grant(
+            &pool, company_id, ("cos", cos), ("mgr", mgr),
+            SCOPE_TASKS, 20, Some(root), 1, true,
+        )
+        .await
+        .unwrap();
+        grant(
+            &pool, company_id, ("mgr", mgr), ("builder", builder),
+            SCOPE_TASKS, 10, Some(carved), 2, false,
+        )
+        .await
+        .unwrap();
+
+        for (actor, label) in [
+            ("builder", "a live three-hop chain"),
+            ("mgr", "a live two-hop chain"),
+            ("cos", "a root grant"),
+            ("other-builder", "no grant at all"),
+            ("nobody", "an actor that is not in the company"),
+        ] {
+            let mut tx = pool.begin().await.unwrap();
+            let locked = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM company_active_delegation($1,$2,$3,true)",
+            )
+            .bind(company_id).bind(actor).bind(SCOPE_TASKS)
+            .fetch_optional(&mut *tx).await.unwrap();
+            let preflight = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM company_active_delegation($1,$2,$3,false)",
+            )
+            .bind(company_id).bind(actor).bind(SCOPE_TASKS)
+            .fetch_optional(&mut *tx).await.unwrap();
+            tx.rollback().await.unwrap();
+            assert_eq!(locked, preflight, "locked and preflight disagreed on {label}");
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_chart_and_the_chain_are_both_depth_bounded(pool: sqlx::PgPool) {
+        let (company_id, a) = org_chart_fixture(&pool, "subdel-depth").await;
+        let (exec, cos, mgr, builder) = (a[0], a[1], a[2], a[3]);
+
+        // A cycle in the chart would make every authority walk non-terminating.
+        let cycle = sqlx::query("UPDATE company_agents SET reports_to=$1 WHERE id=$2")
+            .bind(builder)
+            .bind(cos)
+            .execute(&pool)
+            .await;
+        assert!(cycle.is_err(), "reports_to must refuse a cycle");
+
+        let self_ref = sqlx::query("UPDATE company_agents SET reports_to=$1 WHERE id=$1")
+            .bind(mgr)
+            .execute(&pool)
+            .await;
+        assert!(self_ref.is_err(), "reports_to must refuse self-reference");
+
+        // Build the chain out to the cap, then one past it.
+        let root = grant(
+            &pool, company_id, ("exec", exec), ("cos", cos),
+            SCOPE_TASKS, 30, None, 0, true,
+        )
+        .await
+        .unwrap();
+        let d1 = grant(
+            &pool, company_id, ("cos", cos), ("mgr", mgr),
+            SCOPE_TASKS, 20, Some(root), 1, true,
+        )
+        .await
+        .unwrap();
+        let d2 = grant(
+            &pool, company_id, ("mgr", mgr), ("builder", builder),
+            SCOPE_TASKS, 10, Some(d1), 2, true,
+        )
+        .await
+        .unwrap();
+
+        let mut parent = d2;
+        let mut below = builder;
+        let mut depth: i16 = 3;
+        let mut last_ok = None;
+        while depth <= 5 {
+            let name = format!("deep{depth}");
+            let id = sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO company_agents (company_id,name,role,status,reports_to) \
+                 VALUES ($1,$2,'worker','active',$3) RETURNING id",
+            )
+            .bind(company_id)
+            .bind(&name)
+            .bind(below)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            // Each level gets a strictly shorter life than its parent. Passing the
+            // same duration at both levels fails, and correctly so: `now()` advances
+            // between the two inserts, so an equal-duration child expires microseconds
+            // *after* its parent and the lifetime invariant refuses it. That is the
+            // rule biting at sub-millisecond resolution, not a rounding artifact.
+            let issued = grant(
+                &pool, company_id,
+                (if depth == 3 { "builder" } else { "deeper" }, below),
+                (name.as_str(), id),
+                SCOPE_TASKS, 8 - i64::from(depth), Some(parent), depth, true,
+            )
+            .await;
+            if depth <= 4 {
+                let issued = issued.unwrap_or_else(|e| panic!("depth {depth} should be allowed: {e}"));
+                last_ok = Some(issued);
+                parent = issued;
+                below = id;
+            } else {
+                assert!(issued.is_err(), "depth 5 must be refused");
+            }
+            depth += 1;
+        }
+        assert!(last_ok.is_some(), "the chain should have reached the cap");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn re_parenting_revokes_the_grants_it_invalidates(pool: sqlx::PgPool) {
+        let (company_id, a) = org_chart_fixture(&pool, "subdel-reparent").await;
+        let (exec, cos, mgr, builder, other_mgr) = (a[0], a[1], a[2], a[3], a[4]);
+        let root = grant(
+            &pool, company_id, ("exec", exec), ("cos", cos),
+            SCOPE_TASKS, 30, None, 0, true,
+        )
+        .await
+        .unwrap();
+        let carved = grant(
+            &pool, company_id, ("cos", cos), ("mgr", mgr),
+            SCOPE_TASKS, 20, Some(root), 1, true,
+        )
+        .await
+        .unwrap();
+        let leaf = grant(
+            &pool, company_id, ("mgr", mgr), ("builder", builder),
+            SCOPE_TASKS, 10, Some(carved), 2, false,
+        )
+        .await
+        .unwrap();
+
+        // Move the builder to the other branch. The manager's grant to it is now
+        // pointing outside its own subtree, so it must not survive as a live grant.
+        sqlx::query("UPDATE company_agents SET reports_to=$1 WHERE id=$2")
+            .bind(other_mgr)
+            .bind(builder)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let (status, reason): (String, Option<String>) = sqlx::query_as(
+            "SELECT status, revocation_reason FROM company_delegations WHERE id=$1",
+        )
+        .bind(leaf)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "revoked", "re-parenting must revoke the orphaned grant");
+        assert!(
+            reason.unwrap_or_default().contains("reports_to"),
+            "and say why, so the change is auditable rather than silent"
+        );
+
+        // The CoS's grant to the manager is untouched: that relationship still holds.
+        let untouched: String =
+            sqlx::query_scalar("SELECT status FROM company_delegations WHERE id=$1")
+                .bind(carved)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(untouched, "active");
     }
 }
