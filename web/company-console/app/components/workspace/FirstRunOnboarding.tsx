@@ -365,7 +365,17 @@ export function FirstRunOnboarding() {
               AgentChat is the front door. Company OS turns the request into a task ledger entry, asks for approval when
               needed, and saves proof receipts so the work can be trusted later.
             </p>
-            <div className="mt-6 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+            {/*
+              `md:grid-cols-2 xl:grid-cols-4` measured the VIEWPORT, but these
+              cards sit inside the left nav (~257px), the agent rail (~390px) and
+              this section's own 360px "what success looks like" column. At a
+              1440px viewport `xl:` fired and split a 371px container four ways —
+              84px per card, which wrapped the copy to one word per line.
+              auto-fit/minmax sizes against the CONTAINER instead, so the count
+              follows the space that actually exists. No plugin needed: Tailwind
+              3.4 here has no container-query support (empty `plugins`).
+            */}
+            <div className="mt-6 grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(150px,1fr))]">
               {PRIMARY_SURFACES.map((surface) => {
                 const Icon = surface.icon;
                 return (
