@@ -20,15 +20,29 @@ import {
   type ArtifactScope,
   type ReviewArtifact,
   type ReviewAnnotation,
+  type ReviewFocus,
+  type ReviewFocusStatus,
   type ReviewFileProof,
+  type ReviewMapPacket,
+  type ReadingDiffPacket,
+  type ReviewReadinessPacket,
+  buildFocusedPatch,
   deliverReviewArtifactAnnotation,
+  filePathAtPhysicalDiffLine,
   getLocalPatchStats,
   isCompleteUnifiedPatch,
+  loadLatestReviewMap,
+  loadLatestReadingDiff,
+  loadLatestReviewReadiness,
   loadReviewArtifact,
   loadReviewArtifactAnnotations,
+  riskOrderedFocuses,
   splitReviewArtifactPatchFiles,
   submitReviewArtifactAnnotation,
+  updateReviewFocusProgress,
 } from "./workspace-diff-review-model";
+import { ReviewMapOverview } from "./ReviewMapOverview";
+import { ReadingDiffPanel } from "./ReadingDiffPanel";
 
 const DIFF_THEMES: ThemesType = { dark: "github-dark", light: "github-light" };
 const DIFF_THEME_TYPE = "system" as const;
@@ -86,6 +100,17 @@ export function WorkspaceDiffReviewPanel() {
     return companyId && taskId && runId && artifactId ? { companyId, taskId, runId, artifactId } : null;
   }, [searchParams]);
   const [artifact, setArtifact] = useState<ReviewArtifact | null>(null);
+  const [reviewMap, setReviewMap] = useState<ReviewMapPacket | null>(null);
+  const [readingDiff, setReadingDiff] = useState<ReadingDiffPacket | null>(null);
+  const [readiness, setReadiness] = useState<ReviewReadinessPacket | null>(null);
+  const [readingDiffError, setReadingDiffError] = useState<string | null>(null);
+  const [readinessError, setReadinessError] = useState<string | null>(null);
+  const [reviewMapError, setReviewMapError] = useState<string | null>(null);
+  const [reviewMode, setReviewMode] = useState<"overview" | "focused" | "reading" | "full">("full");
+  const [selectedPhysicalLine, setSelectedPhysicalLine] = useState<number | null>(null);
+  const [activeFocusId, setActiveFocusId] = useState<string | null>(null);
+  const [updatingFocus, setUpdatingFocus] = useState(false);
+  const [focusUpdateError, setFocusUpdateError] = useState<string | null>(null);
   const [annotations, setAnnotations] = useState<ReviewAnnotation[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
@@ -107,6 +132,9 @@ export function WorkspaceDiffReviewPanel() {
   useEffect(() => {
     if (!scope) {
       setArtifact(null);
+      setReviewMap(null);
+      setReadingDiff(null);
+      setReadiness(null);
       setAnnotations([]);
       setLoadError("Company, task, run, and artifact IDs are required in the review URL.");
       return;
@@ -114,13 +142,44 @@ export function WorkspaceDiffReviewPanel() {
     const controller = new AbortController();
     setLoading(true);
     setLoadError(null);
+    setReviewMapError(null);
+    setReadingDiffError(null);
+    setReadinessError(null);
+    const reviewMapRequest = loadLatestReviewMap(scope, controller.signal).catch((error: unknown) => {
+      if (!controller.signal.aborted) {
+        setReviewMapError(error instanceof Error ? error.message : "Company OS could not load review intelligence.");
+      }
+      return null;
+    });
+    const readinessRequest = loadLatestReviewReadiness(scope, controller.signal).catch((error: unknown) => {
+      if (!controller.signal.aborted) {
+        setReadinessError(error instanceof Error ? error.message : "Company OS could not load review readiness.");
+      }
+      return null;
+    });
+    const readingDiffRequest = loadLatestReadingDiff(scope, controller.signal).catch((error: unknown) => {
+      if (!controller.signal.aborted) {
+        setReadingDiffError(error instanceof Error ? error.message : "Company OS could not load the Reading Diff.");
+      }
+      return null;
+    });
     Promise.all([
       loadReviewArtifact(scope, controller.signal),
       loadReviewArtifactAnnotations(scope, controller.signal),
+      reviewMapRequest,
+      readinessRequest,
+      readingDiffRequest,
     ])
-      .then(([next, durableAnnotations]) => {
+      .then(([next, durableAnnotations, map, nextReadiness, nextReadingDiff]) => {
         setArtifact(next);
         setAnnotations(durableAnnotations);
+        setReviewMap(map);
+        setReadiness(nextReadiness);
+        setReadingDiff(nextReadingDiff);
+        const firstFocus = map ? riskOrderedFocuses(map.review_map.focuses)[0] : null;
+        setActiveFocusId(firstFocus?.id ?? null);
+        setReviewMode(map ? "overview" : "full");
+        setSelectedPhysicalLine(null);
         setActivePath((current) => (next.files.some((file) => file.path === current) ? current : next.files[0]?.path ?? null));
         setSelectedLines(null);
         setComment("");
@@ -131,10 +190,14 @@ export function WorkspaceDiffReviewPanel() {
         setDeliveryRecipient("");
         setDeliveryKey(null);
         setDeliveryError(null);
+        setFocusUpdateError(null);
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setArtifact(null);
+        setReviewMap(null);
+        setReadingDiff(null);
+        setReadiness(null);
         setAnnotations([]);
         setLoadError(error instanceof Error ? error.message : "Company OS could not load this review artifact.");
       })
@@ -144,11 +207,32 @@ export function WorkspaceDiffReviewPanel() {
     return () => controller.abort();
   }, [scope, reload]);
 
-  const patchFiles = useMemo(() => (artifact ? splitReviewArtifactPatchFiles(artifact.patch) : []), [artifact]);
-  const activeProof = artifact?.files.find((file) => file.path === activePath) ?? artifact?.files[0];
+  const activeFocus = useMemo(
+    () => reviewMap?.review_map.focuses.find((focus) => focus.id === activeFocusId) ?? null,
+    [activeFocusId, reviewMap],
+  );
+  const focusedPatch = useMemo(
+    () => artifact && reviewMap && activeFocus
+      ? buildFocusedPatch(artifact.patch, reviewMap.manifest, activeFocus)
+      : "",
+    [activeFocus, artifact, reviewMap],
+  );
+  const visiblePatch = reviewMode === "focused" ? focusedPatch : artifact?.patch ?? "";
+  const patchFiles = useMemo(() => splitReviewArtifactPatchFiles(visiblePatch), [visiblePatch]);
+  const visibleProofs = useMemo(
+    () => reviewMode === "focused"
+      ? artifact?.files.filter((file) => patchFiles.some((patchFile) => patchFile.label === file.path)) ?? []
+      : artifact?.files ?? [],
+    [artifact, patchFiles, reviewMode],
+  );
+  const activeProof = visibleProofs.find((file) => file.path === activePath) ?? visibleProofs[0] ?? artifact?.files[0];
   const activePatch = patchFiles.find((file) => file.label === activeProof?.path);
   const activePatchIsRenderable = Boolean(activePatch && isCompleteUnifiedPatch(activePatch.patch));
   const stats = useMemo(() => getLocalPatchStats(artifact?.patch ?? ""), [artifact]);
+  const sensitivePaths = useMemo(() => Array.from(new Set([
+    ...(readiness?.readiness.sensitive_paths ?? []),
+    ...(reviewMap?.manifest.files.filter((file) => file.sensitive).map((file) => file.display_path) ?? []),
+  ])).sort(), [readiness, reviewMap]);
   const selectionRefusal = additionsSelectionRefusal(selectedLines, activeProof);
   const commentBytes = utf8ByteLength(comment.trim());
   const commentTooLarge = commentBytes > 8192;
@@ -161,6 +245,44 @@ export function WorkspaceDiffReviewPanel() {
     setSubmitError(null);
     setSubmittedId(null);
   }, []);
+
+  const selectFocus = useCallback((focus: ReviewFocus) => {
+    setActiveFocusId(focus.id);
+    setReviewMode("focused");
+    setSelectedPhysicalLine(null);
+    setFocusUpdateError(null);
+    const hunk = reviewMap?.manifest.hunks.find((candidate) => focus.hunk_refs.includes(candidate.id));
+    const file = hunk ? reviewMap?.manifest.files.find((candidate) => candidate.id === hunk.file_id) : null;
+    if (file) setActivePath(file.display_path);
+    resetDraft();
+  }, [resetDraft, reviewMap]);
+
+  const openFullDiff = useCallback((physicalLine?: number) => {
+    setReviewMode("full");
+    setSelectedPhysicalLine(physicalLine ?? null);
+    if (artifact && physicalLine) {
+      const path = filePathAtPhysicalDiffLine(artifact.patch, physicalLine);
+      if (path) setActivePath(path);
+    }
+    resetDraft();
+  }, [artifact, resetDraft]);
+
+  const updateFocus = useCallback(async (focus: ReviewFocus, status: ReviewFocusStatus, reason?: string) => {
+    if (!scope) return;
+    setUpdatingFocus(true);
+    setFocusUpdateError(null);
+    try {
+      const progress = await updateReviewFocusProgress(scope, focus.id, status, reason);
+      setReviewMap((current) => current ? {
+        ...current,
+        progress: [...current.progress.filter((entry) => entry.focus_id !== focus.id), progress],
+      } : current);
+    } catch (error) {
+      setFocusUpdateError(error instanceof Error ? error.message : "Company OS refused this advisory progress update.");
+    } finally {
+      setUpdatingFocus(false);
+    }
+  }, [scope]);
 
   const submitAnnotation = async () => {
     if (!scope || !artifact || !activeProof || !selectedLines || selectionRefusal || !comment.trim()) return;
@@ -231,30 +353,76 @@ export function WorkspaceDiffReviewPanel() {
       ) : artifact ? (
         <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
           <main className="min-w-0 space-y-4">
-            <nav aria-label="Changed files" className="flex flex-wrap gap-1 border-y border-admin-border py-2">
-              {artifact.files.map((file) => (
-                <Button key={file.path} type="button" size="sm" variant={activeProof?.path === file.path ? "secondary" : "ghost"} aria-current={activeProof?.path === file.path ? "page" : undefined} onClick={() => { setActivePath(file.path); resetDraft(); }}>
-                  <span className="font-mono text-xs">{file.path}</span><Badge variant="outline" className="ml-2 text-[10px]">{file.disposition}</Badge>
-                </Button>
-              ))}
+            <nav aria-label="Review modes" className="flex flex-wrap gap-2 border-y border-admin-border py-2">
+              <Button type="button" size="sm" variant={reviewMode === "overview" ? "secondary" : "ghost"} aria-pressed={reviewMode === "overview"} disabled={!reviewMap} onClick={() => setReviewMode("overview")}>Overview</Button>
+              <Button type="button" size="sm" variant={reviewMode === "focused" ? "secondary" : "ghost"} aria-pressed={reviewMode === "focused"} disabled={!reviewMap || !activeFocus} onClick={() => activeFocus && selectFocus(activeFocus)}>Focused diff</Button>
+              <Button type="button" size="sm" variant={reviewMode === "reading" ? "secondary" : "ghost"} aria-pressed={reviewMode === "reading"} disabled={!readingDiff} onClick={() => { setReviewMode("reading"); setSelectedPhysicalLine(null); resetDraft(); }}>Reading Diff · advisory</Button>
+              <Button type="button" size="sm" variant={reviewMode === "full" ? "secondary" : "ghost"} aria-pressed={reviewMode === "full"} onClick={() => openFullDiff()}>Full Diff · authoritative</Button>
             </nav>
 
-            <Tabs defaultValue="unified">
-              <TabsList><TabsTrigger value="unified">Unified</TabsTrigger><TabsTrigger value="split">Split</TabsTrigger></TabsList>
-              {(["unified", "split"] as const).map((view) => (
-                <TabsContent key={view} value={view} className="mt-3 overflow-hidden border border-admin-border bg-card">
-                  <div className="max-h-[620px] overflow-auto motion-reduce:scroll-auto" aria-label={`${view === "unified" ? "Unified" : "Split"} broker patch preview`} aria-describedby="workspace-diff-selection-status" tabIndex={0}>
-                    {activeProof?.disposition !== "text" ? (
-                      <div className="min-h-72 p-6 text-sm text-muted-foreground">{activeProof?.disposition === "binary" ? "Binary content is represented by digest proof only." : "Deleted content is represented by deletion proof only."}</div>
-                    ) : activePatchIsRenderable && activePatch ? (
-                      <PierrePatchDiff patch={activePatch.patch} metrics={VIRTUAL_PATCH_METRICS} selectedLines={selectedLines} options={{ diffStyle: view, theme: DIFF_THEMES, themeType: DIFF_THEME_TYPE, overflow: "scroll", enableLineSelection: true, controlledSelection: true, onLineSelected: (selection) => { setSelectedLines(selection); setSubmissionKeys(null); setSubmittedId(null); setSubmitError(null); } }} />
-                    ) : (
-                      <div className="min-h-72 p-6 text-sm text-amber-700 dark:text-amber-200">This text proof has no renderable unified hunk. Refresh or reconcile the broker artifact.</div>
-                    )}
+            {reviewMapError ? (
+              <div role="alert" className="border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-200">Review Map unavailable: {reviewMapError}. Full Diff remains authoritative and usable.</div>
+            ) : !reviewMap && reviewMode === "full" ? (
+              <div role="status" className="border border-admin-border bg-muted/20 p-3 text-sm text-muted-foreground">No validated Review Map has been generated for this artifact. Full Diff remains available.</div>
+            ) : null}
+
+            {readingDiffError ? (
+              <div role="alert" className="border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-200">Reading Diff unavailable: {readingDiffError}. Full Diff remains authoritative and usable.</div>
+            ) : null}
+
+            {reviewMode === "overview" && reviewMap ? (
+              <ReviewMapOverview
+                packet={reviewMap}
+                readiness={readiness}
+                readinessError={readinessError}
+                activeFocusId={activeFocusId}
+                updating={updatingFocus}
+                updateError={focusUpdateError}
+                onSelectFocus={selectFocus}
+                onUpdateProgress={updateFocus}
+                onOpenFullDiff={() => openFullDiff()}
+              />
+            ) : reviewMode === "reading" && readingDiff ? (
+              <ReadingDiffPanel packet={readingDiff} sensitivePaths={sensitivePaths} onOpenFull={openFullDiff} />
+            ) : (
+              <>
+                {reviewMode === "focused" && activeFocus ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border border-primary/30 bg-primary/5 p-3">
+                    <div><p className="text-xs text-muted-foreground">Task-focused exact projection</p><h2 className="text-sm font-semibold">{activeFocus.title}</h2></div>
+                    <Button size="sm" variant="outline" onClick={() => setReviewMode("overview")}>Back to Review Map</Button>
                   </div>
-                </TabsContent>
-              ))}
-            </Tabs>
+                ) : null}
+                {reviewMode === "full" && selectedPhysicalLine ? (
+                  <div role="status" className="border border-primary/30 bg-primary/5 p-3 text-sm">
+                    Opened authoritative source at physical diff line <span className="font-mono">{selectedPhysicalLine}</span>{activeProof?.path ? <> in <span className="font-mono">{activeProof.path}</span></> : null}. The source coordinate came from the deterministic Reading Diff map.
+                  </div>
+                ) : null}
+                <nav aria-label="Changed files" data-review-scope={reviewMode === "focused" ? "focus" : "full"} className="flex flex-wrap gap-1 border-y border-admin-border py-2">
+                  {visibleProofs.map((file) => (
+                    <Button key={file.path} type="button" size="sm" variant={activeProof?.path === file.path ? "secondary" : "ghost"} aria-current={activeProof?.path === file.path ? "page" : undefined} onClick={() => { setActivePath(file.path); resetDraft(); }}>
+                      <span className="font-mono text-xs">{file.path}</span><Badge variant="outline" className="ml-2 text-[10px]">{file.disposition}</Badge>
+                    </Button>
+                  ))}
+                </nav>
+
+                <Tabs defaultValue="unified">
+                  <TabsList><TabsTrigger value="unified">Unified</TabsTrigger><TabsTrigger value="split">Split</TabsTrigger></TabsList>
+                  {(["unified", "split"] as const).map((view) => (
+                    <TabsContent key={view} value={view} className="mt-3 overflow-hidden border border-admin-border bg-card">
+                      <div className="max-h-[620px] overflow-auto motion-reduce:scroll-auto" aria-label={`${view === "unified" ? "Unified" : "Split"} ${reviewMode === "focused" ? "focused" : "broker"} patch preview`} aria-describedby="workspace-diff-selection-status" tabIndex={0}>
+                        {activeProof?.disposition !== "text" ? (
+                          <div className="min-h-72 p-6 text-sm text-muted-foreground">{activeProof?.disposition === "binary" ? "Binary content is represented by digest proof only." : "Deleted content is represented by deletion proof only."}</div>
+                        ) : activePatchIsRenderable && activePatch ? (
+                          <PierrePatchDiff patch={activePatch.patch} metrics={VIRTUAL_PATCH_METRICS} selectedLines={selectedLines} options={{ diffStyle: view, theme: DIFF_THEMES, themeType: DIFF_THEME_TYPE, overflow: "scroll", enableLineSelection: true, controlledSelection: true, onLineSelected: (selection) => { setSelectedLines(selection); setSubmissionKeys(null); setSubmittedId(null); setSubmitError(null); } }} />
+                        ) : (
+                          <div className="min-h-72 p-6 text-sm text-amber-700 dark:text-amber-200">This text proof has no renderable unified hunk. Open Full Diff or reconcile the broker artifact.</div>
+                        )}
+                      </div>
+                    </TabsContent>
+                  ))}
+                </Tabs>
+              </>
+            )}
           </main>
 
           <aside className="space-y-4 border border-admin-border bg-card p-4">

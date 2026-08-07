@@ -24,7 +24,12 @@ function extractLabels(source) {
 }
 
 const SHELL_PATH = "app/components/console/ConsoleAppShell.tsx";
-const LABEL_SOURCES = [SHELL_PATH, "app/components/workspace/WorkspaceHubLinks.tsx"];
+// WorkspaceHubLinks.tsx was the second source here. It rendered an always-on
+// 13-link grid beneath the contextual family strip, so "All tasks", "Approvals"
+// and "Your tasks" appeared twice on one screen. The grid is deleted and every
+// link it held lives in WORKSPACE_SURFACE_DIRECTORY, which is inside the shell —
+// so the shell is now the whole user-facing label surface.
+const LABEL_SOURCES = [SHELL_PATH];
 
 test("primary nav is exactly the four-step loop: Chat, Work, Proof, Operate", () => {
   const shell = read(SHELL_PATH);

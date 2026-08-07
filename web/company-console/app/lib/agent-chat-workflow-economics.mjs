@@ -192,8 +192,6 @@ export function planWorkflowEconomicsConversation(rawText) {
       message: "Which stable workflow key should I stress test?",
     };
   }
-  const confirmed =
-    /\b(confirm(?:ed)?|go ahead|run it|calculate now|execute the stress test)\b/i.test(text);
   const createTasks =
     /\b(create|open|add)\s+(?:the\s+)?(?:follow[- ]?up\s+)?tasks?\b/i.test(text) &&
     !/\b(?:do not|don't|no)\s+create\b/i.test(text);
@@ -209,18 +207,24 @@ export function planWorkflowEconomicsConversation(rawText) {
         pricing_basis: "customer_value_per_workflow",
         assumptions,
         sensitivity: sensitivityFromText(text, assumptions),
-        confirmed,
       },
     },
   };
 }
 
 export function planWorkflowEconomicsFromNotes(notes) {
-  const operatorTurns = (Array.isArray(notes) ? notes : [])
+  const conversation = (Array.isArray(notes) ? notes : [])
     .filter(
       (note) =>
         note &&
         typeof note === "object" &&
+        typeof note.actor === "string" &&
+        typeof note.text === "string",
+    )
+    .slice(-12);
+  const operatorTurns = conversation
+    .filter(
+      (note) =>
         note.actor === "operator" &&
         typeof note.text === "string",
     )
@@ -237,7 +241,30 @@ export function planWorkflowEconomicsFromNotes(notes) {
     directNeedsWorkflow;
   if (!continuation || operatorTurns.length < 2) return direct;
   const combined = operatorTurns.map((note) => note.text.trim()).join("\n").slice(-8_000);
-  return planWorkflowEconomicsConversation(combined) ?? direct;
+  const planned = planWorkflowEconomicsConversation(combined) ?? direct;
+  if (planned?.status !== "draft") return planned;
+
+  // Only a nonce Company OS previously placed in an assistant response can
+  // authorize the later confirmation turn. Never accept a nonce copied into
+  // operator text or infer authority from words such as "confirm" alone.
+  const latestOperatorIndex = conversation.findLastIndex(
+    (note) => note.actor === "operator" && note.text.trim() === latest,
+  );
+  const assistantNonce = conversation
+    .slice(0, latestOperatorIndex)
+    .reverse()
+    // Persisted AgentChat replies use the selected persona as actor (for
+    // example "cfo"), not the literal string "assistant". Any non-operator
+    // turn may carry the server response; the nonce itself remains subject to
+    // backend company/task/specification validation and single-use consume.
+    .find((note) => note.actor !== "operator")
+    ?.text.match(
+      /\bconfirmation nonce:\s*`?(wecn-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})`?/i,
+    )?.[1];
+  if (assistantNonce) {
+    planned.parameters.workflow_economics.confirmation_nonce = assistantNonce;
+  }
+  return planned;
 }
 
 function object(value) {
@@ -266,6 +293,16 @@ export function renderWorkflowEconomicsReply(payload) {
   if (root.status === "ready") {
     const resolved = object(root.resolved_workflow);
     const snapshot = object(resolved?.evidence_snapshot);
+    const confirmation = object(root.confirmation);
+    const nonce = typeof confirmation?.nonce === "string" ? confirmation.nonce : "";
+    if (!nonce) {
+      return {
+        status: "integrity_error",
+        message:
+          "The ready draft did not include its server-issued confirmation nonce, so it cannot be confirmed or run.",
+        numericSources: [],
+      };
+    }
     return {
       status: "confirmation_required",
       message:
@@ -275,7 +312,9 @@ export function renderWorkflowEconomicsReply(payload) {
         String(resolved?.workflow_version ?? "version unresolved") +
         "). Snapshot " +
         String(snapshot?.digest ?? "digest unavailable") +
-        " is bound. Confirm the run and whether follow-up tasks should be created.",
+        " is bound. Confirm the run and whether follow-up tasks should be created. Confirmation nonce: `" +
+        nonce +
+        "`.",
       numericSources: [],
     };
   }

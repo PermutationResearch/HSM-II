@@ -31,6 +31,7 @@ type Run = {
   pass_threshold: number;
   passed: boolean;
   finished_at: string;
+  dataset_content_hash: string | null;
 };
 
 type KillCriterion = {
@@ -366,6 +367,7 @@ export default function EvalRunsDashboard() {
                   <th className="px-3 py-2">Finished</th>
                   <th className="px-3 py-2">Candidate</th>
                   <th className="px-3 py-2">Scorer</th>
+                  <th className="px-3 py-2">Dataset</th>
                   <th className="px-3 py-2">Tasks</th>
                   <th className="px-3 py-2">Mean</th>
                   <th className="px-3 py-2 w-1/3">Trend</th>
@@ -383,6 +385,12 @@ export default function EvalRunsDashboard() {
                     </td>
                     <td className="px-3 py-2 font-mono text-zinc-400">
                       {r.scorer_version ?? "—"}
+                    </td>
+                    <td
+                      className="px-3 py-2 font-mono text-zinc-400"
+                      title={r.dataset_content_hash ?? undefined}
+                    >
+                      {r.dataset_content_hash?.slice(0, 8) ?? "—"}
                     </td>
                     <td className="px-3 py-2 text-zinc-400">{r.n_tasks}</td>
                     <td

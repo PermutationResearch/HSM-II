@@ -914,7 +914,11 @@ export const COMPANY_SCENARIO_RUN_TOOL_SCHEMA = {
           },
           assumptions: { type: "object" },
           sensitivity: { type: "object" },
-          confirmed: { type: "boolean" },
+          confirmation_nonce: {
+            type: "string",
+            description:
+              "Server-issued nonce copied from the preceding ready-draft assistant response. It is never accepted from the same operator call that supplies the draft.",
+          },
         },
         required: ["workflow_key"],
       },
@@ -1089,8 +1093,18 @@ async function executeScenarioRunApi(params: {
   scenarioType: string;
   createTasks: boolean;
   workflowEconomics?: unknown;
+  confirmationNonce?: string;
 }): Promise<ScenarioCommandResult> {
-  const { companyId, taskId, persona, prompt, scenarioType, createTasks, workflowEconomics } = params;
+  const {
+    companyId,
+    taskId,
+    persona,
+    prompt,
+    scenarioType,
+    createTasks,
+    workflowEconomics,
+    confirmationNonce,
+  } = params;
   const res = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/scenarios/run`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1101,6 +1115,7 @@ async function executeScenarioRunApi(params: {
       created_by: persona,
       create_tasks: createTasks,
       ...(workflowEconomics ? { workflow_economics: workflowEconomics } : {}),
+      ...(confirmationNonce ? { confirmation_nonce: confirmationNonce } : {}),
     }),
   });
   const payload = await readJsonCapped<unknown>(res).catch(() => ({}));
@@ -1188,15 +1203,35 @@ export async function executeWorkflowEconomicsConversation(params: {
     };
   }
   const renderedDraft = renderWorkflowEconomicsReply(resolved);
-  if (resolvedObject?.status !== "ready" || economics.confirmed !== true) {
+  const suppliedNonce =
+    typeof economics.confirmation_nonce === "string" ? economics.confirmation_nonce.trim() : "";
+  if (resolvedObject?.status !== "ready" || !suppliedNonce) {
     return {
-      ok: true,
-      status: 200,
+      ok: renderedDraft.status !== "integrity_error",
+      status: renderedDraft.status === "integrity_error" ? 502 : 200,
       message: renderedDraft.message,
       data: resolved,
       needsInput: resolvedObject?.status === "needs_input",
       confirmationRequired: resolvedObject?.status === "ready",
       numericSources: renderedDraft.numericSources,
+    };
+  }
+  const issuedNonce = toObject(resolvedObject?.confirmation)?.nonce;
+  if (typeof issuedNonce !== "string" || !issuedNonce.trim()) {
+    return {
+      ok: false,
+      status: 502,
+      message: "The ready draft omitted its server-issued confirmation nonce.",
+      data: resolved,
+    };
+  }
+  if (issuedNonce === suppliedNonce) {
+    return {
+      ok: false,
+      status: 400,
+      message:
+        "The confirmation nonce must come from a previous draft turn; the nonce issued by this same resolve call cannot confirm it.",
+      data: resolved,
     };
   }
   const specification = resolvedObject?.workflow_economics;
@@ -1216,6 +1251,7 @@ export async function executeWorkflowEconomicsConversation(params: {
     scenarioType: "workflow_economics",
     createTasks: params.plan.parameters.create_tasks === true,
     workflowEconomics: specification,
+    confirmationNonce: suppliedNonce,
   });
   if (!run.ok) return run;
   const rendered = renderWorkflowEconomicsReply(run.data);

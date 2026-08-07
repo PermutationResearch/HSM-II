@@ -54,6 +54,224 @@ export type ArtifactScope = {
   artifactId: string;
 };
 
+export type ReviewRisk = "low" | "medium" | "high" | "critical";
+export type ReviewFocusStatus = "todo" | "in_progress" | "reviewed" | "ignored";
+
+export type ReviewManifestHunk = {
+  id: string;
+  file_id: string;
+  old_start: number;
+  old_count: number;
+  new_start: number;
+  new_count: number;
+  header: string;
+  physical_start_line: number;
+  physical_end_line: number;
+  additions: number;
+  deletions: number;
+  context_rows: number;
+};
+
+export type ReviewManifestFile = {
+  id: string;
+  old_path: string | null;
+  new_path: string | null;
+  display_path: string;
+  status: "added" | "modified" | "deleted" | "renamed" | "binary";
+  binary: boolean;
+  sensitive: boolean;
+  sensitive_reasons: string[];
+  hunk_ids: string[];
+};
+
+export type ReviewDiffManifest = {
+  schema: string;
+  patch_digest: string;
+  manifest_digest: string;
+  files: ReviewManifestFile[];
+  hunks: ReviewManifestHunk[];
+  changed_rows: number;
+  untrusted_patch_data: true;
+};
+
+export type ReviewEvidence = {
+  id: string;
+  kind: string;
+  basis: "observed" | "inferred" | "missing";
+  summary: string;
+};
+
+export type ReviewFocus = {
+  id: string;
+  title: string;
+  logical_flow: string;
+  explanation: string;
+  reviewer_questions: string[];
+  risk: ReviewRisk;
+  risk_reasons: string[];
+  tags: string[];
+  hunk_refs: string[];
+  evidence: ReviewEvidence[];
+};
+
+export type ReviewMap = {
+  schema: string;
+  projection_id: string;
+  review_artifact_id: string;
+  patch_digest: string;
+  manifest_digest: string;
+  summary: string;
+  change_type: string;
+  blast_radius: string;
+  focuses: ReviewFocus[];
+  coverage: {
+    covered_hunks: string[];
+    uncovered_hunks: string[];
+    uncovered_files: string[];
+  };
+  evidence_basis_counts: Record<string, number>;
+  authority: "intelligence_only";
+};
+
+export type ReviewFocusProgress = {
+  focus_id: string;
+  status: ReviewFocusStatus;
+  status_reason: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  updated_at: string;
+};
+
+export type ReviewMapPacket = {
+  review_map_id: string;
+  projection_id: string;
+  patch_digest: string;
+  manifest_digest: string;
+  map_digest: string;
+  manifest: ReviewDiffManifest;
+  review_map: ReviewMap;
+  progress: ReviewFocusProgress[];
+  created_at: string;
+  proof_fresh: boolean;
+  usable_for_decision_support: boolean;
+  authority: "intelligence_only";
+  full_diff_authoritative: true;
+};
+
+export type ReadinessDimension = {
+  state: "passed" | "failed" | "pending" | "skipped" | "stale" | "missing";
+  passed: number;
+  failed: number;
+  pending: number;
+  skipped: number;
+  stale: number;
+  missing: number;
+};
+
+export type DecisionReadinessVector = {
+  schema: string;
+  artifact_proof: "fresh" | "stale";
+  high_risk_focuses_reviewed: boolean;
+  unreviewed_high_risk_focuses: string[];
+  unresolved_blocking_findings: string[];
+  rule_requirements_satisfied: boolean;
+  unsatisfied_rules: string[];
+  acceptance_criteria: ReadinessDimension;
+  tests_and_gates: ReadinessDimension;
+  traces: ReadinessDimension;
+  independent_verification: string;
+  rollback_evidence: string;
+  sensitive_paths: string[];
+  external_delivery: ReadinessDimension;
+  unresolved_evidence_refs: string[];
+  blocking_reasons: string[];
+  no_known_blockers: boolean;
+  scalar_confidence: null;
+  authority: "intelligence_only";
+  approval_authority: false;
+  task_mutation_authority: false;
+  full_diff_authoritative: true;
+};
+
+export type ReviewReadinessPacket = {
+  readiness_snapshot_id: string;
+  review_map_id: string;
+  projection_id: string;
+  patch_digest: string;
+  manifest_digest: string;
+  evidence_digest: string;
+  rules_digest: string;
+  evidence: unknown[];
+  rule_requirements: unknown[];
+  rule_results: unknown[];
+  readiness: DecisionReadinessVector;
+  created_at: string;
+  proof_fresh: boolean;
+  authority: "intelligence_only";
+  approval_authority: false;
+  task_mutation_authority: false;
+  full_diff_authoritative: true;
+};
+
+export type ReadingCoordinate = {
+  output_line: number;
+  original_start_line: number | null;
+  original_end_line: number | null;
+  kind: "banner" | "source" | "omission_marker" | "elision_projection";
+  file_id: string | null;
+  hunk_id: string | null;
+};
+
+export type CompiledReadingDiff = {
+  schema: string;
+  patch_digest: string;
+  manifest_digest: string;
+  summary: string;
+  output: string;
+  coordinate_map: ReadingCoordinate[];
+  retention: {
+    original_changed_rows: number;
+    retained_changed_rows: number;
+    original_files: number;
+    represented_files: number;
+    original_hunks: number;
+    represented_hunks: number;
+    retained_changed_ratio: number;
+  };
+  non_applicable: true;
+  full_diff_authoritative: true;
+  sensitive_compression_used: boolean;
+  compiler_refusals: string[];
+};
+
+export type ReadingDiffOutcome =
+  | { outcome: "reading"; projection: CompiledReadingDiff }
+  | { outcome: "full_diff_fallback"; patch_digest: string; refusal: string; reading_rendered: false; full_diff_authoritative: true };
+
+export type ReadingDiffPacket = {
+  reading_diff_id: string;
+  projection_id: string;
+  patch_digest: string;
+  manifest_digest: string;
+  policy_digest: string;
+  compiler_protocol_version: string;
+  plan_digest: string;
+  outcome_digest: string;
+  status: "compiled" | "refused";
+  plan: unknown | null;
+  outcome: ReadingDiffOutcome;
+  refusal: string | null;
+  latency_ms: number;
+  output_tokens: number;
+  gateway_receipt: { ledger: "llm_gateway_events"; provider_finished: boolean; provider_cached: boolean };
+  created_at: string;
+  proof_fresh: boolean;
+  authority: "intelligence_only";
+  full_diff_authoritative: true;
+  approval_authority: false;
+  task_mutation_authority: false;
+};
+
 export type ArtifactAnnotationRequest = {
   path: string;
   side: "additions";
@@ -170,6 +388,67 @@ export async function loadReviewArtifact(scope: ArtifactScope, signal?: AbortSig
   return payload.artifact;
 }
 
+export async function loadLatestReviewMap(
+  scope: ArtifactScope,
+  signal?: AbortSignal,
+): Promise<ReviewMapPacket | null> {
+  const response = await fetch(`${artifactUrl(scope)}/intelligence/review-map`, {
+    method: "GET",
+    credentials: "same-origin",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (response.status === 404) return null;
+  return responseJson<ReviewMapPacket>(response);
+}
+
+export async function loadLatestReviewReadiness(
+  scope: ArtifactScope,
+  signal?: AbortSignal,
+): Promise<ReviewReadinessPacket | null> {
+  const response = await fetch(`${artifactUrl(scope)}/intelligence/readiness`, {
+    method: "GET",
+    credentials: "same-origin",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (response.status === 404) return null;
+  return responseJson<ReviewReadinessPacket>(response);
+}
+
+export async function loadLatestReadingDiff(
+  scope: ArtifactScope,
+  signal?: AbortSignal,
+): Promise<ReadingDiffPacket | null> {
+  const response = await fetch(`${artifactUrl(scope)}/intelligence/reading-diff`, {
+    method: "GET",
+    credentials: "same-origin",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (response.status === 404) return null;
+  return responseJson<ReadingDiffPacket>(response);
+}
+
+export async function updateReviewFocusProgress(
+  scope: ArtifactScope,
+  focusId: string,
+  status: ReviewFocusStatus,
+  statusReason?: string,
+): Promise<ReviewFocusProgress> {
+  const response = await fetch(
+    `${artifactUrl(scope)}/intelligence/review-map/focuses/${encodeURIComponent(focusId)}`,
+    {
+      method: "PATCH",
+      credentials: "same-origin",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify({ status, status_reason: statusReason?.trim() || null }),
+    },
+  );
+  const payload = await responseJson<{ progress: ReviewFocusProgress }>(response);
+  return payload.progress;
+}
+
 export async function submitReviewArtifactAnnotation(
   scope: ArtifactScope,
   request: ArtifactAnnotationRequest,
@@ -282,4 +561,58 @@ export function getLocalPatchStats(patch: string): LocalPatchStats {
     removed: lines.filter((line) => line.startsWith("-") && !line.startsWith("--- ")).length,
     files: splitUnifiedPatchFiles(patch).length,
   };
+}
+
+const RISK_ORDER: Record<ReviewRisk, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+
+export function riskOrderedFocuses(focuses: ReviewFocus[]): ReviewFocus[] {
+  return [...focuses].sort(
+    (left, right) => RISK_ORDER[left.risk] - RISK_ORDER[right.risk] || left.id.localeCompare(right.id),
+  );
+}
+
+/** Build an exact, structurally valid projection from manifest-owned physical
+ * lines. The model never supplies coordinates and the original patch remains
+ * available as the authoritative Full view. */
+export function buildFocusedPatch(
+  patch: string,
+  manifest: ReviewDiffManifest,
+  focus: Pick<ReviewFocus, "hunk_refs">,
+): string {
+  const selected = new Set(focus.hunk_refs);
+  const hunks = manifest.hunks
+    .filter((hunk) => selected.has(hunk.id))
+    .sort((left, right) => left.physical_start_line - right.physical_start_line);
+  if (hunks.length !== selected.size || hunks.length === 0) return "";
+  const lines = patch.split("\n");
+  const fileById = new Map(manifest.files.map((file) => [file.id, file]));
+  const grouped = new Map<string, ReviewManifestHunk[]>();
+  for (const hunk of hunks) grouped.set(hunk.file_id, [...(grouped.get(hunk.file_id) ?? []), hunk]);
+  const sections: string[] = [];
+  for (const fileHunks of grouped.values()) {
+    const first = fileHunks[0];
+    if (!fileById.has(first.file_id)) return "";
+    let headerStart = first.physical_start_line - 2;
+    while (headerStart >= 0 && !lines[headerStart]?.startsWith("diff --git ")) headerStart -= 1;
+    if (headerStart < 0) return "";
+    const firstHunkIndex = first.physical_start_line - 1;
+    const output = lines.slice(headerStart, firstHunkIndex);
+    for (const hunk of fileHunks) {
+      output.push(...lines.slice(hunk.physical_start_line - 1, hunk.physical_end_line));
+    }
+    sections.push(output.join("\n"));
+  }
+  const focused = `${sections.join("\n")}\n`;
+  return isCompleteUnifiedPatch(focused) ? focused : "";
+}
+
+export function filePathAtPhysicalDiffLine(patch: string, physicalLine: number): string | null {
+  if (!Number.isInteger(physicalLine) || physicalLine < 1) return null;
+  const lines = patch.split("\n");
+  if (physicalLine > lines.length) return null;
+  for (let index = physicalLine - 1; index >= 0; index -= 1) {
+    const match = lines[index].match(/^diff --git a\/(.+?) b\/(.+)$/);
+    if (match) return match[2] ?? match[1] ?? null;
+  }
+  return null;
 }

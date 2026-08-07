@@ -374,6 +374,16 @@ function buildBeadsAction(
   // handler. Payload-supplied identities are rejected before this point.
   const jsonActorArgs = ["--actor", actor, "--json"];
   const id = actionId(payload);
+  const governed = (args: string[]) => ({
+    action,
+    command: process.execPath,
+    args: [resolve(repoRootFromCwd(), "scripts/br-governed.mjs"), ...args],
+  });
+  const rankingDoctor = () => ({
+    action,
+    command: process.execPath,
+    args: [resolve(repoRootFromCwd(), "scripts/verify-beads-ranking-consistency.mjs")],
+  });
 
   if (["claim", "close", "reopen", "update", "add_dependency", "add_comment", "defer", "undefer", "gate_list", "gate_report"].includes(action) && !id) {
     return { error: "valid bead id is required" };
@@ -392,22 +402,22 @@ function buildBeadsAction(
       if (description) args.push("--description", description);
       if (labels) args.push("--labels", labels);
       if (priority) args.push("--priority", priority);
-      return { action, command: "br", args };
+      return governed(args);
     }
     case "claim":
-      return { action, command: "br", args: ["update", id!, "--claim", ...jsonActorArgs] };
+      return governed(["update", id!, "--claim", ...jsonActorArgs]);
     case "close": {
       const args = ["close", id!, ...jsonActorArgs];
       const reason = actionString(payload, "reason", 1000);
       if (reason) args.push("--reason", reason);
       if (actionBool(payload, "force")) args.push("--force");
-      return { action, command: "br", args };
+      return governed(args);
     }
     case "reopen": {
       const args = ["reopen", id!, ...jsonActorArgs];
       const reason = actionString(payload, "reason", 1000);
       if (reason) args.push("--reason", reason);
-      return { action, command: "br", args };
+      return governed(args);
     }
     case "update": {
       const args = ["update", id!, ...jsonActorArgs];
@@ -422,28 +432,28 @@ function buildBeadsAction(
       if (priority) args.push("--priority", priority);
       if (labels != null) args.push("--set-labels", labels);
       if (args.length === 6) return { error: "update needs at least one field" };
-      return { action, command: "br", args };
+      return governed(args);
     }
     case "add_dependency": {
       const dependsOn = actionId(payload, "depends_on");
       if (!dependsOn) return { error: "valid depends_on bead id is required" };
       const depType = actionString(payload, "dep_type", 40) ?? "blocks";
-      return { action, command: "br", args: ["dep", "add", id!, dependsOn, "--type", depType, ...jsonActorArgs] };
+      return governed(["dep", "add", id!, dependsOn, "--type", depType, ...jsonActorArgs]);
     }
     case "add_comment": {
       const comment = actionString(payload, "comment", 4000);
       if (!comment) return { error: "comment is required" };
-      return { action, command: "br", args: ["comments", "add", id!, "--message", comment, ...jsonActorArgs] };
+      return governed(["comments", "add", id!, "--message", comment, ...jsonActorArgs]);
     }
     case "defer": {
       const until = actionString(payload, "until", 120);
       if (!until) return { error: "until is required" };
-      return { action, command: "br", args: ["defer", id!, "--until", until, ...jsonActorArgs] };
+      return governed(["defer", id!, "--until", until, ...jsonActorArgs]);
     }
     case "undefer":
-      return { action, command: "br", args: ["undefer", id!, ...jsonActorArgs] };
+      return governed(["undefer", id!, ...jsonActorArgs]);
     case "gate_list":
-      return { action, command: "br", args: ["gate", "list", id!, "--robot", "--actor", actor] };
+      return governed(["gate", "list", id!, "--robot", "--actor", actor]);
     case "gate_report": {
       const gate = actionString(payload, "gate", 80);
       const provider = actionString(payload, "provider", 80) ?? actor;
@@ -453,16 +463,16 @@ function buildBeadsAction(
       if (status !== "pass" && status !== "fail") return { error: "gate status must be pass or fail" };
       const args = ["gate", "report", id!, "--gate", gate, "--provider", provider, "--status", status, "--robot", "--actor", actor];
       if (note) args.push("--note", note);
-      return { action, command: "br", args };
+      return governed(args);
     }
     case "doctor":
-      return { action, command: "br", args: ["doctor", ...jsonActorArgs] };
+      return rankingDoctor();
     case "sync_status":
-      return { action, command: "br", args: ["sync", "--status", ...jsonActorArgs] };
+      return governed(["sync", "--status", ...jsonActorArgs]);
     case "sync_flush":
-      return { action, command: "br", args: ["sync", "--flush-only", ...jsonActorArgs] };
+      return governed(["sync", "--flush-only", ...jsonActorArgs]);
     case "sync_import":
-      return { action, command: "br", args: ["sync", "--import-only", ...jsonActorArgs] };
+      return governed(["sync", "--import-only", ...jsonActorArgs]);
     default:
       return { error: `unsupported action: ${action}` };
   }
@@ -555,19 +565,23 @@ async function prepareOutbox(
 }
 
 async function beginOutbox(
-  companyId: string,
+  session: { token: string; companyId: string },
   operationId: string,
   executionKey: string,
 ): Promise<{ ok: true; created: boolean; attemptId: string; operationStatus: string } | { ok: false; error: string }> {
   const token = process.env.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN ?? "";
   if (!token) return { ok: false, error: "HSM_BEADS_OUTBOX_EXECUTOR_TOKEN is not configured" };
-  const url = `${COMPANY_OS_UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/beads/outbox/${encodeURIComponent(operationId)}/begin`;
+  const url = `${COMPANY_OS_UPSTREAM}/api/company/companies/${encodeURIComponent(session.companyId)}/beads/outbox/${encodeURIComponent(operationId)}/begin`;
   try {
     const response = await companyOsServerFetch(url, {
       method: "POST",
       cache: "no-store",
-      headers: { "content-type": "application/json", "x-hsm-beads-outbox-executor": token },
-      body: JSON.stringify({ execution_key: executionKey, executor_identity: "company-console-beads", executor_version: "v1" }),
+      headers: {
+        "content-type": "application/json",
+        "x-hsm-beads-outbox-executor": token,
+        "x-hsm-principal-token": session.token,
+      },
+      body: JSON.stringify({ execution_key: executionKey, executor_version: "v1" }),
       signal: AbortSignal.timeout(10_000),
     });
     const body = (await response.json().catch(() => ({}))) as { created?: unknown; operation_status?: unknown; attempt?: { id?: unknown }; error?: unknown };
@@ -587,14 +601,18 @@ type OutboxObservation = {
   gate_evidence_digest?: string;
 };
 
-async function observeOutbox(companyId: string, operationId: string, observation: OutboxObservation): Promise<{ ok: true } | { ok: false; error: string }> {
+async function observeOutbox(session: { token: string; companyId: string }, operationId: string, observation: OutboxObservation): Promise<{ ok: true } | { ok: false; error: string }> {
   const token = process.env.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN ?? "";
   if (!token) return { ok: false, error: "HSM_BEADS_OUTBOX_EXECUTOR_TOKEN is not configured" };
-  const url = `${COMPANY_OS_UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/beads/outbox/${encodeURIComponent(operationId)}/observe`;
+  const url = `${COMPANY_OS_UPSTREAM}/api/company/companies/${encodeURIComponent(session.companyId)}/beads/outbox/${encodeURIComponent(operationId)}/observe`;
   try {
     const response = await companyOsServerFetch(url, {
       method: "POST", cache: "no-store",
-      headers: { "content-type": "application/json", "x-hsm-beads-outbox-executor": token },
+      headers: {
+        "content-type": "application/json",
+        "x-hsm-beads-outbox-executor": token,
+        "x-hsm-principal-token": session.token,
+      },
       body: JSON.stringify(observation), signal: AbortSignal.timeout(10_000),
     });
     const body = (await response.json().catch(() => ({}))) as { error?: unknown };
@@ -1812,7 +1830,7 @@ export async function POST(request: Request) {
   }
 
   if (outboxOperationId && outboxExecutionKey) {
-    const begun = await beginOutbox(resolved.companyId, outboxOperationId, outboxExecutionKey);
+    const begun = await beginOutbox(resolved, outboxOperationId, outboxExecutionKey);
     if (!begun.ok) {
       return NextResponse.json(
         { error: `Beads execution could not begin (${begun.error})`, operation_id: outboxOperationId },
@@ -1841,7 +1859,7 @@ export async function POST(request: Request) {
   }
 
   if (outboxOperationId && closeGate?.failed) {
-    const observed = await observeOutbox(resolved.companyId, outboxOperationId, {
+    const observed = await observeOutbox(resolved, outboxOperationId, {
       classification: "gate_failed",
       external_status: "unknown",
       exit_code: null,
@@ -1861,7 +1879,7 @@ export async function POST(request: Request) {
   const result = runBeadsAction(repoRootFromCwd(), spec);
   if (outboxOperationId) {
     const classification = result.ok ? "applied" : result.status == null ? "ambiguous" : "command_failed";
-    const observed = await observeOutbox(resolved.companyId, outboxOperationId, {
+    const observed = await observeOutbox(resolved, outboxOperationId, {
       classification,
       external_status: result.ok ? (outboxAction === "claim" ? "in_progress" : "closed") : "unknown",
       exit_code: result.status ?? null,

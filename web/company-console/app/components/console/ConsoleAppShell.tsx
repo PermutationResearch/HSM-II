@@ -45,7 +45,6 @@ import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { CompanySearchCommand } from "@/app/components/console/CompanySearchCommand";
 import { WorkspaceRightRail } from "@/app/components/console/WorkspaceRightRail";
 import { WorkspaceProjectsNav } from "@/app/components/console/WorkspaceProjectsNav";
-import { WorkspaceHubLinks } from "@/app/components/workspace/WorkspaceHubLinks";
 import { ExecutionProfileControl } from "@/app/components/console/ExecutionProfileControl";
 import { PowerModeBanner, PowerModeControl } from "@/app/components/console/PowerModeControl";
 import { usePowerMode } from "@/app/context/PowerModeContext";
@@ -114,6 +113,10 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
     blurb: "The agents doing the work.",
     entries: [
       { href: "/workspace/agents", label: "Agents", title: "Team roster, skills, workspace files" },
+      // Its only link used to be the always-on hub grid. That grid is gone, so
+      // without this entry the surface would still route but nothing would point
+      // at it — the exact orphaning WORKSPACE_SURFACE_DIRECTORY exists to prevent.
+      { href: "/workspace/coordination", label: "Coordination", title: "Durable agent channels, delivery, and acknowledgements" },
       { href: "/workspace/hire", label: "Hire", title: "Build your AI team" },
       { href: "/workspace/squads", label: "Squads", title: "Stable agent-team routing" },
       { href: "/workspace/council", label: "Council", title: "Multi-agent decisions" },
@@ -626,8 +629,10 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
               <WorkspaceProjectsNav />
             </div>
             <Separator className="my-2 bg-[color:var(--apple-sidebar-border)]" />
+            {/* `/` now redirects here, so the escape hatch points at the
+                classic console's own path instead of looping. */}
             <Link
-              href="/"
+              href="/classic"
               className="mt-0.5 rounded-lg px-2.5 py-2 font-sans text-[12.5px] text-[color:var(--apple-tertiary-label)] transition-colors duration-[130ms] hover:bg-[color:var(--apple-fill-hover)] hover:text-[color:var(--apple-secondary-label)]"
             >
               Classic console
@@ -824,7 +829,16 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                   Ask for approval before mutation
                 </p>
               </section>
-              <WorkspaceHubLinks />
+              {/*
+                The always-on 13-link hub grid used to render here. It restated
+                the four-step loop as a flat menu on every page: "All tasks",
+                "Approvals" and "Your tasks" appeared twice on the same screen,
+                ~100px apart, once in the contextual family strip above and again
+                in the grid. Every link it carried is in
+                WORKSPACE_SURFACE_DIRECTORY and reachable from Operate, which is
+                what CONSOLE_IA_LOOP.md means by "new surfaces go into the
+                directory, not into the primary nav".
+              */}
             </>
           ) : null}
           {children}
