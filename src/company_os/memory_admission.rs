@@ -702,7 +702,10 @@ mod tests {
             receipt.reason_code,
             "equal_authority_contradiction_requires_review"
         );
-        assert_eq!(receipt.target_memory_ids, vec![MemoryId::new("memory-rival")]);
+        assert_eq!(
+            receipt.target_memory_ids,
+            vec![MemoryId::new("memory-rival")]
+        );
     }
 
     /// The ordinary supersession flow — the same pipeline updating its own
@@ -719,8 +722,7 @@ mod tests {
         );
         own_prior.source_hash = SourceHash::new("sha256:source-a");
 
-        let receipt =
-            evaluate_admission(&AdmissionPolicy::default(), &request(), &[own_prior]);
+        let receipt = evaluate_admission(&AdmissionPolicy::default(), &request(), &[own_prior]);
 
         assert_eq!(receipt.action, AdmissionAction::Supersede);
         assert_eq!(receipt.target_memory_ids, vec![MemoryId::new("memory-own")]);

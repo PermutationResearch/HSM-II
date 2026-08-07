@@ -31,6 +31,7 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+use super::quality_ratchet;
 use super::{bad_request, db_err, no_db, verify_company};
 
 /// Default max eval-score regression a candidate may show vs the incumbent
@@ -90,8 +91,13 @@ pub async fn latest_model_score_tx(
     model_id: &str,
 ) -> Result<Option<f64>, sqlx::Error> {
     sqlx::query_scalar::<_, Option<f64>>(
+        // Evidence only counts on the CURRENT dataset (never compare across
+        // instruments): a run pinned to an edited-away pack set is stale, and
+        // legacy rows with a NULL pin never match. Fail-closed — the parity
+        // probe regenerates fresh evidence cheaply.
         r#"SELECT mean_score::float8 FROM company_eval_runs
            WHERE company_id = $1 AND model_id = $2 AND mean_score IS NOT NULL
+             AND dataset_content_hash = company_eval_dataset_content_hash($1)
            ORDER BY created_at DESC LIMIT 1"#,
     )
     .bind(company_id)
@@ -140,6 +146,14 @@ struct ParityVerdict {
 /// Evaluate whether adopting `candidate` regresses the company's evals vs
 /// `baseline`, persist the verdict + a `system`-origin governance receipt, and
 /// return it. Fail-closed: a candidate with no eval evidence is blocked.
+///
+/// Two comparisons, not one. The parity check against `baseline` is relative
+/// and the baseline moves: each adoption writes the candidate in as the next
+/// incumbent, so N adoptions each landing inside `tolerance` walk the bar down
+/// by up to N*`tolerance` with every hop recording `blocked: false`. The
+/// ratchet check is absolute — `tolerance` against the best score this company
+/// has ever demonstrated on the current instrument — so the allowance is spent
+/// once rather than once per hop. A candidate must satisfy both.
 /// Transaction-bound core of `evaluate_swap_parity`, so an admitted route can commit this work in
 /// the same transaction that revalidated its authority. `evaluate_swap_parity` remains a pool
 /// wrapper so every existing caller is unchanged.
@@ -156,11 +170,58 @@ async fn evaluate_swap_parity_tx(
         _ => None,
     };
 
+    // Both scores are measured evidence about the current instrument, so they
+    // are recorded BEFORE the candidate is judged against the bound. Order
+    // matters: judging first would mean that on a freshly-edited eval pack the
+    // very first candidate is refused for lacking a bound it is itself about to
+    // establish — and would then pass on a second identical call. `observe_tx`
+    // has no downward path, so recording first can only ever raise the bar the
+    // candidate must clear, never lower it.
+    let instrument =
+        quality_ratchet::instrument_for_tx(&mut *tx, company_id, quality_ratchet::METRIC_MEAN_SCORE)
+            .await?;
+    for (model_id, score) in [(Some(candidate), candidate_score), (baseline, baseline_score)] {
+        if let (Some(model_id), Some(score)) = (model_id, score) {
+            quality_ratchet::observe_tx(
+                &mut *tx,
+                company_id,
+                quality_ratchet::METRIC_MEAN_SCORE,
+                "",
+                &instrument,
+                true,
+                score,
+                None,
+                json!({ "source": "model_parity", "model_id": model_id }),
+            )
+            .await?;
+        }
+    }
+
+    // Absolute check: does the candidate still clear the company's high-water
+    // mark, less one tolerance? Evaluated for every candidate that has a score,
+    // independently of whether a baseline model exists to compare against.
+    let ratchet = match candidate_score {
+        Some(c) => Some(
+            quality_ratchet::evaluate_tx(
+                &mut *tx,
+                company_id,
+                quality_ratchet::METRIC_MEAN_SCORE,
+                "",
+                &instrument,
+                true,
+                c,
+                tolerance,
+            )
+            .await?,
+        ),
+        None => None,
+    };
+
     let (blocked, reason) = match (candidate_score, baseline_score) {
         (None, _) => (
             true,
             format!(
-                "candidate '{candidate}' has no eval evidence — run a parity probe or eval pack before adopting"
+                "candidate '{candidate}' has no eval evidence on the current dataset — run a parity probe or eval pack before adopting"
             ),
         ),
         (Some(c), Some(b)) if c < b - tolerance => (
@@ -169,14 +230,29 @@ async fn evaluate_swap_parity_tx(
                 "candidate regresses evals: {c:.3} < baseline {b:.3} - tolerance {tolerance:.3}"
             ),
         ),
-        (Some(c), Some(b)) => (
-            false,
-            format!("candidate {c:.3} within tolerance of baseline {b:.3}"),
-        ),
-        (Some(c), None) => (
-            false,
-            format!("candidate {c:.3} has eval evidence; no baseline to regress against"),
-        ),
+        // Parity held against the (moving) incumbent — now the absolute one.
+        _ => match ratchet.as_ref() {
+            Some(verdict) if !verdict.passes() => (
+                true,
+                format!(
+                    "candidate clears parity but not the quality ratchet: {}",
+                    verdict
+                        .refusal_reason()
+                        .unwrap_or_else(|| "below the demonstrated floor".to_string())
+                ),
+            ),
+            _ => match (candidate_score, baseline_score) {
+                (Some(c), Some(b)) => (
+                    false,
+                    format!("candidate {c:.3} within tolerance of baseline {b:.3} and clears the quality ratchet"),
+                ),
+                (Some(c), None) => (
+                    false,
+                    format!("candidate {c:.3} has eval evidence and clears the quality ratchet; no baseline to regress against"),
+                ),
+                _ => (true, "candidate has no eval evidence".to_string()),
+            },
+        },
     };
 
     let verdict_id: Uuid = sqlx::query_scalar(
@@ -212,6 +288,7 @@ async fn evaluate_swap_parity_tx(
         "tolerance": tolerance,
         "blocked": blocked,
         "reason": reason,
+        "quality_ratchet": ratchet.as_ref().map(|v| v.as_evidence()),
     })))
     .bind(if blocked { "warn" } else { "info" })
     .execute(&mut **tx)
@@ -312,6 +389,26 @@ async fn adopt_model(
     .map_err(|e| db_err("model_governance.parity", e))?;
 
     let force = body.force.unwrap_or(false);
+
+    // A firing kill criterion is the company's own pre-registered statement
+    // that quality is already unacceptable. Swapping the model underneath a
+    // breach changes what produced the evidence while the breach is unresolved,
+    // and the next comparison is then made against a worse instrument-state.
+    let firing = super::eval_packs::evaluate_and_list_firing_tx(&mut tx, company_id)
+        .await
+        .map_err(|e| db_err("model_governance.kill_criteria", e))?;
+    if !firing.is_empty() && !force {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "adoption blocked: kill criteria firing",
+                "firing_criteria": firing,
+                "candidate_model": candidate,
+                "override": "resolve the breach, or resubmit with force=true to adopt anyway (recorded)",
+            })),
+        ));
+    }
+
     if verdict.blocked && !force {
         return Err((
             StatusCode::FORBIDDEN,
@@ -363,6 +460,13 @@ async fn adopt_model(
         "parity_verdict_id": verdict.verdict_id,
         "forced": force,
         "candidate_score": verdict.candidate_score,
+        // A forced adoption over a blocked verdict or a firing criterion is
+        // the one path that can still move the standard down. It is named
+        // here so the drift is attributable rather than reconstructed later.
+        "overridden_gates": {
+            "parity_blocked": verdict.blocked,
+            "firing_criteria": firing,
+        },
     })))
     .execute(&mut *tx)
     .await
@@ -642,8 +746,8 @@ async fn parity_probe(
     .await?;
     let run_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_eval_runs
-           (company_id, candidate, model_id, n_tasks, mean_score, pass_threshold, passed, summary, finished_at)
-           VALUES ($1, $2, $2, 1, $3, $4, $5, $6, now()) RETURNING id"#,
+           (company_id, candidate, model_id, n_tasks, mean_score, pass_threshold, passed, summary, finished_at, dataset_content_hash)
+           VALUES ($1, $2, $2, 1, $3, $4, $5, $6, now(), company_eval_dataset_content_hash($1)) RETURNING id"#,
     )
     .bind(company_id)
     .bind(model_id)
@@ -695,6 +799,7 @@ pub async fn recommend_cost_effective_model(
                   p.output_cost_per_mtok::float8,
                   (SELECT r.mean_score::float8 FROM company_eval_runs r
                    WHERE r.company_id = $1 AND r.model_id = p.model_id AND r.mean_score IS NOT NULL
+                     AND r.dataset_content_hash = company_eval_dataset_content_hash($1)
                    ORDER BY r.created_at DESC LIMIT 1) AS score
            FROM model_pricing p"#,
     )
@@ -778,8 +883,8 @@ mod tests {
     async fn seed_run(pool: &PgPool, company_id: Uuid, model_id: &str, score: f64) {
         sqlx::query(
             r#"INSERT INTO company_eval_runs
-               (company_id, candidate, model_id, n_tasks, mean_score, pass_threshold, passed, summary, finished_at)
-               VALUES ($1, $2, $2, 5, $3, 0.75, $4, '{"note":"seed"}'::jsonb, now())"#,
+               (company_id, candidate, model_id, n_tasks, mean_score, pass_threshold, passed, summary, finished_at, dataset_content_hash)
+               VALUES ($1, $2, $2, 5, $3, 0.75, $4, '{"note":"seed"}'::jsonb, now(), company_eval_dataset_content_hash($1))"#,
         )
         .bind(company_id)
         .bind(model_id)
@@ -843,6 +948,119 @@ mod tests {
         .await
         .expect("receipts");
         assert_eq!(receipts, 3);
+    }
+
+    /// The boiled-frog case, end to end. Each swap regresses by less than the
+    /// tolerance and so passes the parity gate; the adopted model then becomes
+    /// the baseline for the next one. Left to itself the sequence walks the
+    /// company from 0.90 to 0.66 without a single blocked verdict.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_sequence_of_within_tolerance_swaps_cannot_walk_the_bar_down(pool: PgPool) {
+        let company_id = seed_company(&pool, "mg-ratchet-drift").await;
+        let tolerance = 0.05;
+
+        seed_run(&pool, company_id, "model-0", 0.90).await;
+        // Establish the high-water mark the way production does: by evaluating.
+        evaluate_swap_parity(&pool, company_id, "model-0", None, tolerance)
+            .await
+            .expect("seed bound");
+
+        let mut incumbent = "model-0".to_string();
+        let mut score = 0.90;
+        let mut blocked_at: Option<(usize, f64)> = None;
+
+        for step in 1..=6 {
+            score -= 0.04; // strictly inside the tolerance, every time
+            let candidate = format!("model-{step}");
+            seed_run(&pool, company_id, &candidate, score).await;
+            let verdict =
+                evaluate_swap_parity(&pool, company_id, &candidate, Some(&incumbent), tolerance)
+                    .await
+                    .expect("parity");
+
+            // The relative half never objects — that is the defect.
+            let relative_ok = score >= score + 0.04 - tolerance;
+            assert!(relative_ok, "step {step} is within tolerance by construction");
+
+            if verdict.blocked {
+                blocked_at = Some((step, score));
+                assert!(
+                    verdict.reason.contains("ratchet"),
+                    "step {step} must be stopped by the ratchet, not by parity: {}",
+                    verdict.reason
+                );
+                break;
+            }
+            incumbent = candidate;
+        }
+
+        let (step, stopped_score) =
+            blocked_at.expect("the drift must be stopped before it runs to completion");
+        // 0.90 high-water, 0.05 tolerance → the floor is 0.85, so the second
+        // 0.04 step (0.82) is the first that cannot be justified.
+        assert_eq!(step, 2, "the walk must stop as soon as it leaves the floor");
+        assert!(
+            stopped_score < 0.85,
+            "stopped at {stopped_score}, which should be below the 0.85 floor"
+        );
+
+        // The bound itself never moved down, and the refusal is on the record.
+        let bound: Option<f64> =
+            sqlx::query_scalar("SELECT company_quality_bound($1, 'mean_score', '')::float8")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .expect("bound");
+        assert_eq!(bound, Some(0.90), "the high-water mark must not drift");
+
+        let refusals: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM governance_events
+                WHERE company_id = $1 AND action = 'model_parity_evaluated'
+                  AND payload -> 'quality_ratchet' ->> 'state' = 'below_floor'"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("refusals");
+        assert!(refusals >= 1, "the ratchet refusal must leave a receipt");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn parity_gate_ignores_evidence_from_a_stale_dataset(pool: PgPool) {
+        let company_id = seed_company(&pool, "mg-dataset-scope").await;
+        seed_run(&pool, company_id, "openai/gpt-4o-mini", 0.92).await;
+
+        // Fresh evidence on the current dataset admits (no incumbent).
+        let fresh = evaluate_swap_parity(&pool, company_id, "openai/gpt-4o-mini", None, 0.05)
+            .await
+            .expect("parity");
+        assert!(!fresh.blocked, "fresh evidence must be admitted");
+
+        // Editing the pack set moves the dataset hash; the old run is now
+        // evidence about a dataset that no longer exists → fail-closed block.
+        sqlx::query(
+            "INSERT INTO company_eval_packs (company_id,label,persona,prompt,scorer) VALUES ($1,'task-a','ops','Do the task','answer_keywords')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("pack edit");
+        let stale = evaluate_swap_parity(&pool, company_id, "openai/gpt-4o-mini", None, 0.05)
+            .await
+            .expect("parity");
+        assert!(stale.blocked, "stale-dataset evidence must not count");
+        assert!(
+            stale.reason.contains("current dataset"),
+            "block reason must name dataset currency, got: {}",
+            stale.reason
+        );
+
+        // A new run on the current dataset restores admission.
+        seed_run(&pool, company_id, "openai/gpt-4o-mini", 0.91).await;
+        let refreshed = evaluate_swap_parity(&pool, company_id, "openai/gpt-4o-mini", None, 0.05)
+            .await
+            .expect("parity");
+        assert!(!refreshed.blocked, "re-measured evidence must be admitted");
     }
 
     #[sqlx::test(migrations = "./migrations")]

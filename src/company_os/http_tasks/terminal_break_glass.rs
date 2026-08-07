@@ -33,7 +33,7 @@ pub(super) async fn post_task_terminal_break_glass(
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({"error":"break-glass state must be done or closed"})),
-            ))
+            ));
         }
     };
     let presented_token = headers
@@ -108,7 +108,7 @@ pub(super) async fn post_task_terminal_break_glass(
                     "error":"linked task terminal break-glass refused",
                     "code":refusal.code(),
                 })),
-            ))
+            ));
         }
     };
     tx.commit().await.map_err(task_db_err)?;

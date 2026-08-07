@@ -15,20 +15,24 @@ async fn exact_trace_and_no_evidence_receive_distinct_receipted_dispositions(poo
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("ALTER TABLE agent_runs_stored DISABLE TRIGGER agent_runs_single_canonical_running_task")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "ALTER TABLE agent_runs_stored DISABLE TRIGGER agent_runs_single_canonical_running_task",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let traced: Uuid = sqlx::query_scalar(
         "INSERT INTO agent_runs(company_id,task_id,external_system,status,started_at) VALUES($1,$2,'hsm','running',now()-interval '8 days') RETURNING id",
     ).bind(company).bind(task).fetch_one(&pool).await.unwrap();
     let unknown: Uuid = sqlx::query_scalar(
         "INSERT INTO agent_runs(company_id,task_id,external_system,status,started_at) VALUES($1,$2,'hsm','running',now()-interval '7 days') RETURNING id",
     ).bind(company).bind(task).fetch_one(&pool).await.unwrap();
-    sqlx::query("ALTER TABLE agent_runs_stored ENABLE TRIGGER agent_runs_single_canonical_running_task")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "ALTER TABLE agent_runs_stored ENABLE TRIGGER agent_runs_single_canonical_running_task",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO agent_run_traces(company_id,run_id,task_id,actor,prompt_hash,outcome) VALUES($1,$2,$3,'worker','exact-success','success')",
     ).bind(company).bind(traced).bind(task).execute(&pool).await.unwrap();

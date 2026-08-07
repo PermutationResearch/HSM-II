@@ -219,68 +219,58 @@ pub fn production_readiness_contract() -> ProductionReadinessContract {
             upstream_patterns: vec![
                 PersonaAssistantPattern {
                     source: "beads_rust",
-                    local_adaptation:
-                        "repo-local task ledger with JSONL/exportable trail and agent-readable ready work",
+                    local_adaptation: "repo-local task ledger with JSONL/exportable trail and agent-readable ready work",
                     status: "adapt_via_company_tasks_and_task_events",
                 },
                 PersonaAssistantPattern {
                     source: "beads_viewer",
-                    local_adaptation:
-                        "dependency-aware triage, bottleneck insight, and next-work recommendations",
+                    local_adaptation: "dependency-aware triage, bottleneck insight, and next-work recommendations",
                     status: "adapt_via_company_tasks_dependencies_and_verified_runs",
                 },
                 PersonaAssistantPattern {
                     source: "cass_memory_system",
-                    local_adaptation:
-                        "episodic run traces, working summaries, procedural playbooks, confidence decay, and anti-pattern warnings",
+                    local_adaptation: "episodic run traces, working summaries, procedural playbooks, confidence decay, and anti-pattern warnings",
                     status: "adapt_via_company_memory_entries_edges_and_llm_context",
                 },
                 PersonaAssistantPattern {
                     source: "asupersync",
-                    local_adaptation:
-                        "owned run regions, cancellation requests with bounded cleanup, rollback evidence, and deterministic replay reports",
+                    local_adaptation: "owned run regions, cancellation requests with bounded cleanup, rollback evidence, and deterministic replay reports",
                     status: "adapt_via_verified_runs_runtime_regions_and_rollback_policy",
                 },
             ],
             context_cache_layers: vec![
                 PersonaAssistantContextLayer {
                     layer: "L1_always_resident",
-                    resident_policy:
-                        "keep only the common task distribution, approvals, formatting, tool discipline, and evidence rules in the live prompt",
+                    resident_policy: "keep only the common task distribution, approvals, formatting, tool discipline, and evidence rules in the live prompt",
                     local_sources: vec![
                         "AGENTS.md",
                         "production_readiness_contract",
                         "workspace_page_contract",
                         "common_task_types",
                     ],
-                    purpose:
-                        "faithfully compress bread-and-butter persona assistant work without expanding the prompt",
+                    purpose: "faithfully compress bread-and-butter persona assistant work without expanding the prompt",
                 },
                 PersonaAssistantContextLayer {
                     layer: "L2_on_demand_curated_specs",
-                    resident_policy:
-                        "retrieve scoped procedural rules, recipes, integration gotchas, and customer context only when the task calls for them",
+                    resident_policy: "retrieve scoped procedural rules, recipes, integration gotchas, and customer context only when the task calls for them",
                     local_sources: vec![
                         "company_memory_entries",
                         "memory_edges",
                         "task_llm_context",
                         "skills",
                     ],
-                    purpose:
-                        "serve cass-style confidence-scored playbooks and anti-patterns before execution",
+                    purpose: "serve cass-style confidence-scored playbooks and anti-patterns before execution",
                 },
                 PersonaAssistantContextLayer {
                     layer: "L3_raw_substrate_mining",
-                    resident_policy:
-                        "use bounded mining skills for raw logs, docs, APIs, traces, and rare edge cases",
+                    resident_policy: "use bounded mining skills for raw logs, docs, APIs, traces, and rare edge cases",
                     local_sources: vec![
                         "run_trace_jsonl",
                         "workspace_files",
                         "connector_manifests",
                         "raw_session_logs",
                     ],
-                    purpose:
-                        "preserve escape-hatch depth without loading rare cases into every interaction",
+                    purpose: "preserve escape-hatch depth without loading rare cases into every interaction",
                 },
             ],
             flat_intake: PersonaAssistantFlatIntakePolicy {
@@ -296,14 +286,7 @@ pub fn production_readiness_contract() -> ProductionReadinessContract {
                     "dedupe_keys",
                     "tags",
                 ],
-                channel_adapters: vec![
-                    "email",
-                    "dm",
-                    "ticket",
-                    "browser",
-                    "file",
-                    "manual",
-                ],
+                channel_adapters: vec!["email", "dm", "ticket", "browser", "file", "manual"],
                 routing_steps: vec![
                     "normalize_channel_payload_to_task_envelope",
                     "resolve_equivalence_against_existing_beads",

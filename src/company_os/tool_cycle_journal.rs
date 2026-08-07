@@ -242,6 +242,11 @@ async fn append_with_lease_generation(
     let key = record.key();
     let digest = digest(record)?;
     let mut tx = pool.begin().await.context("begin checkpoint transaction")?;
+    if let Some(task_id) = task_id {
+        super::execution_log::lock_dispatch_task_before_run_tx(&mut tx, task_id, company_id)
+            .await
+            .context("tool_cycle_task_lock before run lease")?;
+    }
     if let Some(generation) = lease_generation {
         let authoritative: Option<Uuid> = sqlx::query_scalar(
             r#"SELECT id
@@ -359,6 +364,103 @@ mod tests {
             "INSERT INTO agent_runs(company_id,task_id,status) VALUES($1,$2,'running') RETURNING id",
         ).bind(company_id).bind(task_id).fetch_one(pool).await.unwrap();
         (company_id, task_id, run_id)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn leased_checkpoint_uses_task_before_run_lock_order(pool: PgPool) {
+        let _env = credential_env_lock();
+        std::env::set_var(
+            "HSM_COMPANY_CREDENTIALS_KEY",
+            "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        std::env::set_var("HSM_COMPANY_CREDENTIALS_KEY_ID", "tool-cycle-lock-order");
+        let (company_id, task_id, run_id) = seed_run(&pool).await;
+        let generation = Uuid::new_v4();
+        sqlx::query(
+            r#"UPDATE agent_runs
+               SET external_system='hsm',
+                   meta=jsonb_build_object('dispatch_generation',$2::text),
+                   worker_lease_generation=$2,
+                   worker_lease_expires_at=now()+interval '5 minutes',
+                   worker_lease_heartbeat_at=now()
+               WHERE id=$1"#,
+        )
+        .bind(run_id)
+        .bind(generation)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut telemetry = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE")
+            .bind(task_id)
+            .bind(company_id)
+            .execute(&mut *telemetry)
+            .await
+            .unwrap();
+
+        let record = CheckpointRecord::ProviderFinish {
+            key: CycleKey {
+                session_id: "lock-order".into(),
+                turn: 1,
+            },
+        };
+        let checkpoint_pool = pool.clone();
+        let checkpoint = tokio::spawn(async move {
+            append_with_lease_generation(
+                &checkpoint_pool,
+                company_id,
+                run_id,
+                Some(task_id),
+                Some(generation),
+                &record,
+            )
+            .await
+        });
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS(
+                       SELECT 1 FROM pg_stat_activity
+                       WHERE datname=current_database()
+                         AND wait_event_type='Lock'
+                         AND (query LIKE '%dispatch_receipt_task_lock%'
+                              OR query LIKE '%INSERT INTO company_tool_cycle_checkpoints%')
+                   )"#,
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "checkpoint writer must wait on the already-owned task row"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND id=$3 FOR SHARE",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(run_id)
+        .fetch_one(&mut *telemetry)
+        .await
+        .expect("task-first telemetry must not deadlock with checkpoint persistence");
+        assert_eq!(status, "running");
+        telemetry.commit().await.unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(3), checkpoint)
+            .await
+            .expect("checkpoint writer must finish after the task lock releases")
+            .expect("checkpoint task must join")
+            .expect("checkpoint append must commit");
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
     }
 
     #[sqlx::test(migrations = "./migrations")]

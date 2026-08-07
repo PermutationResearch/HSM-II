@@ -133,7 +133,7 @@ async fn executor_status() -> Json<Value> {
         Err(_) => {
             return Json(
                 json!({ "running": false, "url": base, "error": "http client init failed" }),
-            )
+            );
         }
     };
 

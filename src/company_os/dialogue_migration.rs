@@ -241,7 +241,7 @@ pub fn load_verified_for_session(session: &Session, store_dir: &Path) -> Dialogu
         Err(error) => {
             return DialogueRead::LegacyFallback {
                 degraded_reason: format!("legacy session unhashable: {error}"),
-            }
+            };
         }
     };
     match read_receipt(store_dir) {

@@ -170,7 +170,9 @@ pub async fn select_winner(
     match existing_winner {
         None => return Err("unknown fork for this company".to_owned()),
         Some(Some(_)) => {
-            return Err("this fork already selected a winner; selection is at-most-once".to_owned())
+            return Err(
+                "this fork already selected a winner; selection is at-most-once".to_owned(),
+            );
         }
         Some(None) => {}
     }
@@ -303,7 +305,7 @@ pub async fn bind_branch_run(
     match run_company {
         None => return Err("branch run does not exist".to_owned()),
         Some(owner) if owner != company_id => {
-            return Err("branch run belongs to a different company".to_owned())
+            return Err("branch run belongs to a different company".to_owned());
         }
         Some(_) => {}
     }

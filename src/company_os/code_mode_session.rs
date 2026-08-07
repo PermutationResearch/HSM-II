@@ -89,12 +89,35 @@ impl GovernedCodeModeSession {
         workspace_root: &str,
         tools: Arc<Tools>,
     ) -> Result<Self, String> {
+        let pilot_enabled = super::env_flags::code_mode_pilot_enabled_for(&company_id.to_string());
+        Self::start_with_pilot(pool, company_id, workspace_root, tools, pilot_enabled).await
+    }
+
+    /// [`Self::start`] with the pilot decision supplied rather than read from
+    /// the environment.
+    ///
+    /// Split for the same reason `env_flags::code_mode_pilot_decision` is: a
+    /// test that flips `HSM_CODE_MODE_COMPANIES` has to `setenv`, which races
+    /// every other thread in the process and aborts the run. Taking the
+    /// decision as an argument lets the composition be tested on both sides of
+    /// the gate without touching process state.
+    ///
+    /// # Errors
+    ///
+    /// See [`Self::start`].
+    pub(crate) async fn start_with_pilot(
+        pool: PgPool,
+        company_id: Uuid,
+        workspace_root: &str,
+        tools: Arc<Tools>,
+        pilot_enabled: bool,
+    ) -> Result<Self, String> {
         // Pilot gate (bead `hsm-nanocodex-mcp-tool-search-ls8`, decision
         // 2026-07-25): approved as an embedder/library capability plus one
         // flagged company on macOS for measurement — explicitly NOT a general
         // worker backend. Checked before any I/O so a non-pilot company cannot
         // even open an executor session.
-        if !super::env_flags::code_mode_pilot_enabled_for(&company_id.to_string()) {
+        if !pilot_enabled {
             return Err(format!(
                 "governed code mode is a scoped measurement pilot: company {company_id} is not \
                  listed in HSM_CODE_MODE_COMPANIES, or this host has no enforced kernel sandbox \
@@ -194,6 +217,124 @@ mod tests {
         );
         assert!(policy.authorize("bash", &json!({})).is_err());
         assert!(policy.authorize("write", &json!({})).is_err());
+    }
+
+    async fn company(pool: &PgPool) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO companies (slug, display_name, hsmii_home, metadata)
+               VALUES ($1, 'Code Mode Session Co', '/tmp/code-mode-session', '{}')
+               RETURNING id"#,
+        )
+        .bind(format!("code-mode-session-{}", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .expect("company")
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_non_pilot_company_is_refused_before_any_executor_io(pool: PgPool) {
+        // The refusal must be the pilot's, not a transport error: if the gate
+        // ran after `HttpCodeModeTransport::open`, a reachable executor would
+        // hand back a session and a dead one would report a connection
+        // failure. Either way the message below would not mention the pilot.
+        let company_id = company(&pool).await;
+        let tools = Arc::new(
+            Tools::builder()
+                .tool(NamedTool("read"))
+                .build()
+                .expect("registry"),
+        );
+        // `GovernedCodeModeSession` owns a live transport and is deliberately
+        // not `Debug`, so unwrap the error by matching rather than `expect_err`.
+        let Err(error) = GovernedCodeModeSession::start_with_pilot(
+            pool.clone(),
+            company_id,
+            "/tmp",
+            tools,
+            false,
+        )
+        .await
+        else {
+            panic!("a non-pilot company must be refused");
+        };
+        assert!(
+            error.contains("measurement pilot"),
+            "expected the pilot refusal, got: {error}"
+        );
+        // Nothing was recorded, because nothing was dispatched.
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events
+             WHERE company_id = $1 AND action = 'code_mode_dispatch'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("receipt count");
+        assert_eq!(receipts, 0);
+    }
+
+    /// The composed session over a real executor and a real database: the
+    /// prompt stays compact, a cell's nested tool call runs, and the dispatch
+    /// leaves durable governance evidence.
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires HSM_CODE_MODE_LIVE_E2E=1 and a running executor"]
+    async fn the_pilot_session_composes_over_a_live_executor_and_persists_receipts(pool: PgPool) {
+        assert_eq!(
+            std::env::var("HSM_CODE_MODE_LIVE_E2E").as_deref(),
+            Ok("1"),
+            "live probe must be explicitly enabled"
+        );
+        let company_id = company(&pool).await;
+        let tools = Arc::new(
+            Tools::builder()
+                .tool(NamedTool("read"))
+                .build()
+                .expect("registry"),
+        );
+        let mut session = GovernedCodeModeSession::start_with_pilot(
+            pool.clone(),
+            company_id,
+            std::env::current_dir()
+                .expect("current directory")
+                .to_str()
+                .expect("utf-8 workspace"),
+            tools,
+            true,
+        )
+        .await
+        .expect("pilot session over the live executor");
+
+        // The Phase 6 win, asserted at the composition level: however many
+        // tools the registry and configured MCP servers carry, the model's
+        // opening prompt sees only the compact trio.
+        let names: Vec<String> = session
+            .initial_definitions()
+            .into_iter()
+            .map(|definition| definition.name)
+            .collect();
+        assert_eq!(
+            names,
+            vec!["exec", "wait", "tool_search"],
+            "compact surface"
+        );
+
+        let outcome = session
+            .exec(r#"const r = await tools.read({path: "probe"}); text(r.bytes);"#)
+            .await;
+        assert!(outcome.success, "{}", outcome.output);
+
+        // The DB half: a nested dispatch is durable evidence, not just an
+        // in-memory counter.
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events
+             WHERE company_id = $1 AND action = 'code_mode_dispatch'
+               AND subject_type = 'code_mode_cell'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("receipt count");
+        assert!(receipts >= 1, "the dispatch must persist a receipt");
     }
 
     #[test]

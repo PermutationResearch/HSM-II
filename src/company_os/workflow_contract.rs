@@ -668,7 +668,7 @@ pub fn validate_contract(contract: &Value) -> Result<WorkflowContract, String> {
                 return Err(format!(
                     "Invalid risk severity '{}' for risk '{}'",
                     other, risk.id
-                ))
+                ));
             }
         }
     }

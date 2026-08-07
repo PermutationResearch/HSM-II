@@ -142,7 +142,7 @@ impl Tool for CompanyOperatingContextTool {
                     Err(error) => {
                         return ToolOutput::error(format!(
                             "company_operating_context returned invalid JSON: {error}"
-                        ))
+                        ));
                     }
                 };
                 if let Err(error) = result.validate() {

@@ -954,14 +954,11 @@ impl EnhancedPersonalAgent {
         )
         .await
         {
-            if report.files_distilled > 0 {
-                // Refresh skill catalog after distillation so next context assembly sees smaller files
-                self.refresh_skill_md_catalog_blocking();
+            if report.files_proposed > 0 {
                 info!(
                     target: "hsm_md_hygiene",
-                    files = report.files_distilled,
-                    bytes_saved = report.bytes_saved,
-                    "instruction files distilled — skill catalog refreshed"
+                    proposals = report.files_proposed,
+                    "instruction hygiene proposals created — no instruction file was replaced"
                 );
             }
         }

@@ -1432,12 +1432,12 @@ impl VcsBackend for JujutsuBackend {
             Ok(_) => {
                 return Err(
                     "Jujutsu repository store must be a non-symlink file or directory".to_string(),
-                )
+                );
             }
             Err(error) => {
                 return Err(format!(
                     "Jujutsu repository store metadata is unavailable: {error}"
-                ))
+                ));
             }
         };
         let git_target = resolve_jj_git_target(&repo_store)?;

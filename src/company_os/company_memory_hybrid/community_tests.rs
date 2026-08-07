@@ -302,25 +302,23 @@ async fn summary_retention_prunes_superseded_versions_only(pool: PgPool) {
         "the current version must survive retention"
     );
 
-    let current_delete = sqlx::query(
-        "DELETE FROM memory_community_summaries WHERE company_id=$1 AND id=$2",
-    )
-    .bind(company_id)
-    .bind(versions[0].0)
-    .execute(&pool)
-    .await;
+    let current_delete =
+        sqlx::query("DELETE FROM memory_community_summaries WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(versions[0].0)
+            .execute(&pool)
+            .await;
     assert!(
         current_delete.is_err(),
         "the newest version must not be deletable while the company exists"
     );
-    let superseded_delete = sqlx::query(
-        "DELETE FROM memory_community_summaries WHERE company_id=$1 AND id=$2",
-    )
-    .bind(company_id)
-    .bind(versions[3].0)
-    .execute(&pool)
-    .await
-    .unwrap();
+    let superseded_delete =
+        sqlx::query("DELETE FROM memory_community_summaries WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(versions[3].0)
+            .execute(&pool)
+            .await
+            .unwrap();
     assert_eq!(superseded_delete.rows_affected(), 1);
 }
 
@@ -378,8 +376,7 @@ async fn global_query_fixture_beats_local_lexical_top_k(pool: PgPool) {
     }
 
     let query = "pricing checkout refunds";
-    let theme: std::collections::HashSet<Uuid> =
-        [checkout, refunds, pricing].into_iter().collect();
+    let theme: std::collections::HashSet<Uuid> = [checkout, refunds, pricing].into_iter().collect();
 
     let global_top: Vec<Uuid> = lazy_community_ranked_ids(
         &pool,
@@ -393,7 +390,10 @@ async fn global_query_fixture_beats_local_lexical_top_k(pool: PgPool) {
     .unwrap();
     assert_eq!(global_top.len(), 3);
     assert_eq!(
-        global_top.iter().copied().collect::<std::collections::HashSet<_>>(),
+        global_top
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>(),
         theme,
         "the aggregated community summary must place the whole theme ahead of the decoy singleton"
     );

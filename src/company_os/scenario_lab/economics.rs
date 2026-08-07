@@ -292,9 +292,6 @@ pub(super) async fn prepare_analysis_tx(
     specification: &WorkflowEconomicsScenarioSpec,
     calculated_at: DateTime<Utc>,
 ) -> Result<EconomicsAnalysis, (StatusCode, Json<Value>)> {
-    company_os_core::tenant::set_tenant_guc(tx, company_id)
-        .await
-        .map_err(|error| db_err("scenario_lab.economics.tenant", error))?;
     let assessment = match specification.contract.validate() {
         Ok(assessment) => assessment,
         Err(refusal) => {
@@ -737,7 +734,7 @@ mod tests {
     use axum::extract::{Path, State};
     use axum::http::HeaderMap;
     use chrono::TimeZone;
-    use sqlx::PgPool;
+    use sqlx::{postgres::PgPoolOptions, PgPool};
     use std::path::PathBuf;
 
     fn ts(day: u32) -> DateTime<Utc> {
@@ -944,17 +941,22 @@ mod tests {
         }
     }
 
-    fn body(specification: WorkflowEconomicsScenarioSpec) -> ScenarioRequest {
+    fn body(
+        specification: WorkflowEconomicsScenarioSpec,
+        source_task_id: Uuid,
+        confirmation_nonce: String,
+    ) -> ScenarioRequest {
         ScenarioRequest {
             title: Some("Invoice reconciliation economics".into()),
             prompt: Some("Stress test the invoice reconciliation workflow economics.".into()),
             scenario_type: Some(METHOD.into()),
-            source_task_id: None,
+            source_task_id: Some(source_task_id),
             assumptions: Some(json!([])),
             data_inputs: Some(json!([])),
             created_by: Some("operator".into()),
             create_tasks: Some(false),
             workflow_economics: Some(specification),
+            confirmation_nonce: Some(confirmation_nonce),
         }
     }
 
@@ -969,7 +971,52 @@ mod tests {
             created_by: Some("operator".into()),
             create_tasks: Some(false),
             workflow_economics: specification,
+            confirmation_nonce: None,
         }
+    }
+
+    async fn insert_task(pool: &PgPool, company_id: Uuid) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO tasks(company_id,title,state,display_number)
+               VALUES($1,'Economics run','ready',
+                      (SELECT COALESCE(MAX(display_number),0)+1 FROM tasks WHERE company_id=$1))
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn issue_nonce(
+        pool: &PgPool,
+        company_id: Uuid,
+        source_task_id: Uuid,
+        specification: &WorkflowEconomicsScenarioSpec,
+    ) -> String {
+        let mut tx = pool.begin().await.unwrap();
+        let nonce = super::super::economics_conversation::issue_confirmation_nonce_tx(
+            &mut tx,
+            company_id,
+            source_task_id,
+            specification,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        nonce
+    }
+
+    /// Request body carrying a real cross-turn confirmation: a task plus a
+    /// server-issued nonce bound to exactly this specification.
+    async fn confirmed_body(
+        pool: &PgPool,
+        company_id: Uuid,
+        specification: WorkflowEconomicsScenarioSpec,
+    ) -> ScenarioRequest {
+        let source_task_id = insert_task(pool, company_id).await;
+        let nonce = issue_nonce(pool, company_id, source_task_id, &specification).await;
+        body(specification, source_task_id, nonce)
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -988,7 +1035,7 @@ mod tests {
             State(state.clone()),
             Path(company_id),
             auth.clone(),
-            Json(body(spec.clone())),
+            Json(confirmed_body(&pool, company_id, spec.clone()).await),
         )
         .await
         .expect("completed economics scenario")
@@ -1026,11 +1073,17 @@ mod tests {
         // A later snapshot is new evidence, never a rewrite of the bound snapshot.
         let _future_snapshot = persist_snapshot(&pool, company_id, workflow_id, ts(30), 2).await;
         let scenario_id = Uuid::parse_str(first["scenario"]["id"].as_str().unwrap()).unwrap();
+        let source_task_id =
+            Uuid::parse_str(first["proof"]["ledger_task_id"].as_str().unwrap()).unwrap();
+        let replay_nonce = issue_nonce(&pool, company_id, source_task_id, &spec).await;
+        let mut replay_request = rerun_body(None);
+        replay_request.source_task_id = Some(source_task_id);
+        replay_request.confirmation_nonce = Some(replay_nonce);
         let replay = run_existing_scenario(
             State(state.clone()),
             Path((company_id, scenario_id)),
             auth.clone(),
-            Json(rerun_body(None)),
+            Json(replay_request),
         )
         .await
         .expect("persisted scenario replays")
@@ -1129,7 +1182,7 @@ mod tests {
             State(state.clone()),
             Path(company_a),
             auth_a.clone(),
-            Json(body(missing)),
+            Json(confirmed_body(&pool, company_a, missing).await),
         )
         .await
         .expect("missing evidence is a persisted outcome")
@@ -1148,7 +1201,7 @@ mod tests {
             State(state.clone()),
             Path(company_a),
             auth_a.clone(),
-            Json(body(wrong_digest)),
+            Json(confirmed_body(&pool, company_a, wrong_digest).await),
         )
         .await
         .expect("digest mismatch is a persisted refusal")
@@ -1165,7 +1218,7 @@ mod tests {
             State(state.clone()),
             Path(company_a),
             auth_a,
-            Json(body(wrong_company)),
+            Json(confirmed_body(&pool, company_a, wrong_company).await),
         )
         .await
         .expect("company mismatch is a persisted refusal")
@@ -1181,7 +1234,7 @@ mod tests {
             State(state),
             Path(company_b),
             auth_b,
-            Json(body(specification(company_b, &snapshot_b))),
+            Json(confirmed_body(&pool, company_b, specification(company_b, &snapshot_b)).await),
         )
         .await
         .expect("second tenant has its own result")
@@ -1236,6 +1289,77 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn runtime_role_persist_requires_signed_tenant_context(pool: PgPool) {
+        let company_id = insert_company(&pool, "runtime-role-persist").await;
+        let workflow_id = insert_workflow(&pool, company_id, "invoice_reconciliation").await;
+        let snapshot = persist_snapshot(&pool, company_id, workflow_id, ts(29), 1).await;
+        let auth = headers(&pool, company_id, "runtime-role-persist").await;
+        let request = confirmed_body(&pool, company_id, specification(company_id, &snapshot)).await;
+
+        // Mirror the locked-down production connection: every checked-out
+        // connection assumes hsm_company_runtime before the Scenario Lab
+        // handler owns and initializes its transaction.
+        let runtime_pool = PgPoolOptions::new()
+            .max_connections(1)
+            .after_connect(|connection, _| {
+                Box::pin(async move {
+                    sqlx::query("SET ROLE hsm_company_runtime")
+                        .execute(connection)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .expect("connect runtime-role pool");
+
+        // Validate the test harness before exercising the handler: the
+        // production role is active, and the legacy one-GUC setup is invisible
+        // to the signed RLS accessor.
+        let mut unsigned = runtime_pool.begin().await.unwrap();
+        let current_role: String = sqlx::query_scalar("SELECT current_user::text")
+            .fetch_one(&mut *unsigned)
+            .await
+            .unwrap();
+        assert_eq!(current_role, "hsm_company_runtime");
+        company_os_core::tenant::set_tenant_guc(&mut unsigned, company_id)
+            .await
+            .unwrap();
+        let unsigned_tenant: Option<Uuid> = sqlx::query_scalar("SELECT app_current_company_id()")
+            .fetch_one(&mut *unsigned)
+            .await
+            .unwrap();
+        assert_eq!(unsigned_tenant, None);
+        unsigned.rollback().await.unwrap();
+
+        let state = ConsoleState::new(
+            PathBuf::from("/tmp/hsm-scenario-economics-runtime-role"),
+            Some(runtime_pool.clone()),
+        );
+
+        let response = run_new_scenario(State(state), Path(company_id), auth, Json(request))
+            .await
+            .expect("runtime role persists through the production economics path")
+            .1
+             .0;
+        assert_eq!(response["run"]["status"], "completed");
+
+        let mut tenant_tx =
+            company_os_core::database::begin_tenant_transaction(&runtime_pool, company_id)
+                .await
+                .expect("runtime tenant transaction");
+        let persisted: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_scenario_workflow_economics_runs WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(&mut *tenant_tx)
+        .await
+        .expect("runtime role reads persisted economics result");
+        assert_eq!(persisted, 1);
+        tenant_tx.rollback().await.unwrap();
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn stolen_snapshot_citation_and_future_evidence_are_refused(pool: PgPool) {
         let company_a = insert_company(&pool, "lineage-a").await;
         let company_b = insert_company(&pool, "lineage-b").await;
@@ -1257,7 +1381,7 @@ mod tests {
             State(state.clone()),
             Path(company_a),
             auth_a.clone(),
-            Json(body(stolen)),
+            Json(confirmed_body(&pool, company_a, stolen).await),
         )
         .await
         .expect("a stolen snapshot citation is a persisted refusal")
@@ -1284,7 +1408,7 @@ mod tests {
             State(state.clone()),
             Path(company_a),
             auth_a.clone(),
-            Json(body(future)),
+            Json(confirmed_body(&pool, company_a, future).await),
         )
         .await
         .expect("future-dated evidence is a persisted refusal")
@@ -1306,7 +1430,7 @@ mod tests {
             State(state),
             Path(company_a),
             auth_a,
-            Json(body(specification(company_a, &snapshot_a))),
+            Json(confirmed_body(&pool, company_a, specification(company_a, &snapshot_a)).await),
         )
         .await
         .expect("the honest specification still calculates")

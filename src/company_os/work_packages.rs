@@ -994,11 +994,21 @@ pub fn context_canvas_branch(
     create_bead: bool,
 ) -> Value {
     let lens_prompt = match lens {
-        "risk" => "Identify the operational, policy, security, and evidence risks in the selected text.",
-        "evidence" => "List the evidence claims, missing sources, and verification steps for the selected text.",
-        "next_action" => "Turn the selected text into the smallest useful next action with owner, gate, and receipt.",
-        "go_deeper" => "Explain the deeper mechanism, assumptions, and adjacent questions behind the selected text.",
-        "eli5" => "Explain the selected text in simple nontechnical language without losing the business meaning.",
+        "risk" => {
+            "Identify the operational, policy, security, and evidence risks in the selected text."
+        }
+        "evidence" => {
+            "List the evidence claims, missing sources, and verification steps for the selected text."
+        }
+        "next_action" => {
+            "Turn the selected text into the smallest useful next action with owner, gate, and receipt."
+        }
+        "go_deeper" => {
+            "Explain the deeper mechanism, assumptions, and adjacent questions behind the selected text."
+        }
+        "eli5" => {
+            "Explain the selected text in simple nontechnical language without losing the business meaning."
+        }
         _ => "Explain the selected text clearly and connect it to Company OS work.",
     };
     let branch_id = format!(

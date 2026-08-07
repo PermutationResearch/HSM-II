@@ -1670,9 +1670,11 @@ mod tests {
             2,
             "one admission and one completion receipt"
         );
-        assert!(receipts.iter().all(|receipt| !receipt
-            .to_string()
-            .contains("RAW_ARGUMENT_MUST_NOT_ENTER_RECEIPTS")));
+        assert!(receipts.iter().all(|receipt| {
+            !receipt
+                .to_string()
+                .contains("RAW_ARGUMENT_MUST_NOT_ENTER_RECEIPTS")
+        }));
     }
 
     #[sqlx::test(migrations = "./migrations")]

@@ -289,7 +289,10 @@ mod tests {
             Some(2),
         )
         .unwrap();
-        assert_eq!(url.as_str(), "http://127.0.0.1:8888/search?q=agent+memory&format=json&categories=science%2Cnews&pageno=3&language=en&time_range=month&safesearch=2");
+        assert_eq!(
+            url.as_str(),
+            "http://127.0.0.1:8888/search?q=agent+memory&format=json&categories=science%2Cnews&pageno=3&language=en&time_range=month&safesearch=2"
+        );
     }
 
     #[test]

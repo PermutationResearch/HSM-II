@@ -720,3 +720,77 @@ fn every_named_financial_and_operational_dimension_accepts_only_explicit_overrid
         assert_eq!(report.cells.len(), 1);
     }
 }
+
+#[test]
+fn two_axes_overriding_the_same_metric_are_refused() {
+    // This refusal had NO test: `OverlappingOverrides` appeared only at its
+    // definition and its return site. It is also the branch clippy's
+    // `never_loop` denied — the old `for ... { return }` returned on its first
+    // iteration, so it inspected exactly one element and broke
+    // `cargo clippy --lib` repo-wide. Pinning the behaviour here is what makes
+    // rewriting it to `.next()` a lint fix rather than a silent semantic change.
+    let contract = contract();
+    let snapshot = snapshot();
+    let refusal = evaluate(
+        &contract,
+        &snapshot,
+        vec![
+            override_axis(
+                "volume",
+                SensitivityDimension::WorkflowVolume,
+                Metric::WorkflowVolume,
+                &["10", "20"],
+            ),
+            override_axis(
+                "volume-again",
+                SensitivityDimension::WorkflowVolume,
+                Metric::WorkflowVolume,
+                &["30", "40"],
+            ),
+        ],
+        policy(),
+        None,
+        ts(29),
+    );
+    // Two axes moving the same metric make a cell's inputs ambiguous, so the
+    // grid is refused rather than silently resolved by axis order.
+    assert!(
+        matches!(
+            &refusal,
+            Err(SensitivityRefusal::OverlappingOverrides { metric })
+                if *metric == Metric::WorkflowVolume
+        ),
+        "expected an OverlappingOverrides refusal naming the shared metric"
+    );
+}
+
+#[test]
+fn axes_overriding_different_metrics_are_not_refused_as_overlapping() {
+    // The other side of the same guard: disjoint axes must still build a grid,
+    // so the refusal cannot be over-broad.
+    let contract = contract();
+    let snapshot = snapshot();
+    let report = evaluate(
+        &contract,
+        &snapshot,
+        vec![
+            override_axis(
+                "volume",
+                SensitivityDimension::WorkflowVolume,
+                Metric::WorkflowVolume,
+                &["10", "20"],
+            ),
+            override_axis(
+                "review",
+                SensitivityDimension::HumanReviewSeconds,
+                Metric::ActiveHumanReviewSecondsPerWorkflow,
+                &["30", "40"],
+            ),
+        ],
+        policy(),
+        None,
+        ts(29),
+    )
+    .expect("disjoint axes must not trip the overlap guard");
+    assert_eq!(report.cells.len(), 4, "2x2 grid");
+}

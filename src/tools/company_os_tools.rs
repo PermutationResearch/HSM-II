@@ -3089,6 +3089,9 @@ impl Tool for CompanyCreateTaskTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
+        let execution_task_id = scope_task_id()
+            .or_else(|| std::env::var("HSM_COMPANY_TASK_ID").ok())
+            .filter(|value| !value.trim().is_empty());
         let mut params = params;
         inject_company_tool_defaults(&mut params);
         let company_id = match resolve_company_id_for_tool(&self.client, &params).await {
@@ -3116,6 +3119,9 @@ impl Tool for CompanyCreateTaskTool {
             "title": title,
             "actor": actor,
         });
+        if let Some(execution_task_id) = execution_task_id {
+            body["execution_task_id"] = json!(execution_task_id);
+        }
 
         if let Some(s) = params
             .get("specification")
@@ -4481,23 +4487,28 @@ impl CompanyRetrievalProgramRunTool {
             .with_metadata(json!({ "route_plan": route_plan, "run_id": run_id }));
         };
         if cancellation.is_cancelled() {
-            return ToolOutput::error("company_retrieval_program_run: research cancelled before admission")
-                .with_metadata(json!({ "route_plan": route_plan, "run_id": run_id }));
+            return ToolOutput::error(
+                "company_retrieval_program_run: research cancelled before admission",
+            )
+            .with_metadata(json!({ "route_plan": route_plan, "run_id": run_id }));
         }
         // The plan deadline bounds the WHOLE run including ledger admission —
         // admit alone could otherwise spend several 45s HTTP timeouts before
         // the executor's own deadline clock starts.
         let overall_deadline = tokio::time::Instant::now() + plan.budget.deadline;
-        let ledger = match tokio::time::timeout_at(overall_deadline, DurableResearchWorkflowLedger::admit(
-            self.memory_append.client.clone(),
-            base.clone(),
-            company_id.clone(),
-            run_id.clone(),
-            resolve_actor(params),
-            goal,
-            route_plan.clone(),
-            &plan,
-        ))
+        let ledger = match tokio::time::timeout_at(
+            overall_deadline,
+            DurableResearchWorkflowLedger::admit(
+                self.memory_append.client.clone(),
+                base.clone(),
+                company_id.clone(),
+                run_id.clone(),
+                resolve_actor(params),
+                goal,
+                route_plan.clone(),
+                &plan,
+            ),
+        )
         .await
         .unwrap_or_else(|_| Err("research ledger admission exceeded the plan deadline".to_string()))
         {
@@ -5551,8 +5562,40 @@ impl Tool for CompanyScenarioRunTool {
                 },
                 "scenario_type": {
                     "type": "string",
-                    "enum": ["what_if", "forecast", "risk", "capacity", "demand", "decision"],
+                    "enum": ["what_if", "forecast", "risk", "capacity", "demand", "decision", "workflow_economics"],
                     "description": "Optional explicit Scenario Lab mode."
+                },
+                "workflow_economics": {
+                    "type": "object",
+                    "description": "Conversational draft request. Caller values are always operator assumptions; observed evidence and formula outputs are resolved only by Company OS.",
+                    "properties": {
+                        "workflow_key": {"type":"string"},
+                        "workflow_version": {"type":"string"},
+                        "evidence_snapshot_id": {"type":"string"},
+                        "pricing_basis": {
+                            "type":"string",
+                            "enum":["customer_value_per_workflow"]
+                        },
+                        "assumptions": {
+                            "type":"object",
+                            "properties": {
+                                "workflow_volume": {"type":"string"},
+                                "customer_value_per_workflow": {"type":"string"},
+                                "variable_cost_per_workflow": {"type":"string"},
+                                "fixed_cost_per_window": {"type":"string"},
+                                "active_human_review_seconds_per_workflow": {"type":"string"},
+                                "loaded_human_labor_cost_per_hour": {"type":"string"}
+                            },
+                            "additionalProperties": false
+                        },
+                        "sensitivity": {"type":"object"},
+                        "confirmation_nonce": {
+                            "type":"string",
+                            "description":"Server-issued nonce from a previously resolved draft (confirmation.nonce in that response). Required to run the calculator; it must be echoed from a distinct, later call after the operator reviewed the draft. Booleans or made-up values cannot confirm."
+                        }
+                    },
+                    "required":["workflow_key"],
+                    "additionalProperties": false
                 },
                 "source_task_id": {
                     "type": "string",
@@ -5593,6 +5636,198 @@ impl Tool for CompanyScenarioRunTool {
         };
         if prompt.chars().count() > 8_000 {
             return ToolOutput::error("company_scenario_run: prompt exceeds 8000 characters");
+        }
+        if let Some(economics) = p.get("workflow_economics").and_then(Value::as_object) {
+            let Some(source_task_id) = p
+                .get("source_task_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .or_else(|| resolve_task_id(&p))
+            else {
+                return ToolOutput::error(
+                    "company_scenario_run: workflow_economics requires an explicit company task",
+                );
+            };
+            if economics.contains_key("observed_evidence")
+                || economics.contains_key("calculator_output")
+                || economics.contains_key("formula_results")
+            {
+                return ToolOutput::error(
+                    "company_scenario_run: model-authored observed evidence or formula output is prohibited",
+                );
+            }
+            let Some(workflow_key) = economics
+                .get("workflow_key")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                return ToolOutput::error(
+                    "company_scenario_run: workflow_economics.workflow_key is required",
+                );
+            };
+            let resolve_body = json!({
+                "workflow_key": workflow_key,
+                "workflow_version": economics.get("workflow_version"),
+                "evidence_snapshot_id": economics.get("evidence_snapshot_id"),
+                "source_task_id": source_task_id,
+                "pricing_basis": economics.get("pricing_basis").and_then(Value::as_str).unwrap_or("customer_value_per_workflow"),
+                "assumptions": economics.get("assumptions").cloned().unwrap_or_else(|| json!({})),
+                "sensitivity": economics.get("sensitivity").cloned(),
+                "created_by": resolve_actor(&p)
+            });
+            let base = company_api_base();
+            let resolve_url =
+                format!("{base}/api/company/companies/{company_id}/scenarios/economics/resolve");
+            let resolve_response =
+                match apply_company_bearer(self.client.post(&resolve_url).json(&resolve_body))
+                    .send()
+                    .await
+                {
+                    Ok(response) => response,
+                    Err(error) => {
+                        return ToolOutput::error(format!(
+                            "company_scenario_run economics resolution failed: {error}"
+                        ));
+                    }
+                };
+            let resolve_status = resolve_response.status();
+            let resolve_text = match response_text_limited(
+                resolve_response,
+                MAX_COMPANY_PROVIDER_BODY_BYTES,
+            )
+            .await
+            {
+                Ok(text) => text,
+                Err(error) => {
+                    return ToolOutput::error(format!(
+                        "company_scenario_run economics resolution: {error}"
+                    ));
+                }
+            };
+            if !resolve_status.is_success() {
+                return ToolOutput::error(format!(
+                    "company_scenario_run economics resolution failed HTTP {}: {}",
+                    resolve_status.as_u16(),
+                    resolve_text
+                ));
+            }
+            let resolved: Value = match serde_json::from_str(&resolve_text) {
+                Ok(value) => value,
+                Err(error) => {
+                    return ToolOutput::error(format!(
+                        "company_scenario_run economics resolution returned invalid JSON: {error}"
+                    ));
+                }
+            };
+            let ready = resolved.get("status").and_then(Value::as_str) == Some("ready");
+            // The confirmation is a server-issued nonce bound to the resolved
+            // draft, echoed by the caller from a distinct earlier turn. A
+            // boolean or same-call value can never confirm the run.
+            let supplied_nonce = economics
+                .get("confirmation_nonce")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+            let issued_nonce = resolved
+                .pointer("/confirmation/nonce")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if !ready || supplied_nonce.is_none() {
+                return ToolOutput::success("workflow economics draft resolved").with_metadata(
+                    json!({
+                        "schema": "company_os.tool_call.company_scenario_run.v2",
+                        "tool_name": TOOL_SCENARIO_RUN,
+                        "route": "schema_tool_call",
+                        "phase": "draft_resolution",
+                        "requires_confirmation": ready && supplied_nonce.is_none(),
+                        "confirmation_nonce_expectation": "echo confirmation.nonce from this draft in a later call to run the calculator",
+                        "request": resolve_body,
+                        "body": resolved,
+                        "authority": {
+                            "can_approve": false,
+                            "can_dispatch": false,
+                            "can_mutate_operational_inputs": false
+                        }
+                    }),
+                );
+            }
+            let supplied_nonce = supplied_nonce.expect("checked above");
+            if issued_nonce.as_deref() == Some(supplied_nonce.as_str()) {
+                return ToolOutput::error(
+                    "company_scenario_run: confirmation_nonce must come from a previously resolved draft turn; it cannot be the nonce issued by this same call",
+                );
+            }
+            let Some(specification) = resolved.get("workflow_economics").cloned() else {
+                return ToolOutput::error(
+                    "company_scenario_run: ready economics draft omitted its typed specification",
+                );
+            };
+            let run_body = json!({
+                "prompt": prompt,
+                "scenario_type": "workflow_economics",
+                "source_task_id": source_task_id,
+                "created_by": resolve_actor(&p),
+                "create_tasks": p.get("create_tasks").and_then(Value::as_bool).unwrap_or(false),
+                "workflow_economics": specification,
+                "confirmation_nonce": supplied_nonce
+            });
+            let run_url = format!("{base}/api/company/companies/{company_id}/scenarios/run");
+            let run_response =
+                match apply_company_bearer(self.client.post(&run_url).json(&run_body))
+                    .send()
+                    .await
+                {
+                    Ok(response) => response,
+                    Err(error) => {
+                        return ToolOutput::error(format!(
+                            "company_scenario_run economics request failed: {error}"
+                        ));
+                    }
+                };
+            let run_status = run_response.status();
+            let run_text =
+                match response_text_limited(run_response, MAX_COMPANY_PROVIDER_BODY_BYTES).await {
+                    Ok(text) => text,
+                    Err(error) => {
+                        return ToolOutput::error(format!(
+                            "company_scenario_run economics response: {error}"
+                        ));
+                    }
+                };
+            if !run_status.is_success() {
+                return ToolOutput::error(format!(
+                    "company_scenario_run economics failed HTTP {}: {}",
+                    run_status.as_u16(),
+                    run_text
+                ));
+            }
+            let payload: Value =
+                serde_json::from_str(&run_text).unwrap_or_else(|_| json!({"raw":run_text}));
+            return ToolOutput::success("company_scenario_run workflow economics completed")
+                .with_metadata(json!({
+                    "schema": "company_os.tool_call.company_scenario_run.v2",
+                    "tool_name": TOOL_SCENARIO_RUN,
+                    "route": "schema_tool_call",
+                    "phase": "deterministic_report",
+                    "resolved_draft": resolved,
+                    "request": run_body,
+                    "body": payload,
+                    "policy_reputation_gate": {
+                        "effect": "database_mutation",
+                        "writes": [
+                            "company_scenario_runs",
+                            "company_scenario_reports",
+                            "company_scenario_workflow_economics_runs",
+                            "tasks",
+                            "governance_events"
+                        ],
+                        "human_approval": "explicit_conversational_confirmation_plus_company_os_policy"
+                    }
+                }));
         }
         let scenario_type = p
             .get("scenario_type")

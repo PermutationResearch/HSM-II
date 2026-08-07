@@ -29,24 +29,24 @@
 
 use std::collections::BTreeMap;
 
-use futures::{StreamExt, TryStreamExt, stream};
+use futures::{stream, StreamExt, TryStreamExt};
 use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::company_os::adaptive_retrieval::RetrievalIntent;
 use crate::company_os::company_memory_hybrid::{
-    HybridSearchOptions, hybrid_search_memory_ids_with_options, normalize_embed_dims,
-    store_chunk_embedding, store_embedding_json, store_embedding_vec,
+    hybrid_search_memory_ids_with_options, normalize_embed_dims, store_chunk_embedding,
+    store_embedding_json, store_embedding_vec, HybridSearchOptions,
 };
 use crate::company_os::memory_arbitrator::{
-    MemoryWriteRequest, MemoryWriteTxOutcome, memory_denial_error,
-    rollback_and_persist_memory_denial, write_memory_tx,
+    memory_denial_error, rollback_and_persist_memory_denial, write_memory_tx, MemoryWriteRequest,
+    MemoryWriteTxOutcome,
 };
 use crate::company_os::memory_engine::{chunk_overlap_chars, chunk_text, max_chunk_chars};
 use crate::company_os::memory_summaries::derive_summary_l0_l1;
 use crate::company_os::work_package_governance::redact_secret_text;
-use crate::eval::longmemeval_bench::{BenchCorpus, BenchSession, RetrievalMetrics, score_arm};
+use crate::eval::longmemeval_bench::{score_arm, BenchCorpus, BenchSession, RetrievalMetrics};
 
 /// Ingests the pooled corpus as shared memories under `company_id`, injecting
 /// the provided session embeddings, and returns memory-id → session-id.
@@ -67,6 +67,7 @@ pub async fn ingest_pooled_corpus(
             company_id,
             scope: "shared".into(),
             company_agent_id: None,
+            project_id: None,
             title: format!("LongMemEval session {}", session.session_id),
             body: session.text.clone(),
             tags: vec!["longmemeval".into()],

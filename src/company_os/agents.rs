@@ -1811,6 +1811,19 @@ async fn get_task_llm_context(
     );
     let context_manifest_json =
         serde_json::to_value(&context_manifest).unwrap_or_else(|_| json!({}));
+    let capability_resolution = super::capability_integrity::required_capability_resolution(
+        pool,
+        t.company_id,
+        &t.capability_refs.0,
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(target: "hsm.capability_integrity", %task_id, company_id=%t.company_id, %error, "resolve task capability refs");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"failed to resolve task capabilities"})),
+        )
+    })?;
     Ok(Json(json!({
         "task_id": task_id,
         "company_id": t.company_id,
@@ -1819,6 +1832,7 @@ async fn get_task_llm_context(
         "hsmii_home": hsmii_home,
         "context_notes": t.context_notes.0.clone(),
         "capability_refs": t.capability_refs.0.clone(),
+        "capability_resolution": capability_resolution,
         "workspace_attachment_paths": paths,
         "company_context_addon_bytes": company_context_addon_bytes,
         "vision_alignment_addon": vision_alignment_addon,

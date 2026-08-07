@@ -63,7 +63,7 @@ pub(super) async fn claim_auto_dispatch(
     let task = sqlx::query_as::<_, ExecuteTaskRow>(
         r#"SELECT title,specification,checked_out_by,owner_persona,
                   company_id,goal_ancestry,context_notes,capability_refs,
-                  primary_goal_id,parent_task_id
+                  primary_goal_id,parent_task_id,requires_human
            FROM tasks
            WHERE id=$1 AND company_id=$2
            FOR UPDATE"#,
@@ -72,6 +72,46 @@ pub(super) async fn claim_auto_dispatch(
     .bind(company_id)
     .fetch_one(&mut *tx)
     .await?;
+
+    let unresolved =
+        crate::company_os::capability_integrity::unresolved_required_capability_refs_tx(
+            &mut tx,
+            company_id,
+            &task.capability_refs,
+        )
+        .await?;
+    if task.requires_human || !unresolved.is_empty() {
+        let reason = if task.requires_human {
+            "human_approval_required"
+        } else {
+            "required_capability_unresolved"
+        };
+        let unresolved = unresolved
+            .into_iter()
+            .map(|capability| {
+                serde_json::json!({
+                    "kind": capability.kind,
+                    "ref": capability.reference,
+                })
+            })
+            .collect::<Vec<_>>();
+        sqlx::query(
+            r#"INSERT INTO governance_events
+               (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+               VALUES($1,$2,'task_auto_dispatch_refused','task',$3,$4,'warning','system')"#,
+        )
+        .bind(company_id)
+        .bind(&requested_agent)
+        .bind(task_id.to_string())
+        .bind(sqlx::types::Json(serde_json::json!({
+            "reason": reason,
+            "unresolved_required_capabilities": unresolved,
+        })))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(None);
+    }
 
     let sql = format!(
         r#"WITH claimed AS (

@@ -24,7 +24,8 @@ use uuid::Uuid;
 
 use crate::company_os::web_run_egress::{self, EgressRefusal};
 use crate::tools::web_run::{
-    request_token_budget, SearchCommands, SearchRequest, SearchResponse, SearchSettings,
+    has_semantic_error, request_token_budget, SearchCommands, SearchRequest, SearchResponse,
+    SearchSettings,
 };
 use crate::tools::web_run_transport::{WebRunClient, WebRunTransportError};
 
@@ -35,6 +36,13 @@ pub struct GovernedWebRunPart {
     pub request_id: String,
     pub response: SearchResponse,
     pub missing_verticals: Vec<&'static str>,
+    /// The endpoint returned an API error inside a transport-level success.
+    ///
+    /// When set, `missing_verticals` is left empty on purpose: the omission
+    /// scan cannot distinguish "this vertical returned nothing" from "the whole
+    /// response is an error string", and reporting both would blame the
+    /// verticals for an endpoint outage.
+    pub semantic_error: bool,
 }
 
 #[derive(Debug)]
@@ -156,11 +164,17 @@ impl GovernedWebRun {
             };
             match self.client.execute(&request).await {
                 Ok(response) => {
-                    let missing_verticals = commands.missing_specialized_results(&response.output);
+                    let semantic_error = has_semantic_error(&response.output);
+                    let missing_verticals = if semantic_error {
+                        Vec::new()
+                    } else {
+                        commands.missing_specialized_results(&response.output)
+                    };
                     parts.push(GovernedWebRunPart {
                         request_id: part_id,
                         response,
                         missing_verticals,
+                        semantic_error,
                     });
                 }
                 Err(error) => {
@@ -201,11 +215,22 @@ mod tests {
     ) -> axum::response::Response {
         let parsed: serde_json::Value = serde_json::from_slice(&body).expect("json body");
         let sports_requested = parsed["commands"].get("sports").is_some();
+        // A backend that reports failure inside a 200 body, keyed off a
+        // sentinel query so one fixture can serve both paths.
+        let api_error = parsed["commands"]["search_query"]
+            .as_array()
+            .is_some_and(|queries| {
+                queries
+                    .iter()
+                    .any(|entry| entry["q"].as_str() == Some("trigger-api-error"))
+            });
         state.lock().unwrap().bodies.push(parsed);
         // Sports requests get a response WITHOUT a sports citation, so the
         // citation verification must flag them; plain search gets a cited
         // search result.
-        let output = if sports_requested {
+        let output = if api_error {
+            "Internal Error ()".to_owned()
+        } else if sports_requested {
             "no citations here".to_owned()
         } else {
             "cite\u{e200}turn0search0\u{e201} done".to_owned()
@@ -350,6 +375,40 @@ mod tests {
             .map(|body| body["id"].as_str().unwrap())
             .collect();
         assert_eq!(ids, vec!["req-0", "req-1", "req-2"]);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_api_error_inside_a_200_is_flagged_and_does_not_blame_verticals(pool: PgPool) {
+        let (address, _state) = fixture().await;
+        let company_id = company(&pool).await;
+        let governed = GovernedWebRun::new(
+            pool.clone(),
+            WebRunClient::new(format!("http://{address}/v1/alpha/search"), "k"),
+            company_id,
+            "test-model",
+        );
+        // A sports lookup alongside a query the backend fails on. Without the
+        // semantic-error check the error body reads as "sports returned no
+        // citation", which blames the vertical for an endpoint outage.
+        let commands = SearchCommands {
+            search_query: Some(vec![SearchQuery {
+                q: "trigger-api-error".into(),
+                recency: None,
+                domains: None,
+            }]),
+            sports: Some(vec![sports("LAL")]),
+            ..SearchCommands::default()
+        };
+        let result = governed
+            .execute("req", "agent", commands, None, 100)
+            .await
+            .expect("governed execution");
+        let part = result.parts.first().expect("one part");
+        assert!(part.semantic_error, "embedded API error must be flagged");
+        assert!(
+            part.missing_verticals.is_empty(),
+            "an endpoint outage must not be reported as an omitted vertical"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

@@ -1348,7 +1348,9 @@ async fn post_check_effectiveness(
         "failure_class": eff.failure_class,
         "pre_failure_count": eff.pre,
         "post_failure_count": eff.post,
+        "post_rate_7d": eff.post_rate_7d,
         "effectiveness_score": eff.score,
+        "absolute_standing": eff.standing.as_ref().map(|s| s.as_evidence()),
     })))
 }
 
@@ -1359,7 +1361,32 @@ struct EffOutcome {
     failure_class: String,
     pre: i64,
     post: i64,
+    /// `post` scaled to the same 7-day window `pre` was measured over. The
+    /// score is computed from this, never from the raw count.
+    post_rate_7d: f64,
     score: f64,
+    /// Where the class now stands against the lowest level ever demonstrated
+    /// for it. `None` when nothing has been demonstrated yet.
+    standing: Option<super::quality_ratchet::BoundVerdict>,
+}
+
+/// The window `pre_failure_count` is measured over, in hours. `post` is counted
+/// from the apply forward, which is a different and usually much shorter span,
+/// so the two are only comparable after scaling.
+const EFFECTIVENESS_BASELINE_WINDOW_HOURS: f64 = 24.0 * 7.0;
+
+/// Scale a raw post-apply count to the 7-day window the baseline used.
+///
+/// This is not a refinement — the unscaled comparison flatters every patch by
+/// roughly the ratio of the windows. With the default 24-hour maturity, a
+/// 24-hour post count was being divided by a 7-day pre count, so a patch that
+/// changed nothing at all scored ~0.86 and comfortably cleared the 0.5
+/// rollback bar. The loop's own evidence that it was working was mostly this
+/// arithmetic.
+fn normalize_post_to_baseline_window(post: i64, elapsed_hours: f64) -> f64 {
+    // Below an hour the extrapolation is noise amplification, not measurement.
+    let elapsed = elapsed_hours.max(1.0);
+    post as f64 * (EFFECTIVENESS_BASELINE_WINDOW_HOURS / elapsed)
 }
 
 /// Compute (and persist) how much of the pre-apply failure baseline a patch
@@ -1420,25 +1447,91 @@ async fn check_effectiveness_core_tx(
         };
 
     let pre = row.pre_failure_count.unwrap_or(0) as i64;
+
+    // Put post on the same footing as pre before comparing them.
+    let elapsed_hours = row
+        .applied_at
+        .map(|applied_at| {
+            (Utc::now() - applied_at).num_seconds() as f64 / 3600.0
+        })
+        .unwrap_or(EFFECTIVENESS_BASELINE_WINDOW_HOURS);
+    let post_rate_7d = normalize_post_to_baseline_window(post_count, elapsed_hours);
+
     // effectiveness_score: fraction of the pre-apply baseline that was eliminated.
     // 1.0 = complete elimination; 0.0 = no improvement or pre_count was zero.
     let effectiveness_score: f64 = if pre == 0 {
         0.0
     } else {
-        ((pre - post_count).max(0) as f64 / pre as f64).min(1.0)
+        (((pre as f64) - post_rate_7d).max(0.0) / pre as f64).min(1.0)
+    };
+
+    // Where the class stands absolutely. `pre` is whatever the trailing week
+    // happened to look like, so a degraded week inflates the denominator and
+    // hands the patch credit it did not earn; the ratchet floor is the lowest
+    // level this class has ever been held to and does not move with the
+    // system's recent mood.
+    let standing = if row.failure_class.is_empty() {
+        None
+    } else {
+        // Failure counts come from `run_failure_events`, which no eval pack
+        // measures, so these bounds live on the instrument-independent lineage
+        // and an unrelated pack edit cannot retire them.
+        let instrument = super::quality_ratchet::INSTRUMENT_INDEPENDENT;
+        // Both counts are real observations of the class's level; the ratchet
+        // keeps the best (lowest) of them.
+        for observation in [pre as f64, post_rate_7d] {
+            super::quality_ratchet::observe_tx(
+                &mut *tx,
+                company_id,
+                super::quality_ratchet::METRIC_FAILURE_CLASS_7D,
+                &row.failure_class,
+                instrument,
+                false,
+                observation,
+                None,
+                json!({ "source": "self_improvement_effectiveness", "apply_id": apply_id }),
+            )
+            .await?;
+        }
+        Some(
+            super::quality_ratchet::evaluate_tx(
+                &mut *tx,
+                company_id,
+                super::quality_ratchet::METRIC_FAILURE_CLASS_7D,
+                &row.failure_class,
+                instrument,
+                false,
+                post_rate_7d,
+                0.0,
+            )
+            .await?,
+        )
     };
 
     sqlx::query(
         r#"UPDATE self_improvement_applies
            SET post_failure_count = $3,
                effectiveness_score = $4,
-               effectiveness_checked_at = now()
+               effectiveness_checked_at = now(),
+               evidence = evidence || $5::jsonb
            WHERE id = $1 AND company_id = $2"#,
     )
     .bind(apply_id)
     .bind(company_id)
     .bind(post_count as i32)
     .bind(effectiveness_score)
+    .bind(SqlxJson(json!({
+        "measurement": {
+            // The raw count stays in post_failure_count; these record what the
+            // score was actually computed from, so a future reader can tell a
+            // real improvement from a short measurement window.
+            "post_raw_count": post_count,
+            "elapsed_hours": elapsed_hours,
+            "post_rate_7d": post_rate_7d,
+            "baseline_window_hours": EFFECTIVENESS_BASELINE_WINDOW_HOURS,
+        },
+        "absolute_standing": standing.as_ref().map(|s| s.as_evidence()),
+    })))
     .execute(&mut **tx)
     .await?;
 
@@ -1447,7 +1540,9 @@ async fn check_effectiveness_core_tx(
         failure_class: row.failure_class,
         pre,
         post: post_count,
+        post_rate_7d,
         score: effectiveness_score,
+        standing,
     })
 }
 
@@ -2018,9 +2113,61 @@ async fn effectiveness_sweep(pool: &PgPool, company_id: Uuid) -> Result<u32, sql
             } else {
                 rolled_back += 1;
             }
+            continue;
+        }
+
+        // The patch cleared the relative bar. That says it improved on the week
+        // before it — which is not the same as the class being fixed, and a
+        // string of patches that each improve on a worse predecessor is exactly
+        // how a system settles at a level nobody ever chose. Say so out loud
+        // rather than letting `effectiveness_score: 0.7` read as "resolved".
+        if let Some(standing) = eff.standing.as_ref().filter(|s| !s.passes()) {
+            if let Err(e) =
+                record_unresolved_class(pool, company_id, apply_id, &eff, standing).await
+            {
+                tracing::warn!(
+                    target: "hsm.self_improvement", %company_id, %apply_id, error = %e,
+                    "failed to record unresolved failure class"
+                );
+            }
         }
     }
     Ok(rolled_back)
+}
+
+/// Receipt for a patch that passed its relative effectiveness bar while the
+/// failure class it targets is still worse than the best level ever
+/// demonstrated for it. The patch stays — rolling back a partial improvement
+/// would leave the class worse still — but the gap is recorded so it reads as
+/// unfinished work rather than a success.
+async fn record_unresolved_class(
+    pool: &PgPool,
+    company_id: Uuid,
+    apply_id: Uuid,
+    eff: &EffOutcome,
+    standing: &super::quality_ratchet::BoundVerdict,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, 'self_improvement', 'failure_class_above_demonstrated_floor',
+                   'failure_class', $2, $3, 'warn', 'system')"#,
+    )
+    .bind(company_id)
+    .bind(&eff.failure_class)
+    .bind(SqlxJson(json!({
+        "apply_id": apply_id,
+        "proposal_id": eff.proposal_id,
+        "failure_class": eff.failure_class,
+        "effectiveness_score": eff.score,
+        "pre_failure_count": eff.pre,
+        "post_rate_7d": eff.post_rate_7d,
+        "absolute_standing": standing.as_evidence(),
+        "note": standing.refusal_reason(),
+    })))
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// Roll back an applied patch that measured ineffective: mark the proposal
@@ -4743,6 +4890,66 @@ mod tests {
         assert!(
             out.is_empty(),
             "a skill must not borrow applied status from another tenant: {out:?}"
+        );
+    }
+
+    /// A patch is measured ~24h after it lands, against a baseline counted over
+    /// the preceding 7 days. Comparing those two numbers directly credits every
+    /// patch with the ~7x difference in window length: a patch that changed
+    /// nothing at all used to score 0.857 and sail past the 0.5 rollback bar.
+    /// The loop's evidence that it was working was mostly this arithmetic.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_short_measurement_window_cannot_manufacture_effectiveness(pool: PgPool) {
+        let company_id = seed_company(&pool, "si-window-flattery").await;
+        let failure_id = seed_failure(&pool, company_id, "tool_timeout").await;
+        let proposal_id = seed_applied_proposal_with_skill(&pool, company_id, failure_id).await;
+
+        // Baseline: 14 failures over the trailing week — two a day.
+        let apply_id = sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO self_improvement_applies
+               (company_id, proposal_id, gate_mode, approved_by, outcome, evidence,
+                pre_failure_count, created_at)
+               VALUES ($1, $2, 'low_risk_auto', 'self_improvement_daemon', 'applied', '{}'::jsonb,
+                       14, now() - interval '24 hours')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(proposal_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed apply");
+
+        // The patch changed nothing: still two a day for the day since it
+        // landed — the failure that triggered the proposal, plus one more.
+        // Raw counts say 2 vs 14, an 86% improvement that never happened.
+        seed_failure(&pool, company_id, "tool_timeout").await;
+
+        let rolled = effectiveness_sweep(&pool, company_id).await.expect("sweep");
+        assert_eq!(
+            rolled, 1,
+            "a patch that changed nothing must be rolled back, not credited"
+        );
+
+        let (score, evidence): (Option<f64>, Value) = sqlx::query_as(
+            r#"SELECT effectiveness_score::float8, evidence
+                 FROM self_improvement_applies WHERE id = $1"#,
+        )
+        .bind(apply_id)
+        .fetch_one(&pool)
+        .await
+        .expect("measurement");
+        assert!(
+            score.expect("scored") < 0.2,
+            "unchanged failure rate must score near zero, got {score:?}"
+        );
+        // The raw count is preserved; the rate is what the score used.
+        assert_eq!(evidence["measurement"]["post_raw_count"].as_i64(), Some(2));
+        let rate = evidence["measurement"]["post_rate_7d"]
+            .as_f64()
+            .expect("rate recorded");
+        assert!(
+            (rate - 14.0).abs() < 1.0,
+            "2/day scaled to a 7-day window is ~14, got {rate}"
         );
     }
 

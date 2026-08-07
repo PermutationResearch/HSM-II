@@ -73,6 +73,28 @@ pub(crate) const REQUIRED_DISPATCH_RECEIPT_RUN_GUARD_SQL: &str = r#"SELECT id
          AND worker_lease_expires_at > NOW()
        FOR UPDATE"#;
 
+pub(crate) async fn lock_dispatch_task_before_run_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    task_id: Uuid,
+    company_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    let locked: Option<Uuid> = sqlx::query_scalar(
+        r#"/* dispatch_receipt_task_lock */
+           SELECT id FROM tasks
+           WHERE id=$1 AND company_id=$2
+           FOR UPDATE"#,
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if locked == Some(task_id) {
+        Ok(())
+    } else {
+        Err(sqlx::Error::RowNotFound)
+    }
+}
+
 /// Next monotonic seq for a task (call inside a transaction when batching).
 pub async fn next_seq_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -171,6 +193,7 @@ pub async fn append_for_running_dispatch(
     payload: Value,
 ) -> Result<ExecutionEventRow, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    lock_dispatch_task_before_run_tx(&mut tx, task_id, company_id).await?;
     let guarded_run: Option<Uuid> = sqlx::query_scalar(REQUIRED_DISPATCH_RECEIPT_RUN_GUARD_SQL)
         .bind(run_id)
         .bind(task_id)
@@ -584,6 +607,95 @@ mod tests {
         .await
         .expect("seed task");
         (company_id, task_id)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn dispatch_receipt_uses_task_before_run_lock_order(pool: PgPool) {
+        let (company_id, task_id) = seed_task(&pool, "dispatch-receipt-task-first").await;
+        let run_id = Uuid::new_v4();
+        let generation = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO agent_runs(
+                   id,company_id,task_id,external_system,status,meta,
+                   worker_lease_generation,worker_lease_expires_at,worker_lease_heartbeat_at)
+               VALUES($1,$2,$3,'hsm','running',
+                      jsonb_build_object('dispatch_generation',$4::text),
+                      $4,now()+interval '5 minutes',now())"#,
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(task_id)
+        .bind(generation)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Model the telemetry writer that already follows the canonical
+        // task -> run order and held the task half of the live proof deadlock.
+        let mut telemetry = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE")
+            .bind(task_id)
+            .bind(company_id)
+            .execute(&mut *telemetry)
+            .await
+            .unwrap();
+
+        let receipt_pool = pool.clone();
+        let receipt = tokio::spawn(async move {
+            append_for_running_dispatch(
+                &receipt_pool,
+                run_id,
+                task_id,
+                company_id,
+                generation,
+                "lock_order_proof",
+                "test",
+                json!({}),
+            )
+            .await
+        });
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS(
+                       SELECT 1 FROM pg_stat_activity
+                       WHERE datname=current_database()
+                         AND wait_event_type='Lock'
+                         AND (query LIKE '%dispatch_receipt_task_lock%'
+                              OR query LIKE '%next_event_seq = next_event_seq + 1%')
+                   )"#,
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "receipt writer must wait on the already-owned task row"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND id=$3 FOR SHARE",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(run_id)
+        .fetch_one(&mut *telemetry)
+        .await
+        .expect("task-first writer must never wait behind a run-first receipt writer");
+        assert_eq!(status, "running");
+        telemetry.commit().await.unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(3), receipt)
+            .await
+            .expect("receipt writer must finish after the task lock releases")
+            .expect("receipt task must join")
+            .expect("receipt append must commit");
     }
 
     fn parent_sequence_migration() -> String {

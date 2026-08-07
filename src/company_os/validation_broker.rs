@@ -2034,6 +2034,7 @@ mod http_tests {
         .await
         .expect("seed company")
     }
+
     /// tbh.1 fail-closed default: the http routes demand a governed principal.
     async fn governed_worker_headers(pool: &PgPool, company_id: Uuid, name: &str) -> HeaderMap {
         let principal_id: Uuid = sqlx::query_scalar(

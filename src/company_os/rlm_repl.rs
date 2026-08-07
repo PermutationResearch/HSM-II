@@ -181,6 +181,11 @@ pub fn resolve_execute_worker_backend(
             "react" | "hermes" | "native_hermes" | "native" => "native_hermes",
             // External sandboxed coding worker (typed NDJSON protocol, bead 5dq).
             "coding_worker" | "coding" | "external_coder" => "coding_worker",
+            // Vendor coding CLI. The provider rides the suffix
+            // (`vendor_cli:codex`) and is parsed by the dispatch layer; the
+            // backend label itself stays static. A bare `vendor_cli` has no
+            // provider and is refused downstream rather than defaulted.
+            other if other == "vendor_cli" || other.starts_with("vendor_cli:") => "vendor_cli",
             // smol_code runs in Company Console (Python → rlm-tools), not in this handler.
             "smol_code" | "smol" | "code_agent" => "native_hermes",
             _ => "rlm_repl",

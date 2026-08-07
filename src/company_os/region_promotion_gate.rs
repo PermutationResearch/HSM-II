@@ -102,8 +102,16 @@ pub struct PromotionVerdict {
     pub correctness_gains: Vec<String>,
     /// Human-readable material improvements the candidate demonstrated.
     pub material_improvements: Vec<String>,
+    /// Per-scenario latency or aggregate memory regressions at or beyond the
+    /// materiality threshold. Any entry blocks recommendation even when a
+    /// different aggregate metric improves.
+    #[serde(default)]
+    pub metric_regressions: Vec<String>,
     /// Why promotion is NOT recommended, when it isn't.
     pub blocking_reasons: Vec<String>,
+    /// Artifact-integrity or same-host/session mismatches. Metrics from an
+    /// invalid pair are never promotion evidence.
+    pub evidence_errors: Vec<String>,
     /// Always present: promotion also requires the out-of-band review.
     pub requires_independent_review: bool,
 }
@@ -114,6 +122,7 @@ pub struct PromotionVerdict {
 /// `hsm.runtime_baseline_evidence` shape.
 #[must_use]
 pub fn evaluate_promotion(baseline: &Value, candidate: &Value) -> PromotionVerdict {
+    let evidence_errors = validate_evidence_pair(baseline, candidate);
     let base_views = scenario_views(baseline);
     let cand_views = scenario_views(candidate);
 
@@ -177,11 +186,60 @@ pub fn evaluate_promotion(baseline: &Value, candidate: &Value) -> PromotionVerdi
         material_improvements.push("new cancellation-scenario coverage passes".to_owned());
     }
 
+    // "Improve one dimension and regress none" is a per-scenario contract.
+    // An aggregate worst-tail win must not hide a slower cancellation, drain,
+    // or cleanup scenario. Missing/failed scenarios are already handled by
+    // the correctness gate above.
+    let mut metric_regressions = Vec::new();
+    for base in &base_views {
+        let Some(base_p99) = base.p99_ns.filter(|value| *value > 0) else {
+            continue;
+        };
+        let Some(candidate_view) = cand_views
+            .iter()
+            .find(|view| view.name == base.name && view.passed)
+        else {
+            continue;
+        };
+        let Some(candidate_p99) = candidate_view.p99_ns else {
+            continue;
+        };
+        if regressed_by(base_p99, candidate_p99, MATERIAL_IMPROVEMENT_FRACTION) {
+            metric_regressions.push(format!(
+                "latency regression on {}: {base_p99}ns -> {candidate_p99}ns ({}% worse)",
+                base.name,
+                percent_worse(base_p99, candidate_p99)
+            ));
+        }
+    }
+    if let (Some(base_mem), Some(cand_mem)) =
+        (max_resident_bytes(baseline), max_resident_bytes(candidate))
+    {
+        if regressed_by(base_mem, cand_mem, MATERIAL_IMPROVEMENT_FRACTION) {
+            metric_regressions.push(format!(
+                "peak resident memory regression: {base_mem}B -> {cand_mem}B ({}% worse)",
+                percent_worse(base_mem, cand_mem)
+            ));
+        }
+    }
+
     let mut blocking_reasons = Vec::new();
+    if !evidence_errors.is_empty() {
+        blocking_reasons.push(format!(
+            "invalid comparison evidence: {}",
+            evidence_errors.join("; ")
+        ));
+    }
     if !correctness_regressions.is_empty() {
         blocking_reasons.push(format!(
             "correctness regression on: {}",
             correctness_regressions.join(", ")
+        ));
+    }
+    if !metric_regressions.is_empty() {
+        blocking_reasons.push(format!(
+            "material metric regression: {}",
+            metric_regressions.join("; ")
         ));
     }
     if material_improvements.is_empty() {
@@ -196,10 +254,80 @@ pub fn evaluate_promotion(baseline: &Value, candidate: &Value) -> PromotionVerdi
         correctness_regressions,
         correctness_gains,
         material_improvements,
+        metric_regressions,
         blocking_reasons,
+        evidence_errors,
         // Never buyable by metrics: the bead requires it unconditionally.
         requires_independent_review: true,
     }
+}
+
+fn validate_evidence_pair(baseline: &Value, candidate: &Value) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (label, evidence, expected_runtime) in [
+        ("baseline", baseline, "tokio-stable"),
+        ("candidate", candidate, "asupersync-candidate"),
+    ] {
+        if evidence.get("schema").and_then(Value::as_str)
+            != Some("hsm.runtime_baseline_evidence.v3")
+        {
+            errors.push(format!("{label} schema is not v3"));
+        }
+        if evidence.get("runtime").and_then(Value::as_str) != Some(expected_runtime) {
+            errors.push(format!("{label} runtime is not {expected_runtime}"));
+        }
+        if evidence.get("all_passed").and_then(Value::as_bool) != Some(true) {
+            errors.push(format!("{label} did not pass every scenario"));
+        }
+        if evidence
+            .get("divergent_scenarios")
+            .and_then(Value::as_array)
+            .is_none_or(|divergent| !divergent.is_empty())
+        {
+            errors.push(format!("{label} has divergent or missing repeat evidence"));
+        }
+        if scenario_views(evidence).is_empty() {
+            errors.push(format!("{label} contains no scenarios"));
+        }
+    }
+
+    for field in ["target", "package_version", "git_head", "config"] {
+        let baseline_value = baseline.get(field);
+        let candidate_value = candidate.get(field);
+        if baseline_value.is_none() || baseline_value != candidate_value {
+            errors.push(format!("{field} differs or is missing"));
+        }
+    }
+    for field in ["comparison_session_id", "host_fingerprint_sha256"] {
+        let baseline_value = baseline.get(field).and_then(Value::as_str);
+        let candidate_value = candidate.get(field).and_then(Value::as_str);
+        if baseline_value.is_none_or(str::is_empty) || baseline_value != candidate_value {
+            errors.push(format!("{field} differs or is missing"));
+        }
+    }
+    if !candidate
+        .get("feature_flags")
+        .and_then(Value::as_array)
+        .is_some_and(|flags| {
+            flags
+                .iter()
+                .any(|flag| flag.as_str() == Some("asupersync-runtime"))
+        })
+    {
+        errors.push("candidate feature_flags omit asupersync-runtime".to_string());
+    }
+    if baseline
+        .get("feature_flags")
+        .and_then(Value::as_array)
+        .is_none_or(|flags| {
+            flags
+                .iter()
+                .any(|flag| flag.as_str() == Some("asupersync-runtime"))
+        })
+    {
+        errors.push("baseline feature_flags are missing or include asupersync-runtime".to_string());
+    }
+    errors
 }
 
 fn improved_by(baseline: u64, candidate: u64, fraction: f64) -> bool {
@@ -210,6 +338,14 @@ fn improved_by(baseline: u64, candidate: u64, fraction: f64) -> bool {
     (candidate as f64) <= threshold
 }
 
+fn regressed_by(baseline: u64, candidate: u64, fraction: f64) -> bool {
+    if baseline == 0 {
+        return false;
+    }
+    let threshold = baseline as f64 * (1.0 + fraction);
+    (candidate as f64) >= threshold
+}
+
 fn percent_better(baseline: u64, candidate: u64) -> u64 {
     if baseline == 0 {
         return 0;
@@ -218,14 +354,32 @@ fn percent_better(baseline: u64, candidate: u64) -> u64 {
     ((delta / baseline as f64) * 100.0).round() as u64
 }
 
+fn percent_worse(baseline: u64, candidate: u64) -> u64 {
+    if baseline == 0 {
+        return 0;
+    }
+    let delta = candidate.saturating_sub(baseline) as f64;
+    ((delta / baseline as f64) * 100.0).round() as u64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    fn evidence(scenarios: Vec<(&str, bool, u64)>, max_resident: u64) -> Value {
+    fn evidence(runtime: &str, scenarios: Vec<(&str, bool, u64)>, max_resident: u64) -> Value {
         json!({
-            "schema": "hsm.runtime_baseline_evidence.v2",
+            "schema": "hsm.runtime_baseline_evidence.v3",
+            "runtime": runtime,
+            "target": "aarch64-macos",
+            "package_version": "0.1.0",
+            "git_head": "held-out-head",
+            "feature_flags": if runtime == "asupersync-candidate" { vec!["asupersync-runtime"] } else { Vec::<&str>::new() },
+            "comparison_session_id": "held-out-session",
+            "host_fingerprint_sha256": "held-out-host",
+            "config": { "workers": 8, "repeats": 3 },
+            "all_passed": scenarios.iter().all(|(_, passed, _)| *passed),
+            "divergent_scenarios": [],
             "scenarios": scenarios
                 .into_iter()
                 .map(|(name, passed, p99)| json!({
@@ -262,11 +416,13 @@ mod tests {
     #[test]
     fn a_correctness_regression_blocks_regardless_of_speed() {
         let baseline = evidence(
+            "tokio-stable",
             vec![("cancellation_tree_propagation", true, 1_000_000)],
             10_000_000,
         );
         // Candidate is 10x faster but FAILS the scenario the incumbent passed.
         let candidate = evidence(
+            "asupersync-candidate",
             vec![("cancellation_tree_propagation", false, 100_000)],
             1_000_000,
         );
@@ -284,9 +440,13 @@ mod tests {
 
     #[test]
     fn correctness_parity_without_a_material_win_is_a_tie_not_a_promotion() {
-        let baseline = evidence(vec![("drain", true, 1_000_000)], 10_000_000);
+        let baseline = evidence("tokio-stable", vec![("drain", true, 1_000_000)], 10_000_000);
         // Same pass, latency/memory within noise (2% better < 5% threshold).
-        let candidate = evidence(vec![("drain", true, 980_000)], 9_800_000);
+        let candidate = evidence(
+            "asupersync-candidate",
+            vec![("drain", true, 980_000)],
+            9_800_000,
+        );
         let verdict = evaluate_promotion(&baseline, &candidate);
         assert!(!verdict.recommend_promotion);
         assert!(verdict.correctness_regressions.is_empty());
@@ -295,9 +455,13 @@ mod tests {
 
     #[test]
     fn parity_plus_a_material_latency_win_recommends_promotion() {
-        let baseline = evidence(vec![("drain", true, 1_000_000)], 10_000_000);
+        let baseline = evidence("tokio-stable", vec![("drain", true, 1_000_000)], 10_000_000);
         // Passes AND is 40% faster at the tail.
-        let candidate = evidence(vec![("drain", true, 600_000)], 10_000_000);
+        let candidate = evidence(
+            "asupersync-candidate",
+            vec![("drain", true, 600_000)],
+            10_000_000,
+        );
         let verdict = evaluate_promotion(&baseline, &candidate);
         assert!(
             verdict.recommend_promotion,
@@ -313,10 +477,47 @@ mod tests {
     }
 
     #[test]
+    fn a_material_per_scenario_latency_regression_blocks_an_overall_tail_win() {
+        let baseline = evidence(
+            "tokio-stable",
+            vec![
+                ("cancellation", true, 100_000),
+                ("process_cleanup", true, 1_000_000),
+            ],
+            10_000_000,
+        );
+        // The worst p99 improves by 10%, but cancellation regresses by 5x.
+        // A single aggregate tail must not hide that scenario regression.
+        let candidate = evidence(
+            "asupersync-candidate",
+            vec![
+                ("cancellation", true, 500_000),
+                ("process_cleanup", true, 900_000),
+            ],
+            10_000_000,
+        );
+
+        let verdict = evaluate_promotion(&baseline, &candidate);
+        assert!(!verdict.recommend_promotion);
+        assert!(verdict
+            .blocking_reasons
+            .iter()
+            .any(|reason| reason.contains("latency regression on cancellation")));
+    }
+
+    #[test]
     fn a_material_memory_win_also_qualifies() {
-        let baseline = evidence(vec![("backpressure", true, 1_000_000)], 20_000_000);
+        let baseline = evidence(
+            "tokio-stable",
+            vec![("backpressure", true, 1_000_000)],
+            20_000_000,
+        );
         // Same pass + latency, but half the resident memory.
-        let candidate = evidence(vec![("backpressure", true, 1_000_000)], 10_000_000);
+        let candidate = evidence(
+            "asupersync-candidate",
+            vec![("backpressure", true, 1_000_000)],
+            10_000_000,
+        );
         let verdict = evaluate_promotion(&baseline, &candidate);
         assert!(verdict.recommend_promotion);
         assert!(verdict
@@ -327,8 +528,9 @@ mod tests {
 
     #[test]
     fn a_new_passing_cancellation_scenario_is_a_material_gain() {
-        let baseline = evidence(vec![("drain", true, 1_000_000)], 10_000_000);
+        let baseline = evidence("tokio-stable", vec![("drain", true, 1_000_000)], 10_000_000);
         let candidate = evidence(
+            "asupersync-candidate",
             vec![
                 ("drain", true, 1_000_000),
                 ("cancellation_drain", true, 900_000),
@@ -346,15 +548,43 @@ mod tests {
     fn a_candidate_that_skips_a_baseline_scenario_regresses() {
         // Not running a test is not the same as passing it.
         let baseline = evidence(
+            "tokio-stable",
             vec![
                 ("drain", true, 1_000_000),
                 ("orphan_prevention", true, 1_000_000),
             ],
             10_000_000,
         );
-        let candidate = evidence(vec![("drain", true, 400_000)], 10_000_000);
+        let candidate = evidence(
+            "asupersync-candidate",
+            vec![("drain", true, 400_000)],
+            10_000_000,
+        );
         let verdict = evaluate_promotion(&baseline, &candidate);
         assert!(!verdict.recommend_promotion);
         assert_eq!(verdict.correctness_regressions, vec!["orphan_prevention"]);
+    }
+
+    #[test]
+    fn cross_session_or_cross_host_artifacts_fail_closed() {
+        let baseline = evidence("tokio-stable", vec![("drain", true, 1_000_000)], 10_000_000);
+        let mut candidate = evidence(
+            "asupersync-candidate",
+            vec![("drain", true, 400_000)],
+            10_000_000,
+        );
+        candidate["comparison_session_id"] = json!("different-session");
+        candidate["host_fingerprint_sha256"] = json!("different-host");
+
+        let verdict = evaluate_promotion(&baseline, &candidate);
+        assert!(!verdict.recommend_promotion);
+        assert!(verdict
+            .evidence_errors
+            .iter()
+            .any(|error| error.contains("comparison_session_id")));
+        assert!(verdict
+            .evidence_errors
+            .iter()
+            .any(|error| error.contains("host_fingerprint")));
     }
 }

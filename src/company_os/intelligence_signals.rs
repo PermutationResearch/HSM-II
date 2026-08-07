@@ -440,7 +440,9 @@ pub async fn evaluate_policy(
             requires_human: true,
             decision_mode: "admin_required".into(),
             rule_id: Some(rule_id),
-            reason: format!("Policy rule {rule_id} requires human approval for {action_type} at {risk_level} risk"),
+            reason: format!(
+                "Policy rule {rule_id} requires human approval for {action_type} at {risk_level} risk"
+            ),
         },
         _ => PolicyDecision {
             allowed: true,

@@ -203,7 +203,11 @@ impl AsupersyncRegion {
             "runtime_promotion": self.runtime_promotion_report(),
             "cancellation_report": self.cancellation_report(),
             "replay": self.replay(),
-            "asupersync_runtime_note": "in-memory compatibility probe only; linking the optional crate does not provide worker wiring or production promotion",
+            "asupersync_runtime_note": if cfg!(feature = "asupersync-runtime") {
+                "feature includes the experimental coding-worker Cx cancellation/drain adapter; this in-memory probe does not imply default-runtime promotion"
+            } else {
+                "in-memory compatibility probe only; compile the optional feature before requesting the experimental coding-worker adapter"
+            },
         })
     }
 

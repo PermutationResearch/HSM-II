@@ -830,12 +830,24 @@ async fn list_entities(
     verify_company(pool, company_id).await?;
     let entity_kind = normalize_allowed(&entity_kind, ENTITY_KINDS, "entity_kind")?;
     let sql = match entity_kind.as_str() {
-        "customers" => "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, name, email, segment, status, lifetime_value, updated_at FROM company_customers WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x",
-        "products" => "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, sku, name, category, status, unit_price, inventory_on_hand, updated_at FROM company_products WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x",
-        "suppliers" => "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, name, status, risk_score, updated_at FROM company_suppliers WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x",
-        "orders" => "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, customer_external_id, status, total_amount, currency, updated_at FROM company_orders WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x",
-        "tickets" => "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, customer_external_id, subject, status, priority, sentiment, updated_at FROM company_tickets WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x",
-        "invoices" => "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, customer_external_id, status, total_amount, currency, updated_at FROM company_invoices WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x",
+        "customers" => {
+            "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, name, email, segment, status, lifetime_value, updated_at FROM company_customers WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x"
+        }
+        "products" => {
+            "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, sku, name, category, status, unit_price, inventory_on_hand, updated_at FROM company_products WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x"
+        }
+        "suppliers" => {
+            "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, name, status, risk_score, updated_at FROM company_suppliers WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x"
+        }
+        "orders" => {
+            "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, customer_external_id, status, total_amount, currency, updated_at FROM company_orders WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x"
+        }
+        "tickets" => {
+            "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, customer_external_id, subject, status, priority, sentiment, updated_at FROM company_tickets WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x"
+        }
+        "invoices" => {
+            "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, customer_external_id, status, total_amount, currency, updated_at FROM company_invoices WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x"
+        }
         _ => unreachable!(),
     };
     let rows = sqlx::query_scalar::<_, SqlxJson<Value>>(sql)

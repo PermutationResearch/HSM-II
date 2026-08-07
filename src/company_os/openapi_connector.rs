@@ -827,7 +827,7 @@ pub async fn execute_http_tool(
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({ "error": format!("unsupported method: {other}") })),
-            ))
+            ));
         }
     };
 

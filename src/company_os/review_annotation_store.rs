@@ -684,8 +684,7 @@ async fn persist_annotation_with_authority(
         .map_err(|_| anyhow!("annotation end line exceeds PostgreSQL INTEGER"))?;
 
     let mut tx = pool.begin().await?;
-    if let Err(error) = revalidate_persistence_authority_tx(&mut tx, authority, &annotation).await
-    {
+    if let Err(error) = revalidate_persistence_authority_tx(&mut tx, authority, &annotation).await {
         tx.rollback().await?;
         author_authority_reconciliation_receipt(pool, principal, &annotation, &error).await?;
         return Err(error.into());

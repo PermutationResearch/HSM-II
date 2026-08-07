@@ -9,6 +9,7 @@
 //! available cloud providers are tried first, then Ollama (always included by default).
 
 use anyhow::{anyhow, Result};
+use company_os_core::step_policy::RetryPolicy;
 use futures_util::{Stream, StreamExt};
 use reqwest::{redirect::Policy as RedirectPolicy, Client, Response};
 use serde::{Deserialize, Serialize};
@@ -1134,14 +1135,42 @@ impl LlmClient {
         ))
     }
 
-    /// Calculate exponential backoff delay
+    /// Calculate exponential backoff delay.
+    ///
+    /// Delegates to the declarative [`RetryPolicy`] rather than hand-rolling
+    /// the schedule (bead `hsm-airflow-primitives-nwy.5`: retry is data on a
+    /// step, not behaviour repeated per call site). `attempt` here is 0-based
+    /// with 0 meaning the first try; the policy is 1-based, hence the `+ 1`.
+    /// `retry_backoff_schedules_match` pins the two schedules as identical.
+    ///
+    /// One deliberate difference: the policy clamps a multiplier below 1.0 up
+    /// to 1.0, so a misconfigured `exponential_base` can no longer produce a
+    /// *shrinking* backoff that retries harder the worse things get.
     fn calculate_backoff(&self, attempt: usize) -> u64 {
-        let delay = (self.retry_config.base_delay_ms as f64
-            * self
-                .retry_config
-                .exponential_base
-                .powi(attempt.saturating_sub(1) as i32)) as u64;
-        delay.min(self.retry_config.max_delay_ms)
+        self.declared_retry_policy()
+            .backoff_for(u32::try_from(attempt).unwrap_or(u32::MAX).saturating_add(1))
+    }
+
+    /// This client's retry configuration expressed as the canonical policy.
+    ///
+    /// Only the backoff schedule is consumed today: the retry loop is still
+    /// bounded by `retry_config.max_retries` and still decides retryability
+    /// from the HTTP status (4xx never retries except 429). `max_attempts` and
+    /// `retryable` are declared so the policy is a complete description of this
+    /// call site, not so the loop reads them — moving attempt counting and
+    /// failure classification over is a separate change with its own
+    /// behavioural risk, and doing it silently here would alter provider
+    /// failover.
+    fn declared_retry_policy(&self) -> RetryPolicy {
+        RetryPolicy {
+            max_attempts: u32::try_from(self.retry_config.max_retries)
+                .unwrap_or(u32::MAX)
+                .saturating_add(1),
+            initial_backoff_ms: self.retry_config.base_delay_ms,
+            max_backoff_ms: self.retry_config.max_delay_ms,
+            backoff_multiplier: self.retry_config.exponential_base,
+            retryable: None,
+        }
     }
 
     /// Send actual HTTP request to provider
@@ -1673,6 +1702,99 @@ mod tests {
             metrics: Arc::new(LlmMetrics::default()),
             breaker_failures: Arc::new(AtomicU32::new(0)),
             breaker_open_until_ms: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Bead `hsm-airflow-primitives-nwy.5`: this call site's hand-rolled
+    /// backoff is now the declared [`RetryPolicy`], and this pins the swap as
+    /// behaviour-preserving rather than merely plausible.
+    ///
+    /// The previous implementation was
+    /// `min(base * exponential_base^(attempt - 1), max)` over a 0-based
+    /// `attempt`, which is the policy's 1-based schedule shifted by one. If
+    /// that correspondence ever breaks, provider retry timing changes silently
+    /// — a slow, invisible regression — so it is asserted over a matrix rather
+    /// than a single case.
+    #[test]
+    fn retry_backoff_schedules_match() {
+        fn previous(config: &RetryConfig, attempt: usize) -> u64 {
+            let delay = (config.base_delay_ms as f64
+                * config
+                    .exponential_base
+                    .powi(attempt.saturating_sub(1) as i32)) as u64;
+            delay.min(config.max_delay_ms)
+        }
+
+        let configs = [
+            RetryConfig::default(),
+            RetryConfig {
+                max_retries: 5,
+                base_delay_ms: 250,
+                max_delay_ms: 4_000,
+                exponential_base: 3.0,
+            },
+            // Cap reached immediately.
+            RetryConfig {
+                max_retries: 2,
+                base_delay_ms: 10_000,
+                max_delay_ms: 1_000,
+                exponential_base: 2.0,
+            },
+            // Flat schedule: no growth at all.
+            RetryConfig {
+                max_retries: 4,
+                base_delay_ms: 500,
+                max_delay_ms: 60_000,
+                exponential_base: 1.0,
+            },
+        ];
+
+        for config in configs {
+            let mut client = test_client();
+            client.retry_config = config.clone();
+            // Domain starts at 1: the caller guards with `if attempt > 0`, so
+            // attempt 0 is the first try and never asks for a delay. The old
+            // function nonetheless returned `base_delay_ms` there (its
+            // `saturating_sub(1)` floored at 0), which would have been a full
+            // backoff before the first request had it ever been called. The
+            // policy returns 0 for attempt 1, which is the correct answer for
+            // an input that should not occur.
+            for attempt in 1..8_usize {
+                assert_eq!(
+                    client.calculate_backoff(attempt),
+                    previous(&config, attempt),
+                    "schedule drifted at attempt {attempt} for {config:?}"
+                );
+            }
+        }
+    }
+
+    /// The unreachable input, pinned so the difference above is a decision
+    /// rather than an accident.
+    #[test]
+    fn there_is_no_backoff_before_the_first_attempt() {
+        assert_eq!(test_client().calculate_backoff(0), 0);
+    }
+
+    /// The one intentional behaviour change, stated so it is not mistaken for
+    /// drift: a multiplier below 1.0 used to *shrink* the wait, so a
+    /// misconfigured client retried faster the longer a provider stayed down.
+    /// The policy clamps it to 1.0, turning that into a flat schedule.
+    #[test]
+    fn a_shrinking_backoff_is_clamped_flat() {
+        let mut client = test_client();
+        client.retry_config = RetryConfig {
+            max_retries: 3,
+            base_delay_ms: 1_000,
+            max_delay_ms: 30_000,
+            exponential_base: 0.5,
+        };
+        for attempt in 1..5_usize {
+            assert_eq!(
+                client.calculate_backoff(attempt),
+                1_000,
+                "a shrinking multiplier must flatten, never accelerate retries"
+            );
         }
     }
 

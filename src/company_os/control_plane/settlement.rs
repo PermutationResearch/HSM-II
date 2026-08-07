@@ -63,7 +63,7 @@ fn prepared_result(
         other => {
             return Err(internal(format!(
                 "unsupported close outbox status in control projection: {other}"
-            )))
+            )));
         }
     };
     Ok(CommandResult {

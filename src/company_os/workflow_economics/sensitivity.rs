@@ -457,7 +457,14 @@ fn validate_request(
         axis_metrics.push(metrics);
     }
     if axis_metrics.len() == 2 {
-        for metric in axis_metrics[0].intersection(&axis_metrics[1]) {
+        // Refuse if the two axes override ANY metric in common. The previous
+        // `for ... { return }` returned unconditionally on its first iteration,
+        // so it only ever inspected one element — clippy's `never_loop` denies
+        // that shape, and it broke `cargo clippy --lib` repo-wide. `.next()` is
+        // exactly what the loop did: `metrics` is a `BTreeSet`, so
+        // `intersection` yields in sorted order and the element reported here
+        // is the same deterministic one as before.
+        if let Some(metric) = axis_metrics[0].intersection(&axis_metrics[1]).next() {
             return Err(SensitivityRefusal::OverlappingOverrides {
                 metric: metric.clone(),
             });

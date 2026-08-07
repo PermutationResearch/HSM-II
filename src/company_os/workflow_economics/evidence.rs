@@ -645,7 +645,6 @@ pub(crate) mod test_support {
 
     pub(crate) struct SeededRun {
         pub task_id: Uuid,
-        pub run_id: Uuid,
         pub agent_id: Uuid,
         pub terminal_event_id: Uuid,
     }
@@ -799,7 +798,6 @@ pub(crate) mod test_support {
         }
         SeededRun {
             task_id,
-            run_id,
             agent_id,
             terminal_event_id,
         }

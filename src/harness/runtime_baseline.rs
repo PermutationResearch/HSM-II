@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, watch, Semaphore};
 use tokio::task::JoinSet;
 
@@ -41,6 +42,9 @@ pub struct BaselineConfig {
     pub scenario_deadline: Duration,
     /// Include the child-process cleanup scenario (spawns real processes).
     pub include_process_scenario: bool,
+    /// Opaque caller-supplied identity binding the back-to-back baseline and
+    /// candidate artifacts to one comparison session.
+    pub comparison_session_id: Option<String>,
 }
 
 impl Default for BaselineConfig {
@@ -53,6 +57,7 @@ impl Default for BaselineConfig {
             repeats: 3,
             scenario_deadline: Duration::from_secs(30),
             include_process_scenario: cfg!(unix),
+            comparison_session_id: None,
         }
     }
 }
@@ -68,6 +73,7 @@ impl BaselineConfig {
             repeats: 2,
             scenario_deadline: Duration::from_secs(10),
             include_process_scenario: cfg!(unix),
+            comparison_session_id: None,
         }
     }
 }
@@ -135,7 +141,7 @@ impl MemoryStats {
 }
 
 impl LatencyStats {
-    fn from_samples(mut samples: Vec<u64>) -> Self {
+    pub(crate) fn from_samples(mut samples: Vec<u64>) -> Self {
         if samples.is_empty() {
             return Self::default();
         }
@@ -172,6 +178,13 @@ pub struct BaselineEvidence {
     pub git_head: Option<String>,
     pub feature_flags: Vec<String>,
     pub generated_at_unix: u64,
+    /// Opaque same-session binding supplied to both back-to-back runs.
+    #[serde(default)]
+    pub comparison_session_id: Option<String>,
+    /// SHA-256 of the local host identity and target; avoids persisting a raw
+    /// hostname while making cross-host comparison fail closed.
+    #[serde(default)]
+    pub host_fingerprint_sha256: Option<String>,
     pub config: Value,
     /// Scenario results from the final repeat.
     pub scenarios: Vec<ScenarioResult>,
@@ -610,7 +623,7 @@ async fn child_process_cleanup(config: &BaselineConfig) -> ScenarioResult {
 
 // ── Runner + evidence ────────────────────────────────────────────────────────
 
-async fn measure_scenario<F>(future: F) -> (ScenarioResult, Option<(u64, u64)>)
+pub(crate) async fn measure_scenario<F>(future: F) -> (ScenarioResult, Option<(u64, u64)>)
 where
     F: std::future::Future<Output = ScenarioResult>,
 {
@@ -620,7 +633,7 @@ where
     (result, before.zip(after))
 }
 
-async fn run_scenarios(config: &BaselineConfig) -> Vec<(ScenarioResult, Option<(u64, u64)>)> {
+async fn run_tokio_scenarios(config: &BaselineConfig) -> Vec<(ScenarioResult, Option<(u64, u64)>)> {
     let mut results = vec![
         measure_scenario(cancellation_tree(config)).await,
         measure_scenario(orphan_prevention(config)).await,
@@ -658,17 +671,74 @@ fn active_feature_flags() -> Vec<String> {
     flags
 }
 
+fn host_fingerprint_sha256() -> Option<String> {
+    let hostname = hostname::get().ok()?;
+    let mut hasher = Sha256::new();
+    hasher.update(hostname.to_string_lossy().as_bytes());
+    hasher.update([0]);
+    hasher.update(std::env::consts::ARCH.as_bytes());
+    hasher.update([0]);
+    hasher.update(std::env::consts::OS.as_bytes());
+    Some(format!("{:x}", hasher.finalize()))
+}
+
 /// Run the full baseline `config.repeats` times and assemble the evidence
 /// artifact. Scenario verdicts that diverge across repeats are reported in
 /// `divergent_scenarios` — a non-empty list disqualifies the baseline for
 /// candidate comparison until the flakiness is understood.
 pub async fn run_baseline(config: &BaselineConfig) -> BaselineEvidence {
+    run_baseline_for_runtime(config, RuntimeUnderTest::TokioStable)
+        .await
+        .expect("stable Tokio baseline is always available")
+}
+
+/// Runtime lane whose six-scenario evidence is being recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeUnderTest {
+    TokioStable,
+    AsupersyncCandidate,
+}
+
+impl RuntimeUnderTest {
+    #[must_use]
+    pub fn artifact_name(self) -> &'static str {
+        match self {
+            Self::TokioStable => "tokio-stable",
+            Self::AsupersyncCandidate => "asupersync-candidate",
+        }
+    }
+}
+
+/// Run the same six-scenario evidence envelope against an explicit runtime.
+///
+/// The candidate lane is available only in a nightly
+/// `--features asupersync-runtime` build. Stable builds fail closed instead of
+/// relabeling Tokio measurements as candidate evidence.
+pub async fn run_baseline_for_runtime(
+    config: &BaselineConfig,
+    runtime: RuntimeUnderTest,
+) -> Result<BaselineEvidence, String> {
     let repeats = config.repeats.max(1);
     let mut verdict_history: Vec<Vec<(String, bool)>> = Vec::with_capacity(repeats);
     let mut memory_history: BTreeMap<String, (Vec<(u64, u64)>, usize)> = BTreeMap::new();
     let mut last: Vec<ScenarioResult> = Vec::new();
     for _ in 0..repeats {
-        let results = run_scenarios(config).await;
+        let results = match runtime {
+            RuntimeUnderTest::TokioStable => run_tokio_scenarios(config).await,
+            RuntimeUnderTest::AsupersyncCandidate => {
+                #[cfg(feature = "asupersync-runtime")]
+                {
+                    super::runtime_candidate::run_candidate_scenarios(config).await
+                }
+                #[cfg(not(feature = "asupersync-runtime"))]
+                {
+                    return Err(
+                        "asupersync candidate evidence requires a nightly build with --features asupersync-runtime"
+                            .to_string(),
+                    );
+                }
+            }
+        };
         verdict_history.push(
             results
                 .iter()
@@ -699,9 +769,9 @@ pub async fn run_baseline(config: &BaselineConfig) -> BaselineEvidence {
     }
 
     let all_passed = last.iter().all(|r| r.passed) && divergent.is_empty();
-    BaselineEvidence {
-        schema: "hsm.runtime_baseline_evidence.v2".to_string(),
-        runtime: "tokio-stable".to_string(),
+    Ok(BaselineEvidence {
+        schema: "hsm.runtime_baseline_evidence.v3".to_string(),
+        runtime: runtime.artifact_name().to_string(),
         target: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
         package_version: env!("CARGO_PKG_VERSION").to_string(),
         git_head: git_head(),
@@ -710,6 +780,8 @@ pub async fn run_baseline(config: &BaselineConfig) -> BaselineEvidence {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0),
+        comparison_session_id: config.comparison_session_id.clone(),
+        host_fingerprint_sha256: host_fingerprint_sha256(),
         config: json!({
             "tree_width": config.tree_width,
             "tree_depth": config.tree_depth,
@@ -729,7 +801,7 @@ pub async fn run_baseline(config: &BaselineConfig) -> BaselineEvidence {
         repeats,
         divergent_scenarios: divergent,
         all_passed,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -778,7 +850,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn evidence_is_reproducible_and_quantifies_flakiness() {
         let evidence = run_baseline(&BaselineConfig::fast()).await;
-        assert_eq!(evidence.schema, "hsm.runtime_baseline_evidence.v2");
+        assert_eq!(evidence.schema, "hsm.runtime_baseline_evidence.v3");
         assert_eq!(evidence.runtime, "tokio-stable");
         assert_eq!(evidence.repeats, 2);
         assert!(evidence.generated_at_unix > 0);
@@ -800,5 +872,17 @@ mod tests {
         let raw = serde_json::to_string(&evidence).expect("serialize");
         let back: BaselineEvidence = serde_json::from_str(&raw).expect("deserialize");
         assert_eq!(back.scenarios.len(), evidence.scenarios.len());
+    }
+
+    #[cfg(not(feature = "asupersync-runtime"))]
+    #[tokio::test]
+    async fn stable_build_refuses_candidate_evidence_instead_of_relabelling_tokio() {
+        let error = run_baseline_for_runtime(
+            &BaselineConfig::fast(),
+            RuntimeUnderTest::AsupersyncCandidate,
+        )
+        .await
+        .expect_err("stable build must reject candidate evidence");
+        assert!(error.contains("requires a nightly build"));
     }
 }

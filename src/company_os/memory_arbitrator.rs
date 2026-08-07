@@ -7,10 +7,10 @@ use uuid::Uuid;
 use super::company_memory_hybrid as hybrid;
 use super::env_flags;
 use super::memory_admission::{
-    AdmissionAction, AdmissionPolicy, AdmissionProvenance, AdmissionReceipt, AdmissionRequest,
-    ConflictEvidence, ConsolidationInput, ConsolidationParent, ContentHash, EntityKey,
-    ExistingMemoryCandidate, MAX_CONSOLIDATION_PARENTS, MIN_CONSOLIDATION_PARENTS, MemoryId,
-    SourceAuthority, SourceHash, TenantId, evaluate_admission,
+    evaluate_admission, AdmissionAction, AdmissionPolicy, AdmissionProvenance, AdmissionReceipt,
+    AdmissionRequest, ConflictEvidence, ConsolidationInput, ConsolidationParent, ContentHash,
+    EntityKey, ExistingMemoryCandidate, MemoryId, SourceAuthority, SourceHash, TenantId,
+    MAX_CONSOLIDATION_PARENTS, MIN_CONSOLIDATION_PARENTS,
 };
 use super::memory_retrieval::{
     artifact_type_from_tags, context_key_from_tags, normalize_artifact_type,
@@ -34,6 +34,10 @@ pub struct MemoryWriteRequest {
     pub company_id: Uuid,
     pub scope: String,
     pub company_agent_id: Option<Uuid>,
+    /// Owning project when `scope` is `project`. Set after construction rather than
+    /// threaded through the constructors, which already take thirteen positional
+    /// arguments — the same treatment `is_latest` and `ingest` get.
+    pub project_id: Option<Uuid>,
     pub title: String,
     pub body: String,
     pub tags: Vec<String>,
@@ -78,6 +82,7 @@ impl MemoryWriteRequest {
             company_id,
             scope: "shared".into(),
             company_agent_id: None,
+            project_id: None,
             title: title.into(),
             body: body.into(),
             tags: vec!["task_completion".into(), format!("task:{task_id}")],
@@ -111,6 +116,7 @@ impl MemoryWriteRequest {
             company_id,
             scope: "shared".into(),
             company_agent_id: None,
+            project_id: None,
             title: title.into(),
             body: body.into(),
             tags,
@@ -144,6 +150,7 @@ impl MemoryWriteRequest {
             company_id,
             scope: "shared".into(),
             company_agent_id: None,
+            project_id: None,
             title: title.into(),
             body: body.into(),
             tags,
@@ -185,6 +192,7 @@ impl MemoryWriteRequest {
             company_id,
             scope,
             company_agent_id,
+            project_id: None,
             title,
             body,
             tags,
@@ -219,6 +227,7 @@ impl MemoryWriteRequest {
             company_id,
             scope: "shared".into(),
             company_agent_id: None,
+            project_id: None,
             title,
             body,
             tags,
@@ -256,6 +265,7 @@ impl MemoryWriteRequest {
             company_id,
             scope: "shared".into(),
             company_agent_id: None,
+            project_id: None,
             title,
             body,
             tags,
@@ -293,6 +303,7 @@ impl MemoryWriteRequest {
             company_id,
             scope: "shared".into(),
             company_agent_id: None,
+            project_id: None,
             title: format!("Self-improvement fix: {patch_kind}"),
             body: format!(
                 "Applied proposal `{proposal_id}`.\nTarget surface: `{target_surface}`.\nRationale: {rationale}"
@@ -333,6 +344,7 @@ impl MemoryWriteRequest {
             company_id,
             scope,
             company_agent_id,
+            project_id: None,
             title,
             body,
             tags,
@@ -367,6 +379,7 @@ impl MemoryWriteRequest {
             company_id,
             scope: "shared".into(),
             company_agent_id: None,
+            project_id: None,
             title,
             body,
             tags: vec!["context-repo".into(), format!("session:{session_key}")],
@@ -400,6 +413,7 @@ impl MemoryWriteRequest {
             company_id,
             scope: "shared".into(),
             company_agent_id: None,
+            project_id: None,
             title,
             body,
             tags,
@@ -819,13 +833,13 @@ where
                    source_type, source_uri, document_date, event_date, valid_from, valid_to,
                    entity_type, entity_id, contains_pii, redacted_body, source_artifact_count, chunk_count,
                    context_key, artifact_type,
-                   written_by, writer_model, policy_version, run_id)
+                   written_by, writer_model, policy_version, run_id, project_id)
                VALUES (
                    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
                    $11, $12, $13, $14, $15, $16,
                    $17, $18, $19, $20, 1, $21,
                    $22, $23,
-                   $24, $25, $26, $27)
+                   $24, $25, $26, $27, $28)
                RETURNING id"#,
         )
         .bind(req.company_id)
@@ -855,6 +869,7 @@ where
         .bind(req.provenance.writer_model.as_deref())
         .bind(req.provenance.policy_version.as_deref())
         .bind(req.provenance.run_id)
+        .bind(req.project_id)
         .fetch_one(executor)
         .await;
     }
@@ -864,8 +879,8 @@ where
             r#"INSERT INTO company_memory_entries
                (company_id, scope, company_agent_id, title, body, tags, source, summary_l0, summary_l1,
                 kind, context_key, artifact_type, source_type, source_uri, entity_type, entity_id,
-                written_by, writer_model, policy_version, run_id, is_latest)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, true)
+                written_by, writer_model, policy_version, run_id, project_id, is_latest)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, true)
                RETURNING id"#,
         )
         .bind(req.company_id)
@@ -888,16 +903,17 @@ where
         .bind(req.provenance.writer_model.as_deref())
         .bind(req.provenance.policy_version.as_deref())
         .bind(req.provenance.run_id)
+        .bind(req.project_id)
         .fetch_one(executor)
         .await;
     }
 
     sqlx::query_scalar(
         r#"INSERT INTO company_memory_entries
-           (company_id, scope, company_agent_id, title, body, tags, source, summary_l0, summary_l1,
+           (company_id, scope, company_agent_id, project_id, title, body, tags, source, summary_l0, summary_l1,
             kind, context_key, artifact_type, source_type, source_uri, entity_type, entity_id,
             written_by, writer_model, policy_version, run_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+           VALUES ($1, $2, $3, $21, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
            RETURNING id"#,
     )
     .bind(req.company_id)
@@ -920,6 +936,7 @@ where
     .bind(req.provenance.writer_model.as_deref())
     .bind(req.provenance.policy_version.as_deref())
     .bind(req.provenance.run_id)
+    .bind(req.project_id)
     .fetch_one(executor)
     .await
 }
@@ -1447,6 +1464,7 @@ mod tests {
             company_id,
             scope: "shared".to_string(),
             company_agent_id: None,
+            project_id: None,
             title: "Canonical billing owner".to_string(),
             body: body.to_string(),
             tags: vec!["ctx:billing".to_string()],
@@ -1480,6 +1498,7 @@ mod tests {
                 company_id,
                 scope: "shared".to_string(),
                 company_agent_id: None,
+                project_id: None,
                 title: "Consolidated billing knowledge".to_string(),
                 body: "Billing ownership and escalation facts, consolidated.".to_string(),
                 tags: vec!["memory:consolidation".to_string()],
@@ -1644,7 +1663,10 @@ mod tests {
         .unwrap();
         assert_eq!(decisions.len(), 3);
         assert_eq!(
-            decisions.iter().filter(|d| d.as_str() == "supersede").count(),
+            decisions
+                .iter()
+                .filter(|d| d.as_str() == "supersede")
+                .count(),
             1,
             "denial-of-supersession via a planted claim must be impossible"
         );

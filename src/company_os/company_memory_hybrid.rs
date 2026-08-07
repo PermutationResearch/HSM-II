@@ -6,27 +6,27 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use reqwest::Client;
-use rusqlite::{Connection, params};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::adaptive_retrieval::{
-    AdaptiveRetrievalPlan, AdaptiveRetrievalRequest, LexicalMode, RetrievalChannel,
-    RetrievalIntent, build_adaptive_retrieval_plan,
+    build_adaptive_retrieval_plan, AdaptiveRetrievalPlan, AdaptiveRetrievalRequest, LexicalMode,
+    RetrievalChannel, RetrievalIntent,
 };
 use super::memory_communities::{
-    COMMUNITY_POLICY_VERSION, COMMUNITY_SUMMARY_SCHEMA_VERSION, CommunityBudgets,
+    synthesize_memory_communities, validate_community_summary, CommunityBudgets,
     CommunityEdgeInput, CommunityNodeInput, CommunitySummaryArtifact, CommunitySummaryCitation,
-    synthesize_memory_communities, validate_community_summary,
+    COMMUNITY_POLICY_VERSION, COMMUNITY_SUMMARY_SCHEMA_VERSION,
 };
 use super::memory_ppr::{
-    PprConfig, PprEdge, PprNode, PprSeed, RelationType, TenantGraph, personalized_pagerank,
+    personalized_pagerank, PprConfig, PprEdge, PprNode, PprSeed, RelationType, TenantGraph,
 };
 use super::memory_retrieval::{
-    ResolvedRetrievalPath, RetrievalPath, RetrievalSurface, text_for_embedding_l0_l1,
+    text_for_embedding_l0_l1, ResolvedRetrievalPath, RetrievalPath, RetrievalSurface,
 };
 use super::work_package_governance::redact_secret_text;
 
@@ -454,7 +454,12 @@ pub fn min_max_fusion_scored(
 #[derive(Debug, Clone)]
 pub struct HybridSearchOptions {
     pub mode_key: String,
-    pub agent_bind: Uuid,
+    /// What the selected scope points at: a company agent in `agent` mode, a project
+    /// in `project` mode (where matching expands to that project's ancestry, so a child
+    /// inherits its parents' knowledge), unused in `shared` and `all`. One bind rather
+    /// than one per scope, because the scope CASE only ever consults the branch it
+    /// selected — which is also why this is no longer called `agent_bind`.
+    pub scope_target: Uuid,
     pub latest_only: bool,
     pub entity_type: Option<String>,
     pub entity_id: Option<String>,
@@ -476,10 +481,10 @@ pub struct HybridSearchOptions {
 }
 
 impl HybridSearchOptions {
-    pub fn for_scope(mode_key: &str, agent_bind: Uuid) -> Self {
+    pub fn for_scope(mode_key: &str, scope_target: Uuid) -> Self {
         Self {
             mode_key: mode_key.to_string(),
-            agent_bind,
+            scope_target,
             latest_only: false,
             entity_type: None,
             entity_id: None,
@@ -779,7 +784,7 @@ fn bm25_cache_key(company_id: Uuid, options: &HybridSearchOptions) -> String {
     format!(
         "{company_id}|{}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
         options.mode_key,
-        options.agent_bind,
+        options.scope_target,
         options.latest_only,
         options.entity_type,
         options.entity_id,
@@ -809,6 +814,8 @@ async fn bm25_corpus_fingerprint(
                WHEN 'all' THEN true
                WHEN 'shared' THEN e.scope = 'shared'
                WHEN 'agent' THEN e.scope = 'agent' AND e.company_agent_id = $3
+               WHEN 'project' THEN e.scope = 'project'
+                    AND e.project_id = ANY(company_project_ancestry($1, $3))
                ELSE false
              END
              AND ($4::bool = false OR e.is_latest = true)
@@ -825,7 +832,7 @@ async fn bm25_corpus_fingerprint(
     )
     .bind(company_id)
     .bind(&options.mode_key)
-    .bind(options.agent_bind)
+    .bind(options.scope_target)
     .bind(options.latest_only)
     .bind(options.entity_type.as_deref())
     .bind(options.entity_id.as_deref())
@@ -871,6 +878,8 @@ async fn load_bm25_corpus(
                WHEN 'all' THEN true
                WHEN 'shared' THEN e.scope = 'shared'
                WHEN 'agent' THEN e.scope = 'agent' AND e.company_agent_id = $3
+               WHEN 'project' THEN e.scope = 'project'
+                    AND e.project_id = ANY(company_project_ancestry($1, $3))
                ELSE false
              END
              AND ($4::bool = false OR e.is_latest = true)
@@ -889,7 +898,7 @@ async fn load_bm25_corpus(
     )
     .bind(company_id)
     .bind(&options.mode_key)
-    .bind(options.agent_bind)
+    .bind(options.scope_target)
     .bind(options.latest_only)
     .bind(options.entity_type.as_deref())
     .bind(options.entity_id.as_deref())
@@ -1070,6 +1079,8 @@ async fn load_dense_corpus(
                WHEN 'all' THEN true
                WHEN 'shared' THEN scope = 'shared'
                WHEN 'agent' THEN scope = 'agent' AND company_agent_id = $3
+               WHEN 'project' THEN scope = 'project'
+                    AND project_id = ANY(company_project_ancestry($1, $3))
                ELSE false
              END
              AND ($4::bool = false OR is_latest = true)
@@ -1088,7 +1099,7 @@ async fn load_dense_corpus(
     )
     .bind(company_id)
     .bind(&options.mode_key)
-    .bind(options.agent_bind)
+    .bind(options.scope_target)
     .bind(options.latest_only)
     .bind(options.entity_type.as_deref())
     .bind(options.entity_id.as_deref())
@@ -1362,6 +1373,8 @@ async fn fts_scored_ids(
                WHEN 'all' THEN true
                WHEN 'shared' THEN e.scope = 'shared'
                WHEN 'agent' THEN e.scope = 'agent' AND e.company_agent_id = $5
+               WHEN 'project' THEN e.scope = 'project'
+                    AND e.project_id = ANY(company_project_ancestry($1, $5))
                ELSE false
              END
              AND ($6::bool = false OR e.is_latest = true)
@@ -1418,6 +1431,8 @@ async fn fts_scored_ids(
                WHEN 'all' THEN true
                WHEN 'shared' THEN e.scope = 'shared'
                WHEN 'agent' THEN e.scope = 'agent' AND e.company_agent_id = $5
+               WHEN 'project' THEN e.scope = 'project'
+                    AND e.project_id = ANY(company_project_ancestry($1, $5))
                ELSE false
              END
              AND ($6::bool = false OR e.is_latest = true)
@@ -1454,7 +1469,7 @@ async fn fts_scored_ids(
         .bind(lexical_query)
         .bind(like_pat)
         .bind(&options.mode_key)
-        .bind(options.agent_bind)
+        .bind(options.scope_target)
         .bind(options.latest_only)
         .bind(options.entity_type.as_deref())
         .bind(options.entity_id.as_deref())
@@ -1504,6 +1519,8 @@ async fn recency_ranked_ids(
                WHEN 'all' THEN true
                WHEN 'shared' THEN scope = 'shared'
                WHEN 'agent' THEN scope = 'agent' AND company_agent_id = $3
+               WHEN 'project' THEN scope = 'project'
+                    AND project_id = ANY(company_project_ancestry($1, $3))
                ELSE false
              END
              AND ($4::bool = false OR is_latest = true)
@@ -1522,7 +1539,7 @@ async fn recency_ranked_ids(
     )
     .bind(company_id)
     .bind(&options.mode_key)
-    .bind(options.agent_bind)
+    .bind(options.scope_target)
     .bind(options.latest_only)
     .bind(options.entity_type.as_deref())
     .bind(options.entity_id.as_deref())
@@ -1560,6 +1577,8 @@ async fn temporal_ranked_ids(
                WHEN 'all' THEN true
                WHEN 'shared' THEN scope = 'shared'
                WHEN 'agent' THEN scope = 'agent' AND company_agent_id = $3
+               WHEN 'project' THEN scope = 'project'
+                    AND project_id = ANY(company_project_ancestry($1, $3))
                ELSE false
              END
              AND ($4::bool = false OR is_latest = true)
@@ -1579,7 +1598,7 @@ async fn temporal_ranked_ids(
     )
     .bind(company_id)
     .bind(&options.mode_key)
-    .bind(options.agent_bind)
+    .bind(options.scope_target)
     .bind(options.latest_only)
     .bind(options.entity_type.as_deref())
     .bind(options.entity_id.as_deref())
@@ -1616,6 +1635,8 @@ async fn vector_scored_ids(
                WHEN 'all' THEN true
                WHEN 'shared' THEN e.scope = 'shared'
                WHEN 'agent' THEN e.scope = 'agent' AND e.company_agent_id = $3
+               WHEN 'project' THEN e.scope = 'project'
+                    AND e.project_id = ANY(company_project_ancestry($1, $3))
                ELSE false
              END
              AND ($4::bool = false OR e.is_latest = true)
@@ -1635,7 +1656,7 @@ async fn vector_scored_ids(
     )
     .bind(company_id)
     .bind(&options.mode_key)
-    .bind(options.agent_bind)
+    .bind(options.scope_target)
     .bind(options.latest_only)
     .bind(options.entity_type.as_deref())
     .bind(options.entity_id.as_deref())
@@ -1674,6 +1695,8 @@ async fn entry_vector_scored_ids(
                WHEN 'all' THEN true
                WHEN 'shared' THEN scope = 'shared'
                WHEN 'agent' THEN scope = 'agent' AND company_agent_id = $3
+               WHEN 'project' THEN scope = 'project'
+                    AND project_id = ANY(company_project_ancestry($1, $3))
                ELSE false
              END
              AND ($4::bool = false OR is_latest = true)
@@ -1692,7 +1715,7 @@ async fn entry_vector_scored_ids(
     )
     .bind(company_id)
     .bind(&options.mode_key)
-    .bind(options.agent_bind)
+    .bind(options.scope_target)
     .bind(options.latest_only)
     .bind(options.entity_type.as_deref())
     .bind(options.entity_id.as_deref())
@@ -1737,6 +1760,8 @@ async fn ppr_ranked_ids(
                WHEN 'all' THEN true
                WHEN 'shared' THEN scope = 'shared'
                WHEN 'agent' THEN scope = 'agent' AND company_agent_id = $3
+               WHEN 'project' THEN scope = 'project'
+                    AND project_id = ANY(company_project_ancestry($1, $3))
                ELSE false
              END
              AND ($4::bool = false OR is_latest = true)
@@ -1755,7 +1780,7 @@ async fn ppr_ranked_ids(
     )
     .bind(company_id)
     .bind(&options.mode_key)
-    .bind(options.agent_bind)
+    .bind(options.scope_target)
     .bind(options.latest_only)
     .bind(options.entity_type.as_deref())
     .bind(options.entity_id.as_deref())
@@ -1876,6 +1901,8 @@ async fn lazy_community_ranked_ids(
                WHEN 'all' THEN true
                WHEN 'shared' THEN scope = 'shared'
                WHEN 'agent' THEN scope = 'agent' AND company_agent_id = $3
+               WHEN 'project' THEN scope = 'project'
+                    AND project_id = ANY(company_project_ancestry($1, $3))
                ELSE false
              END
              AND ($4::text IS NULL OR entity_type = $4)
@@ -1886,7 +1913,7 @@ async fn lazy_community_ranked_ids(
     )
     .bind(company_id)
     .bind(&options.mode_key)
-    .bind(options.agent_bind)
+    .bind(options.scope_target)
     .bind(options.entity_type.as_deref())
     .bind(options.entity_id.as_deref())
     .bind(options.context_key.as_deref())

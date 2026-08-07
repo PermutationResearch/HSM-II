@@ -801,7 +801,7 @@ pub async fn load_vcs_workspace_intent(
         _ => {
             return Err(sqlx::Error::Protocol(
                 "Company OS VCS registry evidence has an invalid shape".to_string(),
-            ))
+            ));
         }
     };
     Ok(VcsWorkspaceIntentSnapshot {

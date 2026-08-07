@@ -21,6 +21,7 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -151,7 +152,8 @@ pub(super) async fn resolve_economics_draft(
                 "required": true,
                 "can_run": false,
                 "creates_report": false,
-                "creates_follow_up_tasks": false
+                "creates_follow_up_tasks": false,
+                "nonce": Value::Null
             },
             "authority": authority_boundary()
         });
@@ -163,6 +165,7 @@ pub(super) async fn resolve_economics_draft(
             None,
             "needs_input",
             &missing_fields,
+            None,
             &governance,
         )
         .await?;
@@ -215,8 +218,19 @@ pub(super) async fn resolve_economics_draft(
         sensitivity,
     };
     let status = if ready { "ready" } else { "needs_input" };
+    let confirmation_nonce = if ready {
+        Some(
+            issue_confirmation_nonce_tx(&mut tx, company_id, body.source_task_id, &specification)
+                .await?,
+        )
+    } else {
+        None
+    };
     let follow_up = if ready {
-        "Review the resolved snapshot, assumptions, ranges, and task-creation choice; then explicitly confirm the run.".to_string()
+        format!(
+            "Review the resolved snapshot, assumptions, ranges, and task-creation choice; then confirm in a later turn by echoing confirmation_nonce {}.",
+            confirmation_nonce.as_deref().unwrap_or_default()
+        )
     } else {
         format!(
             "Provide only the decision-changing missing fields: {}.",
@@ -258,7 +272,9 @@ pub(super) async fn resolve_economics_draft(
             "required": true,
             "can_run": ready,
             "creates_report": ready,
-            "creates_follow_up_tasks": "decided_by_agentchat_request"
+            "creates_follow_up_tasks": "decided_by_agentchat_request",
+            "nonce": confirmation_nonce,
+            "nonce_binding": "company+source_task+specification_digest, single-use, must be echoed from a distinct turn"
         },
         "authority": authority_boundary()
     });
@@ -270,6 +286,7 @@ pub(super) async fn resolve_economics_draft(
         Some(&snapshot),
         status,
         &missing_fields,
+        confirmation_nonce.as_deref(),
         &governance,
     )
     .await?;
@@ -563,6 +580,93 @@ fn metric_name(metric: &Metric) -> String {
         .unwrap_or_else(|| format!("{metric:?}"))
 }
 
+/// Digest binding a confirmation nonce to one exact resolved specification.
+/// Both issue and consume compute it from the same serde serialization of
+/// `WorkflowEconomicsScenarioSpec`, so JSON round-trips cannot skew it.
+pub(super) fn specification_digest(specification: &WorkflowEconomicsScenarioSpec) -> String {
+    let bytes =
+        serde_json::to_vec(specification).expect("economics specification serializes to JSON");
+    format!("sha256:{:x}", Sha256::digest(bytes))
+}
+
+/// Issue a single-use, cross-turn confirmation nonce for a ready draft.
+/// The nonce is server-generated and bound to company + source task + the
+/// exact specification digest; the model can only echo it in a later call.
+pub(super) async fn issue_confirmation_nonce_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    source_task_id: Uuid,
+    specification: &WorkflowEconomicsScenarioSpec,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    let nonce = format!("wecn-{}", Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO company_scenario_economics_confirmations
+           (company_id,source_task_id,nonce,specification_digest)
+           VALUES($1,$2,$3,$4)"#,
+    )
+    .bind(company_id)
+    .bind(source_task_id)
+    .bind(&nonce)
+    .bind(specification_digest(specification))
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| db_err("scenario_lab.economics_confirmation.issue", error))?;
+    Ok(nonce)
+}
+
+/// Consume a confirmation nonce for a run. Refuses when the nonce is absent,
+/// unknown, already consumed, or bound to a different company, source task, or
+/// specification digest. Consumption is atomic (guarded UPDATE), so a nonce
+/// can never authorize two runs.
+pub(super) async fn consume_confirmation_nonce_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    source_task_id: Option<Uuid>,
+    nonce: Option<&str>,
+    scenario_id: Uuid,
+    specification: &WorkflowEconomicsScenarioSpec,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let Some(source_task_id) = source_task_id else {
+        return Err(bad_request(
+            "workflow_economics requires source_task_id; confirmation nonces are bound to the resolved draft's task",
+        ));
+    };
+    let Some(nonce) = nonce.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Err(bad_request(
+            "workflow_economics requires confirmation_nonce from a previously resolved draft; a draft cannot be confirmed by the same call that produced it",
+        ));
+    };
+    let digest = specification_digest(specification);
+    let consumed = sqlx::query_scalar::<_, Uuid>(
+        r#"UPDATE company_scenario_economics_confirmations
+           SET consumed_at=clock_timestamp(), consumed_by_scenario_id=$1
+           WHERE company_id=$2 AND source_task_id=$3 AND nonce=$4
+             AND specification_digest=$5 AND consumed_at IS NULL
+           RETURNING id"#,
+    )
+    .bind(scenario_id)
+    .bind(company_id)
+    .bind(source_task_id)
+    .bind(nonce)
+    .bind(&digest)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| db_err("scenario_lab.economics_confirmation.consume", error))?;
+    let Some(confirmation_id) = consumed else {
+        return Err(bad_request(
+            "confirmation_nonce is unknown, already consumed, or does not match the resolved company/task/specification; resolve the draft again and echo the fresh nonce from that distinct turn",
+        ));
+    };
+    Ok(json!({
+        "confirmation_id": confirmation_id,
+        "nonce": nonce,
+        "specification_digest": digest,
+        "binding": "company+source_task+specification_digest",
+        "single_use": true,
+        "cross_turn": true
+    }))
+}
+
 fn authority_boundary() -> Value {
     json!({
         "analytics_only": true,
@@ -583,6 +687,7 @@ async fn persist_resolution_receipt(
     snapshot: Option<&WorkflowEvidenceSnapshot>,
     status: &str,
     missing_fields: &[String],
+    confirmation_nonce: Option<&str>,
     governance: &Value,
 ) -> Result<(), (StatusCode, Json<Value>)> {
     let payload = super::super::work_package_governance::with_governance(
@@ -593,6 +698,8 @@ async fn persist_resolution_receipt(
             "evidence_snapshot_id": snapshot.map(|value| value.snapshot_id),
             "evidence_snapshot_digest": snapshot.map(|value| &value.evidence_digest),
             "missing_fields": missing_fields,
+            "confirmation_nonce_issued": confirmation_nonce.is_some(),
+            "confirmation_nonce": confirmation_nonce,
             "authority": authority_boundary()
         }),
         governance,
@@ -850,13 +957,21 @@ mod tests {
         .await;
         assert!(matches!(cross_tenant, Err((StatusCode::BAD_REQUEST, _))));
 
+        // The ready draft carries a server-issued, single-use confirmation
+        // nonce. Only echoing it in a later call may run the calculator.
+        let confirmation_nonce = ready["confirmation"]["nonce"]
+            .as_str()
+            .expect("ready draft issues a confirmation nonce")
+            .to_owned();
+        assert!(
+            confirmation_nonce.starts_with("wecn-"),
+            "nonce must be server-shaped: {confirmation_nonce}"
+        );
+
         let specification: WorkflowEconomicsScenarioSpec =
             serde_json::from_value(ready["workflow_economics"].clone()).unwrap();
-        let run = run_new_scenario(
-            State(state),
-            Path(company_a),
-            headers_a,
-            Json(ScenarioRequest {
+        let run_request =
+            |nonce: Option<String>, specification: WorkflowEconomicsScenarioSpec| ScenarioRequest {
                 title: Some("Conversational economics".into()),
                 prompt: Some("Confirmed deterministic economics run.".into()),
                 scenario_type: Some("workflow_economics".into()),
@@ -866,13 +981,93 @@ mod tests {
                 created_by: Some("operator".into()),
                 create_tasks: Some(false),
                 workflow_economics: Some(specification),
+                confirmation_nonce: nonce,
+            };
+
+        // A model-settable flag can no longer confirm: no nonce, no run.
+        let unconfirmed = run_new_scenario(
+            State(state.clone()),
+            Path(company_a),
+            headers_a.clone(),
+            Json(run_request(None, specification.clone())),
+        )
+        .await;
+        assert!(matches!(unconfirmed, Err((StatusCode::BAD_REQUEST, _))));
+
+        // A fabricated nonce that was never issued by a resolve is refused.
+        let forged = run_new_scenario(
+            State(state.clone()),
+            Path(company_a),
+            headers_a.clone(),
+            Json(run_request(
+                Some(format!("wecn-{}", Uuid::new_v4())),
+                specification.clone(),
+            )),
+        )
+        .await;
+        assert!(matches!(forged, Err((StatusCode::BAD_REQUEST, _))));
+
+        // A nonce bound to a different resolved specification is refused: the
+        // confirmation covers exactly one draft digest.
+        let other_draft = resolve_economics_draft(
+            State(state.clone()),
+            Path(company_a),
+            headers_a.clone(),
+            Json(ResolveEconomicsDraftRequest {
+                workflow_key: "invoice_reconciliation".into(),
+                workflow_version: Some("v3".into()),
+                evidence_snapshot_id: Some(snapshot_a.snapshot_id),
+                source_task_id: task_a,
+                pricing_basis: default_pricing_basis(),
+                assumptions: EconomicsAssumptions {
+                    customer_value_per_workflow: Some("11".into()),
+                    ..assumptions(true)
+                },
+                sensitivity: None,
+                created_by: Some("operator".into()),
             }),
+        )
+        .await
+        .unwrap()
+        .0;
+        let mismatched_nonce = other_draft["confirmation"]["nonce"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mismatched = run_new_scenario(
+            State(state.clone()),
+            Path(company_a),
+            headers_a.clone(),
+            Json(run_request(Some(mismatched_nonce), specification.clone())),
+        )
+        .await;
+        assert!(matches!(mismatched, Err((StatusCode::BAD_REQUEST, _))));
+
+        // Echoing the issued nonce from this later, distinct call runs it.
+        let run = run_new_scenario(
+            State(state.clone()),
+            Path(company_a),
+            headers_a.clone(),
+            Json(run_request(
+                Some(confirmation_nonce.clone()),
+                specification.clone(),
+            )),
         )
         .await
         .unwrap()
         .1
          .0;
         assert_eq!(run["run"]["status"], "completed");
+
+        // The nonce is single-use: replaying it cannot authorize a second run.
+        let replayed = run_new_scenario(
+            State(state.clone()),
+            Path(company_a),
+            headers_a.clone(),
+            Json(run_request(Some(confirmation_nonce), specification)),
+        )
+        .await;
+        assert!(matches!(replayed, Err((StatusCode::BAD_REQUEST, _))));
         assert_eq!(
             run["proof"]["authority"]["can_mutate_operational_inputs"],
             false

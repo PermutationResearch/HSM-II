@@ -154,6 +154,10 @@ struct MemoryListQuery {
     scope: Option<String>,
     #[serde(default)]
     company_agent_id: Option<Uuid>,
+    /// Required when `scope=project`. Matching walks the project's ancestry, so a
+    /// child project sees knowledge placed on its parents but never on a sibling.
+    #[serde(default)]
+    project_id: Option<Uuid>,
     #[serde(default)]
     q: Option<String>,
     #[serde(default)]
@@ -238,13 +242,26 @@ async fn list_memory(
             Json(json!({ "error": "company_agent_id required when scope=agent" })),
         ));
     }
+    if mode == "project" && q.project_id.is_none() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "project_id required when scope=project" })),
+        ));
+    }
     let mode_key = match mode.as_str() {
         "all" => "all",
         "agent" => "agent",
+        "project" => "project",
         _ => "shared",
     };
-    let agent_bind = q.company_agent_id.unwrap_or_else(Uuid::nil);
-    let mut search_options = hybrid::HybridSearchOptions::for_scope(mode_key, agent_bind);
+    // One bind carries whatever the selected scope points at — an agent in `agent`
+    // mode, a project in `project` mode, nil otherwise. The scope CASE in the search
+    // SQL reads it per branch, so the two modes never need separate parameters.
+    let scope_target = match mode_key {
+        "project" => q.project_id.unwrap_or_else(Uuid::nil),
+        _ => q.company_agent_id.unwrap_or_else(Uuid::nil),
+    };
+    let mut search_options = hybrid::HybridSearchOptions::for_scope(mode_key, scope_target);
     search_options.latest_only = q.latest_only.unwrap_or(false);
     search_options.entity_type = q.entity_type.clone();
     search_options.entity_id = q.entity_id.clone();
@@ -350,6 +367,8 @@ async fn list_memory(
                WHEN 'all' THEN true
                WHEN 'shared' THEN scope = 'shared'
                WHEN 'agent' THEN scope = 'agent' AND company_agent_id = $5
+               WHEN 'project' THEN scope = 'project'
+                    AND project_id = ANY(company_project_ancestry($1, $5))
                ELSE false
              END
              AND ($6::bool = false OR is_latest = true)
@@ -396,6 +415,8 @@ async fn list_memory(
                WHEN 'all' THEN true
                WHEN 'shared' THEN scope = 'shared'
                WHEN 'agent' THEN scope = 'agent' AND company_agent_id = $5
+               WHEN 'project' THEN scope = 'project'
+                    AND project_id = ANY(company_project_ancestry($1, $5))
                ELSE false
              END
              AND ($6::bool = false OR is_latest = true)
@@ -438,7 +459,7 @@ async fn list_memory(
         .bind(&q_search)
         .bind(&like_pat)
         .bind(mode_key)
-        .bind(agent_bind)
+        .bind(scope_target)
         .bind(search_options.latest_only)
         .bind(search_options.entity_type.as_deref())
         .bind(search_options.entity_id.as_deref())
@@ -466,10 +487,15 @@ struct CreateMemoryBody {
     title: String,
     #[serde(default)]
     body: String,
-    /// `shared` or `agent`
+    /// `shared`, `agent`, or `project`
     scope: String,
     #[serde(default)]
     company_agent_id: Option<Uuid>,
+    /// Owning project, required when `scope` is `project` and rejected otherwise.
+    /// A child project's retrieval sees its ancestors' entries, so knowledge placed on
+    /// a parent is inherited rather than needing to be copied down.
+    #[serde(default)]
+    project_id: Option<Uuid>,
     #[serde(default)]
     tags: Vec<String>,
     #[serde(default)]
@@ -584,16 +610,30 @@ async fn create_memory(
         ));
     }
     let scope = body.scope.trim().to_ascii_lowercase();
-    if scope != "shared" && scope != "agent" {
+    if scope != "shared" && scope != "agent" && scope != "project" {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "scope must be shared or agent" })),
+            Json(json!({ "error": "scope must be shared, agent, or project" })),
         ));
     }
     if scope == "agent" && body.company_agent_id.is_none() {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "company_agent_id required for agent scope" })),
+        ));
+    }
+    // The database enforces the scope/target pairing too, but a 400 naming the missing
+    // field is a better answer than a constraint name.
+    if scope == "project" && body.project_id.is_none() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "project_id required for project scope" })),
+        ));
+    }
+    if scope != "project" && body.project_id.is_some() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "project_id is only valid for project scope" })),
         ));
     }
     let kind = normalize_memory_kind(body.kind.as_deref())
@@ -622,6 +662,27 @@ async fn create_memory(
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({ "error": "company_agent_id not in company" })),
+            ));
+        }
+    }
+    if let Some(pid) = body.project_id {
+        let ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1 AND company_id = $2)",
+        )
+        .bind(pid)
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        if !ok {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "project_id not in company" })),
             ));
         }
     }
@@ -712,6 +773,7 @@ async fn create_memory(
         s1,
         Some(actor.clone()),
     );
+    req.project_id = body.project_id;
 
     let memory_id = match super::memory_arbitrator::write_memory_tx(&mut tx, &mut req)
         .await

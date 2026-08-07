@@ -500,6 +500,16 @@ impl<R: ToolReentry> AdapterSession<R> {
         self.results.len()
     }
 
+    /// Authors a [`WorkerFrame::Steer`] carrying operator guidance into a run
+    /// that is already executing.
+    ///
+    /// It rides the adapter's own outbound sequence, the same space tool
+    /// results use, so injecting guidance never perturbs the worker's inbound
+    /// numbering and cannot manufacture a sequence gap.
+    pub fn emit_steer(&mut self, text: impl Into<String>) -> SequencedFrame {
+        self.emit(WorkerFrame::Steer { text: text.into() })
+    }
+
     /// The run authority this session enforces (e.g. for the transport-level
     /// handshake verification the runtime performs before accepting frames).
     #[must_use]

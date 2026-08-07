@@ -355,7 +355,7 @@ pub async fn enter_company_llm_scope(
         _ => {
             return Err(
                 "LLM spend identity requires company_agent_id and agent_ref together".to_string(),
-            )
+            );
         }
     }
 
@@ -420,39 +420,64 @@ pub fn spawn_log_llm_gateway_event(
     api_token_sha256: Option<String>,
 ) {
     tokio::spawn(async move {
-        let Ok(mut tx) =
-            company_os_core::database::begin_tenant_transaction(&pool, company_id).await
-        else {
-            tracing::warn!(target: "hsm_llm_gateway", "gateway receipt tenant transaction failed");
-            return;
-        };
-        let res = sqlx::query(
-            r#"SELECT public.company_record_llm_gateway_event(
-                   $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12
-               )"#,
+        if let Err(e) = record_llm_gateway_event(
+            &pool,
+            company_id,
+            thread_id,
+            task_id,
+            run_id,
+            &model,
+            prompt_tokens,
+            completion_tokens,
+            total_tokens,
+            cost_usd,
+            latency_ms,
+            &key_mode,
+            api_token_sha256.as_deref(),
         )
-        .bind(company_id)
-        .bind(thread_id)
-        .bind(task_id)
-        .bind(run_id)
-        .bind(&model)
-        .bind(prompt_tokens)
-        .bind(completion_tokens)
-        .bind(total_tokens)
-        .bind(cost_usd)
-        .bind(latency_ms)
-        .bind(&key_mode)
-        .bind(api_token_sha256.as_deref())
-        .execute(&mut *tx)
-        .await;
-        if let Err(e) = res {
+        .await
+        {
             tracing::warn!(target: "hsm_llm_gateway", error = %e, "llm_gateway_events insert failed");
-            return;
-        }
-        if let Err(e) = tx.commit().await {
-            tracing::warn!(target: "hsm_llm_gateway", error = %e, "llm_gateway_events commit failed");
         }
     });
+}
+
+async fn record_llm_gateway_event(
+    pool: &PgPool,
+    company_id: Uuid,
+    thread_id: Option<Uuid>,
+    task_id: Option<Uuid>,
+    run_id: Uuid,
+    model: &str,
+    prompt_tokens: i32,
+    completion_tokens: i32,
+    total_tokens: i32,
+    cost_usd: Option<f64>,
+    latency_ms: i64,
+    key_mode: &str,
+    api_token_sha256: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    sqlx::query(
+        r#"SELECT public.company_record_llm_gateway_event(
+               $1,$2,$3,$4,$5,$6,$7,$8,$9::numeric,$10,$11,$12
+           )"#,
+    )
+    .bind(company_id)
+    .bind(thread_id)
+    .bind(task_id)
+    .bind(run_id)
+    .bind(model)
+    .bind(prompt_tokens)
+    .bind(completion_tokens)
+    .bind(total_tokens)
+    .bind(cost_usd)
+    .bind(latency_ms)
+    .bind(key_mode)
+    .bind(api_token_sha256)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
 }
 
 pub fn log_from_active_response(
@@ -525,4 +550,62 @@ pub fn gateway_status_json() -> Value {
         "openrouter_platform_key_configured": platform,
         "active_gateway_scope": peek_active().map(|g| g.company_id.to_string()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn numeric_gateway_cost_resolves_the_canonical_receipt_procedure(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('gateway-numeric-binding','Gateway numeric binding') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'Gateway task',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status) VALUES($1,$2,'running') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        record_llm_gateway_event(
+            &pool,
+            company_id,
+            None,
+            Some(task_id),
+            run_id,
+            "openrouter/test",
+            1,
+            2,
+            3,
+            Some(0.125_f64),
+            10,
+            "platform",
+            None,
+        )
+        .await
+        .expect("f64 application cost must resolve the NUMERIC procedure signature");
+
+        let cost: f64 = sqlx::query_scalar(
+            "SELECT cost_usd::float8 FROM llm_gateway_events WHERE company_id=$1 AND run_id=$2",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(cost, 0.125);
+    }
 }

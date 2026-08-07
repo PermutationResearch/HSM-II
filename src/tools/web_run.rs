@@ -185,6 +185,28 @@ impl SearchCommands {
     }
 }
 
+/// Whether `output` is an API error the endpoint embedded in a 200 response.
+///
+/// The search backend reports some failures inside the rendered output rather
+/// than through an HTTP status, so a transport-level success can still carry no
+/// answer. Without this check the omission scan below runs against an error
+/// string, finds no citations, and blames the verticals for an outage — or, when
+/// no vertical was requested, the error text is handed to the model as if it
+/// were a result. Both are the silent-wrong-answer failure this module exists to
+/// prevent, so a semantic error is surfaced as a failure in its own right.
+///
+/// Byte-exact port of the upstream marker set (`third_party/nanocodex`
+/// `crates/nanocodex-tools/src/web_search/mod.rs::has_semantic_error`, pinned
+/// commit 81386c9885c96c91fba235d634e391b198e660f1).
+pub fn has_semantic_error(output: &str) -> bool {
+    output.lines().any(|line| {
+        let line = line.trim();
+        line.starts_with("Error parsing function call:")
+            || line.starts_with("Found no tool response.")
+            || line == "Internal Error ()"
+    })
+}
+
 /// Count citation references of `kind` in rendered output.
 ///
 /// This is a byte-exact port of the upstream renderer's counter: a citation is
@@ -581,6 +603,35 @@ mod tests {
         // Both cited -> nothing missing.
         let output = format!("{}{}", cite("finance"), cite("forecast"));
         assert!(commands.missing_specialized_results(&output).is_empty());
+    }
+
+    #[test]
+    fn api_errors_embedded_in_a_successful_body_are_detected() {
+        // The endpoint reports some failures in the rendered output instead of
+        // an HTTP status, so a 200 can still carry no answer.
+        for output in [
+            "Error parsing function call: unexpected token",
+            "Found no tool response.",
+            "Internal Error ()",
+            "preamble\nInternal Error ()\ntrailer",
+            "   Found no tool response.   ",
+        ] {
+            assert!(has_semantic_error(output), "must flag: {output:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_results_are_not_mistaken_for_api_errors() {
+        // The markers are line-anchored; prose that merely mentions an error
+        // is a legitimate search result and must stay verified.
+        for output in [
+            "",
+            "Rust's Result type is used for error handling.",
+            "An article titled \"Internal Error ()\" was published.",
+            "No errors were found in the report.",
+        ] {
+            assert!(!has_semantic_error(output), "must not flag: {output:?}");
+        }
     }
 
     #[test]

@@ -108,6 +108,18 @@ pub(super) async fn evaluate_claim_eligibility_after_task_lock_tx(
             "active_agent_required",
         ));
     };
+    let unresolved = super::super::capability_integrity::unresolved_required_capability_refs_tx(
+        tx,
+        request.company_id,
+        &task.capability_refs.0,
+    )
+    .await
+    .map_err(ClaimPreparationError::internal)?;
+    if !unresolved.is_empty() {
+        return Err(ClaimPreparationError::eligibility_refusal(
+            "required_capability_unresolved",
+        ));
+    }
     let required = required_skills(&task.capability_refs.0);
     let available = agent_skills(agent.capabilities.as_deref(), &agent.adapter_config.0);
     if !required.is_subset(&available) {

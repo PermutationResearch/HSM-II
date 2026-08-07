@@ -146,9 +146,16 @@ async fn run_web_run(
                     "output": part.response.output,
                     "results": part.response.results,
                     "missing_verticals": part.missing_verticals,
+                    "semantic_error": part.semantic_error,
                 }))
                 .collect::<Vec<_>>(),
-            "verified": result.parts.iter().all(|p| p.missing_verticals.is_empty()),
+            // An endpoint error embedded in a 200 is as unverified as an
+            // omitted vertical: downstream belief ingestion gates on this flag,
+            // so both must clear it or error text becomes a stored "fact".
+            "verified": result
+                .parts
+                .iter()
+                .all(|p| p.missing_verticals.is_empty() && !p.semantic_error),
         }))),
         Err(GovernedWebRunError::Invalid(reason)) => Err((
             StatusCode::BAD_REQUEST,

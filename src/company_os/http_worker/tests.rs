@@ -41,6 +41,147 @@ async fn native_lease_loss_signal_preempts_and_drops_the_active_worker_future() 
     assert!(dropped.load(Ordering::SeqCst));
 }
 
+#[test]
+fn unattended_worker_prompt_requires_exact_context_evidence() {
+    let company_id = Uuid::new_v4();
+    let task_id = Uuid::new_v4();
+    let run_id = Uuid::new_v4();
+    let prompt = company_worker_exec_identity_markdown(
+        "auto-worker",
+        company_id,
+        task_id,
+        run_id,
+        "sha256:exact-context",
+    );
+    assert!(prompt.contains("[evidence:context:sha256:exact-context]"));
+    assert!(prompt.contains(&format!("[evidence:tool_trace:{run_id}]")));
+    assert!(prompt.contains("Unknown, invented, or unrecorded references fail terminal success"));
+}
+
+#[test]
+fn worker_prompt_enforces_the_company_os_operator_contract() {
+    let prompt = company_worker_exec_identity_markdown(
+        "operator",
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        "sha256:operator-contract",
+    );
+
+    for phase in [
+        "**Identify**",
+        "**Understand**",
+        "**Govern**",
+        "**Simulate**",
+        "**Authorize**",
+        "**Execute**",
+        "**Verify**",
+        "**Record**",
+    ] {
+        assert!(prompt.contains(phase), "missing operator phase: {phase}");
+    }
+    assert!(prompt.contains("Never manufacture `confirm=true`"));
+    assert!(prompt.contains("successful tool response alone does not prove"));
+    assert!(prompt.contains("For a read-only question"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn object_id_worker_admission_rejects_foreign_company_task(pool: PgPool) {
+    let company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name) VALUES('worker-admission','worker-admission') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let foreign_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name) VALUES('worker-admission-foreign','worker-admission-foreign') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let task_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO tasks(company_id,title,state,priority,display_number)
+           VALUES($1,'foreign task','open',1,1) RETURNING id"#,
+    )
+    .bind(foreign_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let state = ConsoleState::new(
+        std::path::PathBuf::from("/tmp/worker-admission"),
+        Some(pool),
+    );
+    let admission = super::super::http_api::VerifiedMutationAdmission {
+        company_id,
+        actor: "verified-owner".to_string(),
+        platform_authority: false,
+    };
+    let denied = admitted_task_company(&state, &admission, task_id)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.0, StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn active_runtime_policy_actually_controls_worker_memory_injection(pool: PgPool) {
+    let company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name) VALUES('runtime-memory-switch','Runtime Memory Switch') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let task_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Memory task','open',1) RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO company_memory_entries(company_id,scope,title,body) VALUES($1,'shared','Policy memory','runtime-memory-secret')",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let policy_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO runtime_policy_versions
+           (company_id,version,title,policy,evidence,activated_by,is_active)
+           VALUES($1,'memory-off','Memory off','{"memory_injection_enabled":false}','{}','test',true)
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let task = sqlx::query_as::<_, ExecuteTaskRow>(
+        r#"SELECT title,specification,checked_out_by,owner_persona,
+                  company_id,goal_ancestry,context_notes,capability_refs,
+                  primary_goal_id,parent_task_id,requires_human
+           FROM tasks WHERE id=$1"#,
+    )
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let suppressed = build_worker_context_prefix(&pool, &task, "worker").await;
+    assert!(suppressed.contains("Omitted by the active RuntimePolicy"));
+    assert!(!suppressed.contains("runtime-memory-secret"));
+
+    sqlx::query(
+        r#"UPDATE runtime_policy_versions
+           SET policy='{"memory_injection_enabled":true}'::jsonb
+           WHERE id=$1"#,
+    )
+    .bind(policy_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let enabled = build_worker_context_prefix(&pool, &task, "worker").await;
+    assert!(enabled.contains("runtime-memory-secret"));
+}
+
 struct RecoveredJournalTool {
     executions: Arc<AtomicUsize>,
 }
@@ -909,6 +1050,55 @@ async fn native_worker_fresh_start_refuses_human_or_dependency_blocked_work(pool
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn native_worker_admission_categorically_excludes_recovery_proposals(pool: PgPool) {
+    let (company_id, task_id) =
+        seed_native_receipt_task(&pool, "native-admission-recovery-proposal").await;
+    sqlx::query(
+        r#"UPDATE tasks
+              SET requires_human=false,
+                  capability_refs='[{"kind":"replanner","ref":"replan_proposal"}]'::jsonb
+            WHERE id=$1 AND company_id=$2"#,
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("release synthetic recovery proposal");
+    let identity = NativeWorkerDispatchIdentity::new();
+
+    let admission = begin_native_worker_dispatch(
+        &pool,
+        task_id,
+        company_id,
+        identity,
+        "auto-worker",
+        "native_hermes",
+        super::super::worker_lane::WorkerLane::Full,
+    )
+    .await;
+
+    assert!(
+        matches!(admission, Err(sqlx::Error::RowNotFound)),
+        "recovery proposal must be invisible to native worker admission: {admission:?}"
+    );
+    let projection: (String, i64) = sqlx::query_as(
+        r#"SELECT task.state,
+                  (SELECT count(*) FROM agent_runs run
+                    WHERE run.company_id=task.company_id
+                      AND run.task_id=task.id
+                      AND run.external_system='hsm')
+             FROM tasks task
+            WHERE task.id=$1 AND task.company_id=$2"#,
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("read refused recovery proposal projection");
+    assert_eq!(projection, ("open".into(), 0));
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn native_dispatch_supersedes_auto_dispatch_under_the_task_fence(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-supersedes-auto-dispatch").await;
@@ -1705,6 +1895,8 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
         skill_instruction_block: "custom skill evidence".into(),
         prompt_digest: format!("sha256:{:x}", Sha256::digest(prompt_raw.as_bytes())),
         prompt_raw: prompt_raw.clone(),
+        capability_resolution: json!({"admission":"eligible","tool":"custom-tool"}),
+        approval_snapshot: json!({"requires_human":false,"risk":"critical"}),
         budget_agent_id: Uuid::new_v4(),
         budget_agent_name: "envelope-worker".into(),
         budget_agent_role: "recovery-specialist".into(),
@@ -2251,4 +2443,31 @@ async fn native_success_rejects_task_already_marked_done(pool: PgPool) {
         .await
         .expect("load rolled back run");
     assert_eq!(run_status, "running");
+}
+
+/// A parked run is live work. If `deferred` ever starts stamping `finished_at`
+/// it would be recorded as finished and could reach terminal settlement — the
+/// exact failure that made reusing `waiting` unsafe and forced a new status.
+#[test]
+fn deferred_is_live_work_and_never_stamps_finished_at() {
+    use super::super::http_worker::run_status_is_finished;
+
+    assert!(!run_status_is_finished("deferred"));
+    assert!(!run_status_is_finished("running"));
+    assert!(!run_status_is_finished("settlement_pending"));
+
+    // The terminal set is unchanged: `waiting` remains a terminal handoff.
+    assert!(run_status_is_finished("waiting"));
+    assert!(run_status_is_finished("success"));
+    assert!(run_status_is_finished("error"));
+}
+
+/// The snapshot normalizer must admit `deferred`, since the database check
+/// constraint now does; otherwise a parked run could not be projected at all.
+#[test]
+fn the_snapshot_normalizer_admits_deferred() {
+    use super::super::http_worker::normalize_task_run_status;
+
+    assert_eq!(normalize_task_run_status("deferred"), Ok("deferred"));
+    assert!(normalize_task_run_status("nonsense").is_err());
 }

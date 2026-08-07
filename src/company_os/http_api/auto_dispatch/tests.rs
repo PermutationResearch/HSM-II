@@ -203,6 +203,42 @@ async fn settle_guided_claim(pool: &PgPool, company_id: Uuid, operation_id: Uuid
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn auto_dispatch_refuses_unresolved_required_capability_with_evidence(pool: PgPool) {
+    let (company_id, task_id) = seed_scheduler_task(&pool, "dispatch-capability-refusal").await;
+    sqlx::query(
+        r#"UPDATE tasks
+           SET capability_refs='[{"kind":"tool","ref":"missing-auto-tool"}]'::jsonb
+           WHERE id=$1 AND company_id=$2"#,
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let claim = claim_auto_dispatch(&pool, task_id, company_id)
+        .await
+        .unwrap();
+    assert!(claim.is_none());
+    let refusal: serde_json::Value = sqlx::query_scalar(
+        r#"SELECT payload
+           FROM governance_events
+           WHERE company_id=$1 AND subject_id=$2::text
+             AND action='task_auto_dispatch_refused'"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(refusal["reason"], "required_capability_unresolved");
+    assert_eq!(
+        refusal["unresolved_required_capabilities"][0]["ref"],
+        "missing-auto-tool"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn auto_dispatch_categorically_excludes_recovery_proposals(pool: PgPool) {
     let (company_id, parent_id) =
         seed_scheduler_task(&pool, "dispatch-recovery-proposal-exclusion").await;

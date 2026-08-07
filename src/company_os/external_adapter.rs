@@ -1506,12 +1506,12 @@ async fn ensure_existing_wake_is_replayable(
         Some("pending") => {
             return Err(ExternalDispatchError::Conflict(
                 "external adapter wake delivery proof is pending".to_string(),
-            ))
+            ));
         }
         Some("unknown") => {
             return Err(ExternalDispatchError::Conflict(
                 "external adapter wake delivery outcome is unknown".to_string(),
-            ))
+            ));
         }
         _ => {}
     }
@@ -1880,7 +1880,7 @@ pub async fn dispatch_external_wake(
             return Err(dispatch_database_error(
                 error,
                 "insert external adapter wake run",
-            ))
+            ));
         }
     };
 
@@ -2556,7 +2556,7 @@ async fn apply_runner_event_tx(
         _ => {
             return Err(ExternalMutationError::Conflict(
                 "unsupported external runner event",
-            ))
+            ));
         }
     };
     let runner_id =

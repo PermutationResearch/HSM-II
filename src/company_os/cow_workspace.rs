@@ -237,7 +237,7 @@ pub fn provision_clone(
                     destination: final_destination,
                     strategy,
                     degradations,
-                })
+                });
             }
             Err(StrategyOutcome::Degrade(degradation)) => {
                 degradations.push(degradation);

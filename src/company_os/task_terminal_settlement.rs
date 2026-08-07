@@ -13,7 +13,7 @@ use serde::Serialize;
 #[cfg(test)]
 use serde_json::json;
 use serde_json::Value;
-use sqlx::{FromRow, Postgres, Transaction};
+use sqlx::{types::Json as SqlxJson, FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::work_package_governance::redact_secret_text;
@@ -57,6 +57,8 @@ pub(crate) struct TerminalLinkEvidence {
 pub(crate) enum TerminalSettlementRefusal {
     NotFound,
     AlreadyTerminal,
+    HumanApprovalRequired,
+    RequiredCapabilityUnresolved,
     ExternalCloseUnsettled,
     ClosePendingRequired,
 }
@@ -66,6 +68,8 @@ impl TerminalSettlementRefusal {
         match self {
             Self::NotFound => "task_not_found",
             Self::AlreadyTerminal => "task_already_terminal",
+            Self::HumanApprovalRequired => "human_approval_required",
+            Self::RequiredCapabilityUnresolved => "required_capability_unresolved",
             Self::ExternalCloseUnsettled => "external_close_unsettled",
             Self::ClosePendingRequired => "task_close_pending_required",
         }
@@ -131,13 +135,13 @@ pub(crate) async fn stage_settlement_pending_snapshot_tx(
     Ok(())
 }
 
-async fn lock_task_state_tx(
+async fn lock_task_terminal_context_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     task_id: Uuid,
-) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        r#"SELECT state
+) -> Result<Option<(String, bool, SqlxJson<Value>)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT state, requires_human, capability_refs
            FROM tasks
            WHERE company_id=$1 AND id=$2
            FOR UPDATE"#,
@@ -248,10 +252,25 @@ async fn validate_locked_task_terminal_settlement_tx(
     company_id: Uuid,
     task_id: Uuid,
     previous_state: String,
+    requires_human: bool,
+    capability_refs: &Value,
     expected_run_id: Option<Uuid>,
 ) -> Result<Result<TerminalSettlementProof, TerminalSettlementRefusal>, sqlx::Error> {
     if matches!(previous_state.as_str(), "done" | "closed") {
         return Ok(Err(TerminalSettlementRefusal::AlreadyTerminal));
+    }
+    if requires_human {
+        return Ok(Err(TerminalSettlementRefusal::HumanApprovalRequired));
+    }
+    if !super::capability_integrity::unresolved_required_capability_refs_tx(
+        tx,
+        company_id,
+        capability_refs,
+    )
+    .await?
+    .is_empty()
+    {
+        return Ok(Err(TerminalSettlementRefusal::RequiredCapabilityUnresolved));
     }
     let links = terminal_link_evidence_tx(tx, company_id, task_id, expected_run_id).await?;
     if links.iter().any(|link| link.violation.is_some()) {
@@ -278,7 +297,9 @@ pub(crate) async fn validate_task_terminal_settlement_tx(
     task_id: Uuid,
     expected_run_id: Option<Uuid>,
 ) -> Result<Result<TerminalSettlementProof, TerminalSettlementRefusal>, sqlx::Error> {
-    let Some(previous_state) = lock_task_state_tx(tx, company_id, task_id).await? else {
+    let Some((previous_state, requires_human, capability_refs)) =
+        lock_task_terminal_context_tx(tx, company_id, task_id).await?
+    else {
         return Ok(Err(TerminalSettlementRefusal::NotFound));
     };
     validate_locked_task_terminal_settlement_tx(
@@ -286,6 +307,8 @@ pub(crate) async fn validate_task_terminal_settlement_tx(
         company_id,
         task_id,
         previous_state,
+        requires_human,
+        &capability_refs.0,
         expected_run_id,
     )
     .await
@@ -872,6 +895,50 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn terminal_settlement_rechecks_human_and_capability_gates(pool: PgPool) {
+        let (company_id, task_id) = seed(&pool, "terminal-governance-gates").await;
+        sqlx::query("UPDATE tasks SET requires_human=true WHERE id=$1")
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let mut human_tx = pool.begin().await.unwrap();
+        let human_refusal =
+            validate_task_terminal_settlement_tx(&mut human_tx, company_id, task_id, None)
+                .await
+                .unwrap()
+                .unwrap_err();
+        assert_eq!(
+            human_refusal,
+            TerminalSettlementRefusal::HumanApprovalRequired
+        );
+        human_tx.rollback().await.unwrap();
+
+        sqlx::query(
+            r#"UPDATE tasks
+               SET requires_human=false,
+                   capability_refs='[{"kind":"tool","ref":"missing-terminal-tool"}]'::jsonb
+               WHERE id=$1"#,
+        )
+        .bind(task_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut capability_tx = pool.begin().await.unwrap();
+        let capability_refusal =
+            validate_task_terminal_settlement_tx(&mut capability_tx, company_id, task_id, None)
+                .await
+                .unwrap()
+                .unwrap_err();
+        assert_eq!(
+            capability_refusal,
+            TerminalSettlementRefusal::RequiredCapabilityUnresolved
+        );
+        capability_tx.rollback().await.unwrap();
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn trigger_and_validator_refuse_a_link_without_close(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "terminal-missing-close").await;
         link_bead_to_task(
@@ -1027,6 +1094,8 @@ mod tests {
             company_id,
             task_id,
             "open".into(),
+            false,
+            &json!([]),
             Some(expected_run),
         )
         .await

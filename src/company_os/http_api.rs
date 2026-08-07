@@ -5182,8 +5182,47 @@ struct ProjectRow {
     description: Option<String>,
     status: String,
     sort_order: i32,
+    parent_project_id: Option<Uuid>,
+    kind: String,
     created_at: String,
     updated_at: String,
+}
+
+const PROJECT_COLUMNS: &str = "id, company_id, title, description, status, sort_order, \
+     parent_project_id, kind, created_at::text, updated_at::text";
+
+const PROJECT_KINDS: [&str; 3] = ["work", "research", "personal"];
+
+/// The project hierarchy is guarded in the database (cycles, cross-company parents,
+/// nesting depth), so the interesting failures arrive as `check_violation` rather than
+/// as anything this handler computed. Surfacing them as 500s would read as "the server
+/// broke" when the truth is "that parent would make a loop" — a caller-fixable mistake.
+fn project_write_err(e: sqlx::Error) -> (StatusCode, Json<Value>) {
+    if let Some(db) = e.as_database_error() {
+        if db.code().as_deref() == Some("23514") {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": db.message() })),
+            );
+        }
+    }
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": e.to_string() })),
+    )
+}
+
+fn validate_project_kind(kind: &str) -> Result<(), (StatusCode, Json<Value>)> {
+    if PROJECT_KINDS.contains(&kind) {
+        return Ok(());
+    }
+    Err((
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "error": format!("unknown project kind `{kind}`"),
+            "known_kinds": PROJECT_KINDS,
+        })),
+    ))
 }
 
 async fn list_projects(
@@ -5193,10 +5232,10 @@ async fn list_projects(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let rows = sqlx::query_as::<_, ProjectRow>(
-        r#"SELECT id, company_id, title, description, status, sort_order, created_at::text, updated_at::text
-           FROM projects WHERE company_id = $1 ORDER BY sort_order, created_at"#,
-    )
+    let rows = sqlx::query_as::<_, ProjectRow>(&format!(
+        "SELECT {PROJECT_COLUMNS} FROM projects WHERE company_id = $1 \
+         ORDER BY sort_order, created_at"
+    ))
     .bind(company_id)
     .fetch_all(pool)
     .await
@@ -5218,6 +5257,12 @@ struct CreateProjectBody {
     status: Option<String>,
     #[serde(default)]
     sort_order: Option<i32>,
+    /// Containing project. Absent or null means top level.
+    #[serde(default)]
+    parent_project_id: Option<Uuid>,
+    /// One of work / research / personal. Defaults to `work`.
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 async fn create_project(
@@ -5244,6 +5289,13 @@ async fn create_project(
         .filter(|s| !s.is_empty())
         .unwrap_or("active");
     let sort_order = body.sort_order.unwrap_or(0);
+    let kind = body
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .unwrap_or("work");
+    validate_project_kind(kind)?;
     let mut tx = pool.begin().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -5264,24 +5316,22 @@ async fn create_project(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    let row = sqlx::query_as::<_, ProjectRow>(
-        r#"INSERT INTO projects (company_id, title, description, status, sort_order)
-           VALUES ($1, $2, $3, $4, $5)
-           RETURNING id, company_id, title, description, status, sort_order, created_at::text, updated_at::text"#,
-    )
+    let row = sqlx::query_as::<_, ProjectRow>(&format!(
+        "INSERT INTO projects \
+           (company_id, title, description, status, sort_order, parent_project_id, kind) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+         RETURNING {PROJECT_COLUMNS}"
+    ))
     .bind(company_id)
     .bind(&title)
     .bind(&body.description)
     .bind(status)
     .bind(sort_order)
+    .bind(body.parent_project_id)
+    .bind(kind)
     .fetch_one(&mut *tx)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    .map_err(project_write_err)?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -5301,6 +5351,14 @@ struct PatchProjectBody {
     status: Option<String>,
     #[serde(default)]
     sort_order: Option<i32>,
+    /// Three-state, which is why it is a `Value` and not an `Option<Uuid>`: absent
+    /// leaves the parent alone, an explicit `null` promotes the project to top level,
+    /// and a uuid re-parents it. `Option<Uuid>` collapses the first two, and "omitted"
+    /// silently meaning "detach" would be a bad way to find out.
+    #[serde(default)]
+    parent_project_id: Option<Value>,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 async fn patch_project(
@@ -5357,30 +5415,64 @@ async fn patch_project(
         .as_ref()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty());
-    let row = sqlx::query_as::<_, ProjectRow>(
-        r#"UPDATE projects SET
-            title = COALESCE($3, title),
-            description = COALESCE($4, description),
-            status = COALESCE($5, status),
-            sort_order = COALESCE($6, sort_order),
-            updated_at = NOW()
-           WHERE id = $1 AND company_id = $2
-           RETURNING id, company_id, title, description, status, sort_order, created_at::text, updated_at::text"#,
-    )
+    let kind_upd = body
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty());
+    if let Some(kind) = kind_upd {
+        validate_project_kind(kind)?;
+    }
+    // Unpack the three states once, here, so the SQL only has to deal with
+    // "touch it or don't" rather than carrying the ambiguity into the statement.
+    let (set_parent, parent_value) = match &body.parent_project_id {
+        None => (false, None),
+        Some(Value::Null) => (true, None),
+        Some(Value::String(raw)) => match Uuid::parse_str(raw.trim()) {
+            Ok(id) => (true, Some(id)),
+            Err(_) => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "parent_project_id must be a uuid or null" })),
+                ))
+            }
+        },
+        Some(_) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "parent_project_id must be a uuid or null" })),
+            ))
+        }
+    };
+    let row = sqlx::query_as::<_, ProjectRow>(&format!(
+        "UPDATE projects SET \
+            title = COALESCE($3, title), \
+            description = COALESCE($4, description), \
+            status = COALESCE($5, status), \
+            sort_order = COALESCE($6, sort_order), \
+            kind = COALESCE($7, kind), \
+            parent_project_id = CASE WHEN $8 THEN $9 ELSE parent_project_id END, \
+            updated_at = NOW() \
+          WHERE id = $1 AND company_id = $2 \
+         RETURNING {PROJECT_COLUMNS}"
+    ))
     .bind(project_id)
     .bind(company_id)
     .bind(title_upd)
     .bind(body.description.as_ref())
-    .bind(body.status.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()))
+    .bind(
+        body.status
+            .as_ref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty()),
+    )
     .bind(body.sort_order)
+    .bind(kind_upd)
+    .bind(set_parent)
+    .bind(parent_value)
     .fetch_one(&mut *tx)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    .map_err(project_write_err)?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,

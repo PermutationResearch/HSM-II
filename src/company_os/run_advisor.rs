@@ -31,6 +31,48 @@ pub const ADVISOR_PRINCIPAL_PREFIX: &str = "advisor:";
 /// Attachment kind marking a message as advisory.
 pub const ADVISOR_NOTE_KIND: &str = "run_advisor_note";
 
+/// Company metadata key for the per-company advisor switch.
+pub const ADVISOR_POLICY_KEY: &str = "run_advisor_enabled";
+
+/// Environment fallback for [`ADVISOR_POLICY_KEY`].
+pub const ADVISOR_POLICY_ENV: &str = "HSM_RUN_ADVISOR_ENABLED";
+
+/// Whether this company has the run advisor switched on.
+///
+/// Off by default, and that default is deliberate in a way the identically
+/// shaped `enforce_delegation` default is not. There, off-by-default is a
+/// documented security gap, because the setting *withholds* a control. Here it
+/// withholds nothing: the advisor holds no mutation capability, so a disabled
+/// advisor costs no safety. What it does cost an operator is a second model
+/// reading every run event and posting prose into run channels — money and
+/// noise. Opting in to that is the operator's call, so silence means off.
+///
+/// Precedence matches every other company policy: company metadata, then the
+/// environment default, then off.
+pub async fn advisor_enabled_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    Ok(super::work_package_governance::policy_setting_named_tx(
+        tx,
+        company_id,
+        ADVISOR_POLICY_KEY,
+        ADVISOR_POLICY_ENV,
+        // Feature toggle, not a security posture: stays off by default.
+        false,
+    )
+    .await?
+    .effective)
+}
+
+/// Pool wrapper over [`advisor_enabled_tx`].
+pub async fn advisor_enabled(pool: &PgPool, company_id: Uuid) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let enabled = advisor_enabled_tx(&mut tx, company_id).await?;
+    tx.rollback().await?;
+    Ok(enabled)
+}
+
 /// Bounds for advisor notes on one run.
 #[derive(Clone, Copy, Debug)]
 pub struct AdvisorNotePolicy {
@@ -96,6 +138,28 @@ pub async fn post_advisor_note(
             "advisor note of {} bytes exceeds the {}-byte bound",
             trimmed.len(),
             policy.max_note_bytes
+        ));
+    }
+
+    // The per-company switch is checked HERE, in the one function every
+    // advisory note goes through, rather than in each caller. A caller-side
+    // check is a check somebody eventually forgets, and the failure mode is a
+    // disabled company silently getting advisor traffic.
+    //
+    // Honest about what this is not: the switch is read on its own connection
+    // and the send happens after, so an operator who disables the advisor
+    // between the two can still see one in-flight note land. Closing that
+    // window would mean holding a transaction across `send_message`, which
+    // takes its own — the starvation shape hsm-20f exists to remove. A single
+    // extra advisory note after a disable is a far smaller cost than that, and
+    // the budget still bounds it.
+    if !advisor_enabled(pool, company_id)
+        .await
+        .map_err(|error| format!("advisor policy lookup failed: {error}"))?
+    {
+        return Err(format!(
+            "the run advisor is disabled for this company (set \
+             work_package_policy.{ADVISOR_POLICY_KEY} or {ADVISOR_POLICY_ENV} to enable)"
         ));
     }
 
@@ -165,7 +229,30 @@ mod tests {
     use super::super::agent_channel::{add_named_channel_member, ensure_channel, ChannelSpec};
     use super::*;
 
+    /// A company with the advisor SWITCHED ON.
+    ///
+    /// The switch is off by default, so every test about note mechanics has to
+    /// opt in — otherwise it would pass by being refused at the switch and
+    /// prove nothing about the thing it names. `company_advisor_disabled` is
+    /// the deliberate opposite, used only by the switch tests.
     async fn company(pool: &PgPool) -> Uuid {
+        let company_id = company_advisor_disabled(pool).await;
+        sqlx::query(
+            "UPDATE companies SET metadata = jsonb_set(
+                 COALESCE(metadata, '{}'::jsonb), '{work_package_policy}',
+                 COALESCE(metadata->'work_package_policy', '{}'::jsonb)
+                   || jsonb_build_object($2::text, true), true)
+             WHERE id = $1",
+        )
+        .bind(company_id)
+        .bind(ADVISOR_POLICY_KEY)
+        .execute(pool)
+        .await
+        .expect("enable advisor");
+        company_id
+    }
+
+    async fn company_advisor_disabled(pool: &PgPool) -> Uuid {
         sqlx::query_scalar(
             r#"INSERT INTO companies (slug, display_name, hsmii_home, metadata)
                VALUES ($1, 'Advisor Co', '/tmp/advisor', '{}')
@@ -343,5 +430,108 @@ mod tests {
             error.contains("refused by the channel"),
             "advice gets no special channel authority: {error}"
         );
+    }
+
+    /// The switch defaults OFF, and the refusal happens before the note is
+    /// posted rather than after.
+    ///
+    /// Asserting the error string alone would be vacuous — a typo in the
+    /// channel name produces a refusal too. So this also proves nothing landed
+    /// in the channel: an advisor that is refused but still writes is exactly
+    /// the failure an operator turning the switch off is trying to prevent.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_advisor_is_disabled_by_default_and_posts_nothing(pool: PgPool) {
+        let company_id = company_advisor_disabled(&pool).await;
+        let channel_id = advisor_channel(&pool, company_id).await;
+        let run_id = Uuid::new_v4();
+
+        assert!(
+            !advisor_enabled(&pool, company_id)
+                .await
+                .expect("policy read"),
+            "a company that has never set the key must read as disabled"
+        );
+
+        let error = post_advisor_note(
+            &pool,
+            company_id,
+            channel_id,
+            run_id,
+            "advisor:watcher-1",
+            "this must not be posted",
+            AdvisorNotePolicy::default(),
+        )
+        .await
+        .expect_err("a disabled advisor must be refused");
+        assert!(
+            error.contains("disabled for this company"),
+            "the refusal must name the switch, not something else: {error}"
+        );
+
+        let posted: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_channel_messages
+              WHERE company_id = $1 AND channel_id = $2 AND run_id = $3",
+        )
+        .bind(company_id)
+        .bind(channel_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+        assert_eq!(posted, 0, "a refused advisor must leave no message behind");
+    }
+
+    /// The switch is a switch in both directions: the same call that was
+    /// refused above succeeds once an operator enables it, so the refusal is
+    /// attributable to the policy and not to some unrelated precondition.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn enabling_the_switch_admits_the_same_note(pool: PgPool) {
+        let company_id = company_advisor_disabled(&pool).await;
+        let channel_id = advisor_channel(&pool, company_id).await;
+        let run_id = Uuid::new_v4();
+        let post = |company_id, channel_id, run_id| {
+            post_advisor_note(
+                &pool,
+                company_id,
+                channel_id,
+                run_id,
+                "advisor:watcher-1",
+                "same note, both times",
+                AdvisorNotePolicy::default(),
+            )
+        };
+
+        post(company_id, channel_id, run_id)
+            .await
+            .expect_err("refused while disabled");
+
+        sqlx::query(
+            "UPDATE companies SET metadata = jsonb_set(
+                 COALESCE(metadata, '{}'::jsonb), '{work_package_policy}',
+                 COALESCE(metadata->'work_package_policy', '{}'::jsonb)
+                   || jsonb_build_object($2::text, true), true)
+             WHERE id = $1",
+        )
+        .bind(company_id)
+        .bind(ADVISOR_POLICY_KEY)
+        .execute(&pool)
+        .await
+        .expect("enable advisor");
+
+        let outcome = post(company_id, channel_id, run_id)
+            .await
+            .expect("admitted once enabled");
+        assert_eq!(outcome.notes_used, 1);
+    }
+
+    /// One company's switch does not reach another's. The advisor is a
+    /// per-company capability, and a global read of the key would hand every
+    /// tenant whatever the first one chose.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_switch_does_not_leak_across_companies(pool: PgPool) {
+        let enabled = company(&pool).await;
+        let disabled = company_advisor_disabled(&pool).await;
+        assert!(advisor_enabled(&pool, enabled).await.expect("policy read"));
+        assert!(!advisor_enabled(&pool, disabled).await.expect("policy read"));
     }
 }

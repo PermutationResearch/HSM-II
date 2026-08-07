@@ -228,7 +228,7 @@ fn run_sync(cmd: &mut std::process::Command) -> Result<(String, String, i32), St
             Ok(Some(_)) => {
                 break child
                     .wait_with_output()
-                    .map_err(|e| format!("colgrep wait: {e}"))?
+                    .map_err(|e| format!("colgrep wait: {e}"))?;
             }
             Ok(None) if started.elapsed() > timeout => {
                 let _ = child.kill();

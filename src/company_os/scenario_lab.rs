@@ -129,6 +129,11 @@ struct ScenarioRequest {
     create_tasks: Option<bool>,
     #[serde(default)]
     workflow_economics: Option<WorkflowEconomicsScenarioSpec>,
+    /// Server-issued nonce from a previously resolved economics draft.
+    /// Required whenever this request supplies a workflow_economics
+    /// specification; validated and consumed against the exact spec digest.
+    #[serde(default)]
+    confirmation_nonce: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -338,6 +343,7 @@ async fn run_new_scenario(
     };
     verify_company(pool, company_id).await?;
     let claimed = body.created_by.clone().unwrap_or_else(|| "operator".into());
+    let confirmation_nonce = body.confirmation_nonce.clone();
     let input = normalize_input(body, None, None, None, None, None)?;
 
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
@@ -367,6 +373,23 @@ async fn run_new_scenario(
     .await
     .map_err(|e| db_err("scenario_lab.run_new.insert_scenario", e))?;
 
+    // Review M-5: a request-supplied economics specification runs only by
+    // consuming a server-issued nonce from a previously resolved draft; a
+    // model-settable boolean can never confirm the run.
+    let economics_confirmation = match &input.workflow_economics {
+        Some(specification) => Some(
+            economics_conversation::consume_confirmation_nonce_tx(
+                &mut tx,
+                company_id,
+                input.source_task_id,
+                confirmation_nonce.as_deref(),
+                scenario_id,
+                specification,
+            )
+            .await?,
+        ),
+        None => None,
+    };
     let response =
         materialize_run(&mut tx, company_id, scenario_id, input, &actor, &governance).await?;
     write_scenario_receipt(
@@ -375,7 +398,11 @@ async fn run_new_scenario(
         &actor,
         "scenario_run_created",
         scenario_id,
-        json!({"run_id":response["run"]["id"],"tasks_created":response["tasks_created"]}),
+        json!({
+            "run_id":response["run"]["id"],
+            "tasks_created":response["tasks_created"],
+            "economics_confirmation":economics_confirmation
+        }),
         &governance,
     )
     .await?;
@@ -398,6 +425,7 @@ async fn run_existing_scenario(
     verify_company(pool, company_id).await?;
 
     let claimed = body.created_by.clone().unwrap_or_else(|| "operator".into());
+    let confirmation_nonce = body.confirmation_nonce.clone();
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| db_err("scenario_lab.run_existing.begin", e))?;
@@ -438,6 +466,23 @@ async fn run_existing_scenario(
         Some((assumptions.0, data_inputs.0)),
         economics_spec.map(|value| value.0),
     )?;
+    // Confirmation authorizes one report-producing run, not merely creation
+    // of a saved scenario. Every economics rerun therefore consumes its own
+    // freshly resolved nonce, including legacy saved scenarios.
+    let economics_confirmation = match &input.workflow_economics {
+        Some(specification) => Some(
+            economics_conversation::consume_confirmation_nonce_tx(
+                &mut tx,
+                company_id,
+                input.source_task_id,
+                confirmation_nonce.as_deref(),
+                scenario_id,
+                specification,
+            )
+            .await?,
+        ),
+        None => None,
+    };
 
     sqlx::query(
         "UPDATE company_scenarios SET status = 'running', updated_at = now() WHERE company_id = $1 AND id = $2",
@@ -456,7 +501,11 @@ async fn run_existing_scenario(
         &actor,
         "scenario_rerun_created",
         scenario_id,
-        json!({"run_id":response["run"]["id"],"tasks_created":response["tasks_created"]}),
+        json!({
+            "run_id":response["run"]["id"],
+            "tasks_created":response["tasks_created"],
+            "economics_confirmation":economics_confirmation
+        }),
         &governance,
     )
     .await?;
@@ -1229,12 +1278,7 @@ fn normalize_scenario_type(
         .filter(|s| !s.is_empty())
         .unwrap_or(inferred);
     match value.as_str() {
-        "what_if"
-        | "forecast"
-        | "risk"
-        | "capacity"
-        | "demand"
-        | "decision"
+        "what_if" | "forecast" | "risk" | "capacity" | "demand" | "decision"
         | "workflow_economics" => Ok(value),
         _ => Err(bad_request(
             "scenario_type must be what_if|forecast|risk|capacity|demand|decision|workflow_economics",
@@ -1606,6 +1650,7 @@ mod governance_adoption_tests {
             created_by: Some("operator".into()),
             create_tasks: Some(false),
             workflow_economics: None,
+            confirmation_nonce: None,
         }
     }
 
@@ -1701,5 +1746,184 @@ mod governance_adoption_tests {
             completion.0["payload"]["governance"]["scope"],
             SCENARIO_GOVERNANCE_SCOPE
         );
+    }
+}
+
+#[cfg(test)]
+mod workflow_economics_report_integrity_tests {
+    use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn economics_report_rows_are_append_only(pool: sqlx::PgPool) {
+        async fn insert_scenario_run(
+            pool: &sqlx::PgPool,
+            company_id: Uuid,
+            scenario_type: &str,
+            status: &str,
+        ) -> (Uuid, Uuid) {
+            let economics_spec =
+                (scenario_type == economics::METHOD).then_some(SqlxJson(json!({})));
+            let scenario_id = sqlx::query_scalar::<_, Uuid>(
+                r#"INSERT INTO company_scenarios(
+                       company_id,title,prompt,scenario_type,status,workflow_economics_spec
+                   ) VALUES($1,'Report integrity','Report integrity',$2,$3,$4)
+                   RETURNING id"#,
+            )
+            .bind(company_id)
+            .bind(scenario_type)
+            .bind(status)
+            .bind(economics_spec)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            let run_id = sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO company_scenario_runs(company_id,scenario_id,status) VALUES($1,$2,$3) RETURNING id",
+            )
+            .bind(company_id)
+            .bind(scenario_id)
+            .bind(status)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            (scenario_id, run_id)
+        }
+
+        fn assert_append_only(error: sqlx::Error) {
+            let code = error
+                .as_database_error()
+                .and_then(|database| database.code())
+                .map(|code| code.into_owned());
+            assert_eq!(code.as_deref(), Some("23514"), "unexpected error: {error}");
+        }
+
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies(slug,display_name) VALUES('economics-report-append-only','Economics Report Append Only') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        // Proof classification alone freezes a report, including an attempted
+        // relabel that would otherwise erase the economics marker.
+        let (proof_scenario_id, proof_run_id) =
+            insert_scenario_run(&pool, company_id, economics::METHOD, "refused").await;
+        let proof_report_id = sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO company_scenario_reports(
+                   company_id,scenario_id,run_id,title,markdown,proof
+               ) VALUES($1,$2,$3,'Economics proof report','original',
+                        '{"method":"workflow_economics"}'::jsonb)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(proof_scenario_id)
+        .bind(proof_run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_append_only(
+            sqlx::query(
+                "UPDATE company_scenario_reports SET proof=jsonb_set(proof,'{method}','\"company_os_native\"') WHERE id=$1",
+            )
+            .bind(proof_report_id)
+            .execute(&pool)
+            .await
+            .expect_err("economics proof relabel must be refused"),
+        );
+
+        // The typed ledger classification is authoritative even if proof was
+        // mislabelled before the ledger row was appended by materialization.
+        let (ledger_scenario_id, ledger_run_id) =
+            insert_scenario_run(&pool, company_id, economics::METHOD, "refused").await;
+        let ledger_report_id = sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO company_scenario_reports(
+                   company_id,scenario_id,run_id,title,markdown,proof
+               ) VALUES($1,$2,$3,'Mislabelled economics report','original',
+                        '{"method":"company_os_native"}'::jsonb)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(ledger_scenario_id)
+        .bind(ledger_run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let digest = format!("sha256:{}", "d".repeat(64));
+        sqlx::query(
+            r#"INSERT INTO company_scenario_workflow_economics_runs(
+                   scenario_run_id,company_id,scenario_id,method,status,specification,
+                   evidence_snapshot_digest,formula_version,completeness,refusals,report_digest
+               ) VALUES($1,$2,$3,'workflow_economics','refused','{}'::jsonb,$4,
+                        'workflow-economics-v1','insufficient',
+                        '[{"code":"missing_evidence"}]'::jsonb,$4)"#,
+        )
+        .bind(ledger_run_id)
+        .bind(company_id)
+        .bind(ledger_scenario_id)
+        .bind(&digest)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_append_only(
+            sqlx::query("UPDATE company_scenario_reports SET markdown='forged' WHERE id=$1")
+                .bind(ledger_report_id)
+                .execute(&pool)
+                .await
+                .expect_err("economics markdown mutation must be refused"),
+        );
+        assert_append_only(
+            sqlx::query("DELETE FROM company_scenario_reports WHERE id=$1")
+                .bind(ledger_report_id)
+                .execute(&pool)
+                .await
+                .expect_err("economics report deletion must be refused"),
+        );
+
+        // Legacy non-economics reports retain their existing mutable semantics.
+        let (native_scenario_id, native_run_id) =
+            insert_scenario_run(&pool, company_id, "risk", "completed").await;
+        let native_report_id = sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO company_scenario_reports(
+                   company_id,scenario_id,run_id,title,markdown,proof
+               ) VALUES($1,$2,$3,'Native report','original',
+                        '{"method":"company_os_native"}'::jsonb)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(native_scenario_id)
+        .bind(native_run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let updated =
+            sqlx::query("UPDATE company_scenario_reports SET markdown='updated' WHERE id=$1")
+                .bind(native_report_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        assert_eq!(updated.rows_affected(), 1);
+        let native_markdown = sqlx::query_scalar::<_, String>(
+            "SELECT markdown FROM company_scenario_reports WHERE id=$1",
+        )
+        .bind(native_report_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(native_markdown, "updated");
+
+        // Company erasure remains possible through the same parent-existence
+        // escape used by the sibling append-only economics triggers.
+        sqlx::query("DELETE FROM companies WHERE id=$1")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let remaining = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM company_scenario_reports WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining, 0);
     }
 }

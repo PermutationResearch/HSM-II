@@ -6,6 +6,33 @@ use uuid::Uuid;
 
 use super::runtime_policy_activation;
 
+fn mapped_memory_injection_enabled(policy: &Value) -> Option<bool> {
+    policy
+        .get("memory_injection_enabled")
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            // Read-only compatibility for already-activated legacy rows. New
+            // imports never write the opaque wrapper.
+            policy
+                .pointer("/hsm_runner_config/memory_injection_enabled")
+                .and_then(Value::as_bool)
+        })
+}
+
+/// Resolve the active policy's actual memory-context switch. `None` preserves
+/// the historical default (memory enabled); an explicit false suppresses the
+/// memory retrieval section in the live worker prompt assembler.
+pub(crate) async fn active_memory_injection_enabled(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<Option<bool>, sqlx::Error> {
+    Ok(
+        runtime_policy_activation::active_runtime_policy_document(pool, company_id)
+            .await?
+            .and_then(|(_, policy)| mapped_memory_injection_enabled(&policy)),
+    )
+}
+
 /// Extract behavioral instructions from an activated policy document.
 pub fn format_policy_for_worker_context(policy: &Value) -> String {
     let mut out = String::new();
@@ -52,15 +79,11 @@ pub fn format_policy_for_worker_context(policy: &Value) -> String {
         ));
     }
 
-    if let Some(harness) = policy.get("hsm_runner_config") {
-        if let Some(mem) = harness
-            .get("memory_injection_enabled")
-            .and_then(|v| v.as_bool())
-        {
-            out.push_str(&format!(
-                "### Harness config (policy)\n\n- memory_injection_enabled: {mem}\n\n"
-            ));
-        }
+    let memory_enabled = mapped_memory_injection_enabled(policy);
+    if let Some(mem) = memory_enabled {
+        out.push_str(&format!(
+            "### Harness config (policy)\n\n- memory_injection_enabled: {mem}\n\n"
+        ));
     }
 
     out
@@ -100,5 +123,12 @@ mod tests {
         let policy = json!({ "prompt_addendum": "Always cite sources." });
         let out = format_policy_for_worker_context(&policy);
         assert!(out.contains("Always cite sources."));
+    }
+
+    #[test]
+    fn applies_only_explicitly_mapped_memory_policy() {
+        let policy = json!({ "memory_injection_enabled": false });
+        let out = format_policy_for_worker_context(&policy);
+        assert!(out.contains("memory_injection_enabled: false"));
     }
 }

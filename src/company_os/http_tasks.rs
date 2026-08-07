@@ -127,6 +127,69 @@ async fn task_mutation_guard_tx(
     Ok((actor, governance))
 }
 
+/// Refuse work assigned upward or sideways across the org chart.
+///
+/// [`task_mutation_guard_tx`] answers "may this principal mutate tasks at all"; it never
+/// sees *who the work lands on*, so until now a builder could open a task owned by its
+/// own manager and nothing objected. This closes that: an actor may direct itself or
+/// anyone inside its `reports_to` subtree, and nothing else.
+///
+/// Two deliberate holes, both of which keep existing single-tier companies working
+/// exactly as they do today:
+///
+///   * an actor that is not a company agent (a runtime binding, an operator token) is
+///     not in the chart, so there is no subtree to bound it by and this does not apply.
+///     Its authority is bounded by delegation scope, as before.
+///   * an unattached agent — `reports_to IS NULL` and no reports — can still only target
+///     itself, which is what it could reach before anyway.
+///
+/// The predicate lives in SQL (`company_agent_can_direct`) rather than here so the task
+/// layer and the sub-delegation trigger cannot disagree about what "inside my subtree"
+/// means.
+async fn enforce_assignment_within_subtree_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    target: Option<&str>,
+    field: &str,
+) -> Result<(), ApiError> {
+    let Some(target) = target.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(());
+    };
+    if target == actor {
+        return Ok(());
+    }
+
+    let allowed: Option<bool> = sqlx::query_scalar(
+        r#"SELECT company_agent_can_direct($1, actor.id, target.id)
+             FROM company_agents actor
+             JOIN company_agents target
+               ON target.company_id = actor.company_id AND target.name = $3
+            WHERE actor.company_id = $1 AND actor.name = $2"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(target)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(task_db_err)?;
+
+    match allowed {
+        // Both ends resolved to company agents and the chart says no.
+        Some(false) => Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "work may only be assigned to yourself or someone who reports to you",
+                "field": field,
+                "actor": actor,
+                "target": target,
+            })),
+        )),
+        // Allowed, or one end is not in the chart at all — see the doc comment.
+        _ => Ok(()),
+    }
+}
+
 /// A task can always be escalated into the human queue by a governed worker,
 /// but only an authenticated active owner/admin may release that gate or make
 /// a direct authoritative state decision. A display name of "admin" is never
@@ -1384,6 +1447,16 @@ async fn create_task(
     let claimed_actor = body.actor.as_deref().unwrap_or("");
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, claimed_actor, "operator").await?;
+    // "a task assignment, not an identity assertion" is exactly why this check belongs
+    // here: being allowed to create a task says nothing about who may be put on it.
+    enforce_assignment_within_subtree_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        body.owner_persona.as_deref(),
+        "owner_persona",
+    )
+    .await?;
     if let Some(execution_task_id) = body.execution_task_id {
         let spawned_by_rule_id: Option<Option<Uuid>> = sqlx::query_scalar(
             "SELECT spawned_by_rule_id FROM tasks WHERE id=$1 AND company_id=$2 FOR SHARE",
@@ -3246,6 +3319,25 @@ async fn create_spawn_rule(
     let mut tx = pool.begin().await.map_err(task_db_err)?;
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, "", "operator").await?;
+    // A spawn rule is an assignment with a delay on it: every task it spawns lands on
+    // `subagent_persona`. Checking only at spawn time would let an upward rule sit in
+    // the table looking legitimate until it fired, so the rule itself is bounded here.
+    // The owner is the authority the rule acts on behalf of when it names a subagent,
+    // falling back to the creating principal when the rule leaves the owner open.
+    let rule_authority = body
+        .owner_persona
+        .as_deref()
+        .map(str::trim)
+        .filter(|owner| !owner.is_empty())
+        .unwrap_or(actor.as_str());
+    enforce_assignment_within_subtree_tx(
+        &mut tx,
+        company_id,
+        rule_authority,
+        Some(persona.as_str()),
+        "subagent_persona",
+    )
+    .await?;
     let row = sqlx::query_as::<_, SpawnRuleRow>(
         r#"INSERT INTO task_spawn_rules
            (company_id, trigger_state, title_pattern, owner_persona, max_subtasks, subagent_persona, handoff_contract, review_contract, active)
@@ -3560,6 +3652,19 @@ async fn post_task_handoff(
             ));
         }
     }
+    // A handoff hands work *to* someone, so it is an assignment and gets the same
+    // bound. Checked against `from_agent` rather than the acting principal: the block
+    // above already established that the actor is either the sender or an owner/admin
+    // acting for it, and it is the sender's position in the chart that decides how far
+    // the work can travel.
+    enforce_assignment_within_subtree_tx(
+        &mut tx,
+        company_id,
+        body.from_agent.trim(),
+        Some(body.to_agent.as_str()),
+        "to_agent",
+    )
+    .await?;
     let task_in_company: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND company_id=$2)")
             .bind(task_id)

@@ -614,7 +614,9 @@ mod tests {
         let reports = reports_to
             .map(|r| format!("reportsTo: {r}\n"))
             .unwrap_or_default();
-        format!("---\nname: {name}\ntitle: {title}\n{reports}skills:\n  - alpha\n---\n\nBriefing for {name}.\n")
+        format!(
+            "---\nname: {name}\ntitle: {title}\n{reports}skills:\n  - alpha\n---\n\nBriefing for {name}.\n"
+        )
     }
 
     /// Builds a pack whose roster forms a valid tree. `orphan` adds one agent whose manager does

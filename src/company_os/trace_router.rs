@@ -800,7 +800,7 @@ fn run_trace_router_train(cmd: &mut std::process::Command) -> Result<std::proces
             Ok(Some(_)) => {
                 break child
                     .wait_with_output()
-                    .map_err(|e| format!("train wait: {e}"))?
+                    .map_err(|e| format!("train wait: {e}"))?;
             }
             Ok(None) if started.elapsed() > timeout => {
                 let _ = child.kill();

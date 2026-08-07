@@ -93,6 +93,7 @@ struct RunRow {
     pass_threshold: f64,
     passed: bool,
     finished_at: String,
+    dataset_content_hash: Option<String>,
 }
 
 async fn list_runs(
@@ -112,7 +113,8 @@ async fn list_runs(
                   error_rate::float8     AS error_rate,
                   pass_threshold::float8 AS pass_threshold,
                   passed,
-                  finished_at::text      AS finished_at
+                  finished_at::text      AS finished_at,
+                  dataset_content_hash
            FROM company_eval_runs
            WHERE company_id = $1
            ORDER BY finished_at DESC
@@ -137,6 +139,7 @@ async fn list_runs(
                 "pass_threshold": r.pass_threshold,
                 "passed": r.passed,
                 "finished_at": r.finished_at,
+                "dataset_content_hash": r.dataset_content_hash,
             })
         })
         .collect();
@@ -964,6 +967,62 @@ async fn delete_kill_criterion(
     Ok(Json(json!({ "disabled": true, "label": label.trim() })))
 }
 
+/// Re-evaluate this company's kill criteria and return the labels of those now
+/// firing.
+///
+/// Kill criteria are the only *absolute* standard in the loop — operator-set,
+/// falsifiable, and not derived from recent performance. Until this existed
+/// they were evaluated by one shell script that printed a warning and carried
+/// on, and no gate read the `firing` column, so a breached criterion changed
+/// nothing. Callers gate on the returned labels; evaluation happens inside the
+/// caller's transaction so the decision reads fresh state rather than a flag
+/// some earlier pass left behind.
+pub async fn evaluate_and_list_firing_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, i32>("SELECT eval_company_kill_criteria($1)")
+        .bind(company_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    sqlx::query_scalar::<_, String>(
+        r#"SELECT label FROM company_eval_kill_criteria
+           WHERE company_id = $1 AND enabled = TRUE AND firing = TRUE
+           ORDER BY label"#,
+    )
+    .bind(company_id)
+    .fetch_all(&mut **tx)
+    .await
+}
+
+/// Evaluate kill criteria for every company that has any enabled, on the
+/// automation tick. Returns (companies_evaluated, companies_with_firing).
+pub async fn kill_criteria_tick(pool: &sqlx::PgPool) -> Result<(u32, u32), sqlx::Error> {
+    let companies: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT DISTINCT company_id FROM company_eval_kill_criteria WHERE enabled = TRUE"#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let (mut evaluated, mut with_firing) = (0u32, 0u32);
+    for company_id in companies {
+        let mut tx = pool.begin().await?;
+        let firing = evaluate_and_list_firing_tx(&mut tx, company_id).await?;
+        tx.commit().await?;
+        evaluated += 1;
+        if !firing.is_empty() {
+            with_firing += 1;
+            tracing::warn!(
+                target: "hsm.eval_packs",
+                %company_id,
+                criteria = ?firing,
+                "kill criteria firing — adoption and promotion are blocked for this company"
+            );
+        }
+    }
+    Ok((evaluated, with_firing))
+}
+
 /// On-demand re-evaluation (the scheduler also calls this after each run).
 async fn evaluate_kill_criteria(
     State(st): State<ConsoleState>,
@@ -1408,6 +1467,315 @@ mod verifier_tests {
         .await
         .expect("review receipt");
         assert_eq!(receipt_count, 1);
+    }
+
+    async fn dataset_hash(pool: &PgPool, company_id: Uuid) -> String {
+        sqlx::query_scalar("SELECT company_eval_dataset_content_hash($1)")
+            .bind(company_id)
+            .fetch_one(pool)
+            .await
+            .expect("dataset hash")
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn dataset_content_hash_pins_enabled_pack_content(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies (slug,display_name) VALUES ('dataset-hash-pin','Dataset Hash Pin') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("company");
+
+        // Deterministic, well-formed, and stable on the empty pack set.
+        let empty = dataset_hash(&pool, company_id).await;
+        assert_eq!(empty.len(), 64);
+        assert!(empty.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(empty, dataset_hash(&pool, company_id).await);
+
+        sqlx::query(
+            "INSERT INTO company_eval_packs (company_id,label,persona,prompt,scorer) VALUES ($1,'task-a','ops','Do the task','answer_keywords')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("pack");
+        let v1 = dataset_hash(&pool, company_id).await;
+        assert_ne!(v1, empty, "adding a pack must change the pin");
+        assert_eq!(v1, dataset_hash(&pool, company_id).await);
+
+        // Content edits move the pin; identity/timestamp churn must not.
+        sqlx::query(
+            "UPDATE company_eval_packs SET prompt='Do the task, carefully' WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("edit");
+        let v2 = dataset_hash(&pool, company_id).await;
+        assert_ne!(v2, v1, "a prompt edit must change the pin");
+        sqlx::query("UPDATE company_eval_packs SET updated_at=now() WHERE company_id=$1")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .expect("touch");
+        assert_eq!(
+            v2,
+            dataset_hash(&pool, company_id).await,
+            "timestamps are not content"
+        );
+
+        // Disabled packs leave the dataset.
+        sqlx::query("UPDATE company_eval_packs SET enabled=false WHERE company_id=$1")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .expect("disable");
+        assert_eq!(dataset_hash(&pool, company_id).await, empty);
+
+        // The run-writer path stamps the same canonical value, and drift is a
+        // ledger query: the pin matches the live hash until content moves.
+        sqlx::query("UPDATE company_eval_packs SET enabled=true WHERE company_id=$1")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .expect("re-enable");
+        let run_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_eval_runs
+               (company_id,candidate,n_tasks,pass_threshold,passed,summary,dataset_content_hash)
+               VALUES ($1,'cand-1',1,0.75,true,'{}'::jsonb,company_eval_dataset_content_hash($1))
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("run insert");
+        let (pinned, drifted): (String, bool) = sqlx::query_as(
+            r#"SELECT dataset_content_hash,
+                      dataset_content_hash IS DISTINCT FROM company_eval_dataset_content_hash(company_id)
+               FROM company_eval_runs WHERE id=$1"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("readback");
+        assert_eq!(pinned, v2);
+        assert!(!drifted, "freshly stamped run must not read as drifted");
+        sqlx::query(
+            "UPDATE company_eval_packs SET prompt='moved after the run' WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("post-run edit");
+        let drifted_now: bool = sqlx::query_scalar(
+            r#"SELECT dataset_content_hash IS DISTINCT FROM company_eval_dataset_content_hash(company_id)
+               FROM company_eval_runs WHERE id=$1"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("drift check");
+        assert!(drifted_now, "a post-run pack edit must surface as drift");
+    }
+
+    async fn seed_scored_run(
+        pool: &PgPool,
+        company_id: Uuid,
+        candidate: &str,
+        score: f64,
+        pinned: bool,
+    ) {
+        sqlx::query(
+            r#"INSERT INTO company_eval_runs
+               (company_id,candidate,n_tasks,mean_score,pass_threshold,passed,summary,dataset_content_hash)
+               VALUES ($1,$2,1,$3,0.75,$4,'{}'::jsonb,
+                       CASE WHEN $5 THEN company_eval_dataset_content_hash($1) END)"#,
+        )
+        .bind(company_id)
+        .bind(candidate)
+        .bind(score)
+        .bind(score >= 0.75)
+        .bind(pinned)
+        .execute(pool)
+        .await
+        .expect("seed run");
+    }
+
+    async fn firing_count(pool: &PgPool, company_id: Uuid) -> i32 {
+        sqlx::query_scalar("SELECT eval_company_kill_criteria($1)")
+            .bind(company_id)
+            .fetch_one(pool)
+            .await
+            .expect("kill criteria eval")
+    }
+
+    /// Kill criteria were pre-registered, evaluated by one shell script that
+    /// printed a warning, and read by no gate. An absolute standard nothing
+    /// consults is a dashboard field, not a standard.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_firing_criterion_is_surfaced_to_the_gates_and_to_the_tick(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies (slug,display_name) VALUES ('kc-enforced','KC Enforced') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("company");
+        sqlx::query(
+            r#"INSERT INTO company_eval_kill_criteria
+               (company_id,label,metric,comparator,threshold,window_n)
+               VALUES ($1,'mean-score-collapse','mean_score','lt',0.5,2)"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("criterion");
+
+        // Not yet breaching: an empty window cannot fire.
+        let mut tx = pool.begin().await.expect("tx");
+        assert!(evaluate_and_list_firing_tx(&mut tx, company_id)
+            .await
+            .expect("firing")
+            .is_empty());
+        tx.commit().await.expect("commit");
+
+        seed_scored_run(&pool, company_id, "cand", 0.2, true).await;
+        seed_scored_run(&pool, company_id, "cand", 0.3, true).await;
+
+        let mut tx = pool.begin().await.expect("tx");
+        let firing = evaluate_and_list_firing_tx(&mut tx, company_id)
+            .await
+            .expect("firing");
+        tx.commit().await.expect("commit");
+        assert_eq!(
+            firing,
+            vec!["mean-score-collapse".to_string()],
+            "the gate must be able to name the breached criterion"
+        );
+
+        // And the tick reaches it without anyone posting to an endpoint.
+        let (evaluated, with_firing) = kill_criteria_tick(&pool).await.expect("tick");
+        assert!(evaluated >= 1);
+        assert!(with_firing >= 1, "the tick must see the breach");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn kill_criteria_windows_are_scoped_to_the_current_dataset(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies (slug,display_name) VALUES ('kc-dataset-scope','KC Dataset Scope') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("company");
+        sqlx::query(
+            r#"INSERT INTO company_eval_kill_criteria
+               (company_id,label,metric,comparator,threshold,window_n)
+               VALUES ($1,'mean-score-collapse','mean_score','lt',0.5,2)"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("criterion");
+
+        // Two breaching runs on the current dataset → fires.
+        seed_scored_run(&pool, company_id, "cand", 0.2, true).await;
+        seed_scored_run(&pool, company_id, "cand", 0.3, true).await;
+        assert_eq!(
+            firing_count(&pool, company_id).await,
+            1,
+            "full breaching window must fire"
+        );
+
+        // Editing the pack set moves the dataset hash: old breaches are not
+        // evidence about the new dataset — the window starves and un-fires.
+        sqlx::query(
+            "INSERT INTO company_eval_packs (company_id,label,persona,prompt,scorer) VALUES ($1,'task-a','ops','Do the task','answer_keywords')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("pack edit");
+        assert_eq!(
+            firing_count(&pool, company_id).await,
+            0,
+            "dataset change must reset the window"
+        );
+
+        // A legacy (NULL-pin) run plus one fresh run is still only half a
+        // window — legacy rows never match an instrument.
+        seed_scored_run(&pool, company_id, "cand", 0.1, false).await;
+        seed_scored_run(&pool, company_id, "cand", 0.2, true).await;
+        assert_eq!(
+            firing_count(&pool, company_id).await,
+            0,
+            "legacy rows must not fill the window"
+        );
+
+        // A second fresh breaching run completes the window → fires again.
+        seed_scored_run(&pool, company_id, "cand", 0.3, true).await;
+        assert_eq!(
+            firing_count(&pool, company_id).await,
+            1,
+            "fresh full window must fire"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn promotion_gate_rejects_cross_dataset_comparisons(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies (slug,display_name) VALUES ('promo-dataset-scope','Promo Dataset Scope') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("company");
+
+        // Baseline measured on the original pack set…
+        seed_scored_run(&pool, company_id, "iter-base", 0.80, true).await;
+        // …then the pack set changes, and the candidate is measured on the new one.
+        sqlx::query(
+            "INSERT INTO company_eval_packs (company_id,label,persona,prompt,scorer) VALUES ($1,'task-a','ops','Do the task','answer_keywords')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("pack edit");
+        seed_scored_run(&pool, company_id, "iter-cand", 0.95, true).await;
+
+        let gate = |cand: &'static str, base: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let id: Uuid = sqlx::query_scalar("SELECT eval_company_promotion_gate($1,$2,$3)")
+                    .bind(company_id)
+                    .bind(cand)
+                    .bind(base)
+                    .fetch_one(&pool)
+                    .await
+                    .expect("gate");
+                sqlx::query_as::<_, (String, SqlxJson<Value>)>(
+                    "SELECT decision, gate_reasons FROM company_eval_promotions WHERE id=$1",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .expect("decision")
+            }
+        };
+
+        // Different dataset pins → hard reject, even though the candidate
+        // scores higher (a cross-instrument comparison is meaningless).
+        let (decision, reasons) = gate("iter-cand", "iter-base").await;
+        assert_eq!(decision, "reject");
+        assert_eq!(reasons.0["cross_dataset"], json!(true));
+        assert_eq!(reasons.0["cross_scorer_version"], json!(false));
+
+        // Re-measure the baseline on the current pack set: same instrument,
+        // no regression → the gate moves past validity to the review holds.
+        seed_scored_run(&pool, company_id, "iter-base", 0.85, true).await;
+        let (decision, reasons) = gate("iter-cand", "iter-base").await;
+        assert_ne!(
+            decision, "reject",
+            "same-dataset comparison must not reject"
+        );
+        assert_eq!(reasons.0["cross_dataset"], json!(false));
     }
 }
 

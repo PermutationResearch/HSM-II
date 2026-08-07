@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
+use super::quality_ratchet::BoundVerdict;
 use super::separate_verifier;
 use super::work_package_governance::AuthenticatedCompanyAgent;
 
@@ -193,11 +194,21 @@ pub fn validate_ship_artifact_meta(
 }
 
 /// Improvement-run / harness promotion bundle: trace + re-test + metric movement.
+///
+/// `baseline` is supplied by whoever opened the improvement run, and
+/// `metrics.improved` is likewise self-asserted — so on their own these check
+/// that the candidate beat a number the proposer chose. `ratchet` is the
+/// independent half: the best value this company has actually demonstrated for
+/// the same primary metric, which no proposer can restate. A promotion must
+/// satisfy both, and the ratchet is checked even when the proposer asserts
+/// `improved: true`, because that assertion is precisely what a drifting
+/// baseline makes cheap.
 pub fn require_promotion_evidence(
     baseline: &Value,
     candidate: &Value,
     metrics: &Value,
     gate: &Value,
+    ratchet: &BoundVerdict,
 ) -> Result<(), (StatusCode, Json<Value>)> {
     if !strict_enforcement_enabled() {
         return Ok(());
@@ -249,6 +260,23 @@ pub fn require_promotion_evidence(
                 "candidate": candidate.get(primary_metric_key(gate)),
                 "metric_delta": metrics.get("metric_delta"),
                 "improved": metrics.get("improved"),
+            }),
+        ));
+    }
+
+    // Improving on a self-declared baseline is not the same as being good. A
+    // run can beat the number it nominated and still sit below what this
+    // company has already demonstrated it can do.
+    if !ratchet.passes() {
+        return Err(gate_error(
+            "promotion_quality_ratchet",
+            &ratchet.refusal_reason().unwrap_or_else(|| {
+                "Promotion candidate is below the demonstrated quality floor".to_string()
+            }),
+            json!({
+                "primary_metric": primary_metric_key(gate),
+                "candidate": candidate.get(primary_metric_key(gate)),
+                "quality_ratchet": ratchet.as_evidence(),
             }),
         ));
     }
@@ -434,15 +462,67 @@ mod tests {
         let gate = json!({ "primary_metric": "score" });
         let baseline = json!({ "score": 0.5 });
         let candidate = json!({ "score": 0.6, "source_run_id": "r1" });
+        let unbounded = BoundVerdict::Unbounded;
         let metrics_fail = json!({ "retest_passed": false });
-        assert!(require_promotion_evidence(&baseline, &candidate, &metrics_fail, &gate).is_err());
+        assert!(
+            require_promotion_evidence(&baseline, &candidate, &metrics_fail, &gate, &unbounded)
+                .is_err()
+        );
         let metrics_ok = json!({
             "retest_passed": true,
             "trace_id": "t1",
             "improved": true,
             "metric_delta": 0.1
         });
-        assert!(require_promotion_evidence(&baseline, &candidate, &metrics_ok, &gate).is_ok());
+        assert!(
+            require_promotion_evidence(&baseline, &candidate, &metrics_ok, &gate, &unbounded)
+                .is_ok()
+        );
+        std::env::remove_var("HSM_PROMOTION_GATES_STRICT");
+    }
+
+    #[test]
+    fn a_self_declared_baseline_cannot_buy_a_promotion_below_the_ratchet() {
+        std::env::set_var("HSM_PROMOTION_GATES_STRICT", "1");
+        let gate = json!({ "primary_metric": "score" });
+        // The proposer nominates a baseline it has already beaten and asserts
+        // improvement — both of which it controls. Under the old signature
+        // this promoted.
+        let baseline = json!({ "score": 0.40 });
+        let candidate = json!({ "score": 0.55, "source_run_id": "r1" });
+        let metrics = json!({
+            "retest_passed": true,
+            "trace_id": "t1",
+            "improved": true,
+            "metric_delta": 0.15
+        });
+        assert!(
+            metric_improved(&baseline, &candidate, &metrics, &gate),
+            "the relative gate is satisfied — that is the whole problem"
+        );
+
+        let below = BoundVerdict::Below {
+            bound: 0.90,
+            floor: 0.85,
+            value: 0.55,
+        };
+        let err = require_promotion_evidence(&baseline, &candidate, &metrics, &gate, &below)
+            .expect_err("must refuse a candidate below the demonstrated floor");
+        assert_eq!(err.1 .0["error"], "promotion_quality_ratchet");
+
+        // An eval-pack edit leaves no comparable bound. That is missing
+        // evidence, not a clean slate, so it must not promote either.
+        let unverified = BoundVerdict::NoComparableEvidence {
+            carried: super::super::quality_ratchet::CarriedBound {
+                value: 0.90,
+                dataset_content_hash: "b".repeat(64),
+            },
+        };
+        assert!(
+            require_promotion_evidence(&baseline, &candidate, &metrics, &gate, &unverified)
+                .is_err(),
+            "an instrument change must not clear the standard"
+        );
         std::env::remove_var("HSM_PROMOTION_GATES_STRICT");
     }
 

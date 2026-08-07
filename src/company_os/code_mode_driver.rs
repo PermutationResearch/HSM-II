@@ -255,7 +255,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                     return failed(
                         started_at,
                         &format!("failed to encode tool metadata: {error}"),
-                    )
+                    );
                 }
             }
         }
@@ -1034,7 +1034,7 @@ mod tests {
                 let is_error = match self.outcome {
                     ScriptedOutcome::Result { is_error } => is_error,
                     ScriptedOutcome::TransportError => {
-                        return Err("scripted transport failure".to_owned())
+                        return Err("scripted transport failure".to_owned());
                     }
                 };
                 Ok(hsm_agent_tools::mcp_protocol::McpToolCallResult {
