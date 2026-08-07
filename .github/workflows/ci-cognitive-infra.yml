@@ -53,11 +53,24 @@ jobs:
         run: node --test scripts/shared-tree-doctor.test.mjs
       - name: Runtime inventory and kernel dependency contract
         run: node scripts/runtime-inventory-contract.mjs
+      # The three ledger contracts below are documentation gates: they fail on a
+      # stale line budget or an unaccounted removal row, neither of which says
+      # anything about whether the code works. They ran BEFORE the test step and
+      # a failing step ends the job, so on 2026-08-06 forty stale budgets meant
+      # `cargo test --lib` never executed at all and the run reported no test
+      # signal whatsoever.
+      #
+      # `!cancelled()` keeps every gate hard-failing -- the job is still red if a
+      # contract fails -- while making sure the tests always get to speak. Not
+      # `always()`, which would also run them after a manual cancellation.
       - name: Runtime removal ledger contract
+        if: ${{ !cancelled() }}
         run: node scripts/runtime-removal-ledger-contract.mjs
       - name: Reality proof ledger contract
+        if: ${{ !cancelled() }}
         run: node scripts/reality-proof-ledger-contract.mjs
       - name: Run library tests
+        if: ${{ !cancelled() }}
         run: cargo test --lib
 
   smoke-offline:
@@ -85,6 +98,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Tokio runtime baseline (fast, correctness + flakiness gate)
         run: cargo run --bin runtime_baseline -- --fast
+
+  asupersync-candidate:
+    # Removable nightly-only candidate lane. This proves dependency/toolchain
+    # compatibility and candidate correctness; it does not promote the runtime.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly-2026-07-28
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: asupersync-candidate
+      - name: Candidate dependency and root feature check
+        run: node scripts/company-os-asupersync-runtime-check.mjs
+      - name: Candidate adapter contract
+        run: cargo +nightly-2026-07-28 test --manifest-path crates/hsm-asupersync-runtime-adapter/Cargo.toml
+      - name: Candidate runtime baseline (fast correctness gate only)
+        run: >-
+          cargo +nightly-2026-07-28 run --bin runtime_baseline
+          --features asupersync-runtime -- --fast
+          --runtime asupersync-candidate --workers 8
+          --comparison-session ci-candidate-correctness
+          --out runs/runtime-candidate-ci.json
 
   smoke-provider-matrix:
     runs-on: ubuntu-latest
