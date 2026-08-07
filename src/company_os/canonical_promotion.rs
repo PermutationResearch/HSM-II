@@ -25,7 +25,7 @@
 //! returned by `git rev-parse --show-toplevel` from the process cwd.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
     Json, Router,
@@ -462,10 +462,21 @@ fn default_promoted_by() -> String {
 /// Gate: requires at least one `governance_events` row referencing this entry,
 /// or `force: true` from a human operator. On success, writes the entry to
 /// `docs/company-os/decisions/` and stamps `canonical_at` + `canonical_doc_path`.
+/// hsm-i8b4: handler-owned admission, in the durable-claim shape the registry's
+/// contract allows for external effects. This route cannot put everything in one
+/// transaction — it writes a file and commits it to git between the claim and the
+/// settle, and a database transaction must not be held across that I/O. So the
+/// authority lock and the revalidation go on the transaction that commits the
+/// CLAIM, exactly as `HANDLER_OWNED_ADMISSION_ROUTES` documents: the claim is the
+/// serialized mutation, and `finish_tx` only settles a claim this worker already
+/// proved it owns. Previously the central guard held a connection across all of
+/// it — including the git I/O — while this handler took two more from the same
+/// bounded pool.
 async fn promote_memory_to_canonical(
     State(st): State<ConsoleState>,
     Path((company_id, entry_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PromoteToCanonicalBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -473,6 +484,17 @@ async fn promote_memory_to_canonical(
     };
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_MEMORY).await?;
+    // Deliberately NOT `revalidate_mutation_admission_tx` on top of what follows.
+    // That helper requires a delegation for the scope, but this route is
+    // admin-OR-delegated by design, and it already revalidates identity, scope
+    // and delegation in this same transaction three statements down:
+    // `resolve_principal_tx`, the `auth.is_none()` refusal, `governance_context_tx`
+    // on SCOPE_MEMORY, and the owner/admin-or-delegated check. Adding the helper
+    // imposed a stricter rule than the route intends and refused an owner with
+    // 403 before the promotion could run. Per hsm-5w6j the handler-owned
+    // criterion is lock ownership, which the line above satisfies.
     let (actor, auth) = resolve_principal_tx(
         &mut tx,
         company_id,
@@ -1172,6 +1194,11 @@ mod governance_tests {
             State(state),
             Path((company_id, entry_id)),
             HeaderMap::new(),
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "test-admission".to_string(),
+                platform_authority: false,
+            }),
             Json(PromoteToCanonicalBody {
                 promoted_by: "attacker".into(),
                 kind: None,
@@ -1250,6 +1277,17 @@ mod governance_tests {
             State(state),
             Path((company_id, entry_id)),
             headers,
+            // The actor must be the one the presented token resolves to.
+            // `revalidate_mutation_admission_tx` re-derives the principal from
+            // these same headers and refuses a mismatch with 403 — which is what
+            // the middleware guarantees in production, where both sides are built
+            // from one request. A made-up actor here would only be testing the
+            // refusal path, never reaching the git failure this case is about.
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "owner".to_string(),
+                platform_authority: false,
+            }),
             Json(PromoteToCanonicalBody {
                 promoted_by: "owner".into(),
                 kind: None,

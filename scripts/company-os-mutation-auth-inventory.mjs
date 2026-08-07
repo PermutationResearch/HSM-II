@@ -616,7 +616,57 @@ const REVALIDATION_EQUIVALENTS = [
 // the class does not qualify a route because of its name, it qualifies because the
 // helper still reaches the primitives that make the class an authority model at all.
 // A class whose helper stops doing that fails the gate and takes its routes with it.
+// A class property used to be provable by reading Rust alone. hsm-7pr8 slice 2
+// revoked UPDATE from the runtime role, and `SELECT ... FOR SHARE` needs that
+// privilege, so several inline row locks had to move into SECURITY DEFINER
+// routines. The lock did not weaken -- it changed address -- but a check that
+// greps Rust for `FOR SHARE` cannot see it any more and reports the class as
+// broken.
+//
+// This proves the property at its new address instead of trusting the call:
+// the routine must BE DEFINED in a migration and its body must still contain the
+// lock. Deleting `FOR SHARE` from the SQL fails the gate exactly as deleting it
+// from the Rust used to. Duck-typed as a RegExp (`test`/`toString`) so it drops
+// into a `requires` array unchanged.
+const migrationSql = readdirSync(join(root, 'migrations'))
+  .filter((name) => name.endsWith('.sql'))
+  .map((name) => readFileSync(join(root, 'migrations', name), 'utf8'))
+  .join('\n')
+
+const definerBackedProperty = ({ call, routine, proof }) => {
+  const body = new RegExp(
+    `CREATE OR REPLACE FUNCTION public\\.${routine}\\b[\\s\\S]*?\\$\\$([\\s\\S]*?)\\$\\$`,
+  ).exec(migrationSql)
+  const provenInSql = Boolean(body) && proof.test(body[1])
+  return {
+    test: (source) => call.test(source) && provenInSql,
+    toString: () => `${routine}() with ${proof} in its migration body`,
+  }
+}
+
+// `requires` entries are ORed across the reachable bodies, not across patterns,
+// so an either/or property needs to be one pattern.
+const eitherProperty = (...patterns) => ({
+  test: (source) => patterns.some((pattern) => pattern.test(source)),
+  toString: () => patterns.map(String).join(' OR '),
+})
+
 const REVALIDATION_CLASSES = [
+  {
+    name: 'executor-credential',
+    // A registered daemon presenting a server-only executor credential bound to
+    // exactly one tenant. Strictly STRONGER than agent-principal, which it
+    // composes: the credential check gates entry, then the agent-principal
+    // helper (verified as its own class below) binds the presented token to a
+    // live agent row. Not delegation-scoped — a daemon acts as itself, and
+    // demanding a delegation would 403 the supervision loops.
+    helpers: ['authenticate_executor_tx'],
+    requires: [
+      /trusted_executor_for_company\s*\(/,
+      /require_company_agent_principal_tx\s*\(/,
+    ],
+    describe: 'tenant-bound executor credential composed with the agent-principal binding',
+  },
   {
     name: 'admin-only',
     // Two helpers, one authority model. Both resolve an admin principal and then
@@ -633,6 +683,11 @@ const REVALIDATION_CLASSES = [
   {
     name: 'agent-principal',
     helpers: ['require_company_agent_principal_tx'],
+    // See `definerBackedProperty` below for why the share lock may now live in
+    // SQL: hsm-7pr8 slice 2 revoked the UPDATE privilege an inline `FOR SHARE`
+    // needs, so the lock moved into a SECURITY DEFINER routine. The property is
+    // still verified -- against the migration that defines the routine -- rather
+    // than trusted because the call is present.
     // Stronger than the generic triple on identity, and deliberately not
     // delegation-scoped: the principal acts as ITSELF, so there is no grantor to
     // consult. It must (a) resolve the principal, (b) insist the auth mode is an
@@ -646,7 +701,14 @@ const REVALIDATION_CLASSES = [
       // match for that literal stays true even after the guard is deleted. Match
       // the comparison that does the refusing.
       /!=\s*Some\("principal_token"\)/,
-      /FOR SHARE OF token,agent/,
+      eitherProperty(
+        /FOR SHARE OF token,agent/,
+        definerBackedProperty({
+          call: /company_principal_agent_lock\s*\(/,
+          routine: 'company_principal_agent_lock',
+          proof: /FOR SHARE OF token, agent/,
+        }),
+      ),
     ],
     describe: 'token-mode required plus a share-locked active company_agent binding',
   },

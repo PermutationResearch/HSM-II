@@ -71,15 +71,23 @@ impl std::fmt::Display for CorrelationError {
     }
 }
 
+async fn set_tenant_context_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 async fn begin_correlation_transaction(
     pool: &PgPool,
     company_id: Uuid,
 ) -> Result<Transaction<'_, Postgres>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT company_set_tenant_context($1)")
-        .bind(company_id)
-        .execute(&mut *tx)
-        .await?;
+    set_tenant_context_tx(&mut tx, company_id).await?;
     Ok(tx)
 }
 
@@ -129,15 +137,19 @@ async fn fetch_correlation_tx(
 /// tuple replay with changed evidence is refused. A new link mints an
 /// `authored_bead_link` receipt in the same transaction and binds it to the
 /// row, so even the link itself is receipt-backed.
-pub async fn link_bead_to_task(
-    pool: &PgPool,
+/// The link itself, on a caller-owned transaction. hsm-i8b4: `post_link` has to
+/// perform this write inside the same transaction that took the canonical
+/// authority lock, or the lock is released before the DML it is meant to
+/// serialize. Callers that own no transaction keep using [`link_bead_to_task`].
+pub async fn link_bead_to_task_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     bead_id: &str,
     task_id: Uuid,
     provenance: &str,
     created_by: &str,
 ) -> Result<(BeadCorrelation, bool), CorrelationError> {
-    let mut tx = begin_correlation_transaction(pool, company_id).await?;
+    set_tenant_context_tx(tx, company_id).await?;
     let result = sqlx::query(
         r#"SELECT correlation_id,created
              FROM company_runtime_link_bead_to_task($1,$2,$3,$4,$5)"#,
@@ -147,14 +159,28 @@ pub async fn link_bead_to_task(
     .bind(task_id)
     .bind(provenance)
     .bind(created_by)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(correlation_procedure_error)?;
     let correlation_id: Uuid = result.get("correlation_id");
     let created: bool = result.get("created");
-    let correlation = fetch_correlation_tx(&mut tx, company_id, correlation_id).await?;
-    tx.commit().await?;
+    let correlation = fetch_correlation_tx(tx, company_id, correlation_id).await?;
     Ok((correlation, created))
+}
+
+pub async fn link_bead_to_task(
+    pool: &PgPool,
+    company_id: Uuid,
+    bead_id: &str,
+    task_id: Uuid,
+    provenance: &str,
+    created_by: &str,
+) -> Result<(BeadCorrelation, bool), CorrelationError> {
+    let mut tx = begin_correlation_transaction(pool, company_id).await?;
+    let outcome =
+        link_bead_to_task_tx(&mut tx, company_id, bead_id, task_id, provenance, created_by).await?;
+    tx.commit().await?;
+    Ok(outcome)
 }
 
 /// Stamp a bead completion from a finished run. Atomic and idempotent: the
@@ -614,16 +640,45 @@ struct LinkBody {
     actor: Option<String>,
 }
 
+/// hsm-i8b4: handler-owned admission. This used to resolve the principal in one
+/// transaction, COMMIT it, and then hand `pool` to `link_bead_to_task`, which
+/// acquired a second connection — while the central guard was still holding a
+/// third plus the company advisory lock. Under a bounded pool that is the
+/// starvation shape hsm-20f exists to remove. The lock, the revalidation and the
+/// link now share one transaction, so the route can be registered handler-owned
+/// and the guard hands its connection back before this runs.
 async fn post_link(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<LinkBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let provenance = body.provenance.as_deref().unwrap_or("console").trim();
+    let provenance = if provenance.is_empty() {
+        "console"
+    } else {
+        provenance
+    };
+
     let mut tx = pool.begin().await.map_err(internal)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let (actor, _auth) = resolve_principal_tx(
         &mut tx,
         company_id,
@@ -632,16 +687,8 @@ async fn post_link(
         "operator",
     )
     .await?;
-    tx.commit().await.map_err(internal)?;
-
-    let provenance = body.provenance.as_deref().unwrap_or("console").trim();
-    let provenance = if provenance.is_empty() {
-        "console"
-    } else {
-        provenance
-    };
-    let (row, created) = link_bead_to_task(
-        pool,
+    let (row, created) = link_bead_to_task_tx(
+        &mut tx,
         company_id,
         body.bead_id.trim(),
         body.task_id,
@@ -650,6 +697,7 @@ async fn post_link(
     )
     .await
     .map_err(correlation_error)?;
+    tx.commit().await.map_err(internal)?;
     Ok((
         if created {
             StatusCode::CREATED
@@ -668,16 +716,34 @@ struct CompleteBody {
     actor: Option<String>,
 }
 
+/// hsm-i8b4: handler-owned admission, for the same reason as [`post_link`] —
+/// the completion stamp must commit in the transaction that holds the authority
+/// lock, not on a connection taken after that transaction was released.
 async fn post_complete(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<CompleteBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     let mut tx = pool.begin().await.map_err(internal)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let (actor, _auth) = resolve_principal_tx(
         &mut tx,
         company_id,
@@ -686,12 +752,14 @@ async fn post_complete(
         "operator",
     )
     .await?;
-    tx.commit().await.map_err(internal)?;
-
+    set_tenant_context_tx(&mut tx, company_id)
+        .await
+        .map_err(|error| correlation_error(CorrelationError::from(error)))?;
     let (row, stamped) =
-        stamp_completion(pool, company_id, body.bead_id.trim(), body.run_id, &actor)
+        stamp_completion_tx(&mut tx, company_id, body.bead_id.trim(), body.run_id, &actor)
             .await
             .map_err(correlation_error)?;
+    tx.commit().await.map_err(internal)?;
     Ok((
         if stamped {
             StatusCode::CREATED

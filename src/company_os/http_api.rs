@@ -1035,6 +1035,26 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
         "POST",
         "/api/company/companies/*/quality-ratchet/release",
     ),
+    // hsm-i8b4: both bead-correlation writes. Each used to resolve its principal
+    // in one transaction, commit it, then hand the pool to a helper that took
+    // another connection while the central guard still held one plus the company
+    // advisory lock — the bounded-pool starvation shape. They now take the
+    // authority lock, revalidate, and commit their DML in a single transaction
+    // via `link_bead_to_task_tx` / `stamp_completion_tx`.
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/beads/correlations"),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/beads/correlations/complete",
+    ),
+    // hsm-i8b4: canonical promotion, in the durable-claim shape this list's
+    // contract allows. It writes a file and commits it to git between claim and
+    // settle, so it cannot hold one transaction throughout; the authority lock
+    // sits on the transaction that commits the claim, and the settle only closes
+    // a claim this worker already proved it owns.
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/memory/*/promote-to-canonical",
+    ),
 ];
 
 /// Deliberately a separate match kind from [`MutationScopeRule`]. Scope rules are intentionally
