@@ -77,8 +77,47 @@ pub async fn connect_optional_for_migration() -> anyhow::Result<Option<PgPool>> 
     })?;
     let pool =
         connect_role_url(MIGRATION_URL, &url, 2, "hsm_company_migration_owner", true).await?;
-    sqlx::migrate!("../../migrations").run(&pool).await?;
+    let migrator = sqlx::migrate!("../../migrations");
+    guard_unpublished_migrations(&migrator, &pool).await?;
+    migrator.run(&pool).await?;
     Ok(Some(pool))
+}
+
+/// Refuse to advance shared schema with a migration that is not on origin/main.
+///
+/// Bead hsm-vmuz. The database only ratchets forward: once a migration is
+/// applied, `sqlx` refuses to start any binary whose embedded set lacks it. So a
+/// lane auto-migrating from its own working tree takes down every other lane,
+/// including main. Only PENDING migrations are judged — applying is the
+/// irreversible half, and flagging an already-applied one would wedge every
+/// lane permanently instead of just the one that made the mistake.
+async fn guard_unpublished_migrations(
+    migrator: &sqlx::migrate::Migrator,
+    pool: &PgPool,
+) -> anyhow::Result<()> {
+    // A database that has never been migrated has no `_sqlx_migrations` table.
+    // That is not an error here: it means nothing is applied yet, so every
+    // embedded migration is pending and every one of them gets judged.
+    let applied: std::collections::BTreeSet<i64> =
+        sqlx::query_scalar::<_, i64>("SELECT version FROM _sqlx_migrations")
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+    let pending: std::collections::BTreeSet<i64> = migrator
+        .iter()
+        .map(|migration| migration.version)
+        .filter(|version| !applied.contains(version))
+        .collect();
+
+    let blocked = crate::migration_provenance::unpublished_pending(&pending);
+    anyhow::ensure!(
+        blocked.is_empty(),
+        "{}",
+        crate::migration_provenance::refusal_message(&blocked)
+    );
+    Ok(())
 }
 
 async fn connect_optional_pools_with_migrations(
@@ -121,9 +160,10 @@ async fn connect_optional_pools_with_migrations(
             .expect("migration URL checked when auto-migration is enabled");
         let migration_pool =
             connect_role_url(MIGRATION_URL, url, 2, "hsm_company_migration_owner", true).await?;
-        sqlx::migrate!("../../migrations")
-            .run(&migration_pool)
-            .await?;
+        let migrator = sqlx::migrate!("../../migrations");
+        // Judged before `run`, so a refusal leaves the shared schema untouched.
+        guard_unpublished_migrations(&migrator, &migration_pool).await?;
+        migrator.run(&migration_pool).await?;
         migration_pool.close().await;
     }
 
