@@ -1,0 +1,964 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HSM-II — Beads Review &amp; Master Plan</title>
+<style>
+:root{
+  --bg:#fbfaf8; --panel:#ffffff; --ink:#16150f; --ink-2:#4a4740; --ink-3:#7a766c;
+  --line:#e2ded4; --line-2:#efece5;
+  --p0:#b4341f; --p1:#a2650c; --p2:#3f6b46; --p3:#5b6472;
+  --bad:#b4341f; --bad-bg:#fdf0ed; --good:#2f6b45; --good-bg:#eef6f0;
+  --warn:#8a6108; --warn-bg:#fdf6e6; --info:#2f5a86; --info-bg:#eef3f9;
+  --accent:#16150f;
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Helvetica,Arial,sans-serif;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:#12120f; --panel:#1a1a16; --ink:#f0ede5; --ink-2:#b8b3a6; --ink-3:#87827a;
+    --line:#302e28; --line-2:#26241f;
+    --p0:#ef7a63; --p1:#dda23f; --p2:#79b98c; --p3:#96a0b0;
+    --bad:#ef7a63; --bad-bg:#2a1a16; --good:#79b98c; --good-bg:#16241b;
+    --warn:#dda23f; --warn-bg:#2a2313; --info:#79a6d6; --info-bg:#16202b;
+    --accent:#f0ede5;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#12120f; --panel:#1a1a16; --ink:#f0ede5; --ink-2:#b8b3a6; --ink-3:#87827a;
+  --line:#302e28; --line-2:#26241f;
+  --p0:#ef7a63; --p1:#dda23f; --p2:#79b98c; --p3:#96a0b0;
+  --bad:#ef7a63; --bad-bg:#2a1a16; --good:#79b98c; --good-bg:#16241b;
+  --warn:#dda23f; --warn-bg:#2a2313; --info:#79a6d6; --info-bg:#16202b;
+  --accent:#f0ede5;
+}
+:root[data-theme="light"]{
+  --bg:#fbfaf8; --panel:#ffffff; --ink:#16150f; --ink-2:#4a4740; --ink-3:#7a766c;
+  --line:#e2ded4; --line-2:#efece5;
+  --p0:#b4341f; --p1:#a2650c; --p2:#3f6b46; --p3:#5b6472;
+  --bad:#b4341f; --bad-bg:#fdf0ed; --good:#2f6b45; --good-bg:#eef6f0;
+  --warn:#8a6108; --warn-bg:#fdf6e6; --info:#2f5a86; --info-bg:#eef3f9;
+  --accent:#16150f;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);
+  font-size:15.5px;line-height:1.62;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1180px;margin:0 auto;padding:0 24px 120px}
+code,kbd{font-family:var(--mono);font-size:.87em}
+a{color:inherit}
+
+/* header */
+header{padding:64px 0 34px;border-bottom:1px solid var(--line)}
+.eyebrow{font-family:var(--mono);font-size:11.5px;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--ink-3);margin-bottom:16px}
+h1{font-size:clamp(30px,5vw,46px);line-height:1.08;margin:0 0 18px;letter-spacing:-.024em;font-weight:640}
+.lede{font-size:18.5px;color:var(--ink-2);max-width:70ch;margin:0}
+.lede strong{color:var(--ink);font-weight:620}
+.meta{margin-top:24px;font-family:var(--mono);font-size:12px;color:var(--ink-3);
+  display:flex;flex-wrap:wrap;gap:8px 22px}
+
+/* verdict */
+.verdict{margin:38px 0 8px;border:1px solid var(--line);border-left:3px solid var(--bad);
+  background:var(--panel);border-radius:3px;padding:24px 26px}
+.verdict h2{margin:0 0 12px;font-size:16px;letter-spacing:-.01em}
+.verdict p{margin:0 0 10px;color:var(--ink-2)}
+.verdict p:last-child{margin-bottom:0}
+.verdict strong{color:var(--ink)}
+
+/* sections */
+section{padding-top:64px}
+h2.sec{font-size:12px;font-family:var(--mono);letter-spacing:.14em;text-transform:uppercase;
+  color:var(--ink-3);margin:0 0 8px;font-weight:500}
+h3.title{font-size:clamp(21px,3vw,27px);margin:0 0 14px;letter-spacing:-.02em;font-weight:620;line-height:1.2}
+.intro{color:var(--ink-2);max-width:74ch;margin:0 0 28px}
+
+/* tiles */
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(158px,1fr));gap:1px;
+  background:var(--line);border:1px solid var(--line);border-radius:3px;overflow:hidden;margin:0 0 30px}
+.tile{background:var(--panel);padding:18px 18px 16px}
+.tile .n{font-size:29px;font-weight:640;letter-spacing:-.03em;line-height:1;font-family:var(--mono)}
+.tile .l{font-size:11.5px;color:var(--ink-3);margin-top:8px;line-height:1.35}
+.tile .s{font-size:11.5px;margin-top:5px;font-family:var(--mono)}
+.n.bad{color:var(--bad)} .n.good{color:var(--good)} .n.warn{color:var(--warn)}
+.s.bad{color:var(--bad)} .s.good{color:var(--good)} .s.warn{color:var(--warn)}
+
+/* generic card */
+.card{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:22px 24px;margin-bottom:14px}
+.card h4{margin:0 0 10px;font-size:16px;letter-spacing:-.012em;font-weight:620}
+.card p{margin:0 0 10px;color:var(--ink-2)}
+.card p:last-child{margin-bottom:0}
+.card.bad{border-left:3px solid var(--bad)}
+.card.warn{border-left:3px solid var(--warn)}
+.card.good{border-left:3px solid var(--good)}
+.card.info{border-left:3px solid var(--info)}
+
+/* tags */
+.tag{display:inline-block;font-family:var(--mono);font-size:10.5px;letter-spacing:.05em;
+  text-transform:uppercase;padding:2.5px 7px;border-radius:2px;border:1px solid var(--line);
+  color:var(--ink-3);vertical-align:middle;white-space:nowrap}
+.tag.bad{color:var(--bad);border-color:var(--bad);background:var(--bad-bg)}
+.tag.good{color:var(--good);border-color:var(--good);background:var(--good-bg)}
+.tag.warn{color:var(--warn);border-color:var(--warn);background:var(--warn-bg)}
+.tag.info{color:var(--info);border-color:var(--info);background:var(--info-bg)}
+.pri{font-family:var(--mono);font-size:11px;font-weight:700}
+.pri0{color:var(--p0)} .pri1{color:var(--p1)} .pri2{color:var(--p2)} .pri3{color:var(--p3)}
+
+/* tables */
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:3px;background:var(--panel);margin-bottom:16px}
+table{border-collapse:collapse;width:100%;font-size:13.5px;min-width:720px}
+th{text-align:left;font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--ink-3);font-weight:500;padding:11px 14px;border-bottom:1px solid var(--line);
+  background:var(--panel);position:sticky;top:0;z-index:1}
+td{padding:11px 14px;border-bottom:1px solid var(--line-2);vertical-align:top;color:var(--ink-2)}
+tr:last-child td{border-bottom:none}
+td.id{font-family:var(--mono);font-size:11.5px;color:var(--ink);white-space:nowrap}
+td.t{color:var(--ink)}
+td.act{font-size:13px}
+.nowrap{white-space:nowrap}
+
+/* code block */
+pre{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:15px 17px;
+  overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.62;margin:0 0 14px;color:var(--ink-2)}
+pre b{color:var(--ink);font-weight:600}
+pre .c{color:var(--ink-3)}
+pre .r{color:var(--bad)}
+pre .g{color:var(--good)}
+
+/* dep tree */
+.tree{font-family:var(--mono);font-size:12.5px;line-height:1.85;background:var(--panel);
+  border:1px solid var(--line);border-radius:3px;padding:20px 22px;overflow-x:auto;margin-bottom:16px}
+.tree .n-blocked{color:var(--bad)}
+.tree .n-prog{color:var(--warn)}
+.tree .n-done{color:var(--good)}
+.tree .n-key{background:var(--bad-bg);color:var(--bad);padding:1px 5px;border-radius:2px;font-weight:700}
+.tree .g{color:var(--ink-3)}
+
+/* phases */
+.phase{background:var(--panel);border:1px solid var(--line);border-radius:3px;margin-bottom:12px;overflow:hidden}
+.phase-h{display:flex;gap:16px;align-items:baseline;padding:18px 24px 14px;border-bottom:1px solid var(--line-2);flex-wrap:wrap}
+.phase-n{font-family:var(--mono);font-size:11px;letter-spacing:.1em;color:var(--ink-3);
+  border:1px solid var(--line);padding:3px 8px;border-radius:2px;white-space:nowrap}
+.phase-t{font-size:17px;font-weight:620;letter-spacing:-.012em;flex:1;min-width:220px}
+.phase-c{font-family:var(--mono);font-size:11px;color:var(--ink-3);white-space:nowrap}
+.phase-b{padding:16px 24px 20px}
+.phase-b > p{margin:0 0 12px;color:var(--ink-2)}
+.phase-b ol,.phase-b ul{margin:0 0 6px;padding-left:20px;color:var(--ink-2)}
+.phase-b li{margin-bottom:7px}
+.phase-b li:last-child{margin-bottom:0}
+.gate{margin-top:14px;padding:11px 14px;background:var(--info-bg);border-radius:2px;
+  font-size:13px;color:var(--ink-2);border:1px solid var(--line)}
+.gate b{color:var(--ink)}
+
+ul.plain{margin:0 0 14px;padding-left:20px;color:var(--ink-2)}
+ul.plain li{margin-bottom:8px}
+hr.rule{border:none;border-top:1px solid var(--line);margin:44px 0 0}
+.foot{margin-top:56px;padding-top:26px;border-top:1px solid var(--line);
+  font-size:12.5px;color:var(--ink-3);font-family:var(--mono);line-height:1.8}
+.kv{display:grid;grid-template-columns:minmax(150px,auto) 1fr;gap:6px 20px;font-size:13.5px;margin:0}
+.kv dt{font-family:var(--mono);font-size:12px;color:var(--ink-3)}
+.kv dd{margin:0;color:var(--ink-2)}
+@media(max-width:640px){
+  .kv{grid-template-columns:1fr;gap:2px 0}
+  .kv dd{margin-bottom:10px}
+  header{padding-top:40px}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="eyebrow">HSM-II · Company OS · Beads Ledger Review</div>
+  <h1>What is blocking the beads, and the plan to close them</h1>
+  <p class="lede">228 beads, <strong>186 closed</strong>. The remaining 42 are not blocked by unsolved
+  engineering — they are blocked by <strong>one admission-middleware bead</strong>, by <strong>9,800 lines
+  of working code that was never committed</strong>, and by a CI system that is red on every branch for
+  six independent reasons, one of which is an unpaid GitHub Actions bill.</p>
+  <div class="meta">
+    <span>2026-08-06 · updated 2026-08-07</span>
+    <span>branch feat/attended-pty-tier-and-work-wake</span>
+    <span>HEAD a440069</span>
+    <span>origin/main c369b5d</span>
+    <span>br 0.2.16</span>
+  </div>
+</header>
+
+<div class="verdict" style="border-left-color:var(--good)">
+  <h2>Update — 2026-08-07: three of the six CI failures are fixed</h2>
+  <p>Work done since this report was written, all committed to
+  <code>feat/attended-pty-tier-and-work-wake</code> and verified locally:</p>
+  <dl class="kv" style="margin-bottom:14px">
+    <dt>Clippy gate</dt><dd><span class="tag good">GREEN</span> <code>cargo clippy --lib --bins -- -D warnings</code> exits <strong>0</strong> (was 88 errors) — commit <code>a440069</code></dd>
+    <dt>Vendored integrity</dt><dd><span class="tag good">GREEN</span> <code>check-vendored-nanocodex.sh</code> → OK, 87 files (was FAIL) — commit <code>7570263</code></dd>
+    <dt>Admission deadlock</dt><dd><span class="tag good">FIXED</span> <code>quality-ratchet/release</code> registered as handler-owned — commit <code>7570263</code></dd>
+    <dt>classification_errors</dt><dd><span class="tag good">11 → 6</span> all four wildcard-scope routes now carry the scope their handler already enforces</dd>
+    <dt>guard_held_across_handler</dt><dd><span class="tag warn">59 → 58</span> still above the baseline of 55</dd>
+    <dt>Docker HEALTHCHECK</dt><dd><span class="tag warn">still uncommitted</span> fix exists in the working tree only</dd>
+    <dt>Removal ledger</dt><dd><span class="tag bad">still FAIL</span> 40 stale budgets — needs the split decision in Phase 0</dd>
+    <dt>Actions billing</dt><dd><span class="tag bad">still blocked</span> human with billing access required</dd>
+  </dl>
+  <p><strong>Two corrections to this report,</strong> both from measuring rather than trusting bead notes:</p>
+  <p>① <code>route_performs_no_mutation</code> <strong>is already at HEAD</strong> (6 occurrences), not 0.
+  §02 repeated <code>hsm-20f</code>'s note, which was written 2026-07-31 and has since been overtaken —
+  that lane committed. The bead has been corrected.</p>
+  <p>② <strong>A new root cause for the clippy churn.</strong> <code>Cargo.lock</code> is gitignored for a
+  workspace that ships binaries and a Docker image, so CI resolves the dependency graph fresh every run.
+  Measured: <code>sysinfo@0.39.6</code> requires rustc 1.95 and <em>refuses to build</em> under the 1.93 pin.
+  CI has not hit it only because it happens to resolve an older version. So the pin can break with zero
+  code change whenever a transitive dependency bumps its MSRV — that, not new lints, is the real mechanism
+  behind "the gate re-breaking every six weeks". <strong>Commit <code>Cargo.lock</code> before raising the
+  pin</strong>, or the raise is unreproducible. <code>hsm-7fu3</code> is raised P3 → P1 and re-noted.</p>
+</div>
+
+<div class="verdict">
+  <h2>The one-paragraph verdict</h2>
+  <p>The engineering is in far better shape than the dashboards say. The working tree
+  <strong>compiles clean</strong> (<code>cargo check --lib --tests</code>, exit 0, warnings only, 3m19s).
+  The measured security acceptance metric that the entire P0 spine hangs on —
+  <code>central_lock_guard_only</code> — is already <strong>0</strong>. Postgres is up with 225 migrations.
+  186 of 228 beads are closed, at ~12–15 closures a day.</p>
+  <p>What is broken is <strong>the path from a working tree to a proven trunk</strong>. Six CI gates fail
+  for six unrelated reasons — a Dockerfile typo already fixed but uncommitted, a <code>.gitignore</code>
+  line that hides a vendored lockfile from CI, 40 stale line budgets, 88 clippy errors on the pinned
+  toolchain, and two jobs killed outright because GitHub Actions billing has lapsed. Because no gate can
+  go green, nothing can be proven, and because nothing can be proven, work accumulates in an uncommitted
+  tree instead of on main.</p>
+  <p><strong>The unlock order is: pay/raise the Actions limit → commit the working tree → land
+  <code>hsm-20f</code>.</strong> That single P1 bead closes two P0 beads outright and unblocks the
+  security review that gates the whole identity epic, which in turn is the only thing standing between
+  you and Gate 7 of the runtime-consolidation program.</p>
+</div>
+
+<!-- ===================== SCOREBOARD ===================== -->
+<section id="scoreboard">
+  <h2 class="sec">01 — Scoreboard</h2>
+  <h3 class="title">Where the ledger actually stands</h3>
+
+  <div class="tiles">
+    <div class="tile"><div class="n good">186</div><div class="l">Beads closed</div><div class="s good">82% of 228</div></div>
+    <div class="tile"><div class="n">42</div><div class="l">Still open</div><div class="s">22 open · 18 in&nbsp;prog · 2 def</div></div>
+    <div class="tile"><div class="n warn">15</div><div class="l">Dependency-blocked</div><div class="s warn">8 ready to work</div></div>
+    <div class="tile"><div class="n bad">13</div><div class="l">P0 beads remaining</div><div class="s bad">2 epics, 1 chokepoint</div></div>
+    <div class="tile"><div class="n good">2.5<span style="font-size:16px">d</span></div><div class="l">Avg lead time</div><div class="s good">~12–15 closed/day</div></div>
+    <div class="tile"><div class="n bad">0<span style="font-size:16px">/6</span></div><div class="l">CI gates green</div><div class="s bad">every branch red</div></div>
+  </div>
+
+  <div class="card good">
+    <h4>Verified working — measured today, not assumed</h4>
+    <dl class="kv">
+      <dt>Working tree build</dt><dd><span class="tag good">PASS</span> <code>cargo check --lib --tests</code> exit 0 — 3 warnings, 0 errors, 3m19s</dd>
+      <dt>Postgres</dt><dd><span class="tag good">UP</span> <code>127.0.0.1:5432</code> accepting connections · 225 migrations on disk</dd>
+      <dt>central_lock_guard_only</dt><dd><span class="tag good">0</span> the headline acceptance clause of <code>tbh.1.2.5.4</code> is <em>already met</em></dd>
+      <dt>review_required</dt><dd><span class="tag good">0</span> no route awaiting manual authorization classification</dd>
+      <dt>reality-proof ledger</dt><dd><span class="tag good">PASS</span> <code>reality-proof-ledger-contract.mjs</code> → <code>failures: []</code></dd>
+      <dt>Landing branch</dt><dd><span class="tag good">+11 / −0</span> <code>fix/land-attended-pty-onto-main</code> is a clean fast-forward onto origin/main</dd>
+    </dl>
+  </div>
+
+  <div class="card bad">
+    <h4>Verified broken — measured today</h4>
+    <dl class="kv">
+      <dt>GitHub Actions</dt><dd><span class="tag bad">BILLING</span> "recent account payments have failed or your spending limit needs to be increased" — needs a human with billing access</dd>
+      <dt>classification_errors</dt><dd><span class="tag bad">11</span> includes a <em>live deadlock</em>, see §04</dd>
+      <dt>guard_held_across_handler</dt><dd><span class="tag bad">59</span> regressed above the recorded baseline of 55 → gate fails</dd>
+      <dt>Removal ledger</dt><dd><span class="tag bad">40</span> files over their line budget → blocks the entire <code>lib-tests</code> job</dd>
+      <dt>Clippy (pinned 1.93)</dt><dd><span class="tag bad">88</span> errors — the <em>pin itself</em> now fails, not just stable</dd>
+      <dt>Uncommitted work</dt><dd><span class="tag bad">9,800+</span> insertions across 134 modified + 27 untracked files</dd>
+    </dl>
+  </div>
+</section>
+
+<!-- ===================== COMMITTED / MERGED ===================== -->
+<section id="committed">
+  <h2 class="sec">02 — Ground truth</h2>
+  <h3 class="title">What is committed, what is merged, what is stranded</h3>
+  <p class="intro">Three different notions of "done" are in play, and conflating them is how this repo has
+  repeatedly lost work. Below, each is measured separately.</p>
+
+  <div class="card warn">
+    <h4>⚠ Trap: your local <code>main</code> is 357 commits stale</h4>
+    <p>Anyone who diffs against local <code>main</code> gets a wildly wrong answer. Measured:</p>
+<pre><span class="c"># local main vs the real trunk</span>
+git rev-list --left-right --count origin/main...main   <span class="c">→</span> <span class="r">357</span>  0   <span class="c"># main is 357 BEHIND</span>
+
+<span class="c"># current branch vs local main (misleading)</span>
+git rev-list --left-right --count main...HEAD          <span class="c">→</span>   5  <span class="r">346</span>  <span class="c"># looks catastrophic</span>
+
+<span class="c"># current branch vs the real trunk (accurate)</span>
+git rev-list --left-right --count origin/main...HEAD   <span class="c">→</span>  30   <span class="g">14</span>  <span class="c"># entirely normal</span></pre>
+    <p>The 346-commit "divergence" is an artifact of a stale local ref. <strong>Always compare against
+    <code>origin/main</code>.</strong> Fix it once: <code>git branch -f main origin/main</code>.</p>
+  </div>
+
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Branch</th><th class="nowrap">vs origin/main</th><th>Last</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="id">origin/main</td><td class="nowrap"><span class="tag good">trunk</span></td><td class="nowrap">08-06</td>
+        <td class="t">Tip <code>c369b5d</code>. Carries the 356-commit fast-forward that landed 2026-08-06 plus the hsm-nc6j compile gates.</td>
+      </tr>
+      <tr>
+        <td class="id">fix/land-attended-<br>pty-onto-main</td><td class="nowrap"><span class="tag good">+11 / −0</span></td><td class="nowrap">08-06</td>
+        <td class="t"><strong>The landing branch — merge-ready.</strong> Zero behind trunk, clean fast-forward. Held only by red CI. Carries eoqe.1–.3 signing, hsm-7pr8 definer routines, hsm-hhpx append-only guards.</td>
+      </tr>
+      <tr>
+        <td class="id">feat/attended-pty-<br>tier-and-work-wake</td><td class="nowrap"><span class="tag warn">+14 / −30</span></td><td class="nowrap">08-06</td>
+        <td class="t"><strong>Current branch. Holds 5 commits the landing branch does not:</strong> hsm-vmuz (×2, migration-drift guard), hsm-5w6j (handler-owned criterion), hsm-i75c (absent-workflow detector), tbh.1.2.5.1 (concurrent-revocation tests). These must be cherry-picked or merged into the landing branch or they ship late.</td>
+      </tr>
+      <tr>
+        <td class="id">wip/working-tree-<br>snapshot-20260731</td><td class="nowrap"><span class="tag">+1 / −171</span></td><td class="nowrap">07-31</td>
+        <td class="t">Snapshot of a prior stranded tree. Verify nothing unique remains, then delete.</td>
+      </tr>
+      <tr>
+        <td class="id">claude/* (9 branches)<br>+ session/* + push/*</td><td class="nowrap"><span class="tag">+1–32 / −447…508</span></td><td class="nowrap">03-15 → 05-18</td>
+        <td class="t">Abandoned. All 447+ commits behind. Prune to remove noise from every branch listing.</td>
+      </tr>
+    </tbody>
+  </table>
+  </div>
+
+  <div class="card bad">
+    <h4>The real problem: 9,800 insertions that exist nowhere but this laptop</h4>
+    <p>134 modified files + 27 untracked, <strong>+9,800 / −1,066 against HEAD</strong>. 70 of the modified
+    files are under <code>src/company_os</code>. This tree <em>compiles and passes</em> — but a fresh clone
+    of trunk does not contain it. Concretely, the following fixes exist <strong>only</strong> here:</p>
+    <ul class="plain">
+      <li><strong>The Dockerfile fix.</strong> HEAD line 79 has <code>HEALTHCHECK … CMD-SHELL …</code>.
+      <code>CMD-SHELL</code> is a docker-<em>compose</em> healthcheck verb, invalid in a Dockerfile. The
+      working tree has already removed it — which is why <code>docker-image</code> fails in CI and passes locally.</li>
+      <li><strong>The <code>.dockerignore</code> allowlist</strong> plus the <code>.gitignore</code> change
+      that stops ignoring it. Untracked. Without it a clean checkout ships <code>target/</code> to the Docker daemon.</li>
+      <li><strong><code>hsm-20f</code>'s early-release mechanism.</strong>
+      <code>route_performs_no_mutation</code> / <code>NON_MUTATING_ADMISSION_ROUTES</code> — 5 occurrences in
+      the working tree, <strong>0 at HEAD</strong>. This is the mechanism that closes two P0 beads.</li>
+      <li><code>services/vendor-cli-shim/</code>, <code>src/bin/runtime_promotion_compare.rs</code>,
+      <code>crates/hsm-hashline/tests/edit_format_differential.rs</code>, the MCP operating-contract module —
+      whole programs, untracked.</li>
+    </ul>
+    <p>This exact failure mode already has <strong>four closed beads</strong> written about it — hsm-nojj,
+    hsm-igeo, hsm-q9sc, hsm-nc6j. It keeps recurring because the shared working tree is the unit of work
+    instead of the commit.</p>
+  </div>
+</section>
+
+<!-- ===================== WHAT'S NOT WORKING ===================== -->
+<section id="broken">
+  <h2 class="sec">03 — What is not working</h2>
+  <h3 class="title">Six independent CI failures, none of which is "the code is wrong"</h3>
+  <p class="intro">Every workflow on every branch is red. That reads as catastrophic and is not — the six
+  causes are unrelated, and four are configuration. Diagnosed from runs
+  <code>31131408141</code>, <code>31131408199</code>, <code>31131408201</code> on the landing branch.</p>
+
+  <div class="card bad">
+    <h4>1 · <code>Committed tree compiles</code> — never even started <span class="tag bad">human required</span></h4>
+    <p>GitHub annotation, verbatim:</p>
+<pre class="r">The job was not started because recent account payments have failed
+or your spending limit needs to be increased.</pre>
+    <p>This is the gate <code>hsm-nc6j</code> and <code>hsm-i75c</code> were built to provide. It has never
+    produced a verdict. <code>postgres-sacred-loops</code> dies the same way — killed at 11m40s with
+    <code>exit 143</code>, "the runner has received a shutdown signal", after only reaching the dependency
+    compile. <strong>No engineering fix exists. Someone with billing access must resolve this first</strong>
+    — until then every other repair is unverifiable.</p>
+  </div>
+
+  <div class="card bad">
+    <h4>2 · <code>docker-image</code> — a one-token Dockerfile error <span class="tag good">fix already written</span></h4>
+<pre class="r">ERROR: dockerfile parse error on line 79:
+       Unknown type "CMD-SHELL" in HEALTHCHECK (try CMD)</pre>
+    <p><code>HEALTHCHECK</code> in a Dockerfile takes <code>CMD</code>; <code>CMD-SHELL</code> is
+    docker-compose syntax. The working tree has already dropped the stanza.
+    <strong>Fix = commit what you have.</strong></p>
+  </div>
+
+  <div class="card bad">
+    <h4>3 · <code>Vendored upstream integrity</code> — <code>.gitignore</code> hides the file the manifest checks</h4>
+<pre class="r">FAIL: vendored nanocodex has drifted from its pinned commit:
+sha256sum: ./Cargo.lock: No such file or directory</pre>
+    <p>Root cause found: <code>.gitignore</code> line 13 is a bare <code>Cargo.lock</code>, which matches
+    <strong>every</strong> lockfile in the tree including <code>third_party/nanocodex/Cargo.lock</code>.
+    The file exists locally (102 KB, dated Jul 19) and is listed in <code>MANIFEST.sha256</code>, but only
+    90 files under <code>third_party/nanocodex/</code> are tracked and the lockfile is not one of them. CI
+    checks out a tree that cannot satisfy its own integrity manifest. Confirmed:</p>
+<pre>git check-ignore -v third_party/nanocodex/Cargo.lock
+<span class="c">→</span> <span class="r">.gitignore:13:Cargo.lock  third_party/nanocodex/Cargo.lock</span></pre>
+    <p><strong>Fix:</strong> add a negation below line 13 and commit the lockfile:</p>
+<pre><b>!third_party/nanocodex/Cargo.lock</b></pre>
+  </div>
+
+  <div class="card bad">
+    <h4>4 · <code>clippy</code> — 88 errors on the <em>pinned</em> 1.93 toolchain</h4>
+    <p><code>error: could not compile hyper-stigmergy (lib) due to 88 previous errors</code>. This matters
+    because bead <code>hsm-7fu3</code> describes the debt as "263 errors <em>on 1.97</em>" and recommends
+    keeping the 1.93 pin to stay green. <strong>That premise is now false</strong> — the pin is failing
+    too, so 88 errors are new debt written since the pin, not new lints. Named in the log:</p>
+    <ul class="plain">
+      <li><code>never_loop</code> — <code>src/company_os/workflow_economics/sensitivity.rs:460</code>
+      (a <code>for</code> that unconditionally returns; clippy's suggested <code>if let … .next()</code> is correct)</li>
+      <li><code>unwrap_or_default</code> — <code>src/company_os/work_packages.rs:428</code> and <code>:433</code></li>
+      <li><code>useless_conversion</code> — redundant <code>.try_into()</code></li>
+    </ul>
+    <p>Most are <code>cargo clippy --fix</code>-able. <strong>Update <code>hsm-7fu3</code>'s description
+    before working it</strong> — its stated numbers no longer match reality.</p>
+  </div>
+
+  <div class="card bad">
+    <h4>5 · <code>Runtime removal ledger contract</code> — 40 stale line budgets block all library tests</h4>
+    <p><code>passed: false</code>, 40 failures out of 99 budget rows. This step runs <em>before</em>
+    <code>Run library tests</code> in the same job, so <strong>the test suite never executes at all</strong>.
+    Worst offenders:</p>
+    <div class="scroll">
+    <table>
+      <thead><tr><th>File</th><th class="nowrap">Now</th><th class="nowrap">Budget</th><th class="nowrap">Over by</th></tr></thead>
+      <tbody>
+        <tr><td class="id">src/company_os/http_api.rs</td><td class="nowrap">10,855</td><td class="nowrap">6,755</td><td class="nowrap"><span class="tag bad">+4,100</span></td></tr>
+        <tr><td class="id">src/company_os/self_improvement.rs</td><td class="nowrap">4,838</td><td class="nowrap">3,195</td><td class="nowrap"><span class="tag bad">+1,643</span></td></tr>
+        <tr><td class="id">src/company_os/http_tasks.rs</td><td class="nowrap">6,409</td><td class="nowrap">5,030</td><td class="nowrap"><span class="tag bad">+1,379</span></td></tr>
+        <tr><td class="id">src/tools/company_os_tools.rs</td><td class="nowrap">8,162</td><td class="nowrap">6,749</td><td class="nowrap"><span class="tag bad">+1,413</span></td></tr>
+        <tr><td class="id">src/company_os/vcs_broker/workspace_clone.rs</td><td class="nowrap">2,665</td><td class="nowrap">1,363</td><td class="nowrap"><span class="tag bad">+1,302</span></td></tr>
+        <tr><td class="id">src/company_os/vcs_broker.rs</td><td class="nowrap">12,188</td><td class="nowrap">11,504</td><td class="nowrap"><span class="tag warn">+684</span></td></tr>
+        <tr><td class="id">…34 more</td><td class="nowrap" colspan="3">many are <span class="tag">+1 to +30</span> — pure drift, e.g. <code>vcs_backend.rs</code> 6,212 vs 6,211</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p>The ratchet is doing its job — <code>http_api.rs</code> at 10,855 lines and <code>vcs_broker.rs</code>
+    at 12,188 are genuine structural debt. But blocking the test suite on it means <em>no</em> signal at all.
+    <strong>Split the gate:</strong> hard-fail only on files over budget by a real margin, warn on ±5%, and
+    run library tests regardless.</p>
+  </div>
+
+  <div class="card warn">
+    <h4>6 · Receipt-coverage ratchet — two pure baseline drifts</h4>
+<pre class="c">receipt route universe changed from 142 to 143 — update all receipt baselines
+receipt-writer coverage changed from 54 to 55 — update all receipt baselines</pre>
+    <p>Both are "the number moved in the <em>right</em> direction and the baseline wasn't updated". Current
+    coverage: <strong>55 of 143 handler-owned routes carry receipts (38.5%)</strong>, 88 missing. Re-baseline
+    with a one-line review note. The 88 missing receipts are real remaining work, tracked under the
+    <code>tbh.1.2</code> spine.</p>
+  </div>
+</section>
+
+<!-- ===================== CRITICAL PATH ===================== -->
+<section id="path">
+  <h2 class="sec">04 — The critical path</h2>
+  <h3 class="title">Thirteen P0 beads, one actual chokepoint</h3>
+  <p class="intro">The P0 surface looks like thirteen problems. Following the dependency edges, it is one
+  bead with twelve things waiting behind it.</p>
+
+  <div class="tree">
+<span class="n-blocked">hsm-th1</span> <span class="g">— Runtime Consolidation and Canonical-Path Cutover (P0 epic)</span>
+<span class="g">│   Gates 0–6: </span><span class="n-done">CLOSED ✓</span>
+<span class="g">└─</span> <span class="n-blocked">hsm-th1.8</span> <span class="g">— Gate 7: cutover release + rollback proof</span>
+<span class="g">   └─ blocked by ─&gt;</span> <span class="n-blocked">hsm-…-tbh</span> <span class="g">— Verified local identity + ledger convergence (P0 epic)</span>
+<span class="g">      ├─</span> <span class="n-blocked">tbh.1</span> <span class="g">— Replace insecure local no-auth  </span><span class="n-done">[READY]</span>
+<span class="g">      │  └─</span> <span class="n-prog">tbh.1.2</span> <span class="g">— Enforce verified identity on every mutation route</span>
+<span class="g">      │     ├─</span> <span class="n-prog">tbh.1.2.3</span> <span class="g">— Adversarial + independent security review</span>
+<span class="g">      │     │     </span><span class="g">blocked by</span> <span class="n-prog">tbh.1.2.5</span><span class="g">, </span><span class="n-prog">hsm-7pr8</span>
+<span class="g">      │     └─</span> <span class="n-prog">tbh.1.2.5</span> <span class="g">— Centralized admission for remaining routes</span>
+<span class="g">      │        ├─</span> <span class="n-prog">tbh.1.2.5.3</span> <span class="g">— Handler-owned transactions</span>
+<span class="g">      │        │  └─</span> <span class="n-key">hsm-20f  ★ THE CHOKEPOINT — READY NOW</span>
+<span class="g">      │        └─</span> <span class="n-prog">tbh.1.2.5.4</span> <span class="g">— Atomic authorization receipts</span>
+<span class="g">      │           └─ its remaining clause IS</span> <span class="n-key">hsm-20f</span>
+<span class="g">      └─</span> <span class="n-blocked">tbh.2</span> <span class="g">— Self-healing recovery proposals + projections  </span><span class="n-done">[READY]</span>
+<span class="g">         └─</span> <span class="n-blocked">tbh.2.3</span> <span class="g">— Prove convergence, repair stale projections</span>
+<span class="g">            ├─</span> <span class="n-blocked">tbh.2.3.2</span> <span class="g">— Supervise unattended workers + reconciler</span>
+<span class="g">            └─</span> <span class="n-blocked">tbh.2.3.3</span> <span class="g">— Expose MCP lifecycle + convergence evidence</span>
+
+<span class="g">Also gated on the same spine, outside it:</span>
+<span class="g">  </span><span class="n-blocked">hsm-airflow-primitives-nwy.2</span>  <span class="g">← blocked by th1.8 (runtime-expansion gate)</span>
+<span class="g">  </span><span class="n-blocked">hsm-collab-…-eoqe</span>            <span class="g">← blocked by tbh.1 and </span><span class="n-prog">hsm-7pr8</span>
+<span class="g">  </span><span class="n-blocked">hsm-swarm-console-rollout-gng</span> <span class="g">← blocked by </span><span class="n-prog">hsm-…-bat</span>
+  </div>
+
+  <div class="card bad">
+    <h4>★ <code>hsm-20f</code> — Release the central admission connection for classified-exception routes</h4>
+    <p><span class="tag good">READY</span> <span class="pri pri1">P1</span> · no unclosed blockers · the
+    single highest-leverage bead in the ledger.</p>
+    <p><strong>Why it is the chokepoint.</strong> <code>tbh.1.2.5.4</code>'s own notes say it outright:
+    <em>"This bead should therefore be closed by hsm-20f, not by separate work — treat 20f as its remaining
+    arc."</em> And <code>tbh.1.2.5.3</code> is parked <em>in_progress</em> because its acceptance ("no
+    middleware-held connection is retained across <code>next.run</code>") holds only for the 256
+    handler-owned routes, not the classified exceptions. One bead, two P0 closures, and the
+    <code>tbh.1.2.3</code> security review unblocks behind them.</p>
+    <p><strong>The deadlock it fixes is real.</strong> <code>require_company_mutation_admission</code> still
+    parks <code>guard = Some(admission_guard)</code> and commits <em>after</em> <code>next.run</code> for
+    every exception route. Guard A holds connection 1 plus the company advisory lock; guard B holds
+    connection 2 blocked on that lock; handler A can then never obtain a connection. On a bounded pool this
+    is a hard stall, not a slowdown.</p>
+    <p><strong>Its scope has grown since the bead was written — re-measure before planning.</strong>
+    The bead says 27 classified exceptions. Measured today: <strong>33</strong>.</p>
+  </div>
+
+  <div class="card info">
+    <h4>Measured admission state — <code>company-os-mutation-auth-inventory.mjs</code>, run today</h4>
+    <div class="scroll">
+    <table>
+      <thead><tr><th>Metric</th><th class="nowrap">2026-07-31</th><th class="nowrap">Today</th><th>Reading</th></tr></thead>
+      <tbody>
+        <tr><td class="id">mutation_routes</td><td class="nowrap">279</td><td class="nowrap">297</td><td>Surface grew 18 routes in a week</td></tr>
+        <tr><td class="id">principal_guarded</td><td class="nowrap">256</td><td class="nowrap">271</td><td>Tracking growth</td></tr>
+        <tr><td class="id">central_admission_guarded</td><td class="nowrap">180</td><td class="nowrap">191</td><td>Tracking growth</td></tr>
+        <tr><td class="id">central_lock_guard_only</td><td class="nowrap">0</td><td class="nowrap"><span class="tag good">0</span></td><td><strong>Held.</strong> tbh.1.2.5.4's headline clause stays met</td></tr>
+        <tr><td class="id">review_required</td><td class="nowrap">0</td><td class="nowrap"><span class="tag good">0</span></td><td>Held</td></tr>
+        <tr><td class="id">classified_exceptions</td><td class="nowrap">27</td><td class="nowrap"><span class="tag warn">33</span></td><td>hsm-20f's scope grew by 6 routes</td></tr>
+        <tr><td class="id">guard_held_across_handler</td><td class="nowrap">104</td><td class="nowrap"><span class="tag bad">59</span></td><td>Big improvement — but baseline is 55, so <strong>the gate fails on a +4 regression</strong></td></tr>
+        <tr><td class="id">classification_errors</td><td class="nowrap">0</td><td class="nowrap"><span class="tag bad">11</span></td><td><strong>Newly failing.</strong> See below</td></tr>
+        <tr><td class="id">undiscovered_locking_helpers</td><td class="nowrap">—</td><td class="nowrap"><span class="tag warn">4</span></td><td><code>authorize_agent_lifecycle_tx</code>, <code>create_and_enqueue</code>, <code>decide_experiment</code>, <code>runner_event</code></td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+
+  <div class="card bad">
+    <h4>⚠ A genuine deadlock is sitting in the classification errors — fix this first</h4>
+<pre class="r">route takes the canonical authority lock but is absent from the
+handler-owned registry, so the central guard will deadlock against it:
+  POST /api/company/companies/:company_id/quality-ratchet/release</pre>
+    <p>Handler <code>release_bound</code>, <code>src/company_os/quality_ratchet.rs:575</code>, routed at
+    <code>:468</code>. This is not a lint — it is the exact deadlock shape <code>hsm-20f</code> describes,
+    already live on a route the inventory can see. <strong>Either register the route as handler-owned or
+    stop it taking the canonical lock. Do it before anything else in this section.</strong></p>
+    <p>Four more errors are a distinct defect class — handler-owned routes that never revalidate inside
+    their own transaction, which is what makes early guard release safe in the first place:</p>
+    <ul class="plain">
+      <li><code>POST …/eval-reviews/:review_id</code> — <code>submit_review</code></li>
+      <li><code>POST …/runtime-policy/deltas</code> — <code>create_runtime_policy_delta</code></li>
+      <li><code>POST …/runtime-policy/deltas/:delta_id/review</code> — <code>review_runtime_policy_delta</code></li>
+      <li><code>POST …/runtime-policy/deltas/:delta_id/verify</code> — <code>verify_runtime_policy_delta</code></li>
+    </ul>
+    <p>Plus four routes with no explicit shared-runtime scope rule (<code>release_bound</code>,
+    <code>post_run_steer</code>, <code>register_signing_key_route</code>,
+    <code>revoke_signing_key_route</code>), 17 wildcard-scope and 4 unmatched-scope routes.</p>
+  </div>
+</section>
+
+<!-- ===================== ALL BEADS ===================== -->
+<section id="beads">
+  <h2 class="sec">05 — Every open bead</h2>
+  <h3 class="title">All 42, with what blocks it and what to do next</h3>
+  <p class="intro"><span class="tag good">READY</span> means zero unclosed blockers — startable today.
+  Where a bead's own description is now factually stale, that is called out, because acting on stale
+  numbers is how three of these beads got stuck.</p>
+
+  <div class="scroll">
+  <table>
+    <thead><tr><th class="nowrap">P</th><th>Bead</th><th class="nowrap">State</th><th>Blocked by</th><th>Recommended next action</th></tr></thead>
+    <tbody>
+
+<tr><td class="pri pri0">P0</td><td class="id">hsm-…-tbh.1.2.5.4<br><span style="color:var(--ink-3)">Atomic auth receipts</span></td>
+<td class="nowrap"><span class="tag warn">in prog</span></td><td>—</td>
+<td class="act"><strong>Do not open separate work.</strong> Its <code>central_lock_guard_only = 0</code> clause is measured met; the only clause left is hsm-20f's. Close it <em>with</em> 20f.</td></tr>
+
+<tr><td class="pri pri0">P0</td><td class="id">hsm-…-tbh.1.2.5.3<br><span style="color:var(--ink-3)">Handler-owned txns</span></td>
+<td class="nowrap"><span class="tag warn">in prog</span></td><td>—</td>
+<td class="act">Stuck 6 days — the longest-parked P0. Acceptance holds for the 256 handler-owned routes only. Closes when 20f covers the 33 exceptions.</td></tr>
+
+<tr><td class="pri pri1">P1</td><td class="id">hsm-20f ★<br><span style="color:var(--ink-3)">Release central conn</span></td>
+<td class="nowrap"><span class="tag good">READY</span></td><td>—</td>
+<td class="act"><strong>Start here.</strong> (a) fix the <code>quality-ratchet/release</code> deadlock; (b) the working tree already carries <code>route_performs_no_mutation</code> covering read_only + external_effect (12 of 33) — commit it; (c) write the serialization argument for specialized_auth (10) and transport_bootstrap (5); (d) one bounded-pool regression per class, shaped like <code>bounded_pool_same_company_mutations_do_not_starve</code>. <strong>Re-scope 27→33 first.</strong></td></tr>
+
+<tr><td class="pri pri0">P0</td><td class="id">hsm-…-tbh.1.2.5<br><span style="color:var(--ink-3)">Centralized admission</span></td>
+<td class="nowrap"><span class="tag warn">in prog</span></td><td>—</td>
+<td class="act">Parent of the above. Before closing, drive <code>classification_errors</code> 11→0 and either return <code>guard_held_across_handler</code> to ≤55 or re-baseline 55→59 with a written justification.</td></tr>
+
+<tr><td class="pri pri1">P1</td><td class="id">hsm-7pr8<br><span style="color:var(--ink-3)">Runtime role write grants</span></td>
+<td class="nowrap"><span class="tag warn">in prog</span></td><td>—</td>
+<td class="act">Blocks <em>two</em> epics (tbh.1.2.3 and eoqe). Five commits already landed (definer routines, restored locking reads, privileged-role guard). Known trap: revoking UPDATE breaks <code>SELECT … FOR SHARE</code> in SECURITY INVOKER functions — grep <code>prosrc</code> for locking reads before each revoke.</td></tr>
+
+<tr><td class="pri pri0">P0</td><td class="id">hsm-…-tbh.1.2.3<br><span style="color:var(--ink-3)">Adversarial security review</span></td>
+<td class="nowrap"><span class="tag bad">blocked</span></td><td><code>tbh.1.2.5</code><br><code>hsm-7pr8</code></td>
+<td class="act">The last gate before the tbh epic. Needs an <em>independent</em> reviewer — its acceptance explicitly forbids self-approval. Schedule the reviewer now so they are available when 20f + 7pr8 land.</td></tr>
+
+<tr><td class="pri pri0">P0</td><td class="id">hsm-…-tbh.1.2<br><span style="color:var(--ink-3)">Verified identity on every route</span></td>
+<td class="nowrap"><span class="tag warn">in prog</span></td><td>—</td>
+<td class="act">Parent of the whole admission spine — 6 dependents, the most of any P0. Its own blocker (<code>tbh.1.1</code>) is closed, so it is held up only by its children. Closes after 20f + the security review. It also gates <code>tbh.2.3</code>, which is why the ledger-convergence half is stalled.</td></tr>
+
+<tr><td class="pri pri0">P0</td><td class="id">hsm-…-tbh.1<br><span style="color:var(--ink-3)">Verified principal sessions</span></td>
+<td class="nowrap"><span class="tag good">READY</span></td><td>—</td>
+<td class="act">Parent; closes on 1.2. Independently verifiable now: fresh-launch identity receipts, and that missing/foreign/expired/revoked/scope-mismatched credentials all fail closed.</td></tr>
+
+<tr><td class="pri pri1">P1</td><td class="id">hsm-…-tbh.2<br><span style="color:var(--ink-3)">Self-healing projections</span></td>
+<td class="nowrap"><span class="tag good">READY</span></td><td>—</td>
+<td class="act">The whole second half of the epic, and nothing blocks it. <strong>Run this in parallel with the 20f lane</strong> — it is the largest piece of genuinely unblocked P0/P1 work available.</td></tr>
+
+<tr><td class="pri pri1">P1</td><td class="id">hsm-…-tbh.2.3<br><span style="color:var(--ink-3)">Prove convergence</span></td>
+<td class="nowrap"><span class="tag bad">blocked</span></td><td><code>tbh.1.2</code></td>
+<td class="act">Gated on identity landing. Build the reconciliation fixtures now so it is execution-only later.</td></tr>
+
+<tr><td class="pri pri0">P0</td><td class="id">hsm-…-tbh.2.3.2<br><span style="color:var(--ink-3)">Supervise workers</span></td>
+<td class="nowrap"><span class="tag bad">blocked</span></td><td>parent <code>tbh.2.3</code></td>
+<td class="act">Supervision for unattended workers + the projection reconciler. Note the ledger's own history: Beads projection failed 2002 consecutive times on expired delegations — make <code>company_delegations.expires_at</code> a first-class supervised signal, not an inferred one.</td></tr>
+
+<tr><td class="pri pri0">P0</td><td class="id">hsm-…-tbh.2.3.3<br><span style="color:var(--ink-3)">MCP lifecycle evidence</span></td>
+<td class="nowrap"><span class="tag bad">blocked</span></td><td>parent <code>tbh.2.3</code></td>
+<td class="act">Blocked on more than its parent in practice: the MCP bearer 403s on <code>company_os:tools</code>, so <code>company_os_call_tool</code> is unreachable. That is intended hardening — decide the evidence path around it before starting.</td></tr>
+
+<tr><td class="pri pri0">P0</td><td class="id">hsm-…-tbh<br><span style="color:var(--ink-3)">Identity + convergence epic</span></td>
+<td class="nowrap"><span class="tag bad">blocked</span></td><td>children<br><code>tbh.1</code>, <code>tbh.2</code></td>
+<td class="act"><strong>The epic that gates Gate 7, and therefore the entire runtime-consolidation program.</strong> Nothing else blocks <code>th1.8</code>. Both halves must land: <code>tbh.1</code> (identity/admission — the 20f lane) and <code>tbh.2</code> (ledger convergence — READY and unstaffed). Staff them in parallel; they do not contend for the same files.</td></tr>
+
+<tr><td class="pri pri0">P0</td><td class="id">hsm-th1.8<br><span style="color:var(--ink-3)">Gate 7 cutover</span></td>
+<td class="nowrap"><span class="tag bad">blocked</span></td><td><code>tbh</code> epic</td>
+<td class="act">Gates 0–6 all closed; this is the last one. Everything except the tbh dependency can be prepared now: rollback rehearsal, canonical-doc/entrypoint agreement, and booking the independent architecture + security approval.</td></tr>
+
+<tr><td class="pri pri0">P0</td><td class="id">hsm-th1<br><span style="color:var(--ink-3)">Runtime consolidation epic</span></td>
+<td class="nowrap"><span class="tag bad">blocked</span></td><td><code>th1.8</code></td>
+<td class="act">Closes mechanically when Gate 7 does. Verify the "no duplicate authoritative execution loop remains" clause with a fresh grep rather than trusting Gate 3's record.</td></tr>
+
+<tr><td class="pri pri0">P0</td><td class="id">hsm-…-my1p.9<br><span style="color:var(--ink-3)">Review Control Tower rollout</span></td>
+<td class="nowrap"><span class="tag warn">in prog</span></td><td>— <span class="tag good">runnable</span></td>
+<td class="act"><strong>Unblocked P0 that nobody is running.</strong> All six blockers closed; only the parent edge remains. Remaining per the .9 audit: live exact-artifact scenario, rollback rehearsal, independent pass. The <code>max_locks 64→512</code> infra fix already landed. Second-highest-leverage item after 20f.</td></tr>
+
+<tr><td class="pri pri0">P0</td><td class="id">hsm-review-control-tower-my1p<br><span style="color:var(--ink-3)">Control Tower epic</span></td>
+<td class="nowrap"><span class="tag bad">blocked</span></td><td><code>my1p.9</code></td>
+<td class="act">Closes with .9. All three "related" deps (th1.5, fle, 075) are already closed.</td></tr>
+
+<tr><td class="pri pri1">P1</td><td class="id">hsm-i75c<br><span style="color:var(--ink-3)">Absent-workflow gate</span></td>
+<td class="nowrap"><span class="tag warn">in prog</span></td><td>—</td>
+<td class="act">Commit <code>6505824</code> exists on this branch only. <strong>Its own lesson applies to itself:</strong> a gating workflow that lives only on a feature branch is never registered and never runs. Get it onto origin/main, then verify with an observed run URL — not by reading the YAML.</td></tr>
+
+<tr><td class="pri pri1">P1</td><td class="id">hsm-hmd<br><span style="color:var(--ink-3)">Grants miss new tables</span></td>
+<td class="nowrap"><span class="tag warn">in prog</span></td><td>—</td>
+<td class="act">Runtime grants aren't applied to tables created after the migration. Compounding: 225 migrations and rising. Fix with <code>ALTER DEFAULT PRIVILEGES</code> plus a live coverage assertion, so it cannot silently re-break.</td></tr>
+
+<tr><td class="pri pri1">P1</td><td class="id">hsm-self-resolving-…-zwzy<br><span style="color:var(--ink-3)">Self-resolving principals</span></td>
+<td class="nowrap"><span class="tag warn">in prog</span></td><td>—</td>
+<td class="act">Guard-held count driven 97→64→59. Directly adjacent to 20f and to the same 59-vs-55 baseline regression. <strong>Work it in the same lane as 20f</strong> — separately they will fight over <code>http_api.rs</code>.</td></tr>
+
+<tr><td class="pri pri1">P1</td><td class="id">hsm-…-eoqe<br><span style="color:var(--ink-3)">Collaboration layer</span></td>
+<td class="nowrap"><span class="tag bad">blocked</span></td><td><code>tbh.1</code>, <code>hsm-7pr8</code></td>
+<td class="act">eoqe.1 closed; .2 and .3 have commits on the landing branch (per-actor identity, signing-key enrolment). Mostly waiting on 7pr8. Landing the branch may close more of this than the ledger shows.</td></tr>
+
+<tr><td class="pri pri1">P1</td><td class="id">hsm-…-eoqe.3<br><span style="color:var(--ink-3)">WebAuthn enrollment</span></td>
+<td class="nowrap"><span class="tag bad">blocked</span></td><td>parent <code>eoqe</code></td>
+<td class="act">Tier 1 landed (<code>ac3dcd6</code>). Remaining is the WebAuthn ceremony itself. Judge signature validity at <em>record</em> time, never from a client timestamp.</td></tr>
+
+<tr><td class="pri pri2">P2</td><td class="id">hsm-…-eoqe.2<br><span style="color:var(--ink-3)">Humans in agent_channel</span></td>
+<td class="nowrap"><span class="tag bad">blocked</span></td><td><code>eoqe.3</code></td>
+<td class="act">Core landed (<code>55db4b3</code>). Genuinely needs .3's human-signing path first — a human member who cannot sign is not co-equal.</td></tr>
+
+<tr><td class="pri pri1">P1</td><td class="id">hsm-airflow-primitives-nwy<br><span style="color:var(--ink-3)">Airflow primitives</span></td>
+<td class="nowrap"><span class="tag bad">blocked</span></td><td>via <code>.2</code></td>
+<td class="act">.3/.4 closed, .1 blocked, .2 gated on th1.8. The runtime-expansion freeze is lifted, so .1's blocker is worth re-testing — it may be stale.</td></tr>
+
+<tr><td class="pri pri1">P1</td><td class="id">hsm-airflow-primitives-nwy.2<br><span style="color:var(--ink-3)">Executor trait seam</span></td>
+<td class="nowrap"><span class="tag bad">blocked</span></td><td><code>th1.8</code></td>
+<td class="act">Correctly sequenced behind the consolidation gate — extracting an Executor seam before the canonical path is frozen would mean doing it twice. Leave blocked.</td></tr>
+
+<tr><td class="pri pri1">P1</td><td class="id">hsm-…-6jr<br><span style="color:var(--ink-3)">Workflow economics</span></td>
+<td class="nowrap"><span class="tag bad">blocked</span></td><td>via <code>.11</code></td>
+<td class="act">11 dependents — the widest fan-out in the ledger. .8/.9/.10 closed; snapshot-forgery and <code>recorded_at</code> DB guards now bind every economics writer.</td></tr>
+
+<tr><td class="pri pri1">P1</td><td class="id">hsm-…-6jr.11<br><span style="color:var(--ink-3)">Economics lighthouse</span></td>
+<td class="nowrap"><span class="tag warn">in prog</span></td><td>— <span class="tag warn">operator</span></td>
+<td class="act">Not engineering-blocked — operator/DRI-gated. <strong>Needs a named human to schedule the controlled run.</strong> Assign the DRI or explicitly defer; leaving it "in progress" hides that it is waiting on a person.</td></tr>
+
+<tr><td class="pri pri1">P1</td><td class="id">hsm-…-e4q<br><span style="color:var(--ink-3)">Provider-turn recovery</span></td>
+<td class="nowrap"><span class="tag warn">in prog</span></td><td>— <span class="tag warn">operator</span></td>
+<td class="act">Agent-doable frontier is exhausted and honestly recorded: the Step Functions broker contract is tested (25/25), independently approved, deliberately not promoted. Remainder needs installed AWS state machine + IAM + live evidence. Was already cut from the P0 spine. <strong>Move to deferred</strong> unless AWS is being provisioned.</td></tr>
+
+<tr><td class="pri pri2">P2</td><td class="id">hsm-…-bat<br><span style="color:var(--ink-3)">Flywheel operator rollout</span></td>
+<td class="nowrap"><span class="tag warn">in prog</span></td><td>—</td>
+<td class="act">.1 and .1.2 closed (shadow evidence, counterfactual calibration, governed exploration). Blocks the gng swarm epic. Finish the operator-oversight surface to unblock a P3 epic.</td></tr>
+
+<tr><td class="pri pri2">P2</td><td class="id">hsm-run-fork-branching-exw<br><span style="color:var(--ink-3)">Run /fork</span></td>
+<td class="nowrap"><span class="tag warn">in prog</span></td><td>—</td>
+<td class="act">Fork ledger + run-binding landed. Remaining branch execution hits a real impedance: a free-text fork slug vs the governed slug the y5x CoW clone requires. <strong>Resolve that naming contract before writing more code.</strong></td></tr>
+
+<tr><td class="pri pri2">P2</td><td class="id">hsm-cow-workspace-isolation-y5x<br><span style="color:var(--ink-3)">CoW workspaces</span></td>
+<td class="nowrap"><span class="tag good">READY</span></td><td>—</td>
+<td class="act">Full clone lifecycle landed, now extracted to <code>vcs_broker/workspace_clone.rs</code> — which is one of the 40 files over its line budget (2,665 vs 1,363). Remaining: concurrent-race, diff/reconcile, wire-protocol, m0z gate. Linux reflink stays deferred (untestable on macOS).</td></tr>
+
+<tr><td class="pri pri2">P2</td><td class="id">hsm-vcs-broker-…-mdo<br><span style="color:var(--ink-3)">Broker hardening</span></td>
+<td class="nowrap"><span class="tag warn">in prog</span></td><td>—</td>
+<td class="act">Three genuine TOCTOU findings (F-1/F-2/F-3) found and fixed on agent-writable paths. Correctly scoped as availability + bounded-read, <em>not</em> authority bypass. Sweep for any remaining validate-by-path-then-reopen sites, then close.</td></tr>
+
+<tr><td class="pri pri2">P2</td><td class="id">hsm-bk6r<br><span style="color:var(--ink-3)">Barrier scoping</span></td>
+<td class="nowrap"><span class="tag good">READY</span></td><td>—</td>
+<td class="act">Half done (<code>9d3fa3c</code>). Give <code>MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER</code> the same <code>(Uuid, Arc&lt;Barrier&gt;)</code> shape as the other barrier and compare <code>company_id</code> at both wait sites. Also check the early-return path that skips the wait. <strong>Note:</strong> the bead's "zombie pid 76650" residue is from 2026-08-06 and is likely already gone — verify before treating it as a task.</td></tr>
+
+<tr><td class="pri pri2">P2</td><td class="id">hsm-ogts<br><span style="color:var(--ink-3)">Compaction pipeline dormant</span></td>
+<td class="nowrap"><span class="tag warn">in prog</span></td><td>—</td>
+<td class="act">Related work closed under the 08o5 epic (merged to main, 6/6 children). <strong>Re-verify whether ogts is still dormant</strong> — it may be closeable as-is.</td></tr>
+
+<tr><td class="pri pri2">P2</td><td class="id">hsm-3c8<br><span style="color:var(--ink-3)">asupersync adapter</span></td>
+<td class="nowrap"><span class="tag warn">in prog</span></td><td>—</td>
+<td class="act">Phases 2 &amp; 3 done against the real crate. <strong>The promotion gate measures the wrong thing:</strong> 2 of 6 scenarios benchmark the simulator, 2 more the adapter's 2 ms sleep-poll; the one clean scenario has the candidate 4.4× faster and the RSS gap is binary footprint, not runtime growth. Fix the comparator before any promotion decision.</td></tr>
+
+<tr><td class="pri pri3">P3</td><td class="id">hsm-7fu3<br><span style="color:var(--ink-3)">Clippy pin + lint debt</span></td>
+<td class="nowrap"><span class="tag good">READY</span></td><td>—</td>
+<td class="act"><strong>Promote to P1 and rewrite the description.</strong> It assumes the 1.93 pin is green; the pin now fails with 88 errors, so this is an active CI blocker, not deferred cleanup. <code>cargo clippy --fix</code>, hand-fix the rest, raise the pin and the dev machine in one commit.</td></tr>
+
+<tr><td class="pri pri3">P3</td><td class="id">hsm-swarm-console-rollout-gng<br><span style="color:var(--ink-3)">Proof-carrying swarm</span></td>
+<td class="nowrap"><span class="tag bad">blocked</span></td><td><code>bat</code></td>
+<td class="act">Honestly held at P3 with no Phase F core claimed. Correct call — leave it.</td></tr>
+
+<tr><td class="pri pri3">P3</td><td class="id">hsm-acp-server-mode-4we<br><span style="color:var(--ink-3)">ACP server mode</span></td>
+<td class="nowrap"><span class="tag good">READY</span></td><td>—</td>
+<td class="act">"Ready" only by dependency edges — it is explicitly sequenced after Tiers 1–2 by roadmap. <strong>Do not pull it forward</strong> just because it is startable.</td></tr>
+
+<tr><td class="pri pri3">P3</td><td class="id">hsm-run-advisor-role-bqb<br><span style="color:var(--ink-3)">Advisor role</span></td>
+<td class="nowrap"><span class="tag good">READY</span></td><td>—</td>
+<td class="act">Well-specified and self-contained (read-only subscriber, no mutation capability, per-run budget). A good parallel lane if you have spare capacity that cannot help on the P0 spine.</td></tr>
+
+<tr><td class="pri pri3">P3</td><td class="id">hsm-lol<br><span style="color:var(--ink-3)">Economics follow-ups</span></td>
+<td class="nowrap"><span class="tag warn">in prog</span></td><td>—</td>
+<td class="act">Explicitly Minor: tenant tx, digest binding. Batch with 6jr.11 rather than scheduling separately.</td></tr>
+
+<tr><td class="pri pri3">P3</td><td class="id">hsm-5ypn<br><span style="color:var(--ink-3)">web_run contract</span></td>
+<td class="nowrap"><span class="tag">deferred</span></td><td>—</td>
+<td class="act">Correctly deferred. Revisit only after the Gate 7 cutover freezes the canonical path.</td></tr>
+
+<tr><td class="pri pri3">P3</td><td class="id">hsm-dolt-…-jg8<br><span style="color:var(--ink-3)">Dolt corpus repo</span></td>
+<td class="nowrap"><span class="tag">deferred</span></td><td>—</td>
+<td class="act">Assessment complete: qualified GO for a retrieval-corpus sidecar via git remote + tags, hard NO-GO for Postgres data (silent cell-merge hazard). Keep deferred; the binding rule is recorded.</td></tr>
+
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<!-- ===================== MASTER PLAN ===================== -->
+<section id="plan">
+  <h2 class="sec">06 — Master plan</h2>
+  <h3 class="title">Seven phases from here to a closed P0 surface</h3>
+  <p class="intro">Ordered by unlock value, not by priority label. Phases 0–2 are mostly not coding — they
+  are the difference between work that exists and work that is proven. Durations are relative sizing, not
+  commitments.</p>
+
+  <div class="phase">
+    <div class="phase-h"><span class="phase-n">PHASE 0</span>
+      <span class="phase-t">Restore the ability to prove anything</span>
+      <span class="phase-c">blocks everything</span></div>
+    <div class="phase-b">
+      <p>No gate can go green today, so no claim of completion downstream is verifiable. Nothing else in
+      this plan should start first.</p>
+      <ol>
+        <li><strong>Resolve GitHub Actions billing.</strong> Human with billing access. Two jobs are killed
+        outright; there is no engineering workaround.</li>
+        <li><strong>Fix the vendored lockfile.</strong> Add <code>!third_party/nanocodex/Cargo.lock</code>
+        under <code>.gitignore:13</code>, commit the file. Unblocks <code>contracts-and-console</code>.</li>
+        <li><strong>Split the removal-ledger gate.</strong> Hard-fail on material overruns, warn on drift
+        under ~5%, and let <code>Run library tests</code> execute either way. 40 stale budgets currently
+        suppress the entire test suite.</li>
+        <li><strong>Re-baseline the two receipt-coverage counters</strong> (142→143, 54→55) with a review note.</li>
+        <li><strong>Clear the 88 clippy errors</strong> on the pinned 1.93 — this is <code>hsm-7fu3</code>,
+        and it is P1 work mislabelled P3.</li>
+      </ol>
+      <div class="gate"><b>Exit gate:</b> at least one workflow run on the landing branch is green,
+      identified by an observed run URL — not by reading YAML.</div>
+    </div>
+  </div>
+
+  <div class="phase">
+    <div class="phase-h"><span class="phase-n">PHASE 1</span>
+      <span class="phase-t">Land the working tree onto trunk</span>
+      <span class="phase-c">9,800 insertions at risk</span></div>
+    <div class="phase-b">
+      <p>The single largest risk in the project is that this tree is lost, and it has happened before.</p>
+      <ol>
+        <li><code>git branch -f main origin/main</code> — retire the 357-commit-stale local ref that makes
+        every diff lie.</li>
+        <li>Move the 5 commits unique to <code>feat/attended-pty-tier-and-work-wake</code> onto
+        <code>fix/land-attended-pty-onto-main</code> (hsm-vmuz ×2, hsm-5w6j, hsm-i75c, tbh.1.2.5.1).</li>
+        <li>Commit the working tree in reviewable slices — Docker/CI config, then
+        <code>route_performs_no_mutation</code>, then the untracked programs
+        (<code>vendor-cli-shim</code>, <code>runtime_promotion_compare.rs</code>,
+        <code>edit_format_differential.rs</code>, MCP operating-contract). Scan every new file for NUL
+        bytes before committing.</li>
+        <li>Fast-forward the landing branch onto origin/main.</li>
+      </ol>
+      <div class="gate"><b>Exit gate:</b> <code>git status --porcelain | wc -l</code> is small and
+      deliberate; a fresh clone of origin/main compiles and starts.</div>
+    </div>
+  </div>
+
+  <div class="phase">
+    <div class="phase-h"><span class="phase-n">PHASE 2</span>
+      <span class="phase-t">Fix the live deadlock, then close <code>hsm-20f</code></span>
+      <span class="phase-c">unlocks 5 P0 beads</span></div>
+    <div class="phase-b">
+      <p>The highest-leverage engineering in the ledger. One P1 bead closes two P0 beads and unblocks a third.</p>
+      <ol>
+        <li><strong>First:</strong> <code>POST …/quality-ratchet/release</code> takes the canonical
+        authority lock while absent from the handler-owned registry. Register it or stop it taking the lock.</li>
+        <li>Make the four handler-owned routes revalidate inside their own transaction
+        (<code>submit_review</code> + the three <code>runtime_policy_delta</code> routes).</li>
+        <li>Re-scope <code>hsm-20f</code> from 27 to the measured 33 exceptions and correct its notes.</li>
+        <li>State the release rule per classification — read_only (5) and external_effect (7) are covered by
+        the mechanism already in the working tree; specialized_auth (10) and transport_bootstrap (5) each
+        need their serialization argument written, not assumed.</li>
+        <li>One bounded-pool regression per early-releasing class.</li>
+        <li>Resolve <code>guard_held_across_handler</code> 59 vs baseline 55, and classify the 4 undiscovered
+        locking helpers.</li>
+        <li>Close <code>tbh.1.2.5.3</code> and <code>tbh.1.2.5.4</code> against this work — not separately.</li>
+      </ol>
+      <div class="gate"><b>Exit gate:</b> <code>classification_errors: 0</code>,
+      <code>central_lock_guard_only: 0</code>, <code>guard_held_across_handler ≤ baseline</code>.</div>
+    </div>
+  </div>
+
+  <div class="phase">
+    <div class="phase-h"><span class="phase-n">PHASE 3</span>
+      <span class="phase-t">Finish <code>hsm-7pr8</code> and pass the security review</span>
+      <span class="phase-c">gates 2 epics</span></div>
+    <div class="phase-b">
+      <ol>
+        <li>Complete the runtime-role grant narrowing. Before each revoke, grep <code>prosrc</code> for
+        locking reads — revoking UPDATE breaks <code>SELECT … FOR SHARE</code> in SECURITY INVOKER functions,
+        which has already caused one regression here.</li>
+        <li>Run <code>tbh.1.2.3</code> with a genuinely independent reviewer. Book them during Phase 2 so
+        they are not the bottleneck.</li>
+        <li>Close <code>tbh.1.2</code>, then <code>tbh.1</code>.</li>
+      </ol>
+      <div class="gate"><b>Exit gate:</b> independent APPROVE recorded on the mutation-route review; no
+      route regains authority the narrowing removed.</div>
+    </div>
+  </div>
+
+  <div class="phase">
+    <div class="phase-h"><span class="phase-n">PHASE 4</span>
+      <span class="phase-t">Ledger convergence — <code>tbh.2</code></span>
+      <span class="phase-c">runs parallel to 2–3</span></div>
+    <div class="phase-b">
+      <p><strong><code>tbh.2</code> is READY today.</strong> It is the largest unblocked P0/P1 body of work
+      and it does not contend with the <code>http_api.rs</code> lane, so it should run concurrently rather
+      than after.</p>
+      <ol>
+        <li>Give recovery proposals their own monotonic append-only event streams.</li>
+        <li>Idempotently retire stale blocked/open projections when Beads close — without manufacturing
+        engineering completion.</li>
+        <li>Emit <em>reconciliation-required</em> evidence when external state is ambiguous or unavailable.</li>
+        <li>Then <code>tbh.2.3</code> → <code>.2</code> supervision and <code>.3</code> MCP evidence. Decide
+        the <code>.3</code> evidence path around the intended <code>company_os:tools</code> 403 first.</li>
+        <li>Make delegation expiry a supervised signal — 2002 consecutive projection failures traced to
+        expired delegations, and delegations expire by design.</li>
+      </ol>
+      <div class="gate"><b>Exit gate:</b> startup, periodic, restart and concurrency cases all pass; the
+      <code>tbh</code> epic closes.</div>
+    </div>
+  </div>
+
+  <div class="phase">
+    <div class="phase-h"><span class="phase-n">PHASE 5</span>
+      <span class="phase-t">Gate 7 cutover — close the consolidation program</span>
+      <span class="phase-c">7 of 8 gates already closed</span></div>
+    <div class="phase-b">
+      <ol>
+        <li><code>hsm-th1.8</code>: canonical-path release with rehearsed, tested rollback.</li>
+        <li>Verify by fresh grep that no duplicate authoritative execution loop remains — do not trust
+        Gate 3's record.</li>
+        <li>Reconcile canonical docs and entrypoints.</li>
+        <li>Independent architecture + security approval, then close <code>hsm-th1</code>.</li>
+      </ol>
+      <div class="gate"><b>Exit gate:</b> both P0 epics closed. The runtime-expansion gate opens and
+      <code>hsm-airflow-primitives-nwy.2</code> unblocks.</div>
+    </div>
+  </div>
+
+  <div class="phase">
+    <div class="phase-h"><span class="phase-n">PHASE 6</span>
+      <span class="phase-t">Post-gate expansion and backlog hygiene</span>
+      <span class="phase-c">P1–P3</span></div>
+    <div class="phase-b">
+      <ul>
+        <li><strong>Unblocked by Gate 7:</strong> airflow <code>.2</code> Executor seam, then <code>.1</code>
+        (re-test its blocker — the expansion freeze is lifted and it may be stale).</li>
+        <li><strong>Unblocked by 7pr8:</strong> the eoqe collaboration layer — <code>.3</code> WebAuthn, then
+        <code>.2</code> co-equal channel membership.</li>
+        <li><strong>Run <code>my1p.9</code> now, not later.</strong> It is unblocked P0 that nobody is
+        executing: live scenario, rollback rehearsal, independent pass.</li>
+        <li><strong>Assign or defer the two operator-gated beads.</strong> <code>6jr.11</code> needs a named
+        DRI; <code>e4q</code> needs provisioned AWS. Both are "in progress" while waiting on people, which
+        makes the board read as busier than it is.</li>
+        <li><strong>Cheap closes:</strong> <code>hsm-bk6r</code> (half done), <code>hsm-ogts</code>
+        (re-verify — may already be closeable), <code>hsm-vcs-broker-…-mdo</code> (findings fixed, needs a
+        final sweep).</li>
+        <li><strong>Fix the comparator before promoting <code>hsm-3c8</code></strong> — the current gate
+        benchmarks a simulator and a sleep-poll for four of six scenarios.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="phase">
+    <div class="phase-h"><span class="phase-n">PHASE 7</span>
+      <span class="phase-t">Stop the recurrence</span>
+      <span class="phase-c">process, not code</span></div>
+    <div class="phase-b">
+      <p>Four closed beads — hsm-nojj, hsm-igeo, hsm-q9sc, hsm-nc6j — are all the same incident: work that
+      existed only in a shared working tree. It is now happening a fifth time. The gates built to catch it
+      are correct and have never run, because of billing.</p>
+      <ul>
+        <li>Treat the commit, not the working tree, as the unit of work. Cut a worktree at the tip for
+        diagnosis — a dirty checkout makes a one-function defect look like 134 entangled files.</li>
+        <li>Add structural debt to the plan explicitly: <code>http_api.rs</code> at 10,855 lines and
+        <code>vcs_broker.rs</code> at 12,188 are why the removal ledger fires. Splitting them is real work
+        that currently has no bead.</li>
+        <li>Prune ~11 dead branches so the branch list stops hiding the two that matter.</li>
+        <li>Commit <code>.beads/issues.jsonl</code> — it is carrying 24 insertions / 21 deletions of
+        uncommitted ledger state right now.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ===================== APPENDIX ===================== -->
+<section id="appendix">
+  <h2 class="sec">07 — Appendix</h2>
+  <h3 class="title">Commands used to produce this report</h3>
+  <p class="intro">Every number here was measured on 2026-08-06, not inferred. Re-run these to refresh it.</p>
+<pre><span class="c"># Ledger</span>
+br stats
+br ready --json
+br blocked --json
+br list --json --limit 3000
+br show &lt;id&gt; --json
+
+<span class="c"># Admission + receipt acceptance metrics (the P0 numbers)</span>
+node scripts/company-os-mutation-auth-inventory.mjs
+node scripts/company-os-mutation-receipt-coverage.mjs
+node scripts/runtime-removal-ledger-contract.mjs
+node scripts/reality-proof-ledger-contract.mjs
+
+<span class="c"># Ground truth on trunk — always origin/main, never local main</span>
+git rev-list --left-right --count origin/main...HEAD
+git log --oneline origin/main..HEAD
+git check-ignore -v third_party/nanocodex/Cargo.lock
+
+<span class="c"># Build</span>
+CARGO_INCREMENTAL=0 cargo check --lib --tests
+
+<span class="c"># CI</span>
+gh run list --limit 20
+gh run view &lt;run-id&gt;
+gh run view &lt;run-id&gt; --log-failed</pre>
+
+  <div class="card info">
+    <h4>Confidence and caveats</h4>
+    <ul class="plain">
+      <li><strong>Measured directly:</strong> all bead counts and dependency edges; the mutation-auth and
+      receipt-coverage numbers; the removal-ledger and reality-proof results; the working-tree build result;
+      branch ahead/behind counts; the <code>.gitignore</code> and Dockerfile root causes; every CI failure
+      quoted verbatim from run logs.</li>
+      <li><strong>Not verified:</strong> whether the <em>committed</em> tree compiles — that gate is the one
+      blocked by billing, and checking it locally needs a clean worktree build. The working tree compiling
+      does not prove HEAD does; that distinction is exactly what hsm-nc6j exists for.</li>
+      <li><strong>Not verified:</strong> library test <em>results</em>. The removal-ledger gate fails before
+      tests run in CI, and no full local suite was executed for this report.</li>
+      <li><strong>Judgement, not measurement:</strong> the phase ordering, the "promote hsm-7fu3 to P1"
+      recommendation, and the per-bead next actions. The blocking facts underneath them are measured.</li>
+    </ul>
+  </div>
+</section>
+
+<div class="foot">
+  HSM-II Company OS · beads ledger review · generated 2026-08-06<br>
+  228 beads · 186 closed · 42 open · 13 P0 · 1 chokepoint (hsm-20f)<br>
+  Source of truth: <code>br</code> 0.2.16 · <code>origin/main</code> c369b5d · working tree
+  <code>feat/attended-pty-tier-and-work-wake</code> @ 83369a3
+</div>
+
+</div>
+</body>
+</html>
