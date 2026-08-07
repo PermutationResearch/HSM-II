@@ -92,6 +92,7 @@ pub mod tools;
 // Production observability
 /// Prompt context manifest (bytes, tiers, truncation).
 pub mod context_manifest;
+pub mod control_loop_metrics;
 pub mod observability;
 /// Optional YAML policy (`HSM_POLICY_FILE`) — tiers + tool deny list.
 pub mod policy_config;

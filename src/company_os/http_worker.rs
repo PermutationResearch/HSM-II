@@ -2354,7 +2354,31 @@ pub async fn execute_worker_inner(
     execute_worker_inner_for_surface(st, task_id, body, RuntimeSurface::Console).await
 }
 
+/// Execute-phase boundary.
+///
+/// Every worker run — Console, daemon, external adapter — reaches the runtime
+/// through here, which is what makes it the honest place to time the phase.
+/// A thin wrapper rather than timing inside the body so that early returns and
+/// the `?` paths are all covered; an internal timer would have reported only
+/// the runs that got far enough to reach it.
 pub(crate) async fn execute_worker_inner_for_surface(
+    st: &ConsoleState,
+    task_id: Uuid,
+    body: ExecuteTaskWorkerBody,
+    runtime_surface: RuntimeSurface,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    use crate::control_loop_metrics::{Phase, PhaseOutcome, PhaseTimer};
+    let timer = PhaseTimer::start(Phase::Execute);
+    let result = execute_worker_inner_for_surface_timed(st, task_id, body, runtime_surface).await;
+    timer.finish(if result.is_ok() {
+        PhaseOutcome::Ok
+    } else {
+        PhaseOutcome::Failed
+    });
+    result
+}
+
+async fn execute_worker_inner_for_surface_timed(
     st: &ConsoleState,
     task_id: Uuid,
     body: ExecuteTaskWorkerBody,

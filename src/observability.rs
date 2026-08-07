@@ -4,6 +4,8 @@
 
 use axum::{extract::State, http::StatusCode, response::Json, Router};
 use prometheus::{Counter, Encoder, Gauge, Histogram, Registry, TextEncoder};
+
+use crate::control_loop_metrics::ControlLoopMetrics;
 use reqwest::redirect::Policy as RedirectPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -35,6 +37,14 @@ pub struct MetricsRegistry {
     /// Agent promises kept/broken
     pub promises_kept: Counter,
     pub promises_broken: Counter,
+    /// Signal → Frame → Execute → Gate → Compound → Repair instrumentation.
+    ///
+    /// Shares this registry, so `/metrics` exports it with everything else, and
+    /// is held behind an `Arc` so boot can install the SAME instance as the
+    /// process handle. Registering a second one would fail on duplicate
+    /// collectors — and if it somehow did not, half the emitters would write to
+    /// a registry nothing scrapes.
+    pub control_loop: std::sync::Arc<ControlLoopMetrics>,
 }
 
 impl MetricsRegistry {
@@ -91,7 +101,10 @@ impl MetricsRegistry {
         let promises_broken = Counter::new("hsm_promises_broken_total", "Total promises broken")?;
         registry.register(Box::new(promises_broken.clone()))?;
 
+        let control_loop = std::sync::Arc::new(ControlLoopMetrics::register(&registry)?);
+
         Ok(Self {
+            control_loop,
             registry,
             http_requests_total,
             http_request_duration,
@@ -104,6 +117,14 @@ impl MetricsRegistry {
             promises_kept,
             promises_broken,
         })
+    }
+
+    /// The registry the `/metrics` endpoint exports.
+    ///
+    /// Exposed so cross-cutting collectors can register into the same registry
+    /// instead of a second one nothing scrapes.
+    pub fn registry(&self) -> &Registry {
+        &self.registry
     }
 
     /// Export metrics in Prometheus format

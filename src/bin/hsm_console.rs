@@ -248,6 +248,12 @@ async fn main() -> anyhow::Result<()> {
         "Company OS unattended worker supervisors retained for process lifetime"
     );
     let metrics = Arc::new(hyper_stigmergy::observability::MetricsRegistry::new()?);
+    // Publish the control-loop handle before any request can be served, so the
+    // admission middleware and broker daemon emit from their very first call
+    // rather than silently no-opping through startup.
+    if !hyper_stigmergy::control_loop_metrics::install(metrics.control_loop.clone()) {
+        tracing::warn!("control-loop metrics were already installed; keeping the first handle");
+    }
     let mut health = hyper_stigmergy::observability::HealthChecker::new();
     health.add_check(Box::new(
         hyper_stigmergy::observability::DatabaseHealthCheck::new(observability_db),
