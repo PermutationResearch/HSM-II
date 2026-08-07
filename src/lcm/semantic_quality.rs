@@ -346,7 +346,8 @@ pub fn inventory_markers_with_rules<'a>(
     // exact inversion of the "rules only make the gate stricter" invariant.
     // Adding markers to an already-scoreable window can only preserve or
     // worsen its verdict, never improve it.
-    drop(push); // release the closure's mutable borrow of `markers`
+    // `push` is not called past this point, so its mutable borrow of `markers`
+    // and `seen` has already ended and both are usable directly below.
     if !markers.is_empty() {
         for (kind, evidence) in rule_candidates {
             if !evidence.is_empty() && seen.insert((kind, evidence.clone())) {
