@@ -36,7 +36,7 @@ use super::company_memory_hybrid as hybrid;
 use super::memory_summaries::derive_summary_l0_l1;
 use super::no_db;
 
-const MAX_CONTEXT_REPO_FILE_BYTES: u64 = 1 * 1024 * 1024;
+const MAX_CONTEXT_REPO_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_CONTEXT_REPO_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CONTEXT_REPO_NOTES: usize = 400;
 

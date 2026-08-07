@@ -404,6 +404,10 @@ pub fn note_completion_tokens_for_run(completion_tokens: usize) -> Result<(), St
     assert_tokens_per_run_before_llm_call()
 }
 
+// 13 arguments: this is the gateway event record, one parameter per column the
+// receipt carries. A params struct here would be the same 13 fields with an extra
+// name, and both call sites already pass them positionally from a single site.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_log_llm_gateway_event(
     pool: PgPool,
     company_id: Uuid,
@@ -442,6 +446,8 @@ pub fn spawn_log_llm_gateway_event(
     });
 }
 
+// Same 13 columns as `spawn_log_llm_gateway_event`, which is its only caller.
+#[allow(clippy::too_many_arguments)]
 async fn record_llm_gateway_event(
     pool: &PgPool,
     company_id: Uuid,

@@ -680,7 +680,7 @@ async fn rank_ready_tasks_with_total_tx(
         },
         None => None,
     };
-    rank_ready_tasks_with_total_connection(&mut **tx, company_id, resolved_agent, returned_limit)
+    rank_ready_tasks_with_total_connection(tx, company_id, resolved_agent, returned_limit)
         .await
 }
 

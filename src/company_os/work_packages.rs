@@ -425,12 +425,12 @@ fn read_registry(root: &Path) -> Result<(Value, BTreeSet<String>, BTreeSet<Strin
         .get("events")
         .and_then(Value::as_object)
         .map(|m| m.keys().cloned().collect())
-        .unwrap_or_else(BTreeSet::new);
+        .unwrap_or_default();
     let agents = json_value
         .get("agents")
         .and_then(Value::as_object)
         .map(|m| m.keys().cloned().collect())
-        .unwrap_or_else(BTreeSet::new);
+        .unwrap_or_default();
     Ok((json_value, events, agents))
 }
 

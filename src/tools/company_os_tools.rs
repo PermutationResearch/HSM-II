@@ -6021,7 +6021,7 @@ impl Tool for CompanyWidebandSearchTool {
             args.push(providers);
         }
         if let Some(budget) = p.get("budget").and_then(|v| v.as_f64()) {
-            if !budget.is_finite() || budget < 0.0 || budget > 25.0 {
+            if !budget.is_finite() || !(0.0..=25.0).contains(&budget) {
                 return ToolOutput::error("company_wideband_search: budget must be 0..25 USD");
             }
             args.push("--budget".to_string());

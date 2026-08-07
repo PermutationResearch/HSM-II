@@ -60,18 +60,13 @@ enum WakeDeliveryFailureKind {
     Ambiguous,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ExternalAdapterMode {
+    #[default]
     Noop,
     Webhook,
     Bridged,
-}
-
-impl Default for ExternalAdapterMode {
-    fn default() -> Self {
-        Self::Noop
-    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1742,7 +1737,7 @@ pub async fn dispatch_external_wake(
                 "task-bound external wake requires an active company_agent_id".to_string(),
             ));
         };
-        let refusal = match super::task_admission::check_checkout_admission_tx(
+        let refusal = super::task_admission::check_checkout_admission_tx(
             &mut tx,
             company_id,
             task_id,
@@ -1750,10 +1745,7 @@ pub async fn dispatch_external_wake(
         )
         .await
         .map_err(|error| dispatch_database_error(error, "admit task-bound external wake"))?
-        {
-            Ok(_) => None,
-            Err(refusal) => Some(refusal),
-        };
+        .err();
         if let Some(refusal) = refusal {
             tx.rollback().await.map_err(|error| {
                 dispatch_database_error(error, "roll back refused task-bound external wake")

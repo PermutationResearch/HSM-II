@@ -173,6 +173,11 @@ impl MemoryWriteRequest {
         }
     }
 
+    // 13 arguments, one over the threshold. Every one is a distinct required
+    // field of the request this constructs, so collapsing them into a params
+    // struct would just move the same 13 names one layer out. Left as debt
+    // rather than papered over: if this grows again it should become a builder.
+    #[allow(clippy::too_many_arguments)]
     pub fn http_create(
         company_id: Uuid,
         scope: String,
@@ -945,6 +950,12 @@ where
 /// transaction. A denial carries its complete body-free receipt but deliberately
 /// performs no receipt INSERT: only the transaction owner can decide whether it
 /// is safe to commit or must roll back prior outer effects first.
+// `Denied` carries a full `AdmissionReceipt` and `Stored` two words, so the enum
+// is sized for the refusal path. Boxing the receipt would fix the size at the
+// cost of an allocation on every denial and a breaking change for every match
+// site; the value is moved once and not stored in bulk, so the size does not pay
+// for that yet.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[must_use = "denied memory writes require an explicit durable receipt disposition"]
 pub enum MemoryWriteTxOutcome {

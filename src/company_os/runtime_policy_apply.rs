@@ -107,7 +107,7 @@ pub async fn append_active_policy_section(out: &mut String, pool: &PgPool, compa
     }
     let applied = format_policy_for_worker_context(&policy_doc);
     if !applied.trim().is_empty() {
-        out.push_str("\n");
+        out.push('\n');
         out.push_str(&applied);
     }
     out.push('\n');

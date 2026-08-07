@@ -265,6 +265,11 @@ enum StrategyOutcome {
     Fatal(CowError),
 }
 
+// Not `vec![..]`, which clippy suggests: the first element is
+// `#[cfg(target_os = "macos")]`, and a cfg attribute cannot gate one element of
+// a `vec!` literal. The pushes have to stay statements. The allow sits on the
+// function because the lint spans the whole statement sequence, not the `let`.
+#[allow(clippy::vec_init_then_push)]
 fn strategy_order(force: CowForce) -> Vec<CowStrategy> {
     match force {
         CowForce::RecursiveCopyOnly => vec![CowStrategy::RecursiveCopy],
@@ -290,7 +295,7 @@ fn attempt_strategy(
             strategy: CowStrategy::LinuxReflink,
         })),
         CowStrategy::RecursiveCopy => {
-            recursive_copy(source, destination).map_err(|error| StrategyOutcome::Fatal(error))
+            recursive_copy(source, destination).map_err(StrategyOutcome::Fatal)
         }
     }
 }

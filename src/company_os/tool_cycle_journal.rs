@@ -152,7 +152,7 @@ fn digest(record: &CheckpointRecord) -> Result<String> {
 }
 
 fn public_metadata(record: &CheckpointRecord) -> Value {
-    let value = match record {
+    match record {
         CheckpointRecord::UserTurn { key } => json!({"kind":"user_turn","turn":key.turn}),
         CheckpointRecord::AssistantToolCall {
             key,
@@ -215,8 +215,7 @@ fn public_metadata(record: &CheckpointRecord) -> Value {
         CheckpointRecord::ProviderFinish { key } => {
             json!({"kind":"provider_finish","turn":key.turn})
         }
-    };
-    value
+    }
 }
 
 /// Append one encrypted boundary. Duplicate exact records are idempotently

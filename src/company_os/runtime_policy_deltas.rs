@@ -420,15 +420,16 @@ async fn review_runtime_policy_delta(
         ));
     }
 
-    if decision == "approve" && !super::env_flags::runtime_policy_skip_verify() {
-        if verified_at.is_none() {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "delta must be verified before approval; POST .../verify first"
-                })),
-            ));
-        }
+    if decision == "approve"
+        && !super::env_flags::runtime_policy_skip_verify()
+        && verified_at.is_none()
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "delta must be verified before approval; POST .../verify first"
+            })),
+        ));
     }
 
     let affected = sqlx::query(

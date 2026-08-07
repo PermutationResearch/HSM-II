@@ -1803,39 +1803,37 @@ impl JujutsuBackend {
             std::fs::symlink_metadata(&target_root),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound
         );
-        if target_missing {
-            if snapshot.registry.is_some() {
-                if snapshot.state == "completed" {
-                    mark_completed_vcs_workspace_drift(
-                        &mut transaction,
-                        &request,
-                        "registered_workspace_root_missing",
-                    )
-                    .await
-                    .map_err(|error| format!("Company OS completed drift write failed: {error}"))?;
-                } else if snapshot.state != "completed_drift" {
-                    mark_vcs_workspace_reconciliation(
-                        &mut transaction,
-                        &request,
-                        "registered_workspace_root_missing",
-                    )
-                    .await
-                    .map_err(|error| format!("Company OS reconciliation write failed: {error}"))?;
-                }
-                transaction
-                    .commit()
-                    .await
-                    .map_err(|error| format!("Company OS reconciliation commit failed: {error}"))?;
-                if snapshot.state == "completed" || snapshot.state == "completed_drift" {
-                    return Err(
-                        "completed workspace drift requires operator reconciliation".to_string()
-                    );
-                }
+        if target_missing && snapshot.registry.is_some() {
+            if snapshot.state == "completed" {
+                mark_completed_vcs_workspace_drift(
+                    &mut transaction,
+                    &request,
+                    "registered_workspace_root_missing",
+                )
+                .await
+                .map_err(|error| format!("Company OS completed drift write failed: {error}"))?;
+            } else if snapshot.state != "completed_drift" {
+                mark_vcs_workspace_reconciliation(
+                    &mut transaction,
+                    &request,
+                    "registered_workspace_root_missing",
+                )
+                .await
+                .map_err(|error| format!("Company OS reconciliation write failed: {error}"))?;
+            }
+            transaction
+                .commit()
+                .await
+                .map_err(|error| format!("Company OS reconciliation commit failed: {error}"))?;
+            if snapshot.state == "completed" || snapshot.state == "completed_drift" {
                 return Err(
-                    "registered Jujutsu workspace root is missing; operator reconciliation required"
-                        .to_string(),
+                    "completed workspace drift requires operator reconciliation".to_string()
                 );
             }
+            return Err(
+                "registered Jujutsu workspace root is missing; operator reconciliation required"
+                    .to_string(),
+            );
         }
         let existing_registry = inspect_jj_workspace_registry(
             &source_root,
@@ -3101,7 +3099,7 @@ fn quarantine_jj_workspace_if_unchanged_with_fault(
         ));
     }
     let stat = unsafe { stat.assume_init() };
-    if stat.st_dev as u64 != expected_dev || stat.st_ino as u64 != expected_ino {
+    if stat.st_dev as u64 != expected_dev || stat.st_ino != expected_ino {
         return Err(
             "created Jujutsu workspace changed identity; refusing to quarantine a replacement"
                 .to_string(),
@@ -3142,7 +3140,7 @@ fn quarantine_jj_workspace_if_unchanged_with_fault(
     let moved_stat = unsafe { moved_stat.assume_init() };
     if fault == JjQuarantineFault::MovedIdentityMismatch
         || moved_stat.st_dev as u64 != expected_dev
-        || moved_stat.st_ino as u64 != expected_ino
+        || moved_stat.st_ino != expected_ino
     {
         let rollback = unsafe {
             libc::renameat(
@@ -3808,7 +3806,7 @@ where
 fn parse_nul_paths(output: &str) -> Result<Vec<String>, String> {
     output
         .split_terminator('\0')
-        .map(|path| normalize_repository_path(path))
+        .map(normalize_repository_path)
         .collect()
 }
 

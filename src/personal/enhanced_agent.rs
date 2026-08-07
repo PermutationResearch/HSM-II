@@ -3057,15 +3057,14 @@ impl EnhancedPersonalAgent {
                 );
                 conversation.push(("user".to_string(), current_query.clone()));
                 conversation.push(("assistant".to_string(), response_text.clone()));
-                current_query = format!(
-                    "INVALID RESPONSE. You MUST output ONLY a JSON object to call a tool. No text, no markdown, no explanation.\n\n\
-                     Your response must start with {{ and end with }}. Nothing else.\n\n\
+                current_query = "INVALID RESPONSE. You MUST output ONLY a JSON object to call a tool. No text, no markdown, no explanation.\n\n\
+                     Your response must start with { and end with }. Nothing else.\n\n\
                      Pick the most relevant tool for the task. Examples:\n\
-                     {{\"tool\":\"company_memory_search\",\"parameters\":{{\"query\":\"recent work\"}}}}\n\
-                     {{\"tool\":\"company_create_task\",\"parameters\":{{\"title\":\"My task\",\"priority\":80,\"due_at\":\"2026-05-22T17:00:00Z\"}}}}\n\
-                     {{\"tool\":\"company_tool_call\",\"parameters\":{{\"tool_key\":\"quality_check\"}}}}\n\n\
+                     {\"tool\":\"company_memory_search\",\"parameters\":{\"query\":\"recent work\"}}\n\
+                     {\"tool\":\"company_create_task\",\"parameters\":{\"title\":\"My task\",\"priority\":80,\"due_at\":\"2026-05-22T17:00:00Z\"}}\n\
+                     {\"tool\":\"company_tool_call\",\"parameters\":{\"tool_key\":\"quality_check\"}}\n\n\
                      Output the JSON now:"
-                );
+                    .to_string();
                 continue;
             }
 

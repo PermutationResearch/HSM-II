@@ -275,7 +275,7 @@ async fn post_run_steer(
             "text": super::work_package_governance::redact_text(&body.text),
         });
         if let Err(error) =
-            super::execution_log::append(&pool, task_id, company_id, STEER_RECEIPT_ACTION, &actor, payload)
+            super::execution_log::append(pool, task_id, company_id, STEER_RECEIPT_ACTION, &actor, payload)
                 .await
         {
             tracing::error!(target: "hsm_worker_receipts", %error, %run_id, "steer receipt failed");

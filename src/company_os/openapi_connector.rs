@@ -141,6 +141,12 @@ fn ip_is_global(ip: &std::net::IpAddr) -> bool {
                 // 100.64.0.0/10 (CGNAT)
                 && !(v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
         }
+        // Left in the "reject these, then require global unicast" shape clippy
+        // wants to De Morgan into one negated disjunction. This is the SSRF
+        // allowlist; each clause is annotated with the RFC it implements, and
+        // the collapsed form loses that line-by-line correspondence for a
+        // reviewer checking the ranges against the RFCs.
+        #[allow(clippy::nonminimal_bool)]
         std::net::IpAddr::V6(v6) => {
             !v6.is_loopback() && !v6.is_unspecified()
             // Simplified: block all non-global unicast

@@ -26,7 +26,7 @@ use super::memory_ppr::{
     personalized_pagerank, PprConfig, PprEdge, PprNode, PprSeed, RelationType, TenantGraph,
 };
 use super::memory_retrieval::{
-    text_for_embedding_l0_l1, ResolvedRetrievalPath, RetrievalPath, RetrievalSurface,
+    text_for_embedding_l0_l1, RetrievalPath, RetrievalSurface,
 };
 use super::work_package_governance::redact_secret_text;
 
@@ -502,10 +502,6 @@ impl HybridSearchOptions {
             hydrate_evidence: true,
             limit: 200,
         }
-    }
-
-    pub fn resolved_path(&self, query: &str) -> ResolvedRetrievalPath {
-        self.path.resolve(query)
     }
 
     pub fn adaptive_plan(&self, query: &str) -> AdaptiveRetrievalPlan {

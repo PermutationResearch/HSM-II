@@ -2092,7 +2092,7 @@ async fn execute_coding_worker_in_workspace(
     let accepts_steer = lane
         .vendor
         .as_ref()
-        .map_or(true, |vendor| vendor.provider.supports_steer());
+        .is_none_or(|vendor| vendor.provider.supports_steer());
     let (_steer_session, mut steer_rx) = super::run_steer::register(run_id, accepts_steer);
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(ttl_ms);
     let mut stdout = BufReader::new(stdout);

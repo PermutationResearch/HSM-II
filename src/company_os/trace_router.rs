@@ -548,7 +548,7 @@ async fn write_trace_export_file(
     let path = dir.join(fname);
     let mut count = 0i64;
     let file = std::fs::File::create(&path)
-        .map_err(|e| sqlx::Error::Protocol(format!("export file create: {e}").into()))?;
+        .map_err(|e| sqlx::Error::Protocol(format!("export file create: {e}")))?;
     use std::io::Write;
     let mut w = std::io::BufWriter::new(file);
 

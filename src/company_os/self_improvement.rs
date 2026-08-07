@@ -417,6 +417,11 @@ async fn synthesize_patch(
         .map(str::trim)
         .filter(|s| !s.is_empty())?
         .to_string();
+    // NOT `unwrap_or("prompt_instruction")`, which clippy suggests: the arm
+    // matches an allowlist, so an unrecognised surface falls back to the safe
+    // default. `unwrap_or` only defaults on `None` and would pass any arbitrary
+    // string straight through to whatever applies the patch.
+    #[allow(clippy::manual_unwrap_or)]
     let surface = match parsed.get("target_surface").and_then(|v| v.as_str()) {
         Some(s @ ("prompt_instruction" | "tool_description" | "skill_markdown")) => s,
         _ => "prompt_instruction",

@@ -129,7 +129,7 @@ pub(crate) async fn unresolved_required_capability_refs_tx(
 ) -> Result<Vec<RequiredCapabilityRef>, sqlx::Error> {
     let mut unresolved = Vec::new();
     for capability in required_capability_refs(refs) {
-        if !capability_exists(&mut **tx, company_id, &capability).await? {
+        if !capability_exists(tx, company_id, &capability).await? {
             unresolved.push(capability);
         }
     }
@@ -145,7 +145,7 @@ pub(crate) async fn required_capability_resolution(
     let required = required_capability_refs(refs);
     let mut rows = Vec::with_capacity(required.len());
     for capability in required {
-        let resolved = capability_exists(&mut *connection, company_id, &capability).await?;
+        let resolved = capability_exists(&mut connection, company_id, &capability).await?;
         rows.push(serde_json::json!({
             "kind": capability.kind,
             "ref": capability.reference,
