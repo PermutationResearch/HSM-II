@@ -96,7 +96,29 @@ function getTaskFailureHint(task: HsmTaskRow): string | null {
   if (/no successful non-dispatch tool completions observed/i.test(tail)) return "All tool calls failed";
   if (/agentic tool loop ended without a final answer/i.test(tail)) return "Hit max turns without answer";
   if (/no space left on device|os error 28/i.test(tail)) return "Disk full";
-  return tail.length > 120 ? `${tail.slice(0, 120)}…` : tail;
+
+  // A provider rejecting the configured model is an operator-fixable config
+  // problem, not an agent failure — name the model so it can be corrected.
+  const missingModel = tail.match(/model '([^']+)' not found/i);
+  if (missingModel) return `Model not available: ${missingModel[1]}`;
+  if (/all providers failed/i.test(tail)) return "All providers failed";
+
+  // The worker's step log is the single most common tail, and it is what used
+  // to reach the raw fallback below: dozens of repetitions of
+  // "rlm step N: status=error exit=Some(1)". Count them instead of pasting them.
+  const stepErrors = (tail.match(/\bstatus=error\b/g) ?? []).length;
+  if (stepErrors > 0) {
+    const stepOk = (tail.match(/\bstatus=success\b/g) ?? []).length;
+    const steps = stepErrors === 1 ? "1 step" : `${stepErrors} steps`;
+    return stepOk > 0 ? `${steps} failed, ${stepOk} succeeded` : `${steps} failed`;
+  }
+
+  // Deliberately NOT `tail.slice(0, 120)`. That pasted worker stdout into the
+  // task ledger — half a JSON-RPC envelope or a truncated stack — which reads as
+  // corruption and tells an operator nothing they can act on. The full tail is
+  // still one hover away (the title attribute) and one click away (the row opens
+  // the run's receipt), so nothing is lost by refusing to guess a summary here.
+  return "Run failed — open for the receipt";
 }
 
 function firstJsonObjectSlice(text: string): string | null {
@@ -418,15 +440,28 @@ function TaskRow({
             ) : null}
 
             {recoveryHint && !isDone ? (
-              <span className="text-[11px] text-emerald-500/80" title={task.run?.log_tail ?? undefined}>
+              <button
+                type="button"
+                onClick={onSelect}
+                title={task.run?.log_tail ?? undefined}
+                className="text-[11px] text-emerald-500/80 underline-offset-2 hover:underline"
+              >
                 ↳ {recoveryHint}
-              </span>
+              </button>
             ) : null}
 
+            {/* Clickable: the summary is deliberately lossy, so the way back to
+                the underlying evidence has to be one interaction, not a hunt.
+                Hover gives the raw tail; the click opens the run's receipt. */}
             {failureHint && !isDone ? (
-              <span className="text-[11px] text-red-400" title={task.run?.log_tail ?? undefined}>
+              <button
+                type="button"
+                onClick={onSelect}
+                title={task.run?.log_tail ?? undefined}
+                className="text-[11px] text-red-400 underline-offset-2 hover:underline"
+              >
                 ↳ {failureHint}
-              </span>
+              </button>
             ) : null}
 
             {caps
