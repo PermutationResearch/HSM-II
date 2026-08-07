@@ -211,7 +211,59 @@ for (const path of untrackedMigrations) {
 }
 
 // ---------------------------------------------------------------------------
-// CHECK 4 — attribution inventory (who is holding what, right now)
+// CHECK 4 — a gating workflow that is not on the default branch (never runs)
+//
+// Bead hsm-i75c. GitHub registers a workflow from the DEFAULT branch. One that
+// exists only on feature branches is never registered, so it never runs however
+// correct its triggers are — and reviewing the trigger config cannot tell you,
+// because the config is right. `.github/workflows/committed-tree-compiles.yml`
+// was the compile gate itself: it did not run once in its entire life, and
+// hsm-q9sc shipped through the window it was believed to be guarding.
+//
+// WARN, not FATAL, deliberately: a branch that ADDS a workflow legitimately has
+// it absent from main until it lands, and failing that would make new workflows
+// unlandable. This is exactly "invisible state that will be misattributed
+// later" — you believe you are gated and you are not.
+// ---------------------------------------------------------------------------
+const workflowsDir = join(root, '.github', 'workflows')
+const defaultBranch = (() => {
+  const head = git('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD').trim()
+  if (head) return head.replace('refs/remotes/', '')
+  return git('rev-parse', '--verify', '--quiet', 'origin/main').trim() ? 'origin/main' : ''
+})()
+
+if (defaultBranch && existsSync(workflowsDir)) {
+  const onDefault = new Set(
+    git('ls-tree', '--name-only', defaultBranch, '.github/workflows/')
+      .split('\n')
+      .filter(Boolean)
+      .map((path) => path.split('/').pop()),
+  )
+  const workflows = readdirSync(workflowsDir).filter(
+    (name) => name.endsWith('.yml') || name.endsWith('.yaml'),
+  )
+  for (const name of workflows) {
+    if (onDefault.has(name)) continue
+    // Only workflows that claim to gate on repository events. A
+    // workflow_dispatch- or schedule-only lane is not silently failing to gate.
+    const source = readFileSync(join(workflowsDir, name), 'utf8')
+    const gatesOn = /^on:.*\b(push|pull_request)\b/m.test(source)
+      || /^\s{2}(push|pull_request):/m.test(source)
+    if (!gatesOn) continue
+    add(
+      'warn',
+      'workflow-absent-from-default-branch',
+      `.github/workflows/${name} declares push/pull_request triggers but does not exist on `
+      + `${defaultBranch}. GitHub registers workflows from the default branch, so this one is `
+      + 'not registered and will never run — reviewing its triggers cannot reveal that. It '
+      + `counts as a gate only once it lands on ${defaultBranch}`,
+      { file: `.github/workflows/${name}`, default_branch: defaultBranch },
+    )
+  }
+}
+
+// ---------------------------------------------------------------------------
+// CHECK 5 — attribution inventory (who is holding what, right now)
 // ---------------------------------------------------------------------------
 if (withAttribution) {
   const dirty = porcelain.map((line) => ({

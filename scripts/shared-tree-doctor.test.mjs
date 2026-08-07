@@ -125,3 +125,108 @@ test('an unreachable file with dangling declarations is not reported', () => {
     assert.equal(report.fatal, 0, `unreachable file reported: ${JSON.stringify(report.findings)}`)
   })
 })
+
+// ---------------------------------------------------------------------------
+// CHECK 4 — a gating workflow absent from the default branch (bead hsm-i75c).
+//
+// These fixtures are real git repositories with a real `origin/main`, built
+// without a network by writing the remote-tracking ref directly. A fixture that
+// merely faked the ref would make the check vacuously pass, which is the failure
+// mode this whole file exists to prevent.
+// ---------------------------------------------------------------------------
+function withGitTree(build, run, { publish = true } = {}) {
+  const fixture = mkdtempSync(join(tmpdir(), 'hsm-shared-tree-doctor-git-'))
+  const g = (...argv) => execFileSync('git', argv, { cwd: fixture, encoding: 'utf8' })
+  try {
+    mkdirSync(join(fixture, 'scripts'), { recursive: true })
+    cpSync(join(root, SCRIPT), join(fixture, SCRIPT))
+    writeFile(fixture, 'src/lib.rs', '')
+    writeFile(fixture, 'migrations/20260101000000__base.sql', 'SELECT 1;\n')
+    g('init', '--quiet', '--initial-branch=main')
+    g('config', 'user.email', 't@example.com')
+    g('config', 'user.name', 't')
+    g('remote', 'add', 'origin', 'https://example.invalid/r.git')
+    build(fixture, { publish: () => {
+      g('add', '-A')
+      g('commit', '--quiet', '-m', 'published')
+      g('update-ref', 'refs/remotes/origin/main', g('rev-parse', 'HEAD').trim())
+    } })
+    if (publish) {
+      // Anything created after the publish above stays off origin/main.
+      try { g('rev-parse', '--verify', 'refs/remotes/origin/main') } catch {
+        g('add', '-A')
+        g('commit', '--quiet', '-m', 'base')
+        g('update-ref', 'refs/remotes/origin/main', g('rev-parse', 'HEAD').trim())
+      }
+    }
+    run(runDoctor(fixture))
+  } finally {
+    rmSync(fixture, { recursive: true, force: true })
+  }
+}
+
+const GATING_WORKFLOW = 'name: Committed tree compiles\non:\n  push:\n    branches: [main, "feat/**"]\n'
+const DISPATCH_ONLY_WORKFLOW = 'name: Manual\non:\n  workflow_dispatch:\n'
+
+test('a gating workflow absent from the default branch warns (hsm-i75c: it can never run)', () => {
+  withGitTree((fixture, { publish }) => {
+    publish()
+    // Written AFTER the publish, so it exists on disk and not on origin/main —
+    // the exact shape of committed-tree-compiles.yml, which never ran once.
+    writeFile(fixture, '.github/workflows/committed-tree-compiles.yml', GATING_WORKFLOW)
+  }, (report) => {
+    const finding = report.findings.find((f) => f.check === 'workflow-absent-from-default-branch')
+    assert.ok(finding, JSON.stringify(report.findings))
+    assert.equal(finding.severity, 'warn')
+    assert.match(finding.file, /committed-tree-compiles\.yml$/)
+    assert.equal(report.fatal, 0, 'must not block a branch that is legitimately adding a workflow')
+  })
+})
+
+test('a gating workflow present on the default branch is not reported', () => {
+  withGitTree((fixture, { publish }) => {
+    writeFile(fixture, '.github/workflows/committed-tree-compiles.yml', GATING_WORKFLOW)
+    publish()
+  }, (report) => {
+    assert.equal(
+      report.findings.filter((f) => f.check === 'workflow-absent-from-default-branch').length,
+      0,
+      JSON.stringify(report.findings),
+    )
+  })
+})
+
+test('a workflow_dispatch-only lane absent from the default branch is not reported', () => {
+  // It makes no claim to gate on repository events, so its absence is not a
+  // silent non-enforcement. Crying wolf here is how a warn class gets ignored.
+  withGitTree((fixture, { publish }) => {
+    publish()
+    writeFile(fixture, '.github/workflows/manual.yml', DISPATCH_ONLY_WORKFLOW)
+  }, (report) => {
+    assert.equal(
+      report.findings.filter((f) => f.check === 'workflow-absent-from-default-branch').length,
+      0,
+      JSON.stringify(report.findings),
+    )
+  })
+})
+
+test('a tree with no origin remote is not checked for workflow registration', () => {
+  // Nothing to be absent from. The doctor runs in worktrees and fresh clones
+  // that have no remote-tracking main; it must stay silent there.
+  const fixture = mkdtempSync(join(tmpdir(), 'hsm-shared-tree-doctor-noremote-'))
+  try {
+    mkdirSync(join(fixture, 'scripts'), { recursive: true })
+    cpSync(join(root, SCRIPT), join(fixture, SCRIPT))
+    writeFile(fixture, 'src/lib.rs', '')
+    writeFile(fixture, '.github/workflows/committed-tree-compiles.yml', GATING_WORKFLOW)
+    const report = runDoctor(fixture)
+    assert.equal(
+      report.findings.filter((f) => f.check === 'workflow-absent-from-default-branch').length,
+      0,
+      JSON.stringify(report.findings),
+    )
+  } finally {
+    rmSync(fixture, { recursive: true, force: true })
+  }
+})
