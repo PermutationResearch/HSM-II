@@ -158,6 +158,27 @@ it never returns plaintext. A missing/invalid key, malformed row, or encryption
 failure rolls the whole operation back. Verify the receipt and rerun until all
 returned counts are zero before enabling credential-bearing integrations.
 
+### Optional global platform authority
+
+Tenant owners and admins are intentionally limited to their company's explicit
+scopes; they cannot mutate global control-plane resources. Leave global writes
+disabled for ordinary local operation. To enable them for an operator session,
+set a distinct principal name before launch:
+
+```bash
+HSM_COMPANY_OS_PLATFORM_PRINCIPAL=local-platform-operator \
+  bash scripts/company-os-up.sh
+```
+
+The launcher generates or reuses a separate mode-0600 token at
+`$HSMII_HOME/company-os-platform-principal.token` (override with
+`HSM_COMPANY_OS_PLATFORM_PRINCIPAL_FILE`) and exports it only to child
+processes. Global mutation requests require all three of the transport bearer,
+the platform token in `x-hsm-principal-token`, and
+`x-hsm-principal-company-id` naming an existing company used as the immutable
+audit binding. The platform token is not a tenant delegation and must not be
+copied into a company owner session.
+
 Stop: **Ctrl+C** stops Next + `hsm_console`; Postgres container is usually **left running** by design — see launch doc for DB teardown.
 
 ---
@@ -187,6 +208,39 @@ Stop: **Ctrl+C** stops Next + `hsm_console`; Postgres container is usually **lef
 - **Agent Skills** — markdown playbooks under **`skills/`** (and optional **`HSM_SKILL_EXTERNAL_DIRS`**). **`scripts/company-os-up.sh`** prepends **`./skills`** when absent so **`skill_md_read`** and catalog tools see repo skills — see **`AGENTS.md`** and **`docs/AGENT_SKILLS.md`**.
 - **Company memory** — structured retrieval and append via tools and HTTP APIs (**`company_memory_search`**, **`company_memory_append`**, etc.) — see the issue/roadmap doc linked above.
 - **Context recovery** — agents re-entering after restarts should lean on **`GET …/ops/overview`** and task **`llm-context`**, not on fragile session-only state — **`docs/company-os/ops-overview-api.md`**.
+
+---
+
+## Org chart, projects, and where a flywheel lives {#org-chart-and-projects}
+
+### The chart is authority, not decoration
+
+**`company_agents.reports_to`** bounds two things:
+
+- **Who may assign work to whom.** A task's **`owner_persona`**, a handoff's **`to_agent`**, and a spawn rule's **`subagent_persona`** must name the acting agent itself or someone in its subtree. Upward and sideways assignment is refused with **403**. Actors that are not company agents (runtime bindings, operator tokens) are not in the chart and keep their previous behaviour — they are bounded by delegation scope alone.
+- **Who may delegate to whom.** A delegation may be *carved from* another delegation. Pass **`parentDelegationId`** to `POST …/delegations`; authority then comes from **holding that parent**, not from owner/admin rank. Set **`redelegable: true`** on a grant to let its holder carve further grants for their own reports.
+
+A carve-out can never widen what it came from: same **`action_scope`**, **`expires_at`** no later than the parent's, grantee inside the grantor's subtree, chain depth ≤ 4, and never **`*`**. Root grants (no parent) keep the original rule — an active owner/admin issues them.
+
+**Revocation collapses the subtree.** A grant is valid only while every ancestor is active and unexpired, so revoking the Chief of Staff's grant instantly kills everything beneath it. Child rows are not rewritten — the ledger never claims a builder's grant was independently revoked when it was only orphaned.
+
+**Re-parenting an agent revokes the grants it invalidates**, with **`revocation_reason`** recording why, so moving someone in the chart is an auditable event rather than a silent change in what they can do.
+
+So a Chief of Staff → manager → builder company is expressible: the owner issues one redelegable grant to the CoS, and authority flows down the chart from there.
+
+### Projects nest, and can own knowledge
+
+**`projects`** carries **`parent_project_id`** and **`kind`** (**`work`** / **`research`** / **`personal`**), so a project can contain projects. Cycles, cross-company parents, and nesting deeper than 16 are refused as **400**.
+
+Memory has a third scope alongside `shared` and `agent`: **`project`**, which requires a **`project_id`**. Retrieval matches the project's **ancestry**, so a child project inherits knowledge placed on its parents and never sees a sibling's. Query it with **`?scope=project&project_id=…`**.
+
+### One company per top-level project
+
+**`company_id` is the isolation boundary that Company OS actually enforces everywhere** — memory, delegation, tasks, the flywheel, and the Beads binding. The Beads ledger is bound one-to-one: **`.env.br-bv.local`** carries a single **`HSM_COMPANY_ID`**, and **`scripts/sync-br-bv-company-os.mjs`** projects that one company into one **`.beads`** directory.
+
+For a top-level split (work / research / personal), or for any project that wants its own br/bv flywheel, **make it its own company**. Each gets its own ledger, memory, delegation graph, and flywheel for free, with no code change.
+
+The cost is real and worth stating plainly: **cross-project rollup is a fan-out, not one query.** "What is my whole org doing?" means `company_os_list_companies` followed by a dashboard call per company. Use nested `projects` when you want containers *inside* one company that share its ledger and memory; use separate companies when you want isolation.
 
 ---
 

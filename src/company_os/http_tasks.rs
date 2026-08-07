@@ -6511,4 +6511,184 @@ mod governance_adoption_tests {
         assert_eq!(foreign_page["executions"].as_array().map(Vec::len), Some(0));
         assert_ne!(execution_id, other_execution_id);
     }
+    // ── Org-chart bounded assignment ────────────────────────────────────────
+
+    /// exec -> cos -> mgr -> builder, plus a sibling branch cos -> other_mgr.
+    /// Returns the company and the agent names, already wired into the chart.
+    async fn assignment_chart(pool: &PgPool, slug: &str) -> Uuid {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ($1,$1) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let mut last: Option<Uuid> = None;
+        let mut cos = None;
+        for (name, role, chain) in [
+            ("exec", "owner", true),
+            ("cos", "Chief of Staff", true),
+            ("mgr", "Engineering Lead", true),
+            ("builder", "worker", true),
+        ] {
+            let id = sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO company_agents(company_id,name,role,status,reports_to) \
+                 VALUES($1,$2,$3,'active',$4) RETURNING id",
+            )
+            .bind(company_id)
+            .bind(name)
+            .bind(role)
+            .bind(if chain { last } else { None })
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if name == "cos" {
+                cos = Some(id);
+            }
+            last = Some(id);
+        }
+        // Sibling branch, so "sideways" is a real direction and not just "unrelated".
+        sqlx::query(
+            "INSERT INTO company_agents(company_id,name,role,status,reports_to) \
+             VALUES($1,'other-mgr','Research Lead','active',$2)",
+        )
+        .bind(company_id)
+        .bind(cos.unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+        company_id
+    }
+
+    async fn may_direct(pool: &PgPool, company_id: Uuid, actor: &str, target: &str) -> bool {
+        let mut tx = pool.begin().await.unwrap();
+        let verdict = enforce_assignment_within_subtree_tx(
+            &mut tx,
+            company_id,
+            actor,
+            Some(target),
+            "owner_persona",
+        )
+        .await
+        .is_ok();
+        tx.rollback().await.unwrap();
+        verdict
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn work_travels_down_the_chart_but_never_up_or_sideways(pool: PgPool) {
+        let company_id = assignment_chart(&pool, "assign-direction").await;
+
+        // Down, at one hop and at several.
+        assert!(may_direct(&pool, company_id, "mgr", "builder").await);
+        assert!(may_direct(&pool, company_id, "cos", "builder").await);
+        assert!(may_direct(&pool, company_id, "exec", "builder").await);
+        // At yourself.
+        assert!(may_direct(&pool, company_id, "builder", "builder").await);
+
+        // Up — the defect this whole change set exists to close.
+        assert!(
+            !may_direct(&pool, company_id, "builder", "mgr").await,
+            "a builder must not be able to put work on its own manager"
+        );
+        assert!(!may_direct(&pool, company_id, "mgr", "exec").await);
+
+        // Sideways, into a sibling branch under the same CoS.
+        assert!(!may_direct(&pool, company_id, "mgr", "other-mgr").await);
+
+        // An actor that is not in the chart at all keeps its old behaviour: it is
+        // bounded by delegation scope, not by a subtree it does not occupy.
+        assert!(may_direct(&pool, company_id, "some-runtime-binding", "builder").await);
+        assert!(may_direct(&pool, company_id, "mgr", "not-an-agent").await);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn create_task_refuses_an_owner_persona_above_the_caller(pool: PgPool) {
+        // Proves the guard is actually wired into the handler, not merely present.
+        let company_id = assignment_chart(&pool, "assign-create-task").await;
+        let token = "hsmp_assignment_builder_token";
+        let builder_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name='builder'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_principal_tokens \
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id) \
+             VALUES ($1,'builder',$2,'exec','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(token))
+        .bind(builder_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Give the builder real, unimpeachable task authority — a root grant from the
+        // company owner. This is the point of the test: delegation scope and position
+        // in the chart are orthogonal. Holding `company_os:tasks` says the builder may
+        // mutate tasks; it says nothing about whom it may put them on. Without this the
+        // request dies at the delegation gate and never reaches the subtree check,
+        // which would make the test pass for the wrong reason.
+        let exec_id: Uuid =
+            sqlx::query_scalar("SELECT id FROM company_agents WHERE company_id=$1 AND name='exec'")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query(
+            "INSERT INTO company_delegations \
+               (company_id,grantor,grantee,action_scope,status,expires_at, \
+                grantor_kind,grantor_id,grantee_kind,grantee_id) \
+             VALUES ($1,'exec','builder',$2,'active', now() + interval '7 days', \
+                     'company_agent',$3,'company_agent',$4)",
+        )
+        .bind(company_id)
+        .bind(TASK_MUTATION_SCOPE)
+        .bind(exec_id)
+        .bind(builder_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-assignment-direction"),
+            Some(pool.clone()),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+
+        let upward: CreateTaskBody = serde_json::from_value(json!({
+            "title": "work for my manager",
+            "actor": "builder",
+            "owner_persona": "mgr",
+        }))
+        .unwrap();
+        let refusal = create_task(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Json(upward),
+        )
+        .await
+        .expect_err("a builder must not open a task owned by its manager");
+        assert_eq!(refusal.0, StatusCode::FORBIDDEN, "body: {}", refusal.1 .0);
+        assert_eq!(refusal.1 .0["field"], "owner_persona", "body: {}", refusal.1 .0);
+
+        let downward: CreateTaskBody = serde_json::from_value(json!({
+            "title": "work for myself",
+            "actor": "builder",
+            "owner_persona": "builder",
+        }))
+        .unwrap();
+        create_task(State(state), Path(company_id), headers, Json(downward))
+            .await
+            .expect("but it may still own its own work");
+    }
+
 }

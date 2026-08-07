@@ -80,6 +80,7 @@ async fn sacred_loop_memory_roundtrip() {
             company_id,
             scope: "shared".into(),
             company_agent_id: None,
+            project_id: None,
             title: "Sacred loop memory".into(),
             body: "Provenance-backed integration test entry.".into(),
             tags: vec!["sacred_loop".into()],
