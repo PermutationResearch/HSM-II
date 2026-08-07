@@ -3220,6 +3220,8 @@ deny:
                 action_scope: SCOPE_ANY.into(),
                 expires_in_hours: Some(1),
                 actor: None,
+                parent_delegation_id: None,
+                redelegable: false,
             }),
         )
         .await
@@ -3264,6 +3266,8 @@ deny:
                 action_scope: SCOPE_DAEMON.into(),
                 expires_in_hours: Some(1),
                 actor: None,
+                parent_delegation_id: None,
+                redelegable: false,
             }),
         )
         .await
@@ -3280,6 +3284,8 @@ deny:
                 action_scope: SCOPE_DAEMON.into(),
                 expires_in_hours: Some(1),
                 actor: None,
+                parent_delegation_id: None,
+                redelegable: false,
             }),
         )
         .await
@@ -3296,6 +3302,8 @@ deny:
                 action_scope: SCOPE_DAEMON.into(),
                 expires_in_hours: Some(1),
                 actor: None,
+                parent_delegation_id: None,
+                redelegable: false,
             }),
         )
         .await
@@ -3456,6 +3464,8 @@ deny:
                 action_scope: SCOPE_DAEMON.into(),
                 expires_in_hours: Some(1),
                 actor: Some("owner-admin".into()),
+                parent_delegation_id: None,
+                redelegable: false,
             }),
         )
         .await
@@ -3569,6 +3579,8 @@ deny:
                 action_scope: SCOPE_DAEMON.to_string(),
                 expires_in_hours: Some(1),
                 actor: Some("owner".to_string()),
+                parent_delegation_id: None,
+                redelegable: false,
             }),
         )
         .await
@@ -3852,6 +3864,8 @@ deny:
                 action_scope: "work_packages:daemon".to_string(),
                 expires_in_hours: Some(1),
                 actor: Some("owner".to_string()),
+                parent_delegation_id: None,
+                redelegable: false,
             }),
         )
         .await
@@ -4011,6 +4025,8 @@ deny:
                 action_scope: SCOPE_DAEMON.to_string(),
                 expires_in_hours: Some(1),
                 actor: Some("owner".into()),
+                parent_delegation_id: None,
+                redelegable: false,
             }),
         )
         .await
@@ -5293,6 +5309,8 @@ mod authority_hardening_tests {
                 action_scope: SCOPE_DAEMON.into(),
                 expires_in_hours: Some(1),
                 actor: Some("worker".into()),
+                parent_delegation_id: None,
+                redelegable: false,
             }),
         )
         .await
@@ -5445,6 +5463,8 @@ mod authority_hardening_tests {
                 action_scope: SCOPE_DAEMON.into(),
                 expires_in_hours: Some(1),
                 actor: Some("operator".into()),
+                parent_delegation_id: None,
+                redelegable: false,
             }),
         )
         .await
@@ -5604,6 +5624,8 @@ mod authority_hardening_tests {
                 action_scope: SCOPE_DAEMON.into(),
                 expires_in_hours: None,
                 actor: Some("owner".into()),
+                parent_delegation_id: None,
+                redelegable: false,
             }),
         )
         .await
@@ -5616,6 +5638,8 @@ mod authority_hardening_tests {
                 action_scope: SCOPE_DAEMON.into(),
                 expires_in_hours: Some(1),
                 actor: Some("owner".into()),
+                parent_delegation_id: None,
+                redelegable: false,
             })
         };
         let _ = create_delegation(
