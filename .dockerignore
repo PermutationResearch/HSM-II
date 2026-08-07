@@ -1,0 +1,41 @@
+# Build context allowlist.
+#
+# The repo root carries multi-gigabyte trees the image never needs — `target/`
+# alone hoards stale rlibs, and `web/company-console/node_modules` is ~684 MB.
+# Sending those to the daemon dominates image build time, so this file starts by
+# excluding everything and names only what the two build stages actually read.
+*
+
+# Rust workspace: every member's manifest must exist for cargo to resolve the
+# workspace, even though the image only builds `hsm_console`.
+!Cargo.toml
+!Cargo.lock
+!src
+!crates
+!native
+!research
+!external_integrations/hermes/hermes-bridge
+!migrations
+
+# Compile-time includes that reach outside `src/` (`include_str!`).
+!config
+!web/company-console
+
+# Runtime data the binary reads from its working directory.
+!schemas
+!skills
+!templates
+!company-files
+!agent_tools
+!banner.txt
+
+# Image build inputs.
+!infrastructure
+
+# Re-exclude the heavy subtrees inside the allowlisted paths.
+**/target
+**/node_modules
+**/.next
+**/.git
+**/*.mp4
+**/*.glb

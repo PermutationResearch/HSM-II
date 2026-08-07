@@ -10,7 +10,15 @@ web/company-console/tsconfig.tsbuildinfo
 # =============================================================================
 /target/
 **/*.rs.bk
+# Ignored for library crates, but NOT for this workspace root. hyper-stigmergy
+# ships binaries and a Docker image, and `infrastructure/docker/Dockerfile` does
+# `COPY Cargo.toml Cargo.lock ./` -- `.dockerignore` even allowlists it -- so on
+# a clean checkout, where the untracked lockfile does not exist, the image build
+# fails at the COPY. Committing it is also what makes a CI build reproducible:
+# without it every run re-resolves the dependency graph, so a transitive crate
+# can change under a pinned toolchain with no commit of ours.
 Cargo.lock
+!/Cargo.lock
 # ...but NOT the vendored upstream lockfile. `MANIFEST.sha256` hashes it, so a
 # bare `Cargo.lock` pattern made `check-vendored-nanocodex.sh` fail on every
 # clean checkout ("./Cargo.lock: No such file or directory") while passing
