@@ -2117,4 +2117,192 @@ mod authority_lifecycle_tests {
         .unwrap();
         assert_eq!(delete_receipt_actor, "authority-admin");
     }
+
+    /// Bead tbh.1.2.5.1, the sixth acceptance clause: "authorized lifecycle
+    /// changes remain functional under concurrent revocation."
+    ///
+    /// It had no coverage at all — the audit found no `join!`, no `spawn`, and
+    /// no revocation anywhere in the sibling test above, so the clause read as
+    /// satisfied while nothing exercised it.
+    ///
+    /// HOW THE INTERLEAVING IS FORCED, and why not a barrier. This holds the
+    /// company authority lock from OUTSIDE, mirroring the exact statement in
+    /// `http_api::lock_mutation_authority_tx`, and drives the ordering by
+    /// committing that transaction. A `#[cfg(test)]` barrier awaited inside the
+    /// production path is the obvious alternative and is a trap this repo has
+    /// already paid for: one wedged a transaction for 5h41m and took the
+    /// database's vacuum horizon with it. Nothing here reaches production code.
+    ///
+    /// WHY IT CANNOT PASS VACUOUSLY. `authorize_agent_lifecycle_tx` takes that
+    /// same advisory lock before its row-level `FOR UPDATE` (agents.rs:135), so
+    /// each spawned change genuinely blocks. Each half asserts the change is
+    /// still unfinished while the lock is held and finishes once it is
+    /// released — a test that merely ran two futures concurrently would prove
+    /// nothing, because it could not tell contention from luck.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn authorized_lifecycle_changes_survive_concurrent_revocation(pool: PgPool) {
+        // The company authority lock, byte-identical to lock_mutation_authority_tx.
+        // If that statement ever changes, this test stops contending and the
+        // "still pending" assertions below fail rather than passing silently.
+        const AUTHORITY_LOCK: &str =
+            "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 7046029254386353131))";
+
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(format!("agent-revocation-{}", Uuid::new_v4()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let bootstrap =
+            super::super::work_package_api::bootstrap_owner_principal(&pool, company_id, true)
+                .await
+                .unwrap();
+        let owner_token = bootstrap["principal_token"].as_str().unwrap().to_string();
+        let target_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'target','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let bystander_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'bystander','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/agent-revocation-lifecycle"),
+            Some(pool.clone()),
+        );
+        let owner_admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "owner".to_string(),
+            platform_authority: false,
+        };
+
+        // -- FUNCTIONAL: revoking a BYSTANDER must not break an authorized change --
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query(AUTHORITY_LOCK)
+            .bind(company_id)
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+
+        let promote = {
+            let (state, headers, admission) = (
+                state.clone(),
+                principal_headers(&owner_token, company_id),
+                owner_admission.clone(),
+            );
+            tokio::spawn(async move {
+                patch_agent(
+                    State(state),
+                    headers,
+                    Path((company_id, target_id)),
+                    Extension(admission),
+                    Json(PatchAgentBody {
+                        role: Some("admin".to_string()),
+                        ..PatchAgentBody::default()
+                    }),
+                )
+                .await
+                .map_err(|(status, _)| status)
+            })
+        };
+        let mut promote = promote;
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(750), &mut promote)
+                .await
+                .is_err(),
+            "the promotion completed while the authority lock was held — it is not taking the \
+             lock, so this test would prove nothing",
+        );
+
+        sqlx::query("UPDATE company_agents SET status='inactive' WHERE id=$1")
+            .bind(bystander_id)
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        blocker.commit().await.unwrap();
+
+        promote
+            .await
+            .unwrap()
+            .expect("an authorized promotion must survive a concurrent revocation of an unrelated agent");
+        let target_role: String = sqlx::query_scalar("SELECT role FROM company_agents WHERE id=$1")
+            .bind(target_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(target_role, "admin", "the authorized change did not persist");
+
+        // -- SAFETY: revoking THE ACTOR must refuse the change it was racing --
+        // The converse of the clause. Without it, "remains functional" could be
+        // satisfied by a handler that simply never re-checks authority.
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query(AUTHORITY_LOCK)
+            .bind(company_id)
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+
+        let mut demote = {
+            let (state, headers, admission) = (
+                state.clone(),
+                principal_headers(&owner_token, company_id),
+                owner_admission.clone(),
+            );
+            tokio::spawn(async move {
+                patch_agent(
+                    State(state),
+                    headers,
+                    Path((company_id, bystander_id)),
+                    Extension(admission),
+                    Json(PatchAgentBody {
+                        role: Some("admin".to_string()),
+                        ..PatchAgentBody::default()
+                    }),
+                )
+                .await
+                .map_err(|(status, _)| status)
+            })
+        };
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(750), &mut demote)
+                .await
+                .is_err(),
+            "the second change completed while the authority lock was held",
+        );
+
+        // 'target' is an active admin by now, so the owner is not the last
+        // authority and this revocation is itself permitted.
+        sqlx::query("UPDATE company_agents SET status='inactive' WHERE company_id=$1 AND name='owner'")
+            .bind(company_id)
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        blocker.commit().await.unwrap();
+
+        let status = demote
+            .await
+            .unwrap()
+            .expect_err("a change whose actor was revoked mid-race must not be applied");
+        assert!(
+            matches!(status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED),
+            "expected the revoked actor to be refused, got {status}",
+        );
+        let bystander_role: String =
+            sqlx::query_scalar("SELECT role FROM company_agents WHERE id=$1")
+                .bind(bystander_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            bystander_role, "worker",
+            "the refused change still mutated the row — the revocation was observed too late",
+        );
+    }
 }
