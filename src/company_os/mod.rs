@@ -58,6 +58,7 @@ pub mod run_steer;
 // (bead `hsm-memory-retrieval-benchmark-1lq`).
 pub(crate) mod company_memory_hybrid;
 mod company_ralph;
+pub mod company_search;
 mod connectors;
 pub mod context_map_peek;
 mod context_map_promotion;
@@ -102,6 +103,7 @@ mod http_api;
 mod http_goals;
 mod http_governance;
 mod http_helpers;
+mod http_onboarding;
 mod http_tasks;
 mod http_worker;
 pub mod identity;
@@ -239,9 +241,6 @@ use sqlx::PgPool;
 use std::path::{Path as StdPath, PathBuf};
 use uuid::Uuid;
 
-use self::onboarding_contracts::{
-    evaluate_gate_results, find_contract, load_contracts_hot, OnboardingGateResult,
-};
 use self::runtime_policy::{operator_worker_timeout_secs, shipping_verdict_present};
 use self::typed_combinator_controller::apply_typed_combinator_controller;
 use crate::console::ConsoleState;
