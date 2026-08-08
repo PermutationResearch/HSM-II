@@ -1397,7 +1397,7 @@ impl HyperStigmergicMorphogenesis {
                         }))
             })
             .collect::<Vec<_>>();
-        shifts.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        shifts.sort_by_key(|shift| std::cmp::Reverse(shift.updated_at));
         for shift in shifts.into_iter().take(2) {
             evidence.push(self.policy_shift_evidence(shift));
         }
@@ -1460,7 +1460,7 @@ impl HyperStigmergicMorphogenesis {
                 shift.target_task.as_deref() == Some(task_key) || shift.target_task.is_none()
             })
             .collect::<Vec<_>>();
-        shifts.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        shifts.sort_by_key(|shift| std::cmp::Reverse(shift.updated_at));
         if let Some(shift) = shifts.first() {
             bullets.push(format!(
                 "policy shift {} says {} ({})",

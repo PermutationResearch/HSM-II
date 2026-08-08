@@ -208,7 +208,7 @@ pub fn apply_typed_combinator_controller(full_prompt: &str) -> (String, TypedCon
         .into_iter()
         .take(keep_top_k.min(chunks.len()))
         .collect::<Vec<_>>();
-    kept.sort_by(|a, b| a.index.cmp(&b.index));
+    kept.sort_by_key(|item| item.index);
 
     // Reduce (deterministic concatenation with explicit trace)
     // Preserve routing prefix (e.g. "/agent ") so handle_message routes correctly

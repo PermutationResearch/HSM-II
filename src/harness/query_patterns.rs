@@ -65,7 +65,7 @@ pub fn extract_patterns(queries: &[String]) -> Vec<QueryPattern> {
     patterns.extend(extract_co_occurrence_patterns(queries));
 
     // Sort by frequency
-    patterns.sort_by(|a, b| b.frequency.cmp(&a.frequency));
+    patterns.sort_by_key(|pattern| std::cmp::Reverse(pattern.frequency));
 
     patterns
 }

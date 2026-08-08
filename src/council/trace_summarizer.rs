@@ -190,7 +190,7 @@ impl TraceSummarizer {
             })
             .collect();
 
-        promises.sort_by(|a, b| b.when.cmp(&a.when));
+        promises.sort_by_key(|promise| std::cmp::Reverse(promise.when));
         promises.truncate(max_items);
         promises
     }
@@ -239,7 +239,7 @@ impl TraceSummarizer {
             })
             .collect();
 
-        directives.sort_by(|a, b| b.priority.cmp(&a.priority));
+        directives.sort_by_key(|directive| std::cmp::Reverse(directive.priority));
         directives.truncate(max_items);
         directives
     }

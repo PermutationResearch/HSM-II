@@ -220,7 +220,7 @@ pub async fn run_autoreason(
         let keeper = current.clone();
         let straw_user = format!(
             "## Task\n{task_prompt}\n\n## Draft\n{}\n\nList problems only.",
-            &keeper
+            keeper
         );
         let strawman = chat(
             client,
@@ -235,7 +235,7 @@ pub async fn run_autoreason(
 
         let b_user = format!(
             "## Task\n{task_prompt}\n\n## Draft A\n{}\n\n## Critique\n{}\n\nRewrite into a single improved answer.",
-            &keeper, &strawman
+            keeper, strawman
         );
         let cand_b = chat(
             client,
@@ -250,7 +250,7 @@ pub async fn run_autoreason(
 
         let ab_user = format!(
             "## Task\n{task_prompt}\n\n## Draft A\n{}\n\n## Draft B\n{}\n\nSynthesize one answer.",
-            &keeper, &cand_b
+            keeper, cand_b
         );
         let cand_ab = chat(
             client,
