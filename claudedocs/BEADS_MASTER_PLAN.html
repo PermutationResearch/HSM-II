@@ -184,6 +184,34 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:44px 0 0}
   </div>
 </header>
 
+<div class="verdict" style="border-left-color:var(--warn)">
+  <h2>Post-publication audit — 2026-08-08: use this report as a historical snapshot</h2>
+  <p>A full reconciliation against the ledger committed in <code>e7257d8</code> found that this
+  document's headline and “All 42” table were already stale when they were committed. That commit
+  contains <strong>232 records</strong>: 186 closed, 45 actionable non-closed, and one tombstone.
+  Three open Beads added by the same commit are absent from the table:
+  <code>hsm-reason-code-catalog-log-schema-contract-6s30</code>,
+  <code>hsm-run-fork-branching-exw.1</code>, and
+  <code>hsm-agent-instruction-digest-run-receipt-7yq8</code>. The table also renders
+  <code>hsm-7fu3</code> as P3 even though the ledger change in that commit raises it to P1.</p>
+  <p>Four closures were broader than their evidence and have been reopened:
+  <code>hsm-vmuz</code> (fail-open migration-provenance skips),
+  <code>hsm-agent-flywheel-operator-rollout-bat.1</code> (no mature live canary),
+  <code>hsm-lcm-frontier-compaction-08o5</code> (learned-guideline ingest/consumption still dormant),
+  and <code>hsm-w0g</code> (a delayed retry can make its immutable reconciliation receipt false).
+  The new instruction-digest Bead was also rewritten because its cited function is an inventory
+  metadata endpoint, while native workers already persist and expose a digest of the effective
+  prompt.</p>
+  <p>The architecture map reviewed alongside this report labels an already-live diff viewer as a
+  gap, describes already-first-class routines as absent, treats <code>skills-lock.json</code> as an
+  enforced promotion gate without an enforcement consumer, and presents the five-phase control
+  loop as fully enforced even though only Execute currently has an explicit telemetry emitter.</p>
+  <p><strong>Canonical correction record:</strong>
+  <a href="HSM_II_COMPANY_OS_ARCHITECTURE_MAP_REVIEW.md">HSM-II Company OS Architecture Map Review</a>.
+  The detailed plan below remains useful as dated analysis, but its counts and completeness claim
+  must not be used as current ledger truth.</p>
+</div>
+
 <div class="verdict" style="border-left-color:var(--good)">
   <h2>Update — 2026-08-07: three of the six CI failures are fixed</h2>
   <p>Work done since this report was written, all committed to

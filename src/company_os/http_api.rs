@@ -644,21 +644,25 @@ fn mutation_scope(path: &str) -> &'static str {
         .unwrap_or(SCOPE_ANY)
 }
 
-/// Route families whose handlers revalidate verified identity, scope, and delegation *and* take
-/// the canonical authority locks inside the same transaction that performs their authoritative
-/// DML. Connector routes may commit only a durable, configuration-bound external-effect claim in
-/// that transaction; network I/O happens after the claim and settles it monotonically.
+/// Route families whose handlers own the canonical authority lock and perform their
+/// route-appropriate authority check inside the same transaction that performs authoritative DML.
+/// Most delegated routes call [`revalidate_mutation_admission_tx`]; agent-principal and admin-only
+/// routes use their stricter principal/admin checks instead, because requiring a delegation there
+/// would reject the authority model those routes intentionally implement. Connector routes may
+/// commit only a durable, configuration-bound external-effect claim in that transaction; network
+/// I/O happens after the claim and settles it monotonically.
 ///
 /// For these the central guard releases its connection before `next.run`, because a guard that
 /// stays checked out while the handler asks the same pool for another connection deadlocks under
 /// a bounded pool. Serialization is not lost: it moves into the handler transaction, where it is
-/// strictly tighter, since revalidation and either the mutation or its durable claim now commit
-/// atomically. Revocation and connector-policy disablement prevent new claims; already-claimed
-/// effects must be drained before an operator treats the lane as quiesced.
+/// strictly tighter, since the applicable authority check and either the mutation or its durable
+/// claim now commit atomically. Revocation and connector-policy disablement prevent new claims;
+/// already-claimed effects must be drained before an operator treats the lane as quiesced.
 ///
-/// Only add a route here once its handler calls [`lock_mutation_authority_tx`] before
-/// [`revalidate_mutation_admission_tx`] and commits its DML or durable external-effect claim in
-/// that same transaction. Anything not listed keeps the guard and its existing behaviour.
+/// Only add a route here once its handler takes [`lock_mutation_authority_tx`], performs the
+/// applicable in-transaction identity/scope/delegation or principal/admin check, and commits its
+/// DML or durable external-effect claim in that same transaction. Anything not listed keeps the
+/// guard and its existing behaviour.
 const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template(
         "/api/company/companies/*/tasks/*/runs/*/review-artifacts/*/intelligence/generations",
