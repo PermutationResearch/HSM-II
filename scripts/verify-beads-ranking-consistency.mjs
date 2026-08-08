@@ -3,6 +3,8 @@
 import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 
+import { evaluateBeadsReadiness } from './lib/dependency-dag.mjs'
+
 const SCHEMA = 'hsm.beads-ranking-consistency.v2'
 const BR_READ_ONLY = ['--no-auto-import', '--no-auto-flush']
 const INFORMATIONAL_DOCTOR_IDS = new Set([
@@ -11,6 +13,7 @@ const INFORMATIONAL_DOCTOR_IDS = new Set([
 ])
 const DEPENDENCY_CONTRADICTION_CODES = new Set([
   'dependency_target_missing',
+  'dependency_cycle',
   'ready_blocked_overlap',
   'active_blocker_not_blocked',
   'unblocked_not_ready',
@@ -21,6 +24,7 @@ const DEPENDENCY_CONTRADICTION_CODES = new Set([
   'ready_target_missing',
   'blocked_target_missing',
 ])
+const TERMINAL_STATUSES = new Set(['closed', 'tombstone'])
 
 function runJson(command, args, { allowedStatuses = [0] } = {}) {
   const result = spawnSync(command, args, {
@@ -69,35 +73,12 @@ export function evaluateRankingConsistency({
   const issueById = new Map(issues.map((issue) => [issue.id, issue]))
   const errors = []
   const addError = (code, issueId, message) => errors.push({ code, issue_id: issueId, message })
-
-  const edgesFor = (issueId) => dependenciesByIssue.get(issueId) ?? []
-  const directBlockerIds = (issueId) => edgesFor(issueId)
-    .filter((dependency) => dependency.type === 'blocks' && dependency.issue_id === issueId)
-    .map((dependency) => dependency.depends_on_id)
-  const parentIds = (issueId) => edgesFor(issueId)
-    .filter((dependency) => dependency.type === 'parent-child' && dependency.issue_id === issueId)
-    .map((dependency) => dependency.depends_on_id)
-  const childIds = (issueId) => edgesFor(issueId)
-    .filter((dependency) => dependency.type === 'parent-child' && dependency.depends_on_id === issueId)
-    .map((dependency) => dependency.issue_id)
-  const hasUpstreamBlocker = (issueId, seen = new Set()) => {
-    if (seen.has(issueId)) return false
-    const nextSeen = new Set(seen).add(issueId)
-    if (directBlockerIds(issueId).some((id) => issueById.get(id)?.status !== 'closed')) return true
-    return parentIds(issueId).some((id) => hasUpstreamBlocker(id, nextSeen))
-  }
-  const effectiveBlockerIds = (issue) => {
-    const direct = directBlockerIds(issue.id)
-      .filter((id) => issueById.get(id)?.status !== 'closed')
-    const inheritedParents = parentIds(issue.id)
-      .filter((id) => hasUpstreamBlocker(id))
-    const unfinishedEpicChildren = issue.issue_type === 'epic'
-      ? childIds(issue.id).filter((id) => issueById.get(id)?.status !== 'closed')
-      : []
-    return [...new Set([...direct, ...inheritedParents, ...unfinishedEpicChildren])]
+  const readiness = evaluateBeadsReadiness({ issues, dependenciesByIssue })
+  for (const cycle of readiness.cycles) {
+    addError('dependency_cycle', cycle[0], `Parent dependency cycle detected: ${cycle.join(' -> ')}`)
   }
 
-  for (const issue of issues.filter((candidate) => candidate.status !== 'closed')) {
+  for (const issue of issues.filter((candidate) => !TERMINAL_STATUSES.has(candidate.status))) {
     const dependencies = dependenciesByIssue.get(issue.id)
     if (!Array.isArray(dependencies)) {
       addError('dependencies_missing', issue.id, 'Dependency evidence was not collected.')
@@ -115,7 +96,7 @@ export function evaluateRankingConsistency({
         `Blocking dependency target ${targetId} does not exist.`,
       )
     }
-    const activeBlockers = effectiveBlockerIds(issue)
+    const activeBlockers = readiness.effectiveBlockersByIssue.get(issue.id) ?? []
     const isReady = readyIds.has(issue.id)
     const isBlocked = blockedIds.has(issue.id)
 
@@ -190,6 +171,11 @@ export function evaluateRankingConsistency({
       unrelated_doctor_findings: otherDoctorFindings.length,
     },
     errors,
+    dependency_dag: {
+      upstream_evaluations: readiness.statistics.upstreamEvaluations,
+      cycles: readiness.cycles.length,
+      snapshot_scoped: true,
+    },
     doctor: {
       informational_findings: informationalFindings,
       retained_target_findings: retainedDoctorFindings,
@@ -201,7 +187,7 @@ export function evaluateRankingConsistency({
 export function collectLiveEvidence() {
   const issues = rows(runJson('br', ['list', '--all', '--limit', '0', '--json', ...BR_READ_ONLY]))
   const dependenciesByIssue = new Map()
-  for (const issue of issues.filter((candidate) => candidate.status !== 'closed')) {
+  for (const issue of issues.filter((candidate) => !TERMINAL_STATUSES.has(candidate.status))) {
     dependenciesByIssue.set(
       issue.id,
       rows(runJson('br', [

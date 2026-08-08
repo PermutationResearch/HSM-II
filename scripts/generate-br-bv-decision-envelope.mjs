@@ -4,6 +4,8 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
+import { DependencyDag } from './lib/dependency-dag.mjs'
+
 const SCHEMA = 'hsm.operator.decision-envelope.v1'
 const ADMISSION_SCHEMA = 'company_os.admission_control.v1'
 const brBase = ['--no-auto-flush', '--no-auto-import']
@@ -473,6 +475,18 @@ export async function buildDecisionEnvelope() {
     .filter((decision) => decision.outcomes.status === 'observed' || decision.execution.receiptId || decision.execution.reconciliationRequired)
     .map((decision) => decision.issue.id)
 
+  const edges = decisions.flatMap((decision) =>
+    decision.br.blockers
+      .filter((blocker) => decisions.some((candidate) => candidate.issue.id === blocker))
+      .map((blocker) => ({ from: blocker, to: decision.issue.id, type: 'active_prerequisite' })),
+  )
+  const visibleIds = new Set(decisions.map((decision) => decision.issue.id))
+  const display = new DependencyDag({
+    nodes: visibleIds,
+    edges,
+    causalTypes: ['active_prerequisite'],
+  }).transitiveReduction({ visibleIds, edgeTypes: ['active_prerequisite'] })
+
   const derivedOperatorQueueCounts = Object.fromEntries(
     ['ready', 'needs_setup', 'running', 'needs_human', 'blocked', 'reconcile']
       .map((state) => [state, decisions.filter((decision) => decision.operator.state === state).length]),
@@ -556,11 +570,13 @@ export async function buildDecisionEnvelope() {
         .map((decision) => decision.issue.id),
       learning: learningIds,
     },
-    edges: decisions.flatMap((decision) =>
-      decision.br.blockers
-        .filter((blocker) => decisions.some((candidate) => candidate.issue.id === blocker))
-        .map((blocker) => ({ from: blocker, to: decision.issue.id, type: 'active_prerequisite' })),
-    ),
+    edges,
+    displayEdges: display.edges,
+    displayReduction: {
+      ...display.metadata,
+      authority: 'presentation_only',
+      authoritativeEdges: edges.length,
+    },
     decisions,
   }
 }

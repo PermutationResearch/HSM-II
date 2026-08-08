@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { buildDecisionEnvelope } from './generate-br-bv-decision-envelope.mjs'
+import { DependencyDag } from './lib/dependency-dag.mjs'
 
 const envelope = await buildDecisionEnvelope()
 const decisionsById = new Map(envelope.decisions.map((decision) => [decision.issue.id, decision]))
@@ -382,10 +383,10 @@ function segmentsConflict(left, right) {
     || (cdb === 0 && pointOnSegment(c, d, b))
 }
 
-function collisionFreeConnectors(board) {
+function collisionFreeConnectors(board, edges) {
   const cardsById = new Map(board.cards.map((item) => [item.decisionId, item]))
   const accepted = []
-  for (const edge of envelope.edges) {
+  for (const edge of edges) {
     const from = cardsById.get(edge.from)
     const to = cardsById.get(edge.to)
     if (!from || !to) continue
@@ -400,7 +401,24 @@ function collisionFreeConnectors(board) {
 for (const board of boards) {
   // Portfolio is an overview, not a wiring diagram. Its cards and dossier keep
   // blocker truth visible; connectors belong only in the dependency lens.
-  board.connectors = board.id === 'critical' ? collisionFreeConnectors(board) : []
+  if (board.id !== 'critical') {
+    board.displayEdges = []
+    board.connectors = []
+    continue
+  }
+  const visibleIds = new Set(board.cards.map((item) => item.decisionId))
+  const display = new DependencyDag({
+    nodes: visibleIds,
+    edges: envelope.edges,
+    causalTypes: ['active_prerequisite'],
+  }).transitiveReduction({ visibleIds, edgeTypes: ['active_prerequisite'] })
+  board.displayEdges = display.edges
+  board.displayReduction = {
+    ...display.metadata,
+    authority: 'presentation_only',
+    authoritativeEdges: envelope.edges.length,
+  }
+  board.connectors = collisionFreeConnectors(board, board.displayEdges)
 }
 
 function buildLearningEvidence(calibration) {

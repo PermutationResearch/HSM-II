@@ -35,6 +35,24 @@ function center(card) {
   return { x: card.x + card.w / 2, y: card.y + card.h / 2 }
 }
 
+function reachablePairs(ids, edges) {
+  const outgoing = new Map([...ids].map((id) => [id, []]))
+  for (const edge of edges) outgoing.get(edge.from)?.push(edge.to)
+  const pairs = []
+  for (const source of ids) {
+    const seen = new Set()
+    const pending = [...(outgoing.get(source) ?? [])]
+    while (pending.length) {
+      const target = pending.pop()
+      if (seen.has(target)) continue
+      seen.add(target)
+      pending.push(...(outgoing.get(target) ?? []))
+    }
+    for (const target of seen) pairs.push(`${source}->${target}`)
+  }
+  return pairs.sort()
+}
+
 function segmentIntersectsRect(start, end, rect) {
   let lower = 0
   let upper = 1
@@ -132,6 +150,10 @@ test('decision envelope separates graph importance, claimability, evidence, and 
   }
 
   assert.ok(model.edges.every((edge) => edge.type === 'active_prerequisite'))
+  assert.ok(Array.isArray(model.displayEdges))
+  assert.equal(model.displayReduction.authority, 'presentation_only')
+  assert.equal(model.displayReduction.authoritativeEdges, model.edges.length)
+  assert.ok(model.displayEdges.length <= model.edges.length)
   assert.ok(model.coverage.brOnly.every((item) => item.reason))
   assert.ok(model.coverage.bvOnly.every((item) => item.reason))
 })
@@ -156,6 +178,17 @@ test('tldraw payload creates five lenses, a Signifier dossier, and guarded refre
   assert.equal(model.capacity.status, 'unavailable')
   assert.deepEqual(model.lenses.capacity, [])
   assert.deepEqual(model.lenses.learning, [])
+
+  const critical = model.boards.find((board) => board.id === 'critical')
+  const criticalIds = new Set(critical.cards.map((item) => item.decisionId))
+  const filteredAuthoritativeEdges = model.edges.filter((edge) => (
+    criticalIds.has(edge.from) && criticalIds.has(edge.to)
+  ))
+  assert.equal(critical.displayReduction.derivedAfterFiltering, true)
+  assert.deepEqual(
+    reachablePairs(criticalIds, critical.displayEdges),
+    reachablePairs(criticalIds, filteredAuthoritativeEdges),
+  )
 
   for (const issue of active) {
     assert.ok(payload.includes(issue.id), `missing active bead ${issue.id}`)

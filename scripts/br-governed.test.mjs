@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
@@ -97,6 +97,117 @@ test("global option values cannot bypass closed-target rejection", () => {
 
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /closed blocking target/i);
+    assert.deepEqual(dependencies(cwd, dependent), []);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("dependency add rejects a cycle before mutating the ledger", () => {
+  const cwd = createWorkspace();
+  try {
+    const first = createIssue(cwd, "first");
+    const second = createIssue(cwd, "second");
+    const third = createIssue(cwd, "third");
+    br(cwd, ["dep", "add", first, second, "--type", "blocks"]);
+    br(cwd, ["dep", "add", second, third, "--type", "blocks"]);
+
+    const result = wrapper(cwd, ["dep", "add", third, first, "--type", "blocks", "--json"]);
+
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /would create dependency cycle/i);
+    assert.deepEqual(dependencies(cwd, third), []);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("cycle validation fails closed when JSONL diverges from the database", () => {
+  const cwd = createWorkspace();
+  try {
+    const first = createIssue(cwd, "first");
+    const second = createIssue(cwd, "second");
+    const third = createIssue(cwd, "third");
+    br(cwd, ["dep", "add", first, second, "--type", "blocks"]);
+    br(cwd, ["dep", "add", second, third, "--type", "blocks"]);
+    const jsonlPath = resolve(cwd, ".beads/issues.jsonl");
+    const stale = readFileSync(jsonlPath, "utf8")
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => {
+        const issue = JSON.parse(line);
+        delete issue.dependencies;
+        return JSON.stringify(issue);
+      })
+      .join("\n");
+    writeFileSync(jsonlPath, `${stale}\n`);
+
+    const result = wrapper(cwd, ["dep", "add", third, first, "--type", "blocks", "--json"]);
+
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /dependency snapshot is divergent/i);
+    assert.equal(dependencies(cwd, first).length, 1);
+    assert.equal(dependencies(cwd, second).length, 1);
+    assert.deepEqual(dependencies(cwd, third), []);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("governed mutation lock serializes validation with dependency writes", () => {
+  const cwd = createWorkspace();
+  try {
+    const dependent = createIssue(cwd, "dependent");
+    const blocker = createIssue(cwd, "blocker");
+    const lockPath = resolve(cwd, ".beads/br-governed.lock");
+    mkdirSync(lockPath, { mode: 0o700 });
+    writeFileSync(
+      resolve(lockPath, "owner.json"),
+      `${JSON.stringify({ pid: process.pid, token: "test-owner" })}\n`,
+      { mode: 0o600 },
+    );
+
+    const result = wrapper(cwd, ["dep", "add", dependent, blocker, "--type", "blocks", "--json"]);
+
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /another governed mutation/i);
+    assert.deepEqual(dependencies(cwd, dependent), []);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("governed mutations reject explicit database selection", () => {
+  const cwd = createWorkspace();
+  try {
+    const dependent = createIssue(cwd, "dependent");
+    const blocker = createIssue(cwd, "blocker");
+
+    const result = wrapper(cwd, [
+      "--db", resolve(cwd, ".beads/beads.db"),
+      "dep", "add", dependent, blocker, "--type", "blocks", "--json",
+    ]);
+
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /explicit workspace selection is not supported/i);
+    assert.deepEqual(dependencies(cwd, dependent), []);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("governed mutations reject JSONL-only mode", () => {
+  const cwd = createWorkspace();
+  try {
+    const dependent = createIssue(cwd, "dependent");
+    const blocker = createIssue(cwd, "blocker");
+
+    const result = wrapper(cwd, [
+      "--no-db", "dep", "add", dependent, blocker, "--type", "blocks", "--json",
+    ]);
+
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /explicit workspace selection is not supported/i);
     assert.deepEqual(dependencies(cwd, dependent), []);
   } finally {
     rmSync(cwd, { recursive: true, force: true });

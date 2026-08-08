@@ -40,6 +40,19 @@ test('closed blocking edges are historical prerequisites when ranking agrees', (
   assert.deepEqual(report.errors, [])
 })
 
+test('tombstoned issues are terminal and excluded from active ranking checks', () => {
+  const report = evaluateRankingConsistency({
+    issues: [{ id: 'retired', status: 'tombstone', issue_type: 'task' }],
+    dependenciesByIssue: new Map(),
+    readyIds: new Set(),
+    blockedIds: new Set(),
+    robotPlanIds: new Set(),
+  })
+
+  assert.equal(report.ok, true)
+  assert.deepEqual(report.errors, [])
+})
+
 test('a missing dependency target retains the doctor finding and fails closed', () => {
   const report = evaluateRankingConsistency(fixture({ targetPresent: false }))
   assert.equal(report.ok, false)
@@ -102,4 +115,51 @@ test('a child inherits an upstream blocker from its parent', () => {
     robotPlanIds: new Set(['gate']),
   })
   assert.equal(report.ok, true)
+})
+
+test('shared parent readiness is memoized once per ranking snapshot', () => {
+  const childOne = { issue_id: 'child-one', depends_on_id: 'parent', type: 'parent-child' }
+  const childTwo = { issue_id: 'child-two', depends_on_id: 'parent', type: 'parent-child' }
+  const parentBlocker = { issue_id: 'parent', depends_on_id: 'gate', type: 'blocks' }
+  const report = evaluateRankingConsistency({
+    issues: [
+      { id: 'parent', status: 'open', issue_type: 'feature' },
+      { id: 'child-one', status: 'open', issue_type: 'task' },
+      { id: 'child-two', status: 'open', issue_type: 'task' },
+      { id: 'gate', status: 'open', issue_type: 'task' },
+    ],
+    dependenciesByIssue: new Map([
+      ['parent', [childOne, childTwo, parentBlocker]],
+      ['child-one', [childOne]],
+      ['child-two', [childTwo]],
+      ['gate', [parentBlocker]],
+    ]),
+    readyIds: new Set(['gate']),
+    blockedIds: new Set(['parent', 'child-one', 'child-two']),
+    robotPlanIds: new Set(['gate']),
+  })
+
+  assert.equal(report.ok, true)
+  assert.equal(report.dependency_dag.upstream_evaluations, 1)
+})
+
+test('cyclic parent relationships fail the ranking consistency check', () => {
+  const firstParent = { issue_id: 'first', depends_on_id: 'second', type: 'parent-child' }
+  const secondParent = { issue_id: 'second', depends_on_id: 'first', type: 'parent-child' }
+  const report = evaluateRankingConsistency({
+    issues: [
+      { id: 'first', status: 'open', issue_type: 'task' },
+      { id: 'second', status: 'open', issue_type: 'task' },
+    ],
+    dependenciesByIssue: new Map([
+      ['first', [firstParent, secondParent]],
+      ['second', [firstParent, secondParent]],
+    ]),
+    readyIds: new Set(),
+    blockedIds: new Set(['first', 'second']),
+    robotPlanIds: new Set(),
+  })
+
+  assert.equal(report.ok, false)
+  assert.ok(report.errors.some((error) => error.code === 'dependency_cycle'))
 })
