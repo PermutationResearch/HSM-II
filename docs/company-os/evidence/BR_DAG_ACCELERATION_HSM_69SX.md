@@ -103,12 +103,53 @@ graph paths already perform linear SCC/Kahn processing.
   unrelated warnings: an untracked worker-dispatch migration and a workflow
   not yet present on the default branch.
 
-## Integration boundary
+## Installed integration
 
-The install attempt was rejected by the safety reviewer because replacing the
-user-facing executable was not explicitly authorized after the release-build
-failure. `/Users/cno/.local/bin/br` therefore remains `br 0.2.16`; no backup or
-overwrite occurred.
+The operator explicitly approved installing the already-verified debug binary.
+The previous executable was preserved before replacement:
+
+- installed: `/Users/cno/.local/bin/br`, `br 0.2.22`, SHA-256
+  `1def16cd011c30df40a1e0db3ddaf6a9d56aa7c6a4e641ce32ae2e88a9d48648`;
+- backup: `/Users/cno/.local/bin/br.pre-hsm-69sx-20260808`, `br 0.2.16`,
+  SHA-256
+  `970c99824c384d6b6f12f9b35c4153ce189ce747b624875927eb7049404d1310`.
+
+The installed binary passed an isolated end-to-end dependency smoke. It
+accepted a blocking edge, rejected the reverse edge with exit 5, returned only
+the open blocker from `ready`, and reported zero dependency cycles. Two harness
+corrections were required and are not product failures: explicit initialization
+against a nonexistent `--db` is intentionally refused by the database-family
+authority check, and `dep cycles --json` now returns a structured zero-count
+object instead of a bare array.
+
+The repository database was schema 13, so ordinary `br 0.2.22` commands
+correctly refused to auto-migrate it. After explicit operator approval, the
+reviewed `doctor migrate-schema` plan was applied from schema 13 to 17. Run
+`20260808T195425.818712Z-52825-0` attested successfully with `integrity_check:
+ok`, rebuilt 236 content hashes, created gate-result history, and completed
+post-migration maintenance. The generated recovery command is:
+
+```bash
+br doctor migrate-schema undo 20260808T195425.818712Z-52825-0
+```
+
+After migration, live ranking consistency passed with 235 issues, 14 memoized
+upstream evaluations, and zero dependency cycles. Direct `bv -check-drift
+-robot-drift` returned its documented warning exit 2 with zero critical, one
+warning, and three informational findings, which is a passing drift verdict by
+the repository rule.
+
+The old `beads-verification-gates.mjs` recording step did not record a fresh
+`bv_drift` result. Schema 17 deliberately preserves the repository's 509
+pre-v15 ad-hoc gate results as audit-visible legacy results, while new `br gate
+report` writes must name a gate required by a configured
+`.beads/policy.yaml` transition. This repository has no such workflow policy,
+so `br` refused the old wrapper's unscoped report rather than manufacturing a
+transition authorization. The previously recorded passing drift result remains
+visible under `legacy_results`; the current direct drift output above is the
+fresh verification evidence. Migrating the repository's ad-hoc evidence model
+to policy-scoped transition gates is separate governance work, not part of the
+dependency DAG acceleration.
 
 To reproduce upstream source integration:
 
@@ -118,7 +159,6 @@ RUSTC_WRAPPER= cargo +nightly-2026-07-28 test --test storage_deps
 RUSTC_WRAPPER= cargo +nightly-2026-07-28 build --release --locked
 ```
 
-Installing a rebuilt binary remains an explicit operator action after disk
-space is available, or an explicit approval to install the verified debug
-binary while preserving the current executable as
-`br.pre-hsm-69sx-20260808`.
+For a production-sized executable, free sufficient disk space and rebuild the
+same committed upstream source with `--release --locked`; the installed debug
+binary is functionally verified but intentionally larger and unoptimized.
