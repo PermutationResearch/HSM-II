@@ -31,9 +31,9 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-#[cfg(test)]
-use super::agent_channel::MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER;
 use super::agent_channel::{acknowledge, send_message_tx, EnvelopeScope};
+#[cfg(test)]
+use super::agent_channel::{wait_for_test_barrier, MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER};
 use super::agent_file_leases::active_lease_tx;
 use super::governed_diff_review::{
     file_lease_fence_digest, AnnotationRefusal, GovernedAnnotation, ReviewProvenance, ReviewScope,
@@ -1009,8 +1009,10 @@ pub async fn deliver_annotation(
     #[cfg(test)]
     {
         let barrier = MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await.clone();
-        if let Some(barrier) = barrier {
-            barrier.wait().await;
+        if let Some((scoped_company, barrier)) = barrier {
+            if scoped_company == company_id {
+                wait_for_test_barrier(&barrier, "message_before_channel_lock").await;
+            }
         }
     }
     let channel: Option<(String, Option<String>)> = sqlx::query_as(
@@ -2352,8 +2354,10 @@ mod tests {
         .await
         .unwrap();
 
-        *MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await =
-            Some(std::sync::Arc::new(tokio::sync::Barrier::new(2)));
+        *MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await = Some((
+            company_id,
+            std::sync::Arc::new(tokio::sync::Barrier::new(2)),
+        ));
         let (first_delivery, second_delivery) = tokio::join!(
             deliver_annotation(
                 &pool,
@@ -2428,8 +2432,10 @@ mod tests {
         .unwrap();
         let ordinary_scope = EnvelopeScope::default();
 
-        *MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await =
-            Some(std::sync::Arc::new(tokio::sync::Barrier::new(2)));
+        *MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await = Some((
+            company_id,
+            std::sync::Arc::new(tokio::sync::Barrier::new(2)),
+        ));
         let (ordinary, delivery) = tokio::join!(
             send_message(
                 &pool,
@@ -2475,6 +2481,112 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(linked, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn message_lock_barrier_ignores_another_company_across_send_paths(pool: PgPool) {
+        let scoped_company = company(&pool).await;
+        synthetic_lease(&pool, scoped_company).await;
+        let scoped_channel = ensure_channel(
+            &pool,
+            scoped_company,
+            &ChannelSpec::Direct {
+                a: "reviewer-1".into(),
+                b: "author-1".into(),
+            },
+            "reviewer-1",
+        )
+        .await
+        .unwrap();
+        let annotation = bound(
+            scoped_company,
+            "reviewer-1",
+            "a\nb\nc\n",
+            "scoped lock order",
+        );
+        let draft = persist_draft(&pool, "scoped-lock-draft", &annotation).await;
+        submit_annotation(
+            &pool,
+            scoped_company,
+            draft.id,
+            "reviewer-1",
+            "scoped-lock-submit",
+        )
+        .await
+        .unwrap();
+
+        let other_company = company(&pool).await;
+        let other_channel = ensure_channel(
+            &pool,
+            other_company,
+            &ChannelSpec::Named("other-company".into()),
+            "other-author",
+        )
+        .await
+        .unwrap();
+        let scoped_scope = EnvelopeScope::default();
+        let other_scope = EnvelopeScope::default();
+
+        *MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await = Some((
+            scoped_company,
+            std::sync::Arc::new(tokio::sync::Barrier::new(2)),
+        ));
+        let (ordinary, delivery, other) = tokio::join!(
+            send_message(
+                &pool,
+                scoped_company,
+                scoped_channel.id,
+                "reviewer-1",
+                "scoped-lock-ordinary",
+                "ordinary coordination",
+                json!([]),
+                &scoped_scope,
+            ),
+            deliver_annotation(
+                &pool,
+                scoped_company,
+                draft.id,
+                "reviewer-1",
+                scoped_channel.id,
+                "author-1",
+                "scoped-lock-delivery",
+            ),
+            send_message(
+                &pool,
+                other_company,
+                other_channel.id,
+                "other-author",
+                "other-company-send",
+                "must not consume the scoped barrier",
+                json!([]),
+                &other_scope,
+            ),
+        );
+        *MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await = None;
+
+        ordinary.unwrap();
+        delivery.unwrap();
+        other.unwrap();
+        let scoped_messages: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_channel_messages
+             WHERE company_id=$1 AND channel_id=$2",
+        )
+        .bind(scoped_company)
+        .bind(scoped_channel.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(scoped_messages, 2);
+        let other_messages: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_channel_messages
+             WHERE company_id=$1 AND channel_id=$2",
+        )
+        .bind(other_company)
+        .bind(other_channel.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(other_messages, 1);
     }
 
     async fn live_lease(pool: &PgPool, company_id: Uuid, agent: &str) -> Lease {
