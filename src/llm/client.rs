@@ -574,11 +574,7 @@ impl LlmMetrics {
                 let sum = self
                     .latency_ms_sum
                     .load(std::sync::atomic::Ordering::Relaxed);
-                if total > 0 {
-                    sum / total
-                } else {
-                    0
-                }
+                sum.checked_div(total).unwrap_or(0)
             },
         }
     }

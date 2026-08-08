@@ -830,7 +830,7 @@ async fn run_recommendation_engine(
                  resolved on {}. The fix applied ({}) appears insufficient. \
                  Recommend tightening further.",
                 pattern.pattern_type,
-                &truncate_safe(&pattern.fingerprint, 12),
+                truncate_safe(&pattern.fingerprint, 12),
                 pattern.recurrence_count,
                 pattern.last_seen_at.format("%Y-%m-%d"),
                 resolved_field.as_deref().unwrap_or("unknown field"),

@@ -440,7 +440,7 @@ impl JobScheduler {
                                 let mut q = queue.write().await;
                                 if !q.is_empty() {
                                     // Sort by priority (lowest first) so pop() takes the highest.
-                                    q.sort_by(|a, b| a.priority.as_i32().cmp(&b.priority.as_i32()));
+                                    q.sort_by_key(|item| item.priority.as_i32());
                                     q.pop()
                                 } else {
                                     None

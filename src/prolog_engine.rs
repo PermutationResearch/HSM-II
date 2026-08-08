@@ -1015,10 +1015,7 @@ impl PrologEngine {
             {
                 let mut current = bindings.clone();
                 for (a1, a2) in args1.iter().zip(args2.iter()) {
-                    match self.unify(a1, a2, &current) {
-                        Some(new) => current = new,
-                        None => return None,
-                    }
+                    current = self.unify(a1, a2, &current)?;
                 }
                 Some(current)
             }
@@ -1047,10 +1044,7 @@ impl PrologEngine {
         }
         let mut current = bindings.clone();
         for (t1, t2) in a1.args.iter().zip(a2.args.iter()) {
-            match self.unify(t1, t2, &current) {
-                Some(new) => current = new,
-                None => return None,
-            }
+            current = self.unify(t1, t2, &current)?;
         }
         Some(current)
     }

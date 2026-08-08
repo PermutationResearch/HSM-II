@@ -533,8 +533,8 @@ impl Tool for ListDirectoryTool {
 
                     // Sort
                     match sort {
-                        "size" => items.sort_by(|a, b| b.size.cmp(&a.size)),
-                        "time" => items.sort_by(|a, b| b.modified.cmp(&a.modified)),
+                        "size" => items.sort_by_key(|item| std::cmp::Reverse(item.size)),
+                        "time" => items.sort_by_key(|item| std::cmp::Reverse(item.modified)),
                         _ => items.sort_by(|a, b| a.name.cmp(&b.name)),
                     }
 

@@ -82,7 +82,7 @@ pub fn generate_proto_skills(
                 && p.persistence_score > 0.3
         })
         .map(|p| ProtoSkill {
-            name: format!("dream_{}", &p.id),
+            name: format!("dream_{}", p.id),
             description: p.narrative.clone(),
             source_pattern_id: p.id.clone(),
             source_dream_generation: p.origin_generation,

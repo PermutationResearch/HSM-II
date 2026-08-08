@@ -1540,7 +1540,7 @@ pub fn list_agent_markdown_instructions(
     }
     let mut out = Vec::new();
     walk_agent_markdown(&agent_root, &home_canon, max_depth, max_files, &mut out)?;
-    out.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+    out.sort_by_key(|item| item.path.to_lowercase());
     Ok(out)
 }
 

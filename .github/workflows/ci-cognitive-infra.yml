@@ -25,17 +25,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # Pinned to the toolchain the shared dev machine runs (rustc 1.93): the
-      # lint gate must reflect the code's actual baseline, not whatever lints
-      # this week's stable added. 263 CI-only errors appeared the day the gate
-      # first ran on @stable 1.97. Raising the pin + clearing the new lints is
-      # scheduled work (hsm bead filed with the pin), not drive-by breakage.
-      - uses: dtolnay/rust-toolchain@1.93.0
+      # Keep Clippy reproducible: raise this explicit pin only together with
+      # its lint cleanup and the committed workspace Cargo.lock.
+      - uses: dtolnay/rust-toolchain@1.97.0
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Clippy (deny warnings)
-        run: cargo clippy --lib --bins -- -D warnings
+        run: cargo clippy --lib --bins --locked -- -D warnings
 
   lib-tests:
     runs-on: ubuntu-latest

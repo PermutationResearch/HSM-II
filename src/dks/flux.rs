@@ -169,7 +169,7 @@ impl Environment {
         self.temperature *= 1.5; // Heat up
 
         // Reduce some resources
-        for (_, amount) in self.resources.iter_mut() {
+        for amount in self.resources.values_mut() {
             *amount *= 0.8;
         }
     }

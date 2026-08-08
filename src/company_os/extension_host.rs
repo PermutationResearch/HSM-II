@@ -133,17 +133,16 @@ pub fn admit_request(
                 });
             }
         }
-        CapabilityRequest::Event { topic } => {
+        CapabilityRequest::Event { topic }
             if topic.is_empty()
                 || topic.len() > 128
                 || !topic.bytes().all(|byte| {
                     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':' | b'/')
-                })
-            {
-                return Err(HostRefusal::MediationRejected {
-                    reason: "event topic must be 1..=128 safe ASCII bytes".into(),
-                });
-            }
+                }) =>
+        {
+            return Err(HostRefusal::MediationRejected {
+                reason: "event topic must be 1..=128 safe ASCII bytes".into(),
+            });
         }
         _ => {}
     }

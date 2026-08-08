@@ -216,7 +216,7 @@ impl PersonalMemory {
             .filter(|(_, score)| *score > 0)
             .collect();
 
-        scored.sort_by(|a, b| b.1.cmp(&a.1));
+        scored.sort_by_key(|item| std::cmp::Reverse(item.1));
 
         Ok(scored.into_iter().take(limit).map(|(f, _)| f).collect())
     }

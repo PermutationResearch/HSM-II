@@ -1395,7 +1395,7 @@ async fn get_skill_bank(
     for agent in &agents {
         let refs = capability_csv_refs(&agent.capabilities)
             .into_iter()
-            .chain(adapter_skill_refs(&agent.adapter_config.0).into_iter());
+            .chain(adapter_skill_refs(&agent.adapter_config.0));
         for rf in refs {
             refs_to_agents
                 .entry(rf)

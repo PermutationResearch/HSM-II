@@ -865,7 +865,7 @@ pub fn build_adjacency(
     }
 
     // Deduplicate: if multiple edges connect the same pair, sum weights
-    for (_, neighbors) in adj.iter_mut() {
+    for neighbors in adj.values_mut() {
         let mut merged: HashMap<AgentId, f64> = HashMap::new();
         for &(neighbor, weight) in neighbors.iter() {
             *merged.entry(neighbor).or_insert(0.0) += weight;

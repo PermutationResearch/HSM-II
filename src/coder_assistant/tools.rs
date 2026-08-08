@@ -1807,13 +1807,9 @@ fn extract_network_hosts(command: &str) -> Vec<String> {
 
 fn parse_host_from_token(token: &str) -> Option<String> {
     let trimmed = token.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | ',' | ';'));
-    let without_scheme = if let Some(value) = trimmed.strip_prefix("https://") {
-        value
-    } else if let Some(value) = trimmed.strip_prefix("http://") {
-        value
-    } else {
-        return None;
-    };
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))?;
     let host = without_scheme
         .split('/')
         .next()

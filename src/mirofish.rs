@@ -1650,7 +1650,7 @@ impl PredictionStore {
     /// List all stored analyses, most recent first
     pub fn list_analyses(&self) -> Vec<&StoredAnalysis> {
         let mut sorted: Vec<&StoredAnalysis> = self.analyses.iter().collect();
-        sorted.sort_by(|a, b| b.analysis.generated_at.cmp(&a.analysis.generated_at));
+        sorted.sort_by_key(|item| std::cmp::Reverse(item.analysis.generated_at));
         sorted
     }
 
