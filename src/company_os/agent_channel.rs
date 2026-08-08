@@ -64,7 +64,7 @@ static SEND_BETWEEN_LOCKS_BARRIER: tokio::sync::Mutex<
 
 #[cfg(test)]
 pub(crate) static MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER: tokio::sync::Mutex<
-    Option<std::sync::Arc<tokio::sync::Barrier>>,
+    Option<(Uuid, std::sync::Arc<tokio::sync::Barrier>)>,
 > = tokio::sync::Mutex::const_new(None);
 
 /// Wait on a test-injected interleaving barrier, but never indefinitely.
@@ -75,7 +75,7 @@ pub(crate) static MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER: tokio::sync::Mutex<
 /// someone kills it by hand. Bounding the wait turns a silent hung run into a
 /// named failure.
 #[cfg(test)]
-async fn wait_for_test_barrier(barrier: &tokio::sync::Barrier, label: &str) {
+pub(crate) async fn wait_for_test_barrier(barrier: &tokio::sync::Barrier, label: &str) {
     if tokio::time::timeout(std::time::Duration::from_secs(30), barrier.wait())
         .await
         .is_err()
@@ -898,8 +898,10 @@ async fn send_message_with_reply_tx(
         #[cfg(test)]
         {
             let barrier = MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await.clone();
-            if let Some(barrier) = barrier {
-                wait_for_test_barrier(&barrier, "message_before_channel_lock").await;
+            if let Some((scoped_company, barrier)) = barrier {
+                if scoped_company == company_id {
+                    wait_for_test_barrier(&barrier, "message_before_channel_lock").await;
+                }
             }
         }
         let channel_exists: Option<Uuid> = sqlx::query_scalar(
