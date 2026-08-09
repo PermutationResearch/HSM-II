@@ -5403,3 +5403,19 @@ Abort if: exact effective input cannot be observed without redesigning a runtime
 
 - Result: retained the native-worker envelope and added a versioned, domain-separated effective-input receipt for Agent Chat with exact message/history binding, canonical filesystem-component hashing, secret-safe run metadata, and fail-closed terminal settlement.
 - Verification: receipt tests passed 14/14 including two live PostgreSQL transaction tests; the production-surface contract passed 4/4; Rust 1.97 `clippy --lib -- -D warnings`, module rustfmt, `git diff --check`, shared-tree doctor, and agent red-squigglies all passed. The first database attempts were blocked by sandbox networking and then disk exhaustion; after permission and removal of only this bead's duplicate generated test/debug artifacts, the same tests passed.
+
+## PREFLIGHT — Classified-exception admission release audit (2026-08-08)
+
+Goal: Independently prove or disprove that `hsm-20f` satisfies its stated classified-exception release rules and bounded-pool coverage, closing only on committed-tree evidence.
+Risk 1: Shared-tree admission edits distort historical evidence -> use a clean isolated worktree at integrated commit `99331694`.
+Risk 2: Aggregate metrics hide a missing class -> inspect runtime predicates and require live bounded-pool coverage for every releasing classification.
+Risk 3: The separate self-resolving-principal program is folded back into this bead -> hold scope to classified exceptions and verify the remaining guard-held routes are owned by `hsm-self-resolving-principal-admission-zwzy`.
+Abort if: any classified exception remains guard-held, any release lacks a serialization argument, or a classification regression fails.
+
+- [x] Inspect runtime early-release/bypass predicates and classification arguments.
+- [x] Run the authoritative mutation-auth inventory and adversarial fail-closed suite.
+- [x] Run every live bounded-pool regression exposed by the committed library test binary.
+- [x] Repair stale adversarial fixtures without changing runtime admission behavior.
+
+- Result: the stated `hsm-20f` scope is complete. The inventory reports 33 classified exceptions, zero classification errors, zero unexplained/review-required routes, zero central-lock-only routes, and an exact 55-route guard-held ratchet owned by the separate self-resolving-principal bead. Every classification has a documented authority/serialization rule; all nine bounded-pool tests pass.
+- Test hardening: adversarial fixtures now copy the migrations scanned by the inventory, and the agent-principal lock probe removes the routine-scoped SECURITY DEFINER SQL lock rather than a retired inline Rust clause. Full adversarial suite passed 22/22.
