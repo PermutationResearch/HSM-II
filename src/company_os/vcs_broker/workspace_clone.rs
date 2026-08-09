@@ -1065,6 +1065,34 @@ pub async fn reconcile_governed_workspace_clone(
     Ok(diff)
 }
 
+/// Records a clone divergence only when the live parent still equals an
+/// immutable caller-supplied snapshot fingerprint. Run-fork promotion uses
+/// the clone's provisioning digest here: without this comparison, a parent
+/// that moved before the first diff could be silently accepted as a new base.
+///
+/// The comparison and the recorded proof use the same `WorkspaceCloneDiff`
+/// value. If the parent moves after this read, the later apply CAS refuses it;
+/// if it moved before this read, no reconciliation receipt is written.
+pub async fn reconcile_governed_workspace_clone_at_parent_digest(
+    vault: &VcsBrokerVault,
+    pool: &sqlx::PgPool,
+    request: &VcsBrokerCloneRequest,
+    expected_parent_digest: &str,
+) -> Result<WorkspaceCloneDiff, String> {
+    let diff = vault.diff_published_workspace_clone(&request.parent_slug, &request.clone_slug)?;
+    if diff.parent_digest() != expected_parent_digest {
+        return Err(
+            "VCS broker clone reconciliation refused: the parent no longer equals the immutable fork-point snapshot"
+                .to_owned(),
+        );
+    }
+    if diff.is_unchanged() {
+        return Ok(diff);
+    }
+    record_workspace_clone_reconciliation(pool, request, &diff).await?;
+    Ok(diff)
+}
+
 /// Applies a recorded divergence: fast-forwards the parent snapshot to the
 /// clone's content, then records the outcome as `reconciled`.
 ///

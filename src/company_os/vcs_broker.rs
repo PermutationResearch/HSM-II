@@ -29,7 +29,8 @@ pub use workspace_clone::{
 // clause "a clone can be diffed and reconciled through the broker" actually requires.
 pub use workspace_clone::{
     apply_governed_workspace_clone_reconciliation, reconcile_governed_workspace_clone,
-    WorkspaceCloneApplyOutcome, WorkspaceCloneDiff,
+    reconcile_governed_workspace_clone_at_parent_digest, WorkspaceCloneApplyOutcome,
+    WorkspaceCloneDiff,
 };
 
 const VCS_BROKER_PROTOCOL_VERSION: u16 = 2;
