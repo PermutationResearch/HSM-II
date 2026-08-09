@@ -32,13 +32,19 @@ Driven each tick from `automation_tick` →
    discarded — now shapes both the patch and the rationale.
 3. **Replay-gate** — `replay_proposal_core`: statistical recurrence check +
    trace-replay eval. High-impact surfaces (`system_policy`,
-   `global_system_prompt`) and reasoning errors are hard-blocked.
+   `global_system_prompt`) and reasoning errors are hard-blocked. Proposals on
+   the `compaction_guideline` surface dispatch through their deterministic
+   marker-loss replay in the same governed transaction; the background cycle
+   no longer excludes them.
 4. **Apply (governed, default manual)** — authenticated manual application
    remains available. Autonomous application of replay-passed, low-impact
    proposals is default-off and requires
    `HSM_SELF_IMPROVEMENT_AUTONOMOUS_APPLY=1`. The historical
    `HSM_SELF_IMPROVEMENT_AUTO_APPLY=0` remains a global operator kill switch for
    both paths. High-impact surfaces still require an explicit human `force`.
+   Compaction guidelines are never autonomous: their proposal has
+   `auto_apply_eligible=false`, adoption requires explicit `force`, and apply
+   materializes the typed rule rather than creating a generic prompt-skill row.
 5. **Expose as evidence (default off)** —
    `append_learned_skills_section` can add currently applied skills to the
    worker context in `build_worker_context_prefix`
@@ -58,6 +64,17 @@ Driven each tick from `automation_tick` →
    fresh proposal** next cycle. The effectiveness score governs rollback of the
    applied artifact; it does not change task admission or Flywheel selector
    weights.
+
+### Compaction-guideline process boundary
+
+`hsm-eval --hsm-compaction-pairs-out <path>
+--hsm-compaction-company-id <uuid>` is the production producer and ingest path.
+After deterministic replay and governed apply, Company OS writes the active
+rules for the configured company to the file named by
+`HSM_LCM_GUIDELINE_SNAPSHOT_PATH`. The LCM host requires the matching
+`HSM_LCM_GUIDELINE_COMPANY_ID` and verifies schema, tenant binding, canonical
+ordering, rule validity, size, regular-file status, and SHA-256 before loading
+the snapshot. Apply and ineffective-rule rollback both refresh it atomically.
 
 ## Tunables
 

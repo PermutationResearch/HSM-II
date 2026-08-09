@@ -631,6 +631,40 @@ async fn replay_proposal_core_tx(
         ));
     }
 
+    if row.target_surface == super::compaction_guidelines::COMPACTION_GUIDELINE_SURFACE {
+        if row.status != "proposed" {
+            return Err(SiError::http(
+                StatusCode::CONFLICT,
+                json!({"error":"a deterministic compaction replay can only run from proposed"}),
+            ));
+        }
+        let passed = super::compaction_guidelines::replay_proposal_tx(
+            tx,
+            company_id,
+            proposal_id,
+        )
+        .await
+        .map_err(|error| {
+            SiError::http(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("compaction guideline replay failed: {error}")}),
+            )
+        })?;
+        let report: Value = sqlx::query_scalar(
+            "SELECT replay_report FROM self_improvement_proposals WHERE id = $1 AND company_id = $2",
+        )
+        .bind(proposal_id)
+        .bind(company_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let status = if passed { "replay_passed" } else { "replay_failed" };
+        return Ok(json!({
+            "proposal_id": proposal_id,
+            "status": status,
+            "report": report,
+        }));
+    }
+
     // Hard-blocks: reasoning errors and high-risk surfaces cannot auto-pass replay.
     let hard_blocked = matches!(row.failure_class.as_str(), "reasoning_error")
         || matches!(
@@ -955,6 +989,48 @@ async fn apply_proposal_core(
             StatusCode::BAD_REQUEST,
             json!({"error":"proposal must pass replay before apply"}),
         ));
+    }
+    if target_surface == super::compaction_guidelines::COMPACTION_GUIDELINE_SURFACE {
+        if !force {
+            return Err(SiError::http(
+                StatusCode::FORBIDDEN,
+                json!({"error":"compaction guideline adoption requires explicit forced approval"}),
+            ));
+        }
+        crate::lcm::guideline_snapshot::configured_target().map_err(|error| {
+            SiError::http(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("invalid compaction guideline snapshot configuration: {error}")}),
+            )
+        })?;
+        let applied = super::compaction_guidelines::apply_proposal_tx(
+            &mut tx,
+            company_id,
+            proposal_id,
+            &approved_by,
+        )
+        .await
+        .map_err(|error| {
+            SiError::http(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("compaction guideline apply failed: {error}")}),
+            )
+        })?;
+        tx.commit().await?;
+        super::compaction_guidelines::refresh_configured_snapshot(pool, company_id)
+            .await
+            .map_err(|error| {
+                SiError::http(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({"error": format!("compaction guideline snapshot refresh failed: {error}")}),
+                )
+            })?;
+        return Ok(json!({
+            "proposal_id": proposal_id,
+            "status": "applied",
+            "apply_id": applied.apply_id,
+            "guideline_id": applied.guideline_id,
+        }));
     }
     let rule = proposed_patch
         .get("rule")
@@ -1979,17 +2055,13 @@ async fn run_self_improvement_cycle_with_config(
             }
         }
 
-        // 2. Replay every freshly-proposed proposal.
-        //    `compaction_guideline` proposals are excluded: their patch is a
-        //    marker-inventory rule, not an instruction/skill patch, and this
-        //    generic replay engine cannot evaluate one. Left in scope it would
-        //    stamp them `replay_failed` and permanently strand the governed
-        //    lifecycle in `company_os::compaction_guidelines::replay_proposal`,
-        //    which owns their static replay check.
+        // 2. Replay every freshly-proposed proposal. The shared replay entry
+        //    point dispatches compaction guidelines to their deterministic
+        //    marker-loss replay instead of treating the object patch as a
+        //    generic instruction rule.
         let proposed: Vec<Uuid> = sqlx::query_scalar(
             r#"SELECT id FROM self_improvement_proposals
                WHERE company_id = $1 AND status = 'proposed'
-                 AND target_surface <> 'compaction_guideline'
                ORDER BY created_at ASC LIMIT $2"#,
         )
         .bind(company_id)
@@ -2192,8 +2264,25 @@ async fn rollback_ineffective_patch(
     proposal_id: Uuid,
     apply_id: Uuid,
     score: f64,
-) -> Result<(), sqlx::Error> {
+) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
+    let target_surface: String = sqlx::query_scalar(
+        "SELECT target_surface FROM self_improvement_proposals WHERE id = $1 AND company_id = $2",
+    )
+    .bind(proposal_id)
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let is_compaction_guideline =
+        target_surface == super::compaction_guidelines::COMPACTION_GUIDELINE_SURFACE;
+    if is_compaction_guideline {
+        let _ = super::compaction_guidelines::deactivate_proposal_rule_tx(
+            &mut tx,
+            company_id,
+            proposal_id,
+        )
+        .await?;
+    }
     let updated = sqlx::query(
         r#"UPDATE self_improvement_proposals
            SET status = 'rolled_back', updated_at = now()
@@ -2248,6 +2337,9 @@ async fn rollback_ineffective_patch(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    if is_compaction_guideline {
+        super::compaction_guidelines::refresh_configured_snapshot(pool, company_id).await?;
+    }
     tracing::info!(
         target: "hsm.self_improvement",
         %company_id, %proposal_id, score,
@@ -3081,6 +3173,110 @@ async fn post_check_function(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn compaction_guideline_uses_governed_replay_and_apply_dispatch(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO companies (slug, display_name, metadata)
+               VALUES ($1, 'Compaction Dispatch', '{}'::jsonb) RETURNING id"#,
+        )
+        .bind(format!("cg-dispatch-{}", Uuid::new_v4()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let pair = crate::eval::CompactionFailurePair {
+            task_id: "dispatch-proof".into(),
+            turn_index: 0,
+            session: 1,
+            failing_step: "which database?".into(),
+            expected_keywords: vec!["postgres".into()],
+            missed_keywords: vec!["postgres".into()],
+            full_score: 1.0,
+            compacted_score: 0.0,
+            compacted_response: "not sure".into(),
+            dropped_spans: vec!["assistant: we chose postgres".into()],
+            needed_spans: vec!["assistant: we chose postgres".into()],
+        };
+        let proposal_id = super::super::compaction_guidelines::ingest_failure_pairs(
+            &pool,
+            company_id,
+            &[pair],
+        )
+        .await
+        .unwrap()[0];
+
+        let replayed = replay_proposal_core(&pool, company_id, proposal_id)
+            .await
+            .expect("the shared replay path dispatches to deterministic compaction replay");
+        assert_eq!(replayed["status"], "replay_passed");
+
+        let unforced = apply_proposal_core(
+            &pool,
+            company_id,
+            proposal_id,
+            "reviewer",
+            false,
+            None,
+        )
+        .await;
+        assert!(
+            matches!(unforced, Err(SiError::Http(StatusCode::FORBIDDEN, _))),
+            "a guideline must not cross from replay to authority without explicit force"
+        );
+
+        let applied = apply_proposal_core(
+            &pool,
+            company_id,
+            proposal_id,
+            "reviewer",
+            true,
+            None,
+        )
+        .await
+        .expect("forced governed approval applies the guideline");
+        assert_eq!(applied["status"], "applied");
+        assert_eq!(
+            super::super::compaction_guidelines::load_active_rules(&pool, company_id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        let skill_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM self_improvement_skills WHERE proposal_id = $1",
+        )
+        .bind(proposal_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            skill_count, 0,
+            "an object-shaped marker rule must not be materialized as a prompt skill"
+        );
+
+        let apply_id = applied["apply_id"]
+            .as_str()
+            .unwrap()
+            .parse::<Uuid>()
+            .unwrap();
+        rollback_ineffective_patch(&pool, company_id, proposal_id, apply_id, 0.0)
+            .await
+            .expect("the shared effectiveness rollback deactivates the typed rule");
+        assert!(
+            super::super::compaction_guidelines::load_active_rules(&pool, company_id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM self_improvement_proposals WHERE id = $1",
+        )
+        .bind(proposal_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "rolled_back");
+    }
 
     /// Seed an owner principal and the admission axum's middleware would have inserted, so a
     /// handler that now revalidates still reaches the behaviour these tests assert.

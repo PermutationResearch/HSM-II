@@ -805,7 +805,7 @@ impl App {
                 Box::new(MemoryStorage::new())
             };
 
-            match LcmContext::new(storage).await {
+            match LcmContext::new_with_configured_guidelines(storage).await {
                 Ok(lcm) => {
                     self.lcm_context = Some(lcm);
                     self.log("LCM: Lossless Context Management initialized");

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub mod agent_context_gate;
+pub mod guideline_snapshot;
 pub mod operators;
 pub mod recall_tools;
 pub mod semantic_quality;
@@ -195,6 +196,20 @@ impl LcmContext {
             recursion_depth: 0,
             max_recursion_depth: 10,
         })
+    }
+
+    /// Construct the live LCM host with a verified Company OS guideline
+    /// snapshot when the bridge is configured. Invalid or cross-company
+    /// snapshots fail construction rather than silently disabling learned
+    /// admission rules.
+    pub async fn new_with_configured_guidelines(
+        storage: Box<dyn LcmStorage + Send + Sync>,
+    ) -> anyhow::Result<Self> {
+        let mut context = Self::new(storage).await?;
+        if let Some(rules) = guideline_snapshot::load_configured_rules()? {
+            context.config.guideline_rules = rules;
+        }
+        Ok(context)
     }
 
     /// Add a message to the context

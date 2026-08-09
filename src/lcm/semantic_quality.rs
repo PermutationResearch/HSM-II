@@ -286,6 +286,17 @@ pub fn inventory_markers_with_rules<'a>(
     turns: impl IntoIterator<Item = (&'a str, &'a str)>,
     rules: &[GuidelineRule],
 ) -> Vec<Marker> {
+    fn push_marker(
+        seen: &mut std::collections::HashSet<(MarkerKind, String)>,
+        markers: &mut Vec<Marker>,
+        kind: MarkerKind,
+        evidence: String,
+    ) {
+        if !evidence.is_empty() && seen.insert((kind, evidence.clone())) {
+            markers.push(Marker { kind, evidence });
+        }
+    }
+
     let lowered_rules: Vec<(MarkerKind, String)> = rules
         .iter()
         .filter(|rule| rule.pattern.len() >= 3)
@@ -296,21 +307,25 @@ pub fn inventory_markers_with_rules<'a>(
     // Rule hits are collected separately and merged only if the built-in
     // inventory found something (see the invariant note at the merge site).
     let mut rule_candidates: Vec<(MarkerKind, String)> = Vec::new();
-    let mut push = |kind: MarkerKind, evidence: String| {
-        if !evidence.is_empty() && seen.insert((kind, evidence.clone())) {
-            markers.push(Marker { kind, evidence });
-        }
-    };
-
     for (role, content) in turns {
         if role == "tool" {
             if let Some(first) = content.lines().find(|l| !l.trim().is_empty()) {
-                push(MarkerKind::ToolResult, bounded_evidence(first));
+                push_marker(
+                    &mut seen,
+                    &mut markers,
+                    MarkerKind::ToolResult,
+                    bounded_evidence(first),
+                );
             }
         }
         if content.trim_start().starts_with("[LCM COMPACTION:") {
             if let Some(first) = content.lines().next() {
-                push(MarkerKind::TruncationReceipt, bounded_evidence(first));
+                push_marker(
+                    &mut seen,
+                    &mut markers,
+                    MarkerKind::TruncationReceipt,
+                    bounded_evidence(first),
+                );
             }
         }
         for line in content.lines() {
@@ -326,7 +341,7 @@ pub fn inventory_markers_with_rules<'a>(
             ];
             for (prefix, kind) in tagged {
                 if lower.starts_with(prefix) {
-                    push(kind, bounded_evidence(trimmed));
+                    push_marker(&mut seen, &mut markers, kind, bounded_evidence(trimmed));
                 }
             }
             for (kind, pattern) in &lowered_rules {
@@ -336,7 +351,12 @@ pub fn inventory_markers_with_rules<'a>(
             }
         }
         for found in file_reference_pattern().find_iter(content) {
-            push(MarkerKind::FileReference, bounded_evidence(found.as_str()));
+            push_marker(
+                &mut seen,
+                &mut markers,
+                MarkerKind::FileReference,
+                bounded_evidence(found.as_str()),
+            );
         }
     }
     // Rules may only STRENGTHEN an already-scoreable window. A window with no
@@ -346,7 +366,6 @@ pub fn inventory_markers_with_rules<'a>(
     // exact inversion of the "rules only make the gate stricter" invariant.
     // Adding markers to an already-scoreable window can only preserve or
     // worsen its verdict, never improve it.
-    drop(push); // release the closure's mutable borrow of `markers`
     if !markers.is_empty() {
         for (kind, evidence) in rule_candidates {
             if !evidence.is_empty() && seen.insert((kind, evidence.clone())) {

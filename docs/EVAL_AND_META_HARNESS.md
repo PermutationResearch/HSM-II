@@ -73,6 +73,20 @@ Default layout uses a **`runs/`** directory at the repo root (override with `--o
 
 - With **`--artifacts <dir>`**: writes **`manifest.json`**, comparison outputs, and per-suite dirs with **`turns_hsm.jsonl`**, **`turns_baseline.jsonl`**, optional **`hsm_trace.jsonl`**, paths recorded under **`artifact_paths`** in the manifest.
 - May append one line to **`runs/runs_index.jsonl`** (unless disabled) for outer-loop ingestion.
+- **Compaction-guideline collector:** `--hsm-compaction-pairs-out <path>` runs
+  matched full-context and compacted passes and writes the serialized divergence
+  evidence. Add `--hsm-compaction-company-id <uuid>` to ingest that emitted
+  artifact into the tenant's governed self-improvement proposal ledger; this
+  requires `HSM_COMPANY_OS_DATABASE_URL` or `DATABASE_URL`. With multiple
+  suites, the suite name is appended to each output filename.
+
+Applied compaction rules cross from Company OS/Postgres into the database-free
+LCM host through a verified snapshot. Configure both
+`HSM_LCM_GUIDELINE_SNAPSHOT_PATH` and `HSM_LCM_GUIDELINE_COMPANY_ID`; setting
+only one, loading another company's snapshot, a malformed or oversized file, a
+symlink target, non-canonical rules, or a digest mismatch makes live LCM
+construction fail closed. Governed apply and rollback refresh the configured
+company's snapshot atomically.
 
 ### `hsm_meta_harness`
 

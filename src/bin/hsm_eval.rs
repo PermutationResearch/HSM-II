@@ -9,22 +9,25 @@
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
+use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
+use uuid::Uuid;
 
 use rusqlite::Connection;
 
 use hyper_stigmergy::eval::{
-    self, append_runs_index, calibration_report, compare, default_runs_index, eval_tasks_for_suite,
-    filter_tasks, ingest_json_file, init_eval_env, load_gold_labels, parse_weighted_suites,
-    sync_index_line_to_sqlite, write_compaction_failure_pairs, write_jsonl, write_manifest,
-    write_turn_metrics_jsonl,
-    ArtifactPaths, BaselineRunner, BipartiteMemoryGraph, ComparisonReport, EvalTask, HsmRunner,
-    HsmRunnerConfig, RunManifest, RunManifestParams, RunnerMetrics, WeightedEvalSuite,
+    self, ArtifactPaths, BaselineRunner, BipartiteMemoryGraph, CompactionFailurePair,
+    ComparisonReport, EvalTask, HsmRunner, HsmRunnerConfig, RunManifest, RunManifestParams,
+    RunnerMetrics, WeightedEvalSuite, append_runs_index, calibration_report, compare,
+    default_runs_index, eval_tasks_for_suite, filter_tasks, ingest_json_file, init_eval_env,
+    load_gold_labels, parse_weighted_suites, sync_index_line_to_sqlite,
+    write_compaction_failure_pairs, write_jsonl, write_manifest, write_turn_metrics_jsonl,
 };
 use hyper_stigmergy::eval::{init_memory_graph_sqlite_schema, upsert_memory_graph_sqlite};
 use hyper_stigmergy::llm::client::LlmClient;
 
 const MAX_EVAL_CONFIG_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_COMPACTION_PAIR_ARTIFACT_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Parser)]
 #[command(name = "hsm-eval")]
@@ -91,6 +94,12 @@ struct Cli {
     /// paired run needs one of each.
     #[arg(long, value_name = "PATH")]
     hsm_compaction_pairs_out: Option<PathBuf>,
+
+    /// Ingest the emitted compaction-pair artifact as governed proposals for
+    /// this Company OS tenant. Requires `HSM_COMPANY_OS_DATABASE_URL` or
+    /// `DATABASE_URL`, and is valid only with `--hsm-compaction-pairs-out`.
+    #[arg(long, value_name = "UUID", requires = "hsm_compaction_pairs_out")]
+    hsm_compaction_company_id: Option<Uuid>,
 
     /// After HSM run, write bipartite entity–fact JSON (`<artifacts>/<suite>/memory_graph.json`, or `memory_graph_<suite>.json` without `--artifacts`).
     #[arg(long, default_value_t = false)]
@@ -324,7 +333,10 @@ async fn main() -> anyhow::Result<()> {
         );
         let report = if cli.compounding_agent {
             let home = hyper_stigmergy::personal::resolve_hsmii_home(cli.hsmii_home.clone(), None);
-            println!("  driving EnhancedPersonalAgent (real distillation, cold-start + ephemeral) — home {}", home.display());
+            println!(
+                "  driving EnhancedPersonalAgent (real distillation, cold-start + ephemeral) — home {}",
+                home.display()
+            );
             let mut agent =
                 hyper_stigmergy::personal::EnhancedPersonalAgent::initialize_fresh(home).await?;
             if cli.ablate_theory {
@@ -422,6 +434,23 @@ async fn main() -> anyhow::Result<()> {
         std::fs::create_dir_all(root)?;
     }
 
+    let compaction_ingest = if let Some(company_id) = cli.hsm_compaction_company_id {
+        let database_url = std::env::var("HSM_COMPANY_OS_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "--hsm-compaction-company-id requires HSM_COMPANY_OS_DATABASE_URL or DATABASE_URL"
+                )
+            })?;
+        let pool = PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&database_url)
+            .await?;
+        Some((pool, company_id))
+    } else {
+        None
+    };
+
     for ws in &suites {
         println!(
             "━━━ Suite: {} ({} tasks, weight {}) ━━━",
@@ -479,11 +508,33 @@ async fn main() -> anyhow::Result<()> {
                 std::fs::create_dir_all(parent)?;
             }
             write_compaction_failure_pairs(&path, &pairs)?;
+            // Ingestion consumes the serialized artifact, not the in-memory
+            // producer value, so the real process boundary is exercised and a
+            // malformed/truncated artifact cannot be mistaken for evidence.
+            let artifact_text = read_text_file_limited(&path, MAX_COMPACTION_PAIR_ARTIFACT_BYTES)?;
+            let artifact_pairs: Vec<CompactionFailurePair> = serde_json::from_str(&artifact_text)
+                .map_err(|error| {
+                anyhow::anyhow!("parse compaction pair artifact {}: {error}", path.display())
+            })?;
             println!(
                 "    {} compaction failure pair(s) -> {}",
-                pairs.len(),
+                artifact_pairs.len(),
                 path.display()
             );
+            if let Some((pool, company_id)) = compaction_ingest.as_ref() {
+                let proposals =
+                    hyper_stigmergy::company_os::compaction_guidelines::ingest_failure_pairs(
+                        pool,
+                        *company_id,
+                        &artifact_pairs,
+                    )
+                    .await?;
+                println!(
+                    "    {} governed compaction guideline proposal(s) ingested for company {}",
+                    proposals.len(),
+                    company_id
+                );
+            }
             Some(compacted_metrics)
         } else {
             None
