@@ -8373,6 +8373,11 @@ async fn post_agent_chat(
     .fetch_all(pool)
     .await
     .unwrap_or_default();
+    let agent_history: Vec<(String, String)> = prior
+        .iter()
+        .filter(|message| message.role == "user" || message.role == "assistant")
+        .map(|message| (message.role.clone(), message.content.clone()))
+        .collect();
 
     // Store user message immediately (before agent runs, so it's always recorded)
     let _ = sqlx::query(
@@ -8487,11 +8492,27 @@ async fn post_agent_chat(
     let agent = agent_guard.as_mut().unwrap();
     trace_router::apply_frontier_model_to_agent(agent, &trace_route);
     // Pre-seed real LLM conversation turns from the thread (skip system bookkeeping entries).
-    agent.chat_history = prior
-        .iter()
-        .filter(|m| m.role == "user" || m.role == "assistant")
-        .map(|m| (m.role.clone(), m.content.clone()))
-        .collect();
+    agent.chat_history = agent_history.clone();
+    if let Err(error) = prompt_receipts::start_agent_chat_run(
+        pool,
+        company_id,
+        run_id,
+        thread_id,
+        &actor,
+        &prompt,
+        &agent_history,
+    )
+    .await
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": format!("agent chat start receipt failed: {error}"),
+                "thread_id": thread_id,
+            })),
+        )
+            .into_response();
+    }
     let result: Result<String, String> = {
         let msg = crate::personal::gateway::Message {
             id: format!("chat-{}", uuid::Uuid::new_v4()),
@@ -8522,6 +8543,18 @@ async fn post_agent_chat(
 
     match result {
         Ok(reply) => {
+            if let Err(error) =
+                prompt_receipts::settle_agent_chat_run(pool, company_id, run_id, "success").await
+            {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": format!("agent chat success receipt failed: {error}"),
+                        "thread_id": thread_id,
+                    })),
+                )
+                    .into_response();
+            }
             // Store assistant reply and update thread timestamp
             let _ = sqlx::query(
                 r#"INSERT INTO chat_thread_messages (thread_id, role, content)
@@ -8553,11 +8586,27 @@ async fn post_agent_chat(
             }))
             .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e, "thread_id": thread_id })),
-        )
-            .into_response(),
+        Err(e) => {
+            if let Err(error) =
+                prompt_receipts::settle_agent_chat_run(pool, company_id, run_id, "error").await
+            {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": format!(
+                            "agent chat failed ({e}) and its terminal receipt failed: {error}"
+                        ),
+                        "thread_id": thread_id,
+                    })),
+                )
+                    .into_response();
+            }
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e, "thread_id": thread_id })),
+            )
+                .into_response()
+        }
     }
 }
 

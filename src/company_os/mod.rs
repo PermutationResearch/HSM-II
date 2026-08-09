@@ -134,6 +134,7 @@ pub mod paperclip_sync;
 mod patch_registry;
 mod pdf_text;
 pub mod production_readiness;
+pub mod prompt_receipts;
 mod promotion_gates;
 mod promotion_registry;
 pub mod provider_recovery;

@@ -5386,3 +5386,20 @@ PREFLIGHT: goal=complete `hsm-vcs-broker-process-bound-handoff-rgc` so same-UID 
 - Result: added revision-scoped ancestor/descendant caches, memoized shared-subgraph evaluation, terminal-aware readiness propagation, exhaustive parent-cycle detection, serialized governed dependency mutation checks, and presentation-only transitive reduction derived after visible-node filtering.
 - Safety review: three independent review passes found cyclic-readiness, stale-lock/snapshot, and explicit workspace-selection defects. Each finding was fixed with regressions. The review ceiling was reached after the final `--db`/`--no-db` finding, so no independent approval is claimed.
 - Verification: focused DAG/ranking/wrapper tests passed 33/33; focused visualization tests passed 3/3; live ranking consistency returned `ok: true`, 14 memoized upstream evaluations, and zero cycles; `bv` drift had zero critical findings; staged diff/syntax checks passed; shared-tree doctor had zero fatal findings. Unrelated warnings remain for an untracked migration, an unregistered workflow, and onboarding-browser coverage in other dirty-tree changes.
+
+## PREFLIGHT — Effective prompt-digest run receipts (2026-08-08)
+
+Goal: Retain native-worker prompt-digest coverage, add a versioned secret-safe start receipt to every genuinely uncovered Company OS run surface, and publish a reviewed production-surface matrix.
+Risk 1: An intermediate string is hashed instead of the bytes a surface receives -> if this happens: bind the surface's exact input envelope and document the assembly point and encoding version.
+Risk 2: Inventory metadata becomes false instruction evidence -> if this happens: exclude `list_agent_markdown_instructions`; include only path/content components that actually enter a prompt, with normalized domain-separated length-delimited encoding.
+Risk 3: A start receipt leaks secrets or creates an immortal running row -> if this happens: persist digests only on uncovered surfaces and settle their run transactionally on every terminal outcome.
+Abort if: exact effective input cannot be observed without redesigning a runtime or process boundary.
+
+- [x] RED: add failing canonical-digest tests for ambiguity, normalization, ordering, edits, duplicates, and the empty set.
+- [x] GREEN: implement the minimal versioned prompt/component receipt contract.
+- [x] RED/GREEN: add Agent Chat start/terminal receipt tests and wiring without changing native-worker behavior.
+- [x] Document every production surface, persistence/resume/read behavior, and intentional exclusion.
+- [x] Run focused tests, strict Clippy, shared-tree doctor, and red-squigglies; commit and close through governed Beads.
+
+- Result: retained the native-worker envelope and added a versioned, domain-separated effective-input receipt for Agent Chat with exact message/history binding, canonical filesystem-component hashing, secret-safe run metadata, and fail-closed terminal settlement.
+- Verification: receipt tests passed 14/14 including two live PostgreSQL transaction tests; the production-surface contract passed 4/4; Rust 1.97 `clippy --lib -- -D warnings`, module rustfmt, `git diff --check`, shared-tree doctor, and agent red-squigglies all passed. The first database attempts were blocked by sandbox networking and then disk exhaustion; after permission and removal of only this bead's duplicate generated test/debug artifacts, the same tests passed.
