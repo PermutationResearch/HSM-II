@@ -19,12 +19,14 @@
 //! exact.
 
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::vcs_broker::{
-    provision_governed_workspace_clone, VcsBrokerCloneReceipt, VcsBrokerCloneRequest,
-    VcsBrokerVault,
+    apply_governed_workspace_clone_reconciliation, provision_governed_workspace_clone,
+    reconcile_governed_workspace_clone_at_parent_digest, VcsBrokerCloneReceipt,
+    VcsBrokerCloneRequest, VcsBrokerVault, WorkspaceCloneApplyOutcome, WorkspaceCloneDiff,
 };
 
 mod flywheel_gate;
@@ -415,10 +417,496 @@ pub async fn provision_branch_workspace(
     Ok(receipt)
 }
 
+const FILE_TREE_DELTA_DOMAIN: &str = "broker-file-tree.v1";
+
+#[derive(Clone, Debug, sqlx::FromRow)]
+struct RunForkPromotionIntent {
+    id: Uuid,
+    parent_run_id: Uuid,
+    winner_branch_id: Uuid,
+    fork_point_sequence: i64,
+    fork_point_fingerprint: String,
+    parent_workspace_slug: String,
+    winner_workspace_slug: String,
+    backend: String,
+    parent_fingerprint: String,
+    winner_fingerprint: String,
+    delta_digest: String,
+}
+
+/// Result of promoting the selected branch's structural file-tree delta.
+#[derive(Clone, Debug)]
+pub struct RunForkPromotionOutcome {
+    pub promotion_id: Uuid,
+    /// True only when this call performed the filesystem swap. False denotes
+    /// the idempotent crash/replay path where the exact delta was already live.
+    pub applied_now: bool,
+    /// True only when this call wrote the unique terminal receipt.
+    pub settled_now: bool,
+}
+
+#[derive(Clone, Debug)]
+struct PromotionTarget {
+    parent_run_id: Uuid,
+    winner_branch_id: Uuid,
+    fork_point_sequence: i64,
+    winner_workspace_slug: String,
+    winner_run_id: Option<Uuid>,
+}
+
+fn backend_slug(backend: crate::company_os::vcs_backend::VcsBackendKind) -> &'static str {
+    match backend {
+        crate::company_os::vcs_backend::VcsBackendKind::Git => "git",
+        crate::company_os::vcs_backend::VcsBackendKind::Jujutsu => "jujutsu",
+    }
+}
+
+fn hash_framed(hasher: &mut Sha256, value: &str) {
+    hasher.update((value.len() as u64).to_be_bytes());
+    hasher.update(value.as_bytes());
+}
+
+/// Canonical digest of a structural file-tree delta. Backend names are
+/// intentionally absent: Git and Jujutsu are transports for the same semantic
+/// change domain, while SQL mutations and VCS patches are different domains
+/// and cannot reuse this identity.
+fn structural_file_tree_delta_digest(
+    parent_digest: &str,
+    winner_digest: &str,
+    changes: &[(String, String, Option<String>, Option<String>)],
+) -> String {
+    let mut hasher = Sha256::new();
+    hash_framed(&mut hasher, FILE_TREE_DELTA_DOMAIN);
+    hash_framed(&mut hasher, parent_digest);
+    hash_framed(&mut hasher, winner_digest);
+    for (kind, path, parent_entry, winner_entry) in changes {
+        hash_framed(&mut hasher, kind);
+        hash_framed(&mut hasher, path);
+        hash_framed(&mut hasher, parent_entry.as_deref().unwrap_or(""));
+        hash_framed(&mut hasher, winner_entry.as_deref().unwrap_or(""));
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+fn delta_digest(diff: &WorkspaceCloneDiff) -> String {
+    let changes = diff
+        .changes()
+        .iter()
+        .map(|change| {
+            (
+                change.kind().slug().to_owned(),
+                change.path().to_owned(),
+                change.parent_digest().map(str::to_owned),
+                change.clone_digest().map(str::to_owned),
+            )
+        })
+        .collect::<Vec<_>>();
+    structural_file_tree_delta_digest(diff.parent_digest(), diff.clone_digest(), &changes)
+}
+
+fn fork_point_fingerprint(fork_id: Uuid, parent_run_id: Uuid, fork_point_sequence: i64) -> String {
+    let mut hasher = Sha256::new();
+    hash_framed(&mut hasher, "company_os.run_fork.fork_point.v1");
+    hash_framed(&mut hasher, &fork_id.to_string());
+    hash_framed(&mut hasher, &parent_run_id.to_string());
+    hash_framed(&mut hasher, &fork_point_sequence.to_string());
+    format!("{:x}", hasher.finalize())
+}
+
+async fn selected_promotion_target(
+    pool: &PgPool,
+    company_id: Uuid,
+    fork_id: Uuid,
+) -> Result<PromotionTarget, String> {
+    let fork: Option<(Uuid, i64, Option<Uuid>)> = sqlx::query_as(
+        "SELECT parent_run_id, fork_point_sequence, winner_branch_id
+           FROM company_os_run_forks WHERE company_id = $1 AND id = $2",
+    )
+    .bind(company_id)
+    .bind(fork_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| format!("promotion fork lookup failed: {error}"))?;
+    let (parent_run_id, fork_point_sequence, winner_branch_id) =
+        fork.ok_or("unknown fork for this company")?;
+    let winner_branch_id =
+        winner_branch_id.ok_or("run-fork workspace promotion requires a selected winner")?;
+    let branch: Option<(String, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT workspace_slug, state, branch_run_id
+           FROM company_os_run_fork_branches
+          WHERE company_id = $1 AND fork_id = $2 AND id = $3",
+    )
+    .bind(company_id)
+    .bind(fork_id)
+    .bind(winner_branch_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| format!("promotion winner lookup failed: {error}"))?;
+    let (winner_workspace_slug, state, winner_run_id) =
+        branch.ok_or("selected winner does not belong to this fork")?;
+    if state != "won" {
+        return Err("selected run-fork winner is not settled as won".to_owned());
+    }
+    let unsettled_losers: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM company_os_run_fork_branches
+          WHERE company_id = $1 AND fork_id = $2 AND id <> $3 AND state <> 'archived'",
+    )
+    .bind(company_id)
+    .bind(fork_id)
+    .bind(winner_branch_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| format!("promotion loser-state lookup failed: {error}"))?;
+    if unsettled_losers != 0 {
+        return Err(
+            "run-fork promotion requires every losing branch to remain archived".to_owned(),
+        );
+    }
+    Ok(PromotionTarget {
+        parent_run_id,
+        winner_branch_id,
+        fork_point_sequence,
+        winner_workspace_slug,
+        winner_run_id,
+    })
+}
+
+fn validate_promotion_request(
+    company_id: Uuid,
+    target: &PromotionTarget,
+    request: &VcsBrokerCloneRequest,
+) -> Result<(), String> {
+    if request.company_id != company_id {
+        return Err("promotion clone request company does not match the fork".to_owned());
+    }
+    if target.winner_workspace_slug != request.clone_slug {
+        return Err("promotion clone is not the selected winner workspace".to_owned());
+    }
+    if let Some(winner_run_id) = target.winner_run_id {
+        if winner_run_id != request.run_id {
+            return Err("promotion clone run is not the selected winner run".to_owned());
+        }
+    }
+    Ok(())
+}
+
+async fn load_promotion_intent(
+    pool: &PgPool,
+    company_id: Uuid,
+    fork_id: Uuid,
+) -> Result<Option<RunForkPromotionIntent>, String> {
+    sqlx::query_as(
+        "SELECT id, parent_run_id, winner_branch_id, fork_point_sequence,
+                fork_point_fingerprint, parent_workspace_slug,
+                winner_workspace_slug, backend, parent_fingerprint,
+                winner_fingerprint, delta_digest
+           FROM company_os_run_fork_workspace_promotions
+          WHERE company_id = $1 AND fork_id = $2",
+    )
+    .bind(company_id)
+    .bind(fork_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| format!("promotion intent lookup failed: {error}"))
+}
+
+async fn clone_fork_point_digest(
+    pool: &PgPool,
+    company_id: Uuid,
+    request: &VcsBrokerCloneRequest,
+) -> Result<String, String> {
+    sqlx::query_scalar(
+        "SELECT content_digest FROM company_vcs_broker_workspace_clones
+          WHERE company_id = $1
+            AND clone_workspace_slug = $2
+            AND parent_workspace_slug = $3
+            AND backend = $4
+            AND state IN ('created', 'reconciliation_required')",
+    )
+    .bind(company_id)
+    .bind(&request.clone_slug)
+    .bind(&request.parent_slug)
+    .bind(backend_slug(request.backend))
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| format!("promotion clone fork-point lookup failed: {error}"))?
+    .ok_or_else(|| {
+        "run-fork promotion clone has no live immutable provisioning fingerprint".to_owned()
+    })
+}
+
+fn validate_existing_intent(
+    intent: &RunForkPromotionIntent,
+    target: &PromotionTarget,
+    request: &VcsBrokerCloneRequest,
+) -> Result<(), String> {
+    if intent.parent_run_id != target.parent_run_id
+        || intent.winner_branch_id != target.winner_branch_id
+        || intent.fork_point_sequence != target.fork_point_sequence
+        || intent.parent_workspace_slug != request.parent_slug
+        || intent.winner_workspace_slug != request.clone_slug
+        || intent.backend != backend_slug(request.backend)
+    {
+        return Err(
+            "run-fork promotion replay does not match the immutable prepared intent".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+async fn prepare_promotion_intent(
+    pool: &PgPool,
+    company_id: Uuid,
+    fork_id: Uuid,
+    target: &PromotionTarget,
+    request: &VcsBrokerCloneRequest,
+    diff: &WorkspaceCloneDiff,
+    prepared_by: &str,
+) -> Result<RunForkPromotionIntent, String> {
+    let prepared_by = prepared_by.trim();
+    if prepared_by.is_empty() {
+        return Err("run-fork promotion requires a non-empty actor".to_owned());
+    }
+    if diff.is_unchanged() {
+        return Err(
+            "run-fork promotion requires a non-empty structural file-tree delta".to_owned(),
+        );
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| format!("promotion prepare transaction failed: {error}"))?;
+    // Serialize preparation against the immutable, set-once selection row.
+    let locked_winner: Option<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT winner_branch_id FROM company_os_run_forks
+          WHERE company_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(company_id)
+    .bind(fork_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| format!("promotion fork lock failed: {error}"))?;
+    if locked_winner.flatten() != Some(target.winner_branch_id) {
+        return Err("run-fork winner changed before promotion preparation".to_owned());
+    }
+    if let Some(existing) = sqlx::query_as::<_, RunForkPromotionIntent>(
+        "SELECT id, parent_run_id, winner_branch_id, fork_point_sequence,
+                fork_point_fingerprint, parent_workspace_slug,
+                winner_workspace_slug, backend, parent_fingerprint,
+                winner_fingerprint, delta_digest
+           FROM company_os_run_fork_workspace_promotions
+          WHERE company_id = $1 AND fork_id = $2",
+    )
+    .bind(company_id)
+    .bind(fork_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| format!("promotion intent lookup failed: {error}"))?
+    {
+        validate_existing_intent(&existing, target, request)?;
+        tx.commit()
+            .await
+            .map_err(|error| format!("promotion prepare retry commit failed: {error}"))?;
+        return Ok(existing);
+    }
+    let fork_point_fingerprint =
+        fork_point_fingerprint(fork_id, target.parent_run_id, target.fork_point_sequence);
+    let delta_digest = delta_digest(diff);
+    let intent: RunForkPromotionIntent = sqlx::query_as(
+        "INSERT INTO company_os_run_fork_workspace_promotions
+             (company_id, fork_id, parent_run_id, winner_branch_id,
+              fork_point_sequence, fork_point_fingerprint,
+              parent_workspace_slug, winner_workspace_slug, backend,
+              parent_fingerprint, winner_fingerprint, delta_digest, prepared_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+         RETURNING id, parent_run_id, winner_branch_id, fork_point_sequence,
+                   fork_point_fingerprint, parent_workspace_slug,
+                   winner_workspace_slug, backend, parent_fingerprint,
+                   winner_fingerprint, delta_digest",
+    )
+    .bind(company_id)
+    .bind(fork_id)
+    .bind(target.parent_run_id)
+    .bind(target.winner_branch_id)
+    .bind(target.fork_point_sequence)
+    .bind(&fork_point_fingerprint)
+    .bind(&request.parent_slug)
+    .bind(&request.clone_slug)
+    .bind(backend_slug(request.backend))
+    .bind(diff.parent_digest())
+    .bind(diff.clone_digest())
+    .bind(&delta_digest)
+    .bind(prepared_by)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| format!("promotion intent creation failed: {error}"))?;
+    sqlx::query(
+        "INSERT INTO governance_events
+             (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+         VALUES ($1,$2,'run_fork_workspace_promotion_prepared',
+                 'run_fork_workspace_promotion',$3,$4,'info','system')",
+    )
+    .bind(company_id)
+    .bind(prepared_by)
+    .bind(intent.id.to_string())
+    .bind(sqlx::types::Json(json!({
+        "schema": "company_os.run_fork_workspace_promotion.v1",
+        "phase": "prepared",
+        "fork_id": fork_id,
+        "winner_branch_id": intent.winner_branch_id,
+        "fork_point_fingerprint": intent.fork_point_fingerprint,
+        "delta_domain": FILE_TREE_DELTA_DOMAIN,
+        "parent_fingerprint": intent.parent_fingerprint,
+        "winner_fingerprint": intent.winner_fingerprint,
+        "delta_digest": intent.delta_digest,
+        "backend": intent.backend,
+    })))
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("promotion prepare receipt failed: {error}"))?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("promotion prepare commit failed: {error}"))?;
+    Ok(intent)
+}
+
+async fn settle_promotion_intent(
+    pool: &PgPool,
+    company_id: Uuid,
+    fork_id: Uuid,
+    intent: &RunForkPromotionIntent,
+    actor: &str,
+) -> Result<bool, String> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| format!("promotion settlement transaction failed: {error}"))?;
+    let state: Option<String> = sqlx::query_scalar(
+        "SELECT state FROM company_os_run_fork_workspace_promotions
+          WHERE company_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(company_id)
+    .bind(intent.id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| format!("promotion settlement lookup failed: {error}"))?;
+    match state.as_deref() {
+        Some("applied") => {
+            tx.commit()
+                .await
+                .map_err(|error| format!("promotion replay commit failed: {error}"))?;
+            return Ok(false);
+        }
+        Some("prepared") => {}
+        _ => return Err("run-fork promotion intent is missing or invalid".to_owned()),
+    }
+    sqlx::query(
+        "UPDATE company_os_run_fork_workspace_promotions
+            SET state = 'applied', applied_at = now()
+          WHERE company_id = $1 AND id = $2 AND state = 'prepared'",
+    )
+    .bind(company_id)
+    .bind(intent.id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("promotion settlement failed: {error}"))?;
+    sqlx::query(
+        "INSERT INTO governance_events
+             (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+         VALUES ($1,$2,'run_fork_workspace_promoted',
+                 'run_fork_workspace_promotion',$3,$4,'info','system')",
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(intent.id.to_string())
+    .bind(sqlx::types::Json(json!({
+        "schema": "company_os.run_fork_workspace_promotion.v1",
+        "phase": "applied",
+        "fork_id": fork_id,
+        "winner_branch_id": intent.winner_branch_id,
+        "fork_point_fingerprint": intent.fork_point_fingerprint,
+        "delta_domain": FILE_TREE_DELTA_DOMAIN,
+        "parent_fingerprint": intent.parent_fingerprint,
+        "winner_fingerprint": intent.winner_fingerprint,
+        "delta_digest": intent.delta_digest,
+        "backend": intent.backend,
+    })))
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("promotion terminal receipt failed: {error}"))?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("promotion settlement commit failed: {error}"))?;
+    Ok(true)
+}
+
+/// Promotes the selected winner's structural file-tree delta onto the parent
+/// through the VCS broker. The durable protocol is prepare -> broker apply ->
+/// settle; retries reconcile crashes at either boundary and refuse any replay
+/// whose fork, winner, workspace, backend, or fingerprints differ.
+pub async fn promote_selected_branch_workspace(
+    vault: &VcsBrokerVault,
+    pool: &PgPool,
+    company_id: Uuid,
+    fork_id: Uuid,
+    request: &VcsBrokerCloneRequest,
+    promoted_by: &str,
+) -> Result<RunForkPromotionOutcome, String> {
+    let target = selected_promotion_target(pool, company_id, fork_id).await?;
+    validate_promotion_request(company_id, &target, request)?;
+    let intent = match load_promotion_intent(pool, company_id, fork_id).await? {
+        Some(intent) => {
+            validate_existing_intent(&intent, &target, request)?;
+            let expected =
+                fork_point_fingerprint(fork_id, target.parent_run_id, target.fork_point_sequence);
+            if intent.fork_point_fingerprint != expected {
+                return Err("run-fork promotion fork-point fingerprint is invalid".to_owned());
+            }
+            intent
+        }
+        None => {
+            let immutable_parent = clone_fork_point_digest(pool, company_id, request).await?;
+            let diff = reconcile_governed_workspace_clone_at_parent_digest(
+                vault,
+                pool,
+                request,
+                &immutable_parent,
+            )
+            .await?;
+            prepare_promotion_intent(
+                pool,
+                company_id,
+                fork_id,
+                &target,
+                request,
+                &diff,
+                promoted_by,
+            )
+            .await?
+        }
+    };
+    let apply = apply_governed_workspace_clone_reconciliation(
+        vault,
+        pool,
+        request,
+        &intent.parent_fingerprint,
+        &intent.winner_fingerprint,
+    )
+    .await?;
+    let settled_now =
+        settle_promotion_intent(pool, company_id, fork_id, &intent, promoted_by).await?;
+    Ok(RunForkPromotionOutcome {
+        promotion_id: intent.id,
+        applied_now: matches!(apply, WorkspaceCloneApplyOutcome::Applied { .. }),
+        settled_now,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::company_os::vcs_backend::{RepositoryIdentity, VcsBackendKind, WorkspaceIdentity};
+    use crate::company_os::vcs_broker::reconcile_governed_workspace_clone;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     async fn company(pool: &PgPool) -> Uuid {
@@ -457,6 +945,37 @@ mod tests {
                 budget_scope: "fork/aggressive".into(),
             },
         ]
+    }
+
+    #[test]
+    fn structural_delta_digest_is_backend_neutral_and_domain_separated() {
+        let changes = vec![
+            (
+                "added".to_owned(),
+                "src/new.rs".to_owned(),
+                None,
+                Some("a".repeat(64)),
+            ),
+            (
+                "modified".to_owned(),
+                "src/lib.rs".to_owned(),
+                Some("b".repeat(64)),
+                Some("c".repeat(64)),
+            ),
+        ];
+        let git = structural_file_tree_delta_digest(
+            "d".repeat(64).as_str(),
+            "e".repeat(64).as_str(),
+            &changes,
+        );
+        let jujutsu = structural_file_tree_delta_digest(
+            "d".repeat(64).as_str(),
+            "e".repeat(64).as_str(),
+            &changes,
+        );
+        assert_eq!(git, jujutsu, "backend must not alter file-tree meaning");
+        assert_ne!(git, "e".repeat(64), "delta and tree fingerprints differ");
+        assert_eq!(git.len(), 64);
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1057,5 +1576,282 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(clone_state, "created");
+
+        // Promotion is fail-closed until the Gate has selected a winner, and
+        // the refusal occurs before reconciliation mutates the broker ledger.
+        let error = promote_selected_branch_workspace(
+            &vault,
+            &pool,
+            company_id,
+            fork.fork_id,
+            &request,
+            "gate",
+        )
+        .await
+        .expect_err("pre-selection promotion refused");
+        assert!(error.contains("requires a selected winner"), "{error}");
+        let clone_state: String = sqlx::query_scalar(
+            "SELECT state FROM company_vcs_broker_workspace_clones
+              WHERE company_id = $1 AND clone_workspace_slug = $2",
+        )
+        .bind(company_id)
+        .bind(&branch_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(clone_state, "created");
+
+        select_winner(
+            &pool,
+            company_id,
+            fork.fork_id,
+            fork.branch_ids[0],
+            "gate",
+            "primary branch has the strongest evidence",
+        )
+        .await
+        .expect("select winner");
+        std::fs::write(
+            vault.published_root().join(&branch_slug).join("file.txt"),
+            "winner\n",
+        )
+        .unwrap();
+
+        // Movement before the first promotion request is divergence from the
+        // fork point, not a new baseline. Refuse it before reconciliation
+        // mutates the broker ledger.
+        std::fs::write(parent_root.join("file.txt"), "moved before prepare\n").unwrap();
+        let error = promote_selected_branch_workspace(
+            &vault,
+            &pool,
+            company_id,
+            fork.fork_id,
+            &request,
+            "gate",
+        )
+        .await
+        .expect_err("pre-prepare parent divergence refused");
+        assert!(error.contains("immutable fork-point snapshot"), "{error}");
+        let clone_state: String = sqlx::query_scalar(
+            "SELECT state FROM company_vcs_broker_workspace_clones
+              WHERE company_id = $1 AND clone_workspace_slug = $2",
+        )
+        .bind(company_id)
+        .bind(&branch_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(clone_state, "created");
+        std::fs::write(parent_root.join("file.txt"), "seed\n").unwrap();
+
+        // Prepare is durable before apply. Moving the parent after preparation
+        // must fail the broker CAS and leave the intent recoverably prepared.
+        let target = selected_promotion_target(&pool, company_id, fork.fork_id)
+            .await
+            .expect("selected target");
+        let diff = reconcile_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .expect("record divergence");
+        let intent = prepare_promotion_intent(
+            &pool,
+            company_id,
+            fork.fork_id,
+            &target,
+            &request,
+            &diff,
+            "gate",
+        )
+        .await
+        .expect("prepare promotion");
+        let promotion_state: String = sqlx::query_scalar(
+            "SELECT state FROM company_os_run_fork_workspace_promotions WHERE id = $1",
+        )
+        .bind(intent.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(promotion_state, "prepared");
+        std::fs::write(parent_root.join("file.txt"), "parent moved\n").unwrap();
+        let error = promote_selected_branch_workspace(
+            &vault,
+            &pool,
+            company_id,
+            fork.fork_id,
+            &request,
+            "gate",
+        )
+        .await
+        .expect_err("parent divergence refused");
+        assert!(error.contains("parent snapshot moved"), "{error}");
+        std::fs::write(parent_root.join("file.txt"), "seed\n").unwrap();
+
+        // Simulate a crash after the filesystem/broker apply and before the
+        // run-fork receipt. The public retry detects AlreadyApplied, settles
+        // once, and every later replay is a true idempotent no-op.
+        let applied = apply_governed_workspace_clone_reconciliation(
+            &vault,
+            &pool,
+            &request,
+            &intent.parent_fingerprint,
+            &intent.winner_fingerprint,
+        )
+        .await
+        .expect("broker apply before simulated crash");
+        assert!(matches!(
+            applied,
+            WorkspaceCloneApplyOutcome::Applied { .. }
+        ));
+        let recovered = promote_selected_branch_workspace(
+            &vault,
+            &pool,
+            company_id,
+            fork.fork_id,
+            &request,
+            "gate",
+        )
+        .await
+        .expect("recover and settle");
+        assert!(!recovered.applied_now);
+        assert!(recovered.settled_now);
+        assert_eq!(recovered.promotion_id, intent.id);
+        let replay = promote_selected_branch_workspace(
+            &vault,
+            &pool,
+            company_id,
+            fork.fork_id,
+            &request,
+            "gate",
+        )
+        .await
+        .expect("idempotent replay");
+        assert!(!replay.applied_now);
+        assert!(!replay.settled_now);
+        assert_eq!(
+            std::fs::read_to_string(parent_root.join("file.txt")).unwrap(),
+            "winner\n"
+        );
+        let terminal_receipts: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM governance_events
+              WHERE company_id = $1
+                AND action = 'run_fork_workspace_promoted'
+                AND subject_id = $2",
+        )
+        .bind(company_id)
+        .bind(intent.id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(terminal_receipts, 1);
+        let branch_states: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id, state FROM company_os_run_fork_branches
+              WHERE fork_id = $1 ORDER BY id",
+        )
+        .bind(fork.fork_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(branch_states.contains(&(fork.branch_ids[0], "won".to_owned())));
+        assert!(branch_states.contains(&(fork.branch_ids[1], "archived".to_owned())));
+
+        // A fresh fork exercises the ordinary no-crash path through the public
+        // composition API: prepare, broker apply, and terminal settlement all
+        // happen in one request (while remaining three durable operations).
+        let clean_branch_run = run_in_task(&pool, company_id, task_id, "success").await;
+        let clean_branch_slug = WorkspaceIdentity::new(
+            RepositoryIdentity::new(company_id, repository_id),
+            task_id,
+            clean_branch_run,
+            "branch-agent",
+            3,
+        )
+        .unwrap()
+        .slug()
+        .to_string();
+        let mut admin = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE hsm_admin")
+            .execute(&mut *admin)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"SELECT company_vcs_workspace_admin_issue_capability(
+               $1,$2,$3,7,$4,$5,'branch-agent',3,'git',$6, now() + interval '1 hour')"#,
+        )
+        .bind("d".repeat(64))
+        .bind(company_id)
+        .bind(repository_id)
+        .bind(task_id)
+        .bind(clean_branch_run)
+        .bind(&clean_branch_slug)
+        .execute(&mut *admin)
+        .await
+        .unwrap();
+        admin.commit().await.unwrap();
+        let clean_specs = vec![
+            ForkBranchSpec {
+                label: "clean-primary".into(),
+                workspace_slug: clean_branch_slug.clone(),
+                budget_scope: "fork/clean-primary".into(),
+            },
+            ForkBranchSpec {
+                label: "clean-alt".into(),
+                workspace_slug: format!("workspace-{}", "f".repeat(32)),
+                budget_scope: "fork/clean-alt".into(),
+            },
+        ];
+        let clean_fork = fork_run(&pool, company_id, parent_run, 2, "operator", &clean_specs)
+            .await
+            .expect("clean fork");
+        let mut clean_request = branch_clone_request(
+            company_id,
+            repository_id,
+            task_id,
+            clean_branch_run,
+            &parent_slug,
+            &clean_branch_slug,
+        );
+        clean_request.capability_hash = "d".repeat(64);
+        provision_branch_workspace(
+            &vault,
+            &pool,
+            company_id,
+            clean_fork.branch_ids[0],
+            &clean_request,
+        )
+        .await
+        .expect("clean branch provision");
+        select_winner(
+            &pool,
+            company_id,
+            clean_fork.fork_id,
+            clean_fork.branch_ids[0],
+            "gate",
+            "clean winner",
+        )
+        .await
+        .expect("clean winner selection");
+        std::fs::write(
+            vault
+                .published_root()
+                .join(&clean_branch_slug)
+                .join("file.txt"),
+            "clean winner\n",
+        )
+        .unwrap();
+        let clean = promote_selected_branch_workspace(
+            &vault,
+            &pool,
+            company_id,
+            clean_fork.fork_id,
+            &clean_request,
+            "gate",
+        )
+        .await
+        .expect("clean promotion");
+        assert!(clean.applied_now);
+        assert!(clean.settled_now);
+        assert_eq!(
+            std::fs::read_to_string(parent_root.join("file.txt")).unwrap(),
+            "clean winner\n"
+        );
     }
 }
