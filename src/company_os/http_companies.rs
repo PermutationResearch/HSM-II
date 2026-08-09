@@ -1,0 +1,3973 @@
+use super::http_ops::*;
+use super::http_worker::company_os_clarification_policy_markdown;
+use super::*;
+use axum::extract::Extension;
+
+pub(super) fn router() -> Router<ConsoleState> {
+    Router::new()
+        .route("/api/company/health", get(company_health))
+        .route("/api/company/import", post(import_company_bundle))
+        .route(
+            "/api/company/companies",
+            get(list_companies).post(create_company),
+        )
+        .route(
+            "/api/company/companies/:company_id/api-catalog",
+            get(company_api_catalog),
+        )
+        .route(
+            "/api/company/companies/:company_id/import-paperclip-home",
+            post(import_paperclip_home),
+        )
+        .route(
+            "/api/company/companies/:company_id/sync/paperclip-dris",
+            post(sync_paperclip_dris_post),
+        )
+        .route(
+            "/api/company/companies/:company_id/dri-assignments",
+            get(list_dri_assignments).post(create_dri_assignment),
+        )
+        .route(
+            "/api/company/companies/:company_id/dri-assignments/:row_id",
+            patch(patch_dri_assignment).delete(delete_dri_assignment),
+        )
+        .route(
+            "/api/company/companies/:company_id/skills",
+            get(list_company_skills),
+        )
+        .route(
+            "/api/company/companies/:company_id/yc-bench-profile",
+            get(get_company_yc_bench_profile),
+        )
+        .route(
+            "/api/company/companies/:company_id/export",
+            get(export_company_json),
+        )
+        .route(
+            "/api/company/companies/:company_id/spend/summary",
+            get(spend_summary),
+        )
+        .route(
+            "/api/company/companies/:company_id/ops/overview",
+            get(company_ops_overview),
+        )
+        .route(
+            "/api/company/companies/:company_id/intelligence/summary",
+            get(company_intelligence_summary),
+        )
+        .route(
+            "/api/company/companies/:company_id/projects",
+            get(list_projects).post(create_project),
+        )
+        .route(
+            "/api/company/companies/:company_id/projects/:project_id",
+            patch(patch_project),
+        )
+        .route(
+            "/api/company/companies/:company_id/issue-labels/seed-defaults",
+            post(seed_default_issue_labels),
+        )
+        .route(
+            "/api/company/companies/:company_id/issue-labels",
+            get(list_issue_labels).post(create_issue_label),
+        )
+        .route(
+            "/api/company/companies/:company_id/dashboard",
+            get(get_company_dashboard),
+        )
+        .route(
+            "/api/company/tasks/:task_id/events",
+            get(execution_log::get_execution_events_handler),
+        )
+        .route(
+            "/api/company/tasks/:task_id/events/stream",
+            get(stream_task_events),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-chat",
+            post(post_agent_chat),
+        )
+        .route(
+            company_os_api::http::COMPANY_RUNTIME_CHAT_PATH,
+            post(post_company_runtime_chat_completion),
+        )
+        // Keep the dynamic company route after all longer company subpaths.
+        .route(
+            "/api/company/companies/:company_id",
+            get(get_company).patch(patch_company).delete(delete_company),
+        )
+}
+
+pub(crate) async fn company_health(State(st): State<ConsoleState>) -> Json<Value> {
+    let Some(ref pool) = st.company_db else {
+        return Json(json!({
+            "service": "company-os",
+            "postgres_configured": false,
+            "postgres_ok": false,
+            "model_gateway": self::model_gateway::gateway_status_json(),
+            "agent_runtime": agent_runtime::agent_runtime_status_json(),
+            "worker_supervision": super::worker_supervisor::health_json(),
+        }));
+    };
+    let ok = sqlx::query_scalar::<_, i32>("SELECT 1")
+        .fetch_one(pool)
+        .await
+        .is_ok();
+    Json(json!({
+        "service": "company-os",
+        "postgres_configured": true,
+        "postgres_ok": ok,
+        "model_gateway": self::model_gateway::gateway_status_json(),
+        "agent_runtime": agent_runtime::agent_runtime_status_json(),
+        "worker_supervision": super::worker_supervisor::health_json(),
+    }))
+}
+
+async fn post_company_runtime_chat_completion(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<crate::api::openai_v1::OpenAiChatRequest>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companies WHERE id=$1)")
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|error| db_err("runtime chat company lookup", error))?;
+    if !exists {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
+    }
+    crate::api::openai_v1::chat_completions_authorized(
+        body,
+        hsm_agent_runtime::RuntimeSurface::Console,
+    )
+    .await
+}
+
+async fn list_companies(
+    State(st): State<ConsoleState>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let rows = sqlx::query_as::<_, CompanyRow>(
+        r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
+                  context_markdown, webhook_url, created_at::text
+           FROM companies ORDER BY display_name"#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({ "companies": rows })))
+}
+
+async fn get_company(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let row = sqlx::query_as::<_, CompanyRow>(
+        r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
+                  context_markdown, webhook_url, created_at::text
+           FROM companies WHERE id = $1"#,
+    )
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let Some(c) = row else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
+    };
+    Ok(Json(json!({ "company": c })))
+}
+
+#[derive(Deserialize, Default)]
+struct PatchCompanyBody {
+    #[serde(default)]
+    display_name: Option<String>,
+    /// `None` = omit field; `Some(None)` = clear; `Some(Some(s))` = set.
+    #[serde(default)]
+    hsmii_home: Option<Option<String>>,
+    #[serde(default)]
+    context_markdown: Option<Option<String>>,
+}
+
+async fn patch_company(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<PatchCompanyBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        admission.company_id,
+        super::work_package_governance::SCOPE_ANY,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_ANY,
+    )
+    .await?;
+    let current = sqlx::query_as::<_, CompanyRow>(
+        r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
+                  context_markdown, webhook_url, created_at::text
+           FROM companies WHERE id = $1"#,
+    )
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let Some(mut c) = current else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
+    };
+
+    if let Some(d) = &body.display_name {
+        let d = d.trim();
+        if d.is_empty() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "display_name cannot be empty" })),
+            ));
+        }
+        c.display_name = d.to_string();
+    }
+    if let Some(h) = body.hsmii_home {
+        c.hsmii_home = h.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    }
+    if let Some(cm) = body.context_markdown {
+        if let Some(ref text) = cm {
+            if text.len() > MAX_COMPANY_CONTEXT_MARKDOWN_BYTES {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": format!(
+                            "context_markdown exceeds max {} bytes",
+                            MAX_COMPANY_CONTEXT_MARKDOWN_BYTES
+                        )
+                    })),
+                ));
+            }
+        }
+        c.context_markdown = cm.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    }
+
+    let updated = sqlx::query_as::<_, CompanyRow>(
+        r#"UPDATE companies SET
+               display_name = $2,
+               hsmii_home = $3,
+               context_markdown = $4,
+               updated_at = now()
+           WHERE id = $1
+           RETURNING id, slug, display_name, hsmii_home, issue_key_prefix,
+                     context_markdown, webhook_url, created_at::text"#,
+    )
+    .bind(company_id)
+    .bind(&c.display_name)
+    .bind(&c.hsmii_home)
+    .bind(&c.context_markdown)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({ "company": updated })))
+}
+
+#[derive(Deserialize)]
+struct DeleteCompanyQuery {
+    /// Must equal `companies.slug` for this id (typo guard).
+    confirm_slug: String,
+}
+
+async fn delete_company(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Query(q): Query<DeleteCompanyQuery>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let confirm = q.confirm_slug.trim();
+    if confirm.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "query parameter confirm_slug required; must match the workspace slug exactly",
+                "example": format!("/api/company/companies/{company_id}?confirm_slug=my-workspace-slug"),
+            })),
+        ));
+    }
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        admission.company_id,
+        super::work_package_governance::SCOPE_ANY,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_ANY,
+    )
+    .await?;
+    let row: Option<(String,)> = sqlx::query_as("SELECT slug FROM companies WHERE id = $1")
+        .bind(company_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+    let Some((slug,)) = row else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
+    };
+    if slug != confirm {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "confirm_slug does not match this workspace",
+                "slug": slug,
+            })),
+        ));
+    }
+    let res = sqlx::query("DELETE FROM companies WHERE id = $1")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+    if res.rows_affected() == 0 {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
+    }
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "deleted_id": company_id,
+            "deleted_slug": slug,
+        })),
+    ))
+}
+
+/// Parsing the pack reads the filesystem and shells out to an upstream fetch, so it runs before
+/// the transaction opens; only the roster and skill writes happen under the authority lock, and
+/// they now all land in one transaction instead of leaving a half-imported roster on failure.
+async fn import_paperclip_home(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    admission.require_company(company_id)?;
+    let import_err = |e: anyhow::Error| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+    };
+    let plan = paperclip_import::plan_paperclip_import(pool, company_id)
+        .await
+        .map_err(import_err)?;
+
+    let mut tx = pool.begin().await.map_err(db_err_json)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    let imported = paperclip_import::apply_paperclip_import_tx(&mut tx, company_id, &plan)
+        .await
+        .map_err(import_err)?;
+    tx.commit().await.map_err(db_err_json)?;
+    Ok(Json(imported))
+}
+
+#[derive(Deserialize, Default)]
+struct SyncPaperclipDrisBody {
+    #[serde(default)]
+    dris: Option<Vec<crate::paperclip::dri::DriEntry>>,
+}
+
+async fn sync_paperclip_dris_post(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<SyncPaperclipDrisBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let entries: Vec<crate::paperclip::dri::DriEntry> = if let Some(d) = body.dris {
+        d
+    } else if let Some(ref il) = st.paperclip {
+        let layer = il.lock().await;
+        layer.dri_registry.all().cloned().collect()
+    } else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "No in-process Paperclip layer. POST { \"dris\": … } from GET /api/paperclip/dris or run hsm_console with intelligence enabled."
+            })),
+        ));
+    };
+
+    let report = paperclip_sync::sync_paperclip_dris(pool, company_id, entries)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    let _ = sqlx::query(
+        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
+           VALUES ($1, 'sync', 'paperclip_dris_synced', 'company', $2, $3, 'info')"#,
+    )
+    .bind(company_id)
+    .bind(company_id.to_string())
+    .bind(SqlxJson(report.clone()))
+    .execute(&mut *tx)
+    .await;
+
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({ "ok": true, "report": report })))
+}
+
+#[derive(sqlx::FromRow, Serialize)]
+struct DriAssignmentRow {
+    id: Uuid,
+    company_id: Uuid,
+    dri_key: String,
+    display_name: String,
+    agent_ref: String,
+    domains: Vec<String>,
+    authority: SqlxJson<Value>,
+    tenure_kind: String,
+    valid_from: Option<chrono::DateTime<chrono::Utc>>,
+    valid_until: Option<chrono::DateTime<chrono::Utc>>,
+    paperclip_dri_id: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+async fn list_dri_assignments(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let rows = sqlx::query_as::<_, DriAssignmentRow>(
+        r#"SELECT id, company_id, dri_key, display_name, agent_ref, domains, authority,
+                  tenure_kind, valid_from, valid_until, paperclip_dri_id,
+                  created_at::text, updated_at::text
+           FROM dri_assignments WHERE company_id = $1 ORDER BY dri_key"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({ "dri_assignments": rows })))
+}
+
+#[derive(Deserialize)]
+struct CreateDriAssignmentBody {
+    dri_key: String,
+    display_name: String,
+    agent_ref: String,
+    #[serde(default)]
+    domains: Vec<String>,
+    #[serde(default)]
+    authority: Value,
+    #[serde(default)]
+    tenure_kind: String,
+    valid_from: Option<chrono::DateTime<chrono::Utc>>,
+    valid_until: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+async fn create_dri_assignment(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<CreateDriAssignmentBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let key = body.dri_key.trim().to_string();
+    if key.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "dri_key required" })),
+        ));
+    }
+    let name = body.display_name.trim().to_string();
+    if name.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "display_name required" })),
+        ));
+    }
+    let agent = body.agent_ref.trim().to_string();
+    if agent.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "agent_ref required" })),
+        ));
+    }
+    let tk = body.tenure_kind.trim().to_ascii_lowercase();
+    let tenure_kind = if tk.is_empty() {
+        "persistent".to_string()
+    } else {
+        tk
+    };
+    if !matches!(tenure_kind.as_str(), "persistent" | "time_bound") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "tenure_kind must be persistent|time_bound" })),
+        ));
+    }
+
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let row = sqlx::query_as::<_, DriAssignmentRow>(
+        r#"INSERT INTO dri_assignments (
+            company_id, dri_key, display_name, agent_ref, domains, authority,
+            tenure_kind, valid_from, valid_until, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, NOW())
+        RETURNING id, company_id, dri_key, display_name, agent_ref, domains, authority,
+                  tenure_kind, valid_from, valid_until, paperclip_dri_id,
+                  created_at::text, updated_at::text"#,
+    )
+    .bind(company_id)
+    .bind(&key)
+    .bind(&name)
+    .bind(&agent)
+    .bind(&body.domains)
+    .bind(SqlxJson(body.authority))
+    .bind(&tenure_kind)
+    .bind(body.valid_from)
+    .bind(body.valid_until)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| {
+        if let sqlx::Error::Database(ref d) = e {
+            if d.constraint() == Some("uq_dri_assignments_company_key") {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "error": "dri_key already exists for company" })),
+                );
+            }
+        }
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    Ok((StatusCode::CREATED, Json(json!({ "dri_assignment": row }))))
+}
+
+#[derive(Deserialize, Default)]
+struct PatchDriAssignmentBody {
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    agent_ref: Option<String>,
+    #[serde(default)]
+    domains: Option<Vec<String>>,
+    #[serde(default)]
+    authority: Option<Value>,
+    #[serde(default)]
+    tenure_kind: Option<String>,
+    #[serde(default)]
+    valid_from: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    valid_until: Option<Option<chrono::DateTime<chrono::Utc>>>,
+}
+
+async fn patch_dri_assignment(
+    State(st): State<ConsoleState>,
+    Path((company_id, row_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<PatchDriAssignmentBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let cur = sqlx::query_as::<_, DriAssignmentRow>(
+        r#"SELECT id, company_id, dri_key, display_name, agent_ref, domains, authority,
+                  tenure_kind, valid_from, valid_until, paperclip_dri_id,
+                  created_at::text, updated_at::text
+           FROM dri_assignments WHERE id = $1 AND company_id = $2"#,
+    )
+    .bind(row_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let Some(cur) = cur else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "dri_assignment not found" })),
+        ));
+    };
+
+    let display_name = body
+        .display_name
+        .as_ref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cur.display_name);
+    let agent_ref = body
+        .agent_ref
+        .as_ref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cur.agent_ref);
+    let domains = body.domains.unwrap_or(cur.domains);
+    let authority = SqlxJson(body.authority.unwrap_or_else(|| cur.authority.0.clone()));
+    let tenure_kind = body
+        .tenure_kind
+        .as_ref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cur.tenure_kind.clone());
+    if !matches!(tenure_kind.as_str(), "persistent" | "time_bound") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "tenure_kind must be persistent|time_bound" })),
+        ));
+    }
+    let valid_from = body.valid_from.or(cur.valid_from);
+    let valid_until = match body.valid_until {
+        None => cur.valid_until,
+        Some(None) => None,
+        Some(Some(t)) => Some(t),
+    };
+
+    let row = sqlx::query_as::<_, DriAssignmentRow>(
+        r#"UPDATE dri_assignments SET
+            display_name = $3,
+            agent_ref = $4,
+            domains = $5,
+            authority = $6::jsonb,
+            tenure_kind = $7,
+            valid_from = $8,
+            valid_until = $9,
+            updated_at = NOW()
+           WHERE id = $1 AND company_id = $2
+           RETURNING id, company_id, dri_key, display_name, agent_ref, domains, authority,
+                     tenure_kind, valid_from, valid_until, paperclip_dri_id,
+                     created_at::text, updated_at::text"#,
+    )
+    .bind(row_id)
+    .bind(company_id)
+    .bind(&display_name)
+    .bind(&agent_ref)
+    .bind(&domains)
+    .bind(authority)
+    .bind(&tenure_kind)
+    .bind(valid_from)
+    .bind(valid_until)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({ "dri_assignment": row })))
+}
+
+async fn delete_dri_assignment(
+    State(st): State<ConsoleState>,
+    Path((company_id, row_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let r = sqlx::query("DELETE FROM dri_assignments WHERE id = $1 AND company_id = $2")
+        .bind(row_id)
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+    if r.rows_affected() == 0 {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "dri_assignment not found" })),
+        ));
+    }
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "deleted": true, "id": row_id })),
+    ))
+}
+
+#[derive(sqlx::FromRow, Serialize)]
+struct CompanySkillRow {
+    id: Uuid,
+    company_id: Uuid,
+    slug: String,
+    name: String,
+    description: String,
+    body: String,
+    skill_path: String,
+    source: String,
+    updated_at: String,
+}
+
+#[derive(Serialize)]
+struct YcBenchDomainScore {
+    domain: String,
+    score: f64,
+    matched_terms: Vec<String>,
+    evidence: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct YcBenchAgentHint {
+    id: String,
+    display_name: String,
+    role: String,
+    matched_domains: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct YcBenchProfileSource {
+    agent_count: usize,
+    skill_count: usize,
+    has_context_markdown: bool,
+}
+
+#[derive(Serialize)]
+struct YcBenchBenchmarkSpecTemplate {
+    labels: Value,
+    setup_commands: Vec<Vec<String>>,
+    command: Vec<String>,
+    cwd_hint: String,
+    notes: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct CompanyYcBenchProfile {
+    company_id: Uuid,
+    slug: String,
+    display_name: String,
+    issue_key_prefix: String,
+    generated_at: String,
+    source: YcBenchProfileSource,
+    top_domains: Vec<String>,
+    domain_scores: Vec<YcBenchDomainScore>,
+    agent_hints: Vec<YcBenchAgentHint>,
+    imported_skills: Vec<String>,
+    strategy_summary: String,
+    controller_prompt: String,
+    benchmark_spec: YcBenchBenchmarkSpecTemplate,
+}
+
+const YC_BENCH_DOMAINS: &[(&str, &[&str])] = &[
+    (
+        "research",
+        &[
+            "research",
+            "r&d",
+            "discovery",
+            "prototype",
+            "experimentation",
+            "roadmap",
+            "strategy",
+        ],
+    ),
+    (
+        "inference",
+        &[
+            "inference",
+            "serving",
+            "customer",
+            "ops",
+            "latency",
+            "deployment",
+            "support",
+            "reliability",
+            "operations",
+        ],
+    ),
+    (
+        "data_environment",
+        &[
+            "data",
+            "dataset",
+            "pipeline",
+            "etl",
+            "environment",
+            "annotation",
+            "intake",
+            "integration",
+            "analytics",
+        ],
+    ),
+    (
+        "training",
+        &[
+            "training",
+            "fine-tune",
+            "finetune",
+            "model",
+            "evaluation",
+            "benchmark",
+            "optimizer",
+            "tuning",
+            "weights",
+        ],
+    ),
+];
+
+async fn list_company_skills(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let company_exists =
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM companies WHERE id = $1)")
+            .bind(company_id)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?;
+    if !company_exists {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
+    }
+
+    let rows = sqlx::query_as::<_, CompanySkillRow>(
+        r#"SELECT id, company_id, slug, name, description, body, skill_path, source, updated_at::text
+           FROM company_skills
+           WHERE company_id = $1
+           ORDER BY lower(name), lower(slug)"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    Ok(Json(json!({ "skills": rows })))
+}
+
+fn score_domain_text(
+    domain: &str,
+    terms: &[&str],
+    raw_text: &str,
+    weight: f64,
+    matched_terms: &mut std::collections::BTreeSet<String>,
+    evidence: &mut Vec<String>,
+) -> f64 {
+    let text = raw_text.trim();
+    if text.is_empty() {
+        return 0.0;
+    }
+    let lower = text.to_lowercase();
+    let mut score = 0.0;
+    for term in terms {
+        if lower.contains(term) {
+            matched_terms.insert((*term).to_string());
+            score += weight;
+            if evidence.len() < 5 {
+                evidence.push(format!(
+                    "{domain}: {}",
+                    text.chars().take(160).collect::<String>()
+                ));
+            }
+        }
+    }
+    score
+}
+
+fn compute_domain_scores(
+    company: &CompanyRow,
+    agents: &[agents::CompanyAgentRow],
+    skills: &[CompanySkillRow],
+) -> Vec<YcBenchDomainScore> {
+    let mut scores = Vec::new();
+    for (domain, terms) in YC_BENCH_DOMAINS {
+        let mut score = 0.0;
+        let mut matched_terms = std::collections::BTreeSet::new();
+        let mut evidence = Vec::new();
+
+        score += score_domain_text(
+            domain,
+            terms,
+            &format!("{} {}", company.display_name, company.slug),
+            0.6,
+            &mut matched_terms,
+            &mut evidence,
+        );
+        if let Some(context) = company.context_markdown.as_deref() {
+            for line in context.lines().take(36) {
+                score +=
+                    score_domain_text(domain, terms, line, 0.9, &mut matched_terms, &mut evidence);
+            }
+        }
+        for agent in agents {
+            score += score_domain_text(
+                domain,
+                terms,
+                &agent.name,
+                0.6,
+                &mut matched_terms,
+                &mut evidence,
+            );
+            if let Some(title) = agent.title.as_deref() {
+                score +=
+                    score_domain_text(domain, terms, title, 1.2, &mut matched_terms, &mut evidence);
+            }
+            if let Some(capabilities) = agent.capabilities.as_deref() {
+                score += score_domain_text(
+                    domain,
+                    terms,
+                    capabilities,
+                    1.4,
+                    &mut matched_terms,
+                    &mut evidence,
+                );
+            }
+            if let Some(briefing) = agent.briefing.as_deref() {
+                for line in briefing.lines().take(10) {
+                    score += score_domain_text(
+                        domain,
+                        terms,
+                        line,
+                        1.1,
+                        &mut matched_terms,
+                        &mut evidence,
+                    );
+                }
+            }
+        }
+        for skill in skills {
+            score += score_domain_text(
+                domain,
+                terms,
+                &skill.slug,
+                0.9,
+                &mut matched_terms,
+                &mut evidence,
+            );
+            score += score_domain_text(
+                domain,
+                terms,
+                &skill.name,
+                1.1,
+                &mut matched_terms,
+                &mut evidence,
+            );
+            score += score_domain_text(
+                domain,
+                terms,
+                &skill.description,
+                1.2,
+                &mut matched_terms,
+                &mut evidence,
+            );
+            for line in skill.body.lines().take(12) {
+                score +=
+                    score_domain_text(domain, terms, line, 0.8, &mut matched_terms, &mut evidence);
+            }
+        }
+
+        scores.push(YcBenchDomainScore {
+            domain: (*domain).to_string(),
+            score: (score * 10.0).round() / 10.0,
+            matched_terms: matched_terms.into_iter().collect(),
+            evidence,
+        });
+    }
+
+    scores.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.domain.cmp(&b.domain))
+    });
+    scores
+}
+
+fn collect_agent_hints(
+    agents: &[agents::CompanyAgentRow],
+    domain_scores: &[YcBenchDomainScore],
+) -> Vec<YcBenchAgentHint> {
+    let top_domains: Vec<String> = domain_scores
+        .iter()
+        .take(3)
+        .map(|d| d.domain.clone())
+        .collect();
+    let top_terms: std::collections::BTreeMap<String, Vec<String>> = domain_scores
+        .iter()
+        .take(3)
+        .map(|d| (d.domain.clone(), d.matched_terms.clone()))
+        .collect();
+
+    let mut hints = Vec::new();
+    for agent in agents.iter().take(8) {
+        let text = format!(
+            "{} {} {} {}",
+            agent.name,
+            agent.role,
+            agent.title.as_deref().unwrap_or(""),
+            agent.capabilities.as_deref().unwrap_or("")
+        )
+        .to_lowercase();
+        let mut matched_domains = Vec::new();
+        for domain in &top_domains {
+            if let Some(terms) = top_terms.get(domain) {
+                if terms.iter().any(|term| text.contains(term)) {
+                    matched_domains.push(domain.clone());
+                }
+            }
+        }
+        hints.push(YcBenchAgentHint {
+            id: agent.name.clone(),
+            display_name: agent.title.clone().unwrap_or_else(|| agent.name.clone()),
+            role: agent.role.clone(),
+            matched_domains,
+        });
+    }
+    hints
+}
+
+fn build_yc_bench_strategy_summary(
+    company: &CompanyRow,
+    domain_scores: &[YcBenchDomainScore],
+    skills: &[CompanySkillRow],
+) -> String {
+    let top_domains = domain_scores
+        .iter()
+        .take(2)
+        .map(|d| format!("{} ({:.1})", d.domain, d.score))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let top_skills = skills
+        .iter()
+        .take(4)
+        .map(|skill| {
+            if skill.name.trim().is_empty() {
+                skill.slug.clone()
+            } else {
+                skill.name.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let context_hint = company
+        .context_markdown
+        .as_deref()
+        .and_then(|ctx| ctx.lines().map(str::trim).find(|line| !line.is_empty()))
+        .unwrap_or("Operate with disciplined capital allocation and explicit role ownership.");
+    format!(
+        "{} appears strongest in {}. Imported operating skills: {}. Context anchor: {}",
+        company.display_name,
+        top_domains,
+        if top_skills.is_empty() {
+            "none yet".to_string()
+        } else {
+            top_skills
+        },
+        context_hint.chars().take(220).collect::<String>()
+    )
+}
+
+fn build_yc_bench_controller_prompt(
+    company: &CompanyRow,
+    domain_scores: &[YcBenchDomainScore],
+    agents: &[agents::CompanyAgentRow],
+    skills: &[CompanySkillRow],
+) -> String {
+    let top_domains = domain_scores
+        .iter()
+        .take(3)
+        .map(|d| {
+            format!(
+                "- {}: score {:.1}, matched {}",
+                d.domain,
+                d.score,
+                d.matched_terms.join(", ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let top_agents = agents
+        .iter()
+        .take(6)
+        .map(|agent| {
+            format!(
+                "- {} ({}){}{}",
+                agent.title.clone().unwrap_or_else(|| agent.name.clone()),
+                agent.role,
+                agent
+                    .capabilities
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| format!(" | capabilities: {}", s.trim()))
+                    .unwrap_or_default(),
+                agent
+                    .briefing
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| format!(" | briefing: {}", s.lines().next().unwrap_or("").trim()))
+                    .unwrap_or_default()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let top_skills = skills
+        .iter()
+        .take(8)
+        .map(|skill| {
+            format!(
+                "- {} [{}]{}",
+                if skill.name.trim().is_empty() {
+                    &skill.slug
+                } else {
+                    &skill.name
+                },
+                skill.slug,
+                if skill.description.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(" | {}", skill.description.trim())
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let context_excerpt = company
+        .context_markdown
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(1200).collect::<String>())
+        .unwrap_or_else(|| "No company-wide context markdown imported yet.".to_string());
+
+    format!(
+        "You are the CEO/controller for {} in YC-Bench.\n\
+Operate like this company would operate, not like a generic startup agent.\n\n\
+Top strategic domains:\n{}\n\n\
+Workforce hints:\n{}\n\n\
+Imported operating skills:\n{}\n\n\
+Company context excerpt:\n{}\n\n\
+Execution rules:\n\
+- Prefer decisions aligned with the strongest domains above.\n\
+- Assign work according to the imported workforce roles instead of spreading tasks blindly.\n\
+- Use the skill templates as the operating playbook when deciding what to accept, dispatch, or cancel.\n\
+- Protect runway and prestige together; do not chase short-term revenue that violates the company profile.\n\
+- Keep a compact scratchpad of observed employee strengths and task economics.",
+        company.display_name,
+        top_domains,
+        if top_agents.is_empty() {
+            "- No imported agents yet.".to_string()
+        } else {
+            top_agents
+        },
+        if top_skills.is_empty() {
+            "- No imported skills yet.".to_string()
+        } else {
+            top_skills
+        },
+        context_excerpt
+    )
+}
+
+/// Loads company + workforce + skills for YC-Bench / vision alignment (same inputs as [`get_company_yc_bench_profile`]).
+async fn load_yc_bench_profile_inputs(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<
+    Option<(
+        CompanyRow,
+        Vec<agents::CompanyAgentRow>,
+        Vec<CompanySkillRow>,
+    )>,
+    sqlx::Error,
+> {
+    let company = sqlx::query_as::<_, CompanyRow>(
+        r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
+                  context_markdown, webhook_url, created_at::text
+           FROM companies
+           WHERE id = $1"#,
+    )
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(company) = company else {
+        return Ok(None);
+    };
+
+    let agents = sqlx::query_as::<_, agents::CompanyAgentRow>(
+        r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
+                  adapter_config, budget_monthly_cents, briefing, status, sort_order,
+                  created_at::text, updated_at::text
+           FROM company_agents
+           WHERE company_id = $1
+           ORDER BY sort_order, lower(name)"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await?;
+
+    let skills = sqlx::query_as::<_, CompanySkillRow>(
+        r#"SELECT id, company_id, slug, name, description, body, skill_path, source, updated_at::text
+           FROM company_skills
+           WHERE company_id = $1
+           ORDER BY lower(name), lower(slug)"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Some((company, agents, skills)))
+}
+
+/// Markdown block injected into [`crate::company_os::agents::get_task_llm_context`] so workforce LLMs see an explicit **vision alignment** summary (YC-Bench strategy parity).
+///
+/// Disable with `HSM_VISION_ALIGNMENT_LLM_ADDON=0` (see agents module).
+pub async fn build_llm_vision_alignment_addon(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<(String, usize), sqlx::Error> {
+    let Some((company, agents, skills)) = load_yc_bench_profile_inputs(pool, company_id).await?
+    else {
+        return Ok((String::new(), 0));
+    };
+    let domain_scores = compute_domain_scores(&company, &agents, &skills);
+    let strategy = build_yc_bench_strategy_summary(&company, &domain_scores, &skills);
+    let domains_line: String = domain_scores
+        .iter()
+        .filter(|d| d.score > 0.0)
+        .take(4)
+        .map(|d| format!("{} ({:.1})", d.domain, d.score))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut s = String::new();
+    s.push_str("## Vision alignment (company)\n\n");
+    s.push_str(
+        "Ground task outputs in **Company-wide context** (above) when present. The following is the same **strategy snapshot** used for YC-Bench / marketplace profiling.\n\n",
+    );
+    s.push_str("### Strategy snapshot\n\n");
+    s.push_str(&strategy);
+    s.push_str("\n\n");
+    if !domains_line.is_empty() {
+        s.push_str(&format!("**Strategic domain signals:** {domains_line}\n\n"));
+    }
+    s.push_str(
+        "**Explicit alignment:** Prefer outcomes, constraints, and vocabulary consistent with this strategy, the company’s workforce agents, and imported skill templates. If instructions conflict, defer to Company-wide context and operator-visible policies.\n\n",
+    );
+    const MAX: usize = 8 * 1024;
+    if s.len() > MAX {
+        s.truncate(MAX);
+        s.push_str("\n… [truncated]\n");
+    }
+    let bytes = s.len();
+    Ok((s, bytes))
+}
+
+async fn get_company_yc_bench_profile(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let (company, agents, skills) = load_yc_bench_profile_inputs(pool, company_id)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "company not found" })),
+            )
+        })?;
+
+    let domain_scores = compute_domain_scores(&company, &agents, &skills);
+    let top_domains = domain_scores
+        .iter()
+        .take(3)
+        .filter(|d| d.score > 0.0)
+        .map(|d| d.domain.clone())
+        .collect::<Vec<_>>();
+    let agent_hints = collect_agent_hints(&agents, &domain_scores);
+    let strategy_summary = build_yc_bench_strategy_summary(&company, &domain_scores, &skills);
+    let controller_prompt =
+        build_yc_bench_controller_prompt(&company, &domain_scores, &agents, &skills);
+    let imported_skills = skills
+        .iter()
+        .take(12)
+        .map(|skill| {
+            if skill.name.trim().is_empty() {
+                skill.slug.clone()
+            } else {
+                skill.name.clone()
+            }
+        })
+        .collect::<Vec<_>>();
+    let marketplace_slug = company
+        .hsmii_home
+        .as_deref()
+        .and_then(|home| {
+            home.replace('\\', "/")
+                .split('/')
+                .rfind(|segment| !segment.trim().is_empty())
+                .map(|segment| segment.trim().to_string())
+        })
+        .filter(|segment| !segment.is_empty())
+        .unwrap_or_else(|| company.slug.clone());
+
+    let profile = CompanyYcBenchProfile {
+        company_id: company.id,
+        slug: company.slug.clone(),
+        display_name: company.display_name.clone(),
+        issue_key_prefix: company.issue_key_prefix.clone(),
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        source: YcBenchProfileSource {
+            agent_count: agents.len(),
+            skill_count: skills.len(),
+            has_context_markdown: company
+                .context_markdown
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some(),
+        },
+        top_domains: top_domains.clone(),
+        domain_scores,
+        agent_hints,
+        imported_skills,
+        strategy_summary,
+        controller_prompt,
+        benchmark_spec: YcBenchBenchmarkSpecTemplate {
+            labels: json!({
+                "benchmark": "yc_bench",
+                "company_pack": company.slug,
+                "marketplace_slug": marketplace_slug,
+                "workspace_slug": company.slug,
+                "workspace_name": company.display_name,
+                "top_domains": top_domains,
+            }),
+            setup_commands: vec![vec!["uv".into(), "sync".into()]],
+            command: vec![
+                "uv".into(),
+                "run".into(),
+                "yc-bench".into(),
+                "run".into(),
+                "--model".into(),
+                "YOUR_MODEL".into(),
+                "--seed".into(),
+                "1".into(),
+                "--config".into(),
+                "medium".into(),
+            ],
+            cwd_hint: "/ABS/PATH/TO/yc-bench".to_string(),
+            notes: vec![
+                "Inject controller_prompt into your YC-Bench wrapper or model system prompt."
+                    .to_string(),
+                "Run the same seed and config across marketplace companies for head-to-head comparison."
+                    .to_string(),
+                "Persist labels.company_pack so marketplace overlays can attribute scores to the source company."
+                    .to_string(),
+            ],
+        },
+    };
+
+    Ok(Json(json!({ "profile": profile })))
+}
+
+/// Static catalog of Company OS HTTP routes. `{company_id}` / `{task_id}` are placeholders.
+fn company_os_api_catalog_endpoints() -> Value {
+    json!([
+        { "scope": "company", "methods": ["GET", "PATCH", "DELETE"], "path": "/api/company/companies/{company_id}?confirm_slug=", "summary": "Company record; PATCH updates context_markdown, display_name, hsmii_home; DELETE removes workspace and cascades (confirm_slug must match slug)" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/api-catalog", "summary": "Discovery: this list + company" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/import-paperclip-home", "summary": "Import pack agents + nested skills/**/SKILL.md; merges HSM_SKILL_EXTERNAL_DIRS (e.g. hermes-agent/skills) then pack overrides by slug" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/workspace/list?path=", "summary": "List files/dirs under hsmii_home (relative path); Paperclip pack browser" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/mkdir", "summary": "Create directory tree JSON body { path } under hsmii_home (mkdir -p)" },
+        { "scope": "company", "methods": ["GET", "PUT", "DELETE"], "path": "/api/company/companies/{company_id}/workspace/file?path=", "summary": "Read (UTF-8 text or base64+binary), write, or delete a file under hsmii_home" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/workspace/file/raw?path=", "summary": "Path-safe inline raw file response for PDF/DOCX/image viewer URLs" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/file/delete", "summary": "Delete file JSON body { path } — use when DELETE returns 405 via proxy" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/file/trash", "summary": "Move file to .recycle/ (soft delete) JSON body { path }" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/upload?dir=&auto_index=", "summary": "Multipart file upload under hsmii_home; optional auto_index queues memory ingest (PDF text via pdftotext)" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/workspace/colgrep", "summary": "ColGREP semantic/hybrid code search over hsmii_home (HSM_COLGREP_ENABLED=1; optional colgrep CLI)" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/workspace/document-parse", "summary": "OfficeMD/LiteParse document text preview (required CLIs on hsm_console host)" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/sync/paperclip-goals", "summary": "Upsert in-memory Paperclip goals into Postgres goals (paperclip_goal_id); optional JSON body { goals }" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/sync/paperclip-dris", "summary": "Upsert Paperclip dri_registry into dri_assignments; optional JSON body { dris }" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/dri-assignments", "summary": "List / create org-level DRI assignments" },
+        { "scope": "company", "methods": ["PATCH", "DELETE"], "path": "/api/company/companies/{company_id}/dri-assignments/{row_id}", "summary": "Update or delete a DRI assignment row" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/skills", "summary": "Imported skill templates saved from pack skills/<slug>/SKILL.md files" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/skills/bank", "summary": "Skill bank: current company skills, agent-linked usage, and recommended skills used in other companies" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/skills/agentskills/export", "summary": "Export company skill bank in agentskills.io-compatible bundle format with provenance" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/skills/agentskills/import", "summary": "Import agentskills.io-compatible bundle with overwrite/dry-run controls and provenance preservation" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/migrations/legacy-agent-data", "summary": "Migrate legacy agent data (skills, memories, allowlists) with dry-run first pattern" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/context-repo/contract?session_key=", "summary": "Context repository layout contract (manifest, INDEX, notes/) under hsmii_home/context-repos" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/context-repo/ensure", "summary": "Create context-repo dirs + default manifest.json and INDEX.md" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/context-repo/publish", "summary": "Publish context repo snapshot into shared memory (hybrid retrieval) with governance + supersedes chain" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/context-repo/rollback", "summary": "Rollback a context-repo publish (restore previous memory head)" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/context-repo/publishes?session_key=", "summary": "List context-repo publishes for a session" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/skills/bootstrap/prune", "summary": "Disable or prune auto-bootstrapped Hermes packs by provenance source/pack" },
+        { "scope": "company", "methods": ["GET", "PUT", "DELETE"], "path": "/api/company/companies/{company_id}/credentials", "summary": "Store masked company credentials for operator-connected services and MCP-style tools" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/browser/providers", "summary": "Cloud-browser and provider status surface (Firecrawl, Browserbase, Browser Use, xAI)" },
+        { "scope": "company", "methods": ["GET", "PUT"], "path": "/api/company/companies/{company_id}/thread-sessions", "summary": "List or upsert shared thread sessions for multi-operator context handoff" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/thread-sessions/{session_key}/join", "summary": "Join shared thread session participant list" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/yc-bench-profile", "summary": "Deterministic YC-Bench controller profile derived from company context, workforce agents, and imported skills" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/export", "summary": "Export bundle JSON" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/spend/summary", "summary": "Spend rollup" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/governance/events", "summary": "List / append governance events" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/policies/rules", "summary": "Policy rules" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/policies/evaluate", "summary": "Evaluate policy for an action" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/goals", "summary": "Goals tree" },
+        { "scope": "company", "methods": ["PATCH"], "path": "/api/company/companies/{company_id}/goals/{goal_id}", "summary": "Update goal" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/intelligence/summary", "summary": "Per-company intelligence: goals/tasks/spend/workforce + workflow feed (governance_events)" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/projects", "summary": "Paperclip-style project containers for tasks" },
+        { "scope": "company", "methods": ["PATCH"], "path": "/api/company/companies/{company_id}/projects/{project_id}", "summary": "Update project" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/issue-labels", "summary": "Company catalog for task labels (capability_refs kind=label)" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/issue-labels/seed-defaults", "summary": "Idempotent starter label set for the company" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/agent-runs", "summary": "List / create agent execution runs (optional external_run_id idempotency)" },
+        { "scope": "company", "methods": ["GET", "PATCH"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}", "summary": "Get run + feedback timeline; patch status/summary/meta" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/feedback", "summary": "Append human feedback on a run (optional step_index)" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/feedback/{event_id}/promote-task", "summary": "Create a task from feedback; sets spawned_task_id on the event" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/rewind-points", "summary": "List proof-bearing rewind points or checkpoint a broker-owned phase boundary" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/rewind-points/{snapshot_id}/restore", "summary": "Capability-check and atomically restore a broker-owned rewind point" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/tasks/{task_id}/runs/{run_id}/review-artifacts/{artifact_id}", "summary": "Authenticated broker-authoritative patch, changed-path, and exact-file Hashline evidence" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/tasks/{task_id}/runs/{run_id}/review-artifacts/{artifact_id}/annotations", "summary": "Read durable redacted annotation state or author an additions-side annotation bound to immutable artifact proof; grants no approval authority" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/tasks/{task_id}/runs/{run_id}/review-artifacts/{artifact_id}/annotations/{annotation_id}/delivery", "summary": "Link one submitted annotation to an exact canonical channel recipient; idempotent and annotation-only" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/review-annotations/{annotation_id}", "summary": "Resolve a reference as the exact annotation author or intended delivery recipient" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/review-annotations/{annotation_id}/ack", "summary": "Record the intended recipient acknowledgement through the canonical channel ledger" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/memory", "summary": "Company shared / agent-scoped memory: hybrid FTS + vector + recency (RRF), optional Ollama embed + HTTP rerank when q= set; see HSM_MEMORY_* env" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/memory/export.md", "summary": "Export shared memories as SHARED_MEMORY_INDEX.md markdown" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/memory/{memory_id}/delete", "summary": "Delete memory entry (POST alias when DELETE is blocked)" },
+        { "scope": "company", "methods": ["PATCH", "DELETE"], "path": "/api/company/companies/{company_id}/memory/{memory_id}", "summary": "Update or delete memory entry" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/memory/ingest/web", "summary": "Queue web ingest into memory_artifacts + memory_chunks + canonical company_memory_entries" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/memory/ingest/file", "summary": "Queue file ingest (text, markdown, json, csv, html, pdf via pdftotext + OCR for scans, optional extracted_text override)" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/memory/ingest/audio", "summary": "Queue audio transcript ingest into multimodal memory substrate" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/memory/ingest/image", "summary": "Queue image OCR/caption ingest into multimodal memory substrate" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/memory/artifacts", "summary": "List artifact ingest jobs and statuses (queued, extracting, chunked, indexed, retry_waiting, dead_letter)" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/memory/artifacts/{artifact_id}", "summary": "Inspect one artifact plus its chunks" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/memory/artifacts/{artifact_id}/retry", "summary": "Retry failed or dead-letter artifact ingest" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/memory/{memory_id}/inspect", "summary": "Memory inspector: canonical node + artifacts + chunks + lineage" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/memory/{memory_id}/export-jsonld", "summary": "Export memory entry + memory_edges as canonical JSON-LD (@context v1)" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/memory/retrieval-debug?q=", "summary": "Run chunk-level retrieval with graph/time filters and matched_via debug output" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/memory/metrics", "summary": "Memory ingest and retrieval-readiness metrics" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/tasks", "summary": "List / create tasks (optional capability_refs[])" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/tasks/queue", "summary": "Filtered task queue (tabs)" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/spawn-rules", "summary": "Spawn rules" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/tasks/{task_id}/spawn-subagents", "summary": "Spawn subtasks from rules" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/tasks/{task_id}/handoffs", "summary": "Task handoffs" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/improvement-runs", "summary": "Improvement runs" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/go-live-checklist", "summary": "Go-live checklist" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/go-live-checklist/seed", "summary": "Seed checklist items" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/agents", "summary": "Workforce agents registry" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/org", "summary": "Org chart" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agents/{agent_id}/inventory", "summary": "Agent roster skill refs, resolved company_skills, full company skill catalog, Markdown instruction files under agents/<name>/" },
+        { "scope": "company", "methods": ["PATCH", "DELETE"], "path": "/api/company/companies/{company_id}/agents/{agent_id}", "summary": "Update or delete agent row (delete clears direct reports’ manager link)" },
+        { "scope": "task", "methods": ["PATCH"], "path": "/api/company/tasks/{task_id}/context", "summary": "Task specification, workspace_attachment_paths, capability_refs (skill/sop/tool/pack/agent links)" },
+        { "scope": "task", "methods": ["PATCH"], "path": "/api/company/tasks/{task_id}/sla", "summary": "Task SLA fields" },
+        { "scope": "task", "methods": ["POST"], "path": "/api/company/tasks/{task_id}/decision", "summary": "Policy decision on task" },
+        { "scope": "task", "methods": ["POST"], "path": "/api/company/tasks/{task_id}/requires-human", "summary": "Set or clear requires_human (human inbox)" },
+        { "scope": "task", "methods": ["POST"], "path": "/api/company/tasks/{task_id}/checkout", "summary": "Lease task to an agent ref" },
+        { "scope": "task", "methods": ["POST"], "path": "/api/company/tasks/{task_id}/release", "summary": "Release checkout" },
+        { "scope": "task", "methods": ["POST"], "path": "/api/company/tasks/{task_id}/run-telemetry", "summary": "Append run snapshot / log tail" },
+        { "scope": "task", "methods": ["POST"], "path": "/api/company/tasks/{task_id}/stigmergic-note", "summary": "Append task handoff note (context_notes); shown in llm-context" },
+        { "scope": "task", "methods": ["POST"], "path": "/api/company/tasks/{task_id}/harness-overlay", "summary": "Apply or clear reversible continual-harness overlay on context_notes (llm-context)" },
+        { "scope": "task", "methods": ["GET"], "path": "/api/company/tasks/{task_id}/company", "summary": "Minimal task-to-company ownership binding for authenticated server proxy decisions" },
+        { "scope": "task", "methods": ["GET"], "path": "/api/company/tasks/{task_id}/llm-context", "summary": "LLM: company context + vision alignment (YC-Bench strategy snapshot) + shared memories + task spec/attachments + agent profile" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/promote/roodb-skills", "summary": "Promote RooDB skills into company_memory_entries with provenance audit" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/promote/ladybug-bundle", "summary": "Import Ladybug beliefs/skills bundle into company_memory_entries" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/promote/rollback/{promotion_id}", "summary": "Rollback a promotion (deletes target row, marks rolled_back)" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/promotions", "summary": "List store promotion audit trail (RooDB/Ladybug → Postgres)" },
+        { "scope": "global", "methods": ["GET"], "path": "/api/company/health", "summary": "Postgres connectivity" },
+        { "scope": "global", "methods": ["POST"], "path": "/api/company/import", "summary": "Import company bundle" },
+        { "scope": "global", "methods": ["POST"], "path": "/api/company/task-handoffs/{handoff_id}/review", "summary": "Review handoff" },
+        { "scope": "global", "methods": ["POST"], "path": "/api/company/task-handoffs/{handoff_id}/actions/token", "summary": "Issue signed approval action tokens for chat buttons" },
+        { "scope": "global", "methods": ["POST"], "path": "/api/company/task-handoffs/actions/verify", "summary": "Verify signed approval action and apply handoff decision" },
+        { "scope": "global", "methods": ["GET"], "path": "/api/company/runtime/activity", "summary": "Runtime activity heartbeat for smart inactivity timeouts" },
+        { "scope": "global", "methods": ["GET"], "path": "/api/company/runtime/events/stream", "summary": "SSE stream for background completion notifications" },
+        { "scope": "global", "methods": ["GET"], "path": "/api/company/runtime/portability-matrix", "summary": "Terminal backend portability matrix (local/docker/ssh/daytona/modal/singularity) with hibernation hints" },
+        { "scope": "global", "methods": ["POST"], "path": "/api/company/improvement-runs/{run_id}/decision", "summary": "Decision on improvement run" },
+        { "scope": "global", "methods": ["POST"], "path": "/api/company/go-live-checklist/{item_id}/complete", "summary": "Complete checklist item" }
+    ])
+}
+
+async fn company_api_catalog(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let row = sqlx::query_as::<_, CompanyRow>(
+        r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
+                  context_markdown, webhook_url, created_at::text
+           FROM companies WHERE id = $1"#,
+    )
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let Some(c) = row else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
+    };
+    Ok(Json(json!({
+        "api_version": "1",
+        "kind": "company-os.company-api",
+        "description": "This workspace is a namespaced HTTP API. All company-scoped routes live under /api/company/companies/{company_id}/…; task-scoped routes use /api/company/tasks/{task_id}/… (tasks carry their own company_id).",
+        "company": c,
+        "base_path": format!("/api/company/companies/{company_id}"),
+        "interface_model": company_os_interface_model(),
+        "endpoints": company_os_api_catalog_endpoints(),
+    })))
+}
+
+/// Product thesis for agents and integrators: company-as-algorithm, API-first, funnel as control surface.
+fn company_os_interface_model() -> Value {
+    json!({
+        "version": 2,
+        "thesis": [
+            "The primary interface to a company is an API consumed by agents; people connect to the company through those agents.",
+            "The funnel is an algorithm: who controls the funnel shapes operational reality; algorithmic mediation means consensus is not automatic—govern who manages which decision points.",
+            "The company is a graph of algorithms (policies, tasks, goals, spawn rules, handoffs, spend, SOPs); leadership transparency is documentation plus visualization of workflows.",
+            "Target: dozens of explicit decision points, every tool and branch visible—20+ algorithmic decisions across the graph, not a black box.",
+            "Humans write the rules; AIs execute within them. Prefer versioned control planes over opaque retraining (Meta-Harness direction: policy/version history as steering)."
+        ],
+        "operating_model": {
+            "ai_managed_sops": "Standard operating procedures are machine-checkable; a human layer sets intent and exceptions, a SOP layer encodes procedure, an AI execution layer runs steps within guardrails.",
+            "three_layers": {
+                "human_layer": "Sets goals, approves exceptions, owns policy change and accountability.",
+                "sop_layer": "Structured procedures, checklists, and eligibility encoded for automation.",
+                "ai_execution_layer": "Agents and jobs that call tools under permissions, triggers, and guardrails."
+            },
+            "seven_department_functions": [
+                "procurement",
+                "sales",
+                "marketing",
+                "engineering",
+                "product_management",
+                "security",
+                "security_operations_center"
+            ],
+            "note": "Departments are first-class algorithm bundles (policies + tasks + tools + metrics), not only org-chart labels."
+        },
+        "control_plane_elements": {
+            "trigger_conditions": "What starts a run, escalates, or spawns work (rules, webhooks, schedules—partially in spawn rules and jobs today).",
+            "decision_tree": "Branching outcomes from policy evaluation, task decision_mode, and governance choices.",
+            "tool_permissions": "Which identities may invoke which capabilities; maps to checkout, policy rules, and future scoped API keys.",
+            "guardrails": "Blocked / admin_required modes, budgets, SLA escalation, improvement-run gates.",
+            "success_metrics": "Spend rollups, task throughput, improvement metrics—extend per department bundle.",
+            "version_history": "Immutable governance events + export bundles; explicit versioning of rules/contracts preferred over silent model retraining."
+        },
+        "meta_harness": {
+            "principle": "Control replaces retraining: steer behavior with documented rule and contract versions rather than only updating weights.",
+            "direction": "Tie Meta-Harness-style loops to versioned artifacts (policies, SOPs, handoff contracts) and auditable decisions."
+        },
+        "decision_surface_today": {
+            "policy_rules": "risk bands and decision_mode (auto / admin_required / blocked) per action type",
+            "task_decisions": "POST /tasks/{id}/decision updates decision_mode with actor + reason",
+            "task_states_and_queue": "queue views (overdue, waiting_admin, pending_approvals, blocked, …)",
+            "checkout_and_sla": "checkout lease, SLA patch, escalation jobs",
+            "governance_events": "append-only audit stream for human and system actions",
+            "improvement_runs_and_handoffs": "contracted review loops",
+            "spend_summary": "cost visibility; budget fields on workforce agents",
+            "company_context_markdown": "PATCH /companies/{id} with context_markdown (e.g. declaration excerpts, fee tables); GET /tasks/{task_id}/llm-context prepends it before the matched workforce agent profile"
+        },
+        "transparency_today": [
+            "This api-catalog and endpoint list",
+            "GET export bundle and governance events",
+            "Task list + goal tree + (UI) console charts",
+            "Run telemetry snapshots on tasks"
+        ],
+        "north_star": {
+            "department_algorithm_bundles": "Each of the seven functions has a defined policy+task+tool+metric surface in the API.",
+            "decision_point_inventory": "Enumerate 20+ decision types with owners and endpoints.",
+            "workflow_graph": "Live graph visualization of the company algorithm",
+            "sop_as_code": "SOPs versioned alongside policies; AI execution only inside declared permissions"
+        }
+    })
+}
+
+#[derive(sqlx::FromRow, Serialize, Clone)]
+struct CompanyRow {
+    id: Uuid,
+    slug: String,
+    display_name: String,
+    hsmii_home: Option<String>,
+    issue_key_prefix: String,
+    context_markdown: Option<String>,
+    webhook_url: Option<String>,
+    created_at: String,
+}
+
+#[derive(Deserialize)]
+struct CreateCompanyBody {
+    slug: String,
+    display_name: String,
+    #[serde(default)]
+    hsmii_home: Option<String>,
+}
+
+async fn create_company(
+    State(st): State<ConsoleState>,
+    Json(body): Json<CreateCompanyBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let slug = body.slug.trim().to_string();
+    let display_name = body.display_name.trim().to_string();
+    if slug.is_empty() || display_name.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "slug and display_name required" })),
+        ));
+    }
+    let prefix = derive_issue_key_prefix(&slug);
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let row: Result<CompanyRow, sqlx::Error> = sqlx::query_as::<_, CompanyRow>(
+        r#"INSERT INTO companies (slug, display_name, hsmii_home, issue_key_prefix)
+           VALUES ($1, $2, $3, $4)
+           RETURNING id, slug, display_name, hsmii_home, issue_key_prefix,
+                     context_markdown, webhook_url, created_at::text"#,
+    )
+    .bind(&slug)
+    .bind(&display_name)
+    .bind(&body.hsmii_home)
+    .bind(&prefix)
+    .fetch_one(&mut *tx)
+    .await;
+    match row {
+        Ok(c) => {
+            let governance = super::work_package_api::bootstrap_owner_principal_in_tx(
+                &mut tx, c.id, true,
+            )
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("company identity bootstrap failed: {e}") })),
+                )
+            })?;
+            tx.commit().await.map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?;
+            let bootstrap_imported =
+                bootstrap_company_skills(pool, c.id, &c.slug, &c.display_name, None)
+                    .await
+                    .unwrap_or(0);
+            Ok((
+                StatusCode::CREATED,
+                Json(json!({
+                    "company": c,
+                    "bootstrap": { "imported": bootstrap_imported, "governance": governance }
+                })),
+            ))
+        }
+        Err(sqlx::Error::Database(d)) if d.code().as_deref() == Some("23505") => Err((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "slug already exists" })),
+        )),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )),
+    }
+}
+
+pub(crate) fn derive_issue_key_prefix(slug: &str) -> String {
+    let s: String = slug
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(4)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if s.len() >= 2 {
+        s
+    } else {
+        "TSK".to_string()
+    }
+}
+
+fn repo_root_guess() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn collect_skill_markdowns(root: &StdPath, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_skill_markdowns(&p, out);
+            continue;
+        }
+        let is_skill = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.eq_ignore_ascii_case("SKILL.md"))
+            .unwrap_or(false);
+        if is_skill {
+            out.push(p);
+        }
+    }
+}
+
+fn skill_slug_from_path(path: &StdPath) -> String {
+    let mut parts = Vec::new();
+    for c in path.components() {
+        let s = c.as_os_str().to_string_lossy();
+        if s == "hermes-main" {
+            parts.clear();
+            continue;
+        }
+        if s.eq_ignore_ascii_case("SKILL.md") {
+            break;
+        }
+        parts.push(s.to_string());
+    }
+    parts
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+        .to_ascii_lowercase()
+}
+
+fn title_desc_from_body(slug: &str, body: &str) -> (String, String) {
+    let title = body
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("# ")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| {
+            slug.rsplit('/')
+                .next()
+                .unwrap_or("Hermes Skill")
+                .replace('-', " ")
+        });
+    let description = body
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .unwrap_or("Bootstrapped Hermes skill")
+        .to_string();
+    (title, description)
+}
+
+fn business_model_from_hints(slug: &str, display_name: &str, vertical: Option<&str>) -> String {
+    let combined = format!(
+        "{} {} {}",
+        slug.to_ascii_lowercase(),
+        display_name.to_ascii_lowercase(),
+        vertical.unwrap_or("").to_ascii_lowercase()
+    );
+    if combined.contains("commerce") || combined.contains("ecom") || combined.contains("shop") {
+        return "commerce".to_string();
+    }
+    if combined.contains("content") || combined.contains("creator") || combined.contains("media") {
+        return "content".to_string();
+    }
+    if combined.contains("saas") || combined.contains("software") {
+        return "saas".to_string();
+    }
+    "services".to_string()
+}
+
+fn bootstrap_pack_for_skill(slug: &str, business_model: &str) -> Option<&'static str> {
+    let category = slug.split('/').next().unwrap_or("");
+    let core = [
+        "mcp",
+        "email",
+        "research",
+        "productivity",
+        "software-development",
+    ];
+    if core.contains(&category) {
+        return Some("core");
+    }
+    if (business_model == "commerce" || business_model == "content") && category == "social-media" {
+        return Some("growth");
+    }
+    if (business_model == "commerce" || business_model == "content")
+        && (category == "media"
+            || (category == "creative" && (slug.contains("video") || slug.contains("youtube"))))
+    {
+        return Some("video");
+    }
+    None
+}
+
+pub(crate) async fn bootstrap_company_skills(
+    pool: &PgPool,
+    company_id: Uuid,
+    company_slug: &str,
+    display_name: &str,
+    vertical_hint: Option<&str>,
+) -> Result<usize, sqlx::Error> {
+    let business_model = business_model_from_hints(company_slug, display_name, vertical_hint);
+    let root = repo_root_guess().join(".claude/skills/hermes-main");
+    if !root.is_dir() {
+        return Ok(0);
+    }
+    let mut files = Vec::new();
+    collect_skill_markdowns(&root, &mut files);
+    let mut imported = 0usize;
+    for path in files {
+        let slug = skill_slug_from_path(&path);
+        if slug.is_empty() {
+            continue;
+        }
+        let Some(pack) = bootstrap_pack_for_skill(&slug, &business_model) else {
+            continue;
+        };
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let (name, description) = title_desc_from_body(&slug, &raw);
+        let source = format!("hermes_bootstrap:{pack}");
+        sqlx::query(
+            r#"INSERT INTO company_skills (company_id, slug, name, description, body, skill_path, source)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)
+               ON CONFLICT (company_id, slug) DO UPDATE
+               SET name = EXCLUDED.name,
+                   description = EXCLUDED.description,
+                   body = EXCLUDED.body,
+                   skill_path = EXCLUDED.skill_path,
+                   source = EXCLUDED.source,
+                   updated_at = NOW()"#,
+        )
+        .bind(company_id)
+        .bind(&slug)
+        .bind(name)
+        .bind(description)
+        .bind(raw)
+        .bind(path.to_string_lossy().to_string())
+        .bind(source)
+        .execute(pool)
+        .await?;
+        imported += 1;
+    }
+    let _ = sqlx::query(
+        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
+           VALUES ($1, 'skills_bootstrap', 'bootstrap_hermes_skills', 'company', $2, $3, 'info')"#,
+    )
+    .bind(company_id)
+    .bind(company_id.to_string())
+    .bind(SqlxJson(json!({
+        "business_model": business_model,
+        "imported_count": imported
+    })))
+    .execute(pool)
+    .await;
+    Ok(imported)
+}
+
+#[derive(sqlx::FromRow, Serialize)]
+struct ProjectRow {
+    id: Uuid,
+    company_id: Uuid,
+    title: String,
+    description: Option<String>,
+    status: String,
+    sort_order: i32,
+    parent_project_id: Option<Uuid>,
+    kind: String,
+    created_at: String,
+    updated_at: String,
+}
+
+const PROJECT_COLUMNS: &str = "id, company_id, title, description, status, sort_order, \
+     parent_project_id, kind, created_at::text, updated_at::text";
+
+const PROJECT_KINDS: [&str; 3] = ["work", "research", "personal"];
+
+/// The project hierarchy is guarded in the database (cycles, cross-company parents,
+/// nesting depth), so the interesting failures arrive as `check_violation` rather than
+/// as anything this handler computed. Surfacing them as 500s would read as "the server
+/// broke" when the truth is "that parent would make a loop" — a caller-fixable mistake.
+fn project_write_err(e: sqlx::Error) -> (StatusCode, Json<Value>) {
+    if let Some(db) = e.as_database_error() {
+        if db.code().as_deref() == Some("23514") {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": db.message() })),
+            );
+        }
+    }
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": e.to_string() })),
+    )
+}
+
+fn validate_project_kind(kind: &str) -> Result<(), (StatusCode, Json<Value>)> {
+    if PROJECT_KINDS.contains(&kind) {
+        return Ok(());
+    }
+    Err((
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "error": format!("unknown project kind `{kind}`"),
+            "known_kinds": PROJECT_KINDS,
+        })),
+    ))
+}
+
+async fn list_projects(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let rows = sqlx::query_as::<_, ProjectRow>(&format!(
+        "SELECT {PROJECT_COLUMNS} FROM projects WHERE company_id = $1 \
+         ORDER BY sort_order, created_at"
+    ))
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({ "projects": rows })))
+}
+
+#[derive(Deserialize)]
+struct CreateProjectBody {
+    title: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    sort_order: Option<i32>,
+    /// Containing project. Absent or null means top level.
+    #[serde(default)]
+    parent_project_id: Option<Uuid>,
+    /// One of work / research / personal. Defaults to `work`.
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+async fn create_project(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<CreateProjectBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let title = body.title.trim().to_string();
+    if title.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "title required" })),
+        ));
+    }
+    let status = body
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("active");
+    let sort_order = body.sort_order.unwrap_or(0);
+    let kind = body
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .unwrap_or("work");
+    validate_project_kind(kind)?;
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let row = sqlx::query_as::<_, ProjectRow>(&format!(
+        "INSERT INTO projects \
+           (company_id, title, description, status, sort_order, parent_project_id, kind) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+         RETURNING {PROJECT_COLUMNS}"
+    ))
+    .bind(company_id)
+    .bind(&title)
+    .bind(&body.description)
+    .bind(status)
+    .bind(sort_order)
+    .bind(body.parent_project_id)
+    .bind(kind)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(project_write_err)?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    Ok((StatusCode::CREATED, Json(json!({ "project": row }))))
+}
+
+#[derive(Deserialize, Default)]
+struct PatchProjectBody {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    sort_order: Option<i32>,
+    /// Three-state, which is why it is a `Value` and not an `Option<Uuid>`: absent
+    /// leaves the parent alone, an explicit `null` promotes the project to top level,
+    /// and a uuid re-parents it. `Option<Uuid>` collapses the first two, and "omitted"
+    /// silently meaning "detach" would be a bad way to find out.
+    #[serde(default)]
+    parent_project_id: Option<Value>,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+async fn patch_project(
+    State(st): State<ConsoleState>,
+    Path((company_id, project_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<PatchProjectBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1 AND company_id = $2)",
+    )
+    .bind(project_id)
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    if !exists {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "project not found" })),
+        ));
+    }
+    let title_upd = body
+        .title
+        .as_ref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let kind_upd = body
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty());
+    if let Some(kind) = kind_upd {
+        validate_project_kind(kind)?;
+    }
+    // Unpack the three states once, here, so the SQL only has to deal with
+    // "touch it or don't" rather than carrying the ambiguity into the statement.
+    let (set_parent, parent_value) = match &body.parent_project_id {
+        None => (false, None),
+        Some(Value::Null) => (true, None),
+        Some(Value::String(raw)) => match Uuid::parse_str(raw.trim()) {
+            Ok(id) => (true, Some(id)),
+            Err(_) => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "parent_project_id must be a uuid or null" })),
+                ))
+            }
+        },
+        Some(_) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "parent_project_id must be a uuid or null" })),
+            ))
+        }
+    };
+    let row = sqlx::query_as::<_, ProjectRow>(&format!(
+        "UPDATE projects SET \
+            title = COALESCE($3, title), \
+            description = COALESCE($4, description), \
+            status = COALESCE($5, status), \
+            sort_order = COALESCE($6, sort_order), \
+            kind = COALESCE($7, kind), \
+            parent_project_id = CASE WHEN $8 THEN $9 ELSE parent_project_id END, \
+            updated_at = NOW() \
+          WHERE id = $1 AND company_id = $2 \
+         RETURNING {PROJECT_COLUMNS}"
+    ))
+    .bind(project_id)
+    .bind(company_id)
+    .bind(title_upd)
+    .bind(body.description.as_ref())
+    .bind(
+        body.status
+            .as_ref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty()),
+    )
+    .bind(body.sort_order)
+    .bind(kind_upd)
+    .bind(set_parent)
+    .bind(parent_value)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(project_write_err)?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({ "project": row })))
+}
+
+#[derive(sqlx::FromRow, Serialize)]
+struct IssueLabelRow {
+    id: Uuid,
+    company_id: Uuid,
+    slug: String,
+    display_name: String,
+    description: Option<String>,
+    sort_order: i32,
+    created_at: String,
+    updated_at: String,
+}
+
+fn normalize_issue_label_slug(raw: &str) -> Result<String, String> {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return Err("slug required".to_string());
+    }
+    if s.len() > 48 {
+        return Err("slug too long (max 48)".to_string());
+    }
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return Err("slug required".to_string());
+    };
+    if !first.is_ascii_alphanumeric() {
+        return Err("slug must start with a letter or number".to_string());
+    }
+    if !s
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err("slug may only contain a-z, 0-9, underscore, hyphen".to_string());
+    }
+    Ok(s)
+}
+
+async fn list_issue_labels(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let rows = sqlx::query_as::<_, IssueLabelRow>(
+        r#"SELECT id, company_id, slug, display_name, description, sort_order, created_at::text, updated_at::text
+           FROM company_issue_labels WHERE company_id = $1 ORDER BY sort_order, display_name"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({ "labels": rows })))
+}
+
+#[derive(Deserialize)]
+struct CreateIssueLabelBody {
+    slug: String,
+    display_name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    sort_order: Option<i32>,
+}
+
+async fn create_issue_label(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<CreateIssueLabelBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let slug = normalize_issue_label_slug(&body.slug)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    let name = body.display_name.trim().to_string();
+    if name.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "display_name required" })),
+        ));
+    }
+    let sort = body.sort_order.unwrap_or(0);
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let row = sqlx::query_as::<_, IssueLabelRow>(
+        r#"INSERT INTO company_issue_labels (company_id, slug, display_name, description, sort_order)
+           VALUES ($1, $2, $3, $4, $5)
+           RETURNING id, company_id, slug, display_name, description, sort_order, created_at::text, updated_at::text"#,
+    )
+    .bind(company_id)
+    .bind(&slug)
+    .bind(&name)
+    .bind(body.description.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()))
+    .bind(sort)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("duplicate key") || msg.contains("unique constraint") {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": "label slug already exists for this company" })),
+            )
+        } else {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": msg })),
+            )
+        }
+    })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    Ok((StatusCode::CREATED, Json(json!({ "label": row }))))
+}
+
+/// Idempotent starter set (product, engineering, risk, and workflow cues).
+async fn seed_default_issue_labels(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    const DEFAULTS: &[(&str, &str, i32)] = &[
+        ("bug", "Bug", 10),
+        ("feature", "Feature", 20),
+        ("chore", "Chore", 30),
+        ("docs", "Docs", 40),
+        ("infra", "Infra", 50),
+        ("customer", "Customer", 60),
+        ("security", "Security", 70),
+        ("data", "Data", 80),
+        ("design", "Design", 90),
+        ("research", "Research", 100),
+    ];
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    admission.require_company(company_id)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    for (slug, display_name, ord) in DEFAULTS {
+        let _ = sqlx::query(
+            r#"INSERT INTO company_issue_labels (company_id, slug, display_name, sort_order)
+               VALUES ($1, $2, $3, $4)
+               ON CONFLICT (company_id, slug) DO NOTHING"#,
+        )
+        .bind(company_id)
+        .bind(*slug)
+        .bind(*display_name)
+        .bind(*ord)
+        .execute(&mut *tx)
+        .await;
+    }
+    let rows = sqlx::query_as::<_, IssueLabelRow>(
+        r#"SELECT id, company_id, slug, display_name, description, sort_order, created_at::text, updated_at::text
+           FROM company_issue_labels WHERE company_id = $1 ORDER BY sort_order, display_name"#,
+    )
+    .bind(company_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({ "labels": rows })))
+}
+
+async fn company_intelligence_summary(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+
+    let (goals_total, goals_active): (i64, i64) = sqlx::query_as(
+        r#"SELECT COUNT(*)::bigint,
+                  COUNT(*) FILTER (WHERE lower(trim(status)) IN ('active', 'open'))::bigint
+           FROM goals WHERE company_id = $1"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    let (
+        tasks_total,
+        tasks_open,
+        tasks_in_progress,
+        tasks_done,
+        tasks_requires_human,
+        tasks_checked_out,
+    ): (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+        r#"SELECT
+            COUNT(*)::bigint,
+            COUNT(*) FILTER (WHERE state = 'open')::bigint,
+            COUNT(*) FILTER (WHERE state = 'in_progress')::bigint,
+            COUNT(*) FILTER (WHERE state IN ('done', 'closed'))::bigint,
+            COUNT(*) FILTER (
+              WHERE requires_human = true
+                AND state NOT IN ('done', 'closed', 'cancelled')
+            )::bigint,
+            COUNT(*) FILTER (
+              WHERE checked_out_by IS NOT NULL
+                AND (checked_out_until IS NULL OR checked_out_until > NOW())
+            )::bigint
+           FROM tasks WHERE company_id = $1"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    let workforce_agents: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM company_agents
+           WHERE company_id = $1 AND lower(trim(status)) <> 'terminated'"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    let spend_total: f64 = sqlx::query_scalar(
+        r#"SELECT COALESCE(SUM(amount), 0)::float8 FROM spend_events
+           WHERE company_id = $1
+             AND created_at >= date_trunc('month', now())"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    let workflow_feed = sqlx::query_as::<_, super::http_governance::GovRow>(
+        r#"SELECT id, actor, action, subject_type, subject_id, payload, origin, created_at::text
+           FROM governance_events
+           WHERE company_id = $1
+             AND action IN (
+               'task_created',
+               'task_checkout_agent_profile',
+               'release_checkout',
+               'task_requires_human',
+               'task_spawn_subagents',
+               'task_policy_decision',
+               'task_run_terminal',
+               'task_capability_refs_updated',
+               'paperclip_goals_synced',
+               'paperclip_dris_synced'
+             )
+           ORDER BY created_at DESC
+           LIMIT 100"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    // Recent signals from the intelligence layer
+    let signal_counts: Vec<(String, i64)> = sqlx::query_as(
+        r#"SELECT kind, COUNT(*)::bigint
+           FROM intelligence_signals
+           WHERE company_id = $1
+             AND created_at > now() - interval '7 days'
+           GROUP BY kind
+           ORDER BY COUNT(*) DESC"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    let recent_signals: Vec<serde_json::Value> = sqlx::query_as::<_, (Uuid, String, String, f32, Option<bool>, Option<String>, String)>(
+        r#"SELECT id, kind, description, severity, composition_success, escalated_to, created_at::text
+           FROM intelligence_signals
+           WHERE company_id = $1
+           ORDER BY created_at DESC
+           LIMIT 30"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .map(|(id, kind, description, severity, success, escalated_to, created_at)| {
+        json!({
+            "id": id,
+            "kind": kind,
+            "description": description,
+            "severity": severity,
+            "composition_success": success,
+            "escalated_to": escalated_to,
+            "created_at": created_at,
+        })
+    })
+    .collect();
+
+    let signal_summary: serde_json::Map<String, serde_json::Value> = signal_counts
+        .into_iter()
+        .map(|(k, v)| (k, json!(v)))
+        .collect();
+
+    Ok(Json(json!({
+        "company_id": company_id,
+        "source": "postgres_company_os",
+        "goals": { "total": goals_total, "active": goals_active },
+        "tasks": {
+            "total": tasks_total,
+            "open": tasks_open,
+            "in_progress": tasks_in_progress,
+            "done_or_closed": tasks_done,
+            "requires_human_open": tasks_requires_human,
+            "checked_out_now": tasks_checked_out,
+        },
+        "workforce": { "agents_non_terminated": workforce_agents },
+        "spend": { "total_usd": spend_total },
+        "workflow_feed": workflow_feed,
+        "signals": {
+            "recent": recent_signals,
+            "by_kind_7d": signal_summary,
+        },
+    })))
+}
+
+async fn spend_summary(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let mut tx = tenant::tenant_tx(pool, company_id).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    let rows: Vec<(String, f64)> = sqlx::query_as(
+        r#"SELECT kind, COALESCE(SUM(amount), 0)::float8
+           FROM spend_events WHERE company_id = $1 GROUP BY kind ORDER BY kind"#,
+    )
+    .bind(company_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_err_json)?;
+
+    let by_agent: Vec<(Option<String>, f64)> = sqlx::query_as(
+        r#"SELECT agent_ref, COALESCE(SUM(amount), 0)::float8
+           FROM spend_events WHERE company_id = $1
+           GROUP BY agent_ref ORDER BY 2 DESC"#,
+    )
+    .bind(company_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_err_json)?;
+
+    let last_7d: f64 = sqlx::query_scalar(
+        r#"SELECT COALESCE(SUM(amount), 0)::float8 FROM spend_events
+           WHERE company_id = $1 AND created_at > now() - interval '7 days'"#,
+    )
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err_json)?;
+
+    let task_runs: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(DISTINCT task_id)::bigint FROM spend_events
+           WHERE company_id = $1 AND task_id IS NOT NULL"#,
+    )
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap_or(0);
+
+    tx.commit().await.map_err(db_err_json)?;
+
+    let total: f64 = rows.iter().map(|(_, a)| a).sum();
+    let projected_monthly = if last_7d > 0.0 {
+        last_7d * (30.0 / 7.0)
+    } else {
+        total
+    };
+    let cost_per_task = if task_runs > 0 {
+        total / task_runs as f64
+    } else {
+        0.0
+    };
+
+    Ok(Json(json!({
+        "company_id": company_id,
+        "by_kind": rows.iter().map(|(k, a)| json!({ "kind": k, "amount_usd": a })).collect::<Vec<_>>(),
+        "by_agent": by_agent.iter().map(|(a, u)| json!({
+            "agent_ref": a.as_deref().unwrap_or("unknown"),
+            "amount_usd": u,
+        })).collect::<Vec<_>>(),
+        "total_usd": total,
+        "last_7d_usd": last_7d,
+        "projected_monthly_usd": projected_monthly,
+        "distinct_tasks_with_spend": task_runs,
+        "cost_per_task_usd": cost_per_task,
+    })))
+}
+
+pub(crate) async fn company_ops_overview(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let company = sqlx::query_as::<_, CompanyRow>(
+        r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
+                  context_markdown, webhook_url, created_at::text
+           FROM companies WHERE id = $1"#,
+    )
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let Some(company) = company else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
+    };
+    let profile: Option<Value> = sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+                'company_id', company_id,
+                'industry', industry,
+                'business_model', business_model,
+                'channel_mix', channel_mix,
+                'compliance_level', compliance_level,
+                'size_tier', size_tier,
+                'inferred', inferred,
+                'profile_source', profile_source,
+                'metadata', metadata,
+                'created_at', created_at::text,
+                'updated_at', updated_at::text
+            )
+           FROM company_profiles
+           WHERE company_id = $1"#,
+    )
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err_json)?;
+
+    let goals_total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM goals WHERE company_id = $1")
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err_json)?;
+    let agents_total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM company_agents WHERE company_id = $1 AND status <> 'terminated'",
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err_json)?;
+    let governance_recent: Vec<super::http_governance::GovRow> =
+        sqlx::query_as::<_, super::http_governance::GovRow>(
+            r#"SELECT id, actor, action, subject_type, subject_id, payload, origin, created_at::text
+           FROM governance_events WHERE company_id = $1 ORDER BY created_at DESC LIMIT 20"#,
+        )
+        .bind(company_id)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err_json)?;
+    let spend_rows: Vec<(String, f64)> = sqlx::query_as(
+        r#"SELECT kind, COALESCE(SUM(amount), 0)::float8
+           FROM spend_events
+           WHERE company_id = $1
+             AND created_at >= date_trunc('month', now())
+           GROUP BY kind ORDER BY kind"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err_json)?;
+    let spend_total_usd: f64 = spend_rows.iter().map(|(_, amount)| *amount).sum();
+    let spend_by_agent: Vec<(String, f64)> = sqlx::query_as(
+        r#"SELECT COALESCE(agent_ref,'unknown'), COALESCE(SUM(amount), 0)::float8
+           FROM spend_events
+           WHERE company_id = $1
+             AND created_at >= date_trunc('month', now())
+           GROUP BY agent_ref ORDER BY agent_ref"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err_json)?;
+    let spend_by_role: Vec<(String, f64)> = sqlx::query_as(
+        r#"SELECT agent.role, COALESCE(SUM(event.amount), 0)::float8
+           FROM spend_events event
+           JOIN company_agents agent
+             ON agent.company_id=event.company_id AND agent.id=event.company_agent_id
+           WHERE event.company_id = $1
+             AND event.created_at >= date_trunc('month', now())
+           GROUP BY agent.role ORDER BY agent.role"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err_json)?;
+
+    let ops = load_company_ops_overview(company.hsmii_home.as_deref());
+    // This GET is intentionally read-only. Ticket-to-task projection used to
+    // perform unreceipted lifecycle writes here, including terminal updates.
+    // Any future sync must be an explicit governed command routed through the
+    // canonical terminal-settlement boundary.
+    let ticket_sync = json!({
+        "performed": false,
+        "reason": "read_only_overview",
+        "configured_tickets": ops.tickets.as_array().map_or(0, Vec::len),
+    });
+    let tasks_total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tasks WHERE company_id = $1")
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err_json)?;
+    let tasks_open: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM tasks WHERE company_id = $1 AND state NOT IN ('done','closed','cancelled')",
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err_json)?;
+    let tasks_requires_human: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM tasks WHERE company_id = $1 AND requires_human = true AND state NOT IN ('done','closed','cancelled')",
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err_json)?;
+    let avg_cycle_hours_30d: f64 = sqlx::query_scalar(
+        r#"SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (updated_at - created_at)) / 3600.0), 0)::float8
+           FROM tasks
+           WHERE company_id = $1
+             AND state IN ('done','closed')
+             AND updated_at >= NOW() - INTERVAL '30 days'"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err_json)?;
+    let manual_interventions_7d: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)
+           FROM governance_events
+           WHERE company_id = $1
+             AND action IN ('task_requires_human', 'task_policy_decision')
+             AND created_at >= NOW() - INTERVAL '7 days'"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err_json)?;
+    let active_tasks_7d: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM tasks WHERE company_id = $1 AND created_at >= NOW() - INTERVAL '7 days'"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err_json)?;
+    let retries_7d: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM run_failure_events WHERE company_id = $1 AND created_at >= NOW() - INTERVAL '7 days'"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err_json)?;
+    let tasks_closed_14d: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM tasks
+           WHERE company_id = $1
+             AND state IN ('done','closed')
+             AND updated_at >= NOW() - INTERVAL '14 days'"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err_json)?;
+    let profile_size_tier = profile
+        .as_ref()
+        .and_then(|v| v.get("size_tier"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("solo")
+        .to_string();
+    let profile_business_model = profile
+        .as_ref()
+        .and_then(|v| v.get("business_model"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("services")
+        .to_string();
+    let connected_connectors: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM company_connectors WHERE company_id = $1")
+            .bind(company_id)
+            .fetch_one(pool)
+            .await
+            .map_err(db_err_json)?;
+    let template_events_30d: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM company_template_adoption_events
+           WHERE company_id = $1 AND created_at >= NOW() - INTERVAL '30 days'"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err_json)?;
+    let first_completed_hours: Option<f64> = sqlx::query_scalar(
+        r#"SELECT EXTRACT(EPOCH FROM (MIN(updated_at) - MIN(created_at))) / 3600.0
+           FROM tasks
+           WHERE company_id = $1
+             AND state IN ('done','closed')"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err_json)?;
+    let setup_completion_rate = if connected_connectors <= 0 {
+        0.0
+    } else {
+        (connected_connectors as f64 / 6.0).min(1.0)
+    };
+    let cost_per_resolved_operation = if tasks_closed_14d <= 0 {
+        spend_total_usd
+    } else {
+        spend_total_usd / tasks_closed_14d as f64
+    };
+    let audit = load_company_audit_summary(company.hsmii_home.as_deref()).await;
+    let heartbeat_runtime = if let Some(home_str) = company
+        .hsmii_home
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let state_path = heartbeat_state_path(StdPath::new(home_str));
+        match load_heartbeat_state(&state_path) {
+            Ok(state) => serde_json::to_value(state).unwrap_or(Value::Null),
+            Err(e) => json!({
+                "path": state_path.display().to_string(),
+                "error": e.to_string(),
+            }),
+        }
+    } else {
+        Value::Null
+    };
+
+    let budgets = match ops.config.as_ref() {
+        Some(cfg) => cfg
+            .budgets
+            .iter()
+            .map(|b| {
+                let usage_usd = match b.scope {
+                    BudgetScope::Company => Some(spend_total_usd),
+                    BudgetScope::Role => b.role_id.as_ref().and_then(|rid| {
+                        spend_by_role
+                            .iter()
+                            .find_map(|(role_id, amount)| (role_id == rid).then_some(*amount))
+                    }),
+                };
+                let utilization = usage_usd.map(|used| {
+                    if b.cap_monthly <= 0.0 {
+                        0.0
+                    } else {
+                        (used / b.cap_monthly).max(0.0)
+                    }
+                });
+                json!({
+                    "id": b.id,
+                    "scope": b.scope,
+                    "role_id": b.role_id,
+                    "kind": b.kind,
+                    "cap_monthly": b.cap_monthly,
+                    "hard_stop": b.hard_stop,
+                    "usage_usd": usage_usd,
+                    "utilization": utilization,
+                    "over_cap": utilization.map(|u| u >= 1.0),
+                    "enforcement_ready": matches!(b.scope, BudgetScope::Company) || usage_usd.is_some(),
+                })
+            })
+            .collect::<Vec<_>>(),
+        None => Vec::new(),
+    };
+
+    Ok(Json(json!({
+        "company": company,
+        "ops_config": {
+            "loaded": ops.config.is_some(),
+            "path": ops.path,
+            "error": ops.error,
+            "summary": ops.summary,
+        },
+        "profile": profile,
+        "overview": {
+            "goals_total": goals_total,
+            "tasks_total": tasks_total,
+            "tasks_open": tasks_open,
+            "tasks_requires_human": tasks_requires_human,
+            "agents_total": agents_total,
+            "spend_total_usd": spend_total_usd,
+            "month": format!("{:04}-{:02}", Utc::now().year(), Utc::now().month()),
+        },
+        "budgets": budgets,
+        "heartbeats": {
+            "configured": ops.heartbeats,
+            "runtime_state": heartbeat_runtime,
+        },
+        "tickets": ops.tickets,
+        "ticket_sync": ticket_sync,
+        "org": ops.org,
+        "governance_recent": governance_recent,
+        "spend": {
+            "total_usd": spend_total_usd,
+            "by_kind": spend_rows.iter().map(|(kind, amount)| json!({
+                "kind": kind,
+                "amount_usd": amount,
+            })).collect::<Vec<_>>(),
+            "by_agent_ref": spend_by_agent.iter().map(|(agent_ref, amount)| json!({
+                "agent_ref": agent_ref,
+                "amount_usd": amount,
+            })).collect::<Vec<_>>(),
+        },
+        "audit": audit.payload,
+        "roi": {
+            "avg_cycle_time_hours_30d": avg_cycle_hours_30d,
+            "manual_interventions_per_task_7d": if active_tasks_7d <= 0 {
+                0.0
+            } else {
+                manual_interventions_7d as f64 / active_tasks_7d as f64
+            },
+            "retries_per_task_7d": if active_tasks_7d <= 0 {
+                0.0
+            } else {
+                retries_7d as f64 / active_tasks_7d as f64
+            },
+            "tasks_closed_per_day_14d": tasks_closed_14d as f64 / 14.0,
+            "tasks_created_7d": active_tasks_7d,
+            "manual_interventions_7d": manual_interventions_7d,
+            "retries_7d": retries_7d,
+        },
+        "universality": {
+            "profile_size_tier": profile_size_tier,
+            "profile_business_model": profile_business_model,
+            "time_to_first_value_hours": first_completed_hours,
+            "setup_completion_rate": setup_completion_rate,
+            "template_adoption_events_30d": template_events_30d,
+            "cost_per_resolved_operation": cost_per_resolved_operation,
+        },
+        "integration_status": {
+            "agent_budget_enforcement": {
+                "configured": ops.config.as_ref().map(|c| !c.budgets.is_empty()).unwrap_or(false),
+                "hard_stop_budget_present": budgets.iter().any(|b| b.get("hard_stop").and_then(|v| v.as_bool()).unwrap_or(false)),
+                "company_budget_usage_available": !budgets.is_empty(),
+            },
+            "heartbeat_scheduler": {
+                "configured": ops.config.as_ref().map(|c| !c.heartbeats.is_empty()).unwrap_or(false),
+                "runtime_present": true,
+            },
+            "task_ticket_runtime": {
+                "implemented": true,
+                "task_count": tasks_total,
+            },
+            "org_chart_role_model": {
+                "configured": !ops.org.is_null(),
+                "agents_total": agents_total,
+            },
+            "governance_layer": {
+                "implemented": true,
+                "recent_events": governance_recent.len(),
+            },
+            "multi_company_isolation": { "implemented": true },
+            "operator_ui": { "implemented": true },
+            "portable_company_templates": {
+                "workspace_home_configured": company.hsmii_home.is_some(),
+                "bundle_export_import": true,
+            },
+            "persistent_audit_views": {
+                "task_trail_available": audit.available,
+                "governance_events_available": true,
+                "spend_events_available": true,
+            },
+            "model_routing_policy": {
+                "auto_enabled": std::env::var("HSM_MODEL_ROUTING_AUTO")
+                    .ok()
+                    .map(|v| {
+                        let s = v.trim().to_ascii_lowercase();
+                        s == "1" || s == "true" || s == "yes" || s == "on"
+                    })
+                    .unwrap_or(true),
+                "policy_source": "llm_risk_routing",
+            },
+        },
+    })))
+}
+
+async fn export_company_json(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let bundle = export_bundle(pool, company_id).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(serde_json::to_value(&bundle).unwrap_or(json!({}))))
+}
+
+async fn import_company_bundle(
+    State(st): State<ConsoleState>,
+    Json(req): Json<ImportRequest>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let (id, governance) = run_import_bundle(pool, req).await.map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "company_id": id,
+            "message": "imported",
+            "bootstrap": { "governance": governance }
+        })),
+    ))
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Agent Chat — natural-language Company OS interface
+// POST /api/company/companies/{company_id}/agent-chat
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct AgentChatBody {
+    /// The user's natural-language message.
+    message: String,
+    /// Legacy caller claim. Accepted for wire compatibility but never used as authority.
+    #[serde(default, rename = "actor")]
+    _actor: String,
+    /// Optional thread ID for conversational continuity. If omitted, a new thread is created
+    /// and returned in the response. Pass the returned `thread_id` on subsequent messages
+    /// to maintain conversation history as context.
+    #[serde(default)]
+    thread_id: Option<Uuid>,
+}
+
+/// Build a company-level context prefix for agent-chat (no task_id required).
+/// Mirrors `build_worker_context_prefix` but scoped to the company, not a task.
+async fn build_company_chat_context(pool: &PgPool, company_id: Uuid, actor: &str) -> String {
+    let mut out = String::with_capacity(4096);
+
+    // Company context markdown
+    if let Ok(Some(md)) = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT context_markdown FROM companies WHERE id = $1",
+    )
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    {
+        if let Some(md) = md.filter(|s| !s.trim().is_empty()) {
+            out.push_str("## Company context\n\n");
+            let truncated: String = md.chars().take(1500).collect();
+            out.push_str(&truncated);
+            if md.chars().count() > 1500 {
+                out.push_str("\n\n*(context continues)*");
+            }
+            out.push_str("\n\n");
+        }
+    }
+
+    #[derive(sqlx::FromRow)]
+    struct ContextMapRow {
+        title: String,
+        body: String,
+        summary_l1: Option<String>,
+    }
+    if let Ok(rows) = sqlx::query_as::<_, ContextMapRow>(
+        r#"SELECT title, body, summary_l1
+           FROM company_memory_entries
+           WHERE company_id = $1
+             AND scope = 'shared'
+             AND is_latest = true
+             AND artifact_type = 'context_map'
+           ORDER BY CASE WHEN kind = 'broadcast' THEN 0 ELSE 1 END, updated_at DESC
+           LIMIT 4"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    {
+        if !rows.is_empty() {
+            out.push_str("## Context map (orientation cache)\n\n");
+            out.push_str(
+                "Compact reusable map of this recurring company context. Use it to orient first; verify details with tools/memory before acting.\n\n",
+            );
+            for row in &rows {
+                let body = row
+                    .summary_l1
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&row.body);
+                let snippet: String = body.chars().take(900).collect();
+                out.push_str(&format!("### {}\n{}\n\n", row.title, snippet.trim()));
+            }
+        }
+    }
+
+    // Active goals
+    #[derive(sqlx::FromRow)]
+    struct ChatGoalRow {
+        title: String,
+        status: String,
+        parent_goal_id: Option<Uuid>,
+    }
+    if let Ok(goals) = sqlx::query_as::<_, ChatGoalRow>(
+        "SELECT title, status, parent_goal_id FROM goals WHERE company_id = $1
+         ORDER BY sort_order, created_at LIMIT 20",
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    {
+        if !goals.is_empty() {
+            out.push_str("## Company goals\n\n");
+            for g in &goals {
+                let indent = if g.parent_goal_id.is_some() {
+                    "  - "
+                } else {
+                    "- "
+                };
+                out.push_str(&format!("{indent}[{}] {}\n", g.status, g.title));
+            }
+            out.push('\n');
+        }
+    }
+
+    // Team roster with current task assignments (single query via correlated subquery)
+    #[derive(sqlx::FromRow)]
+    struct ChatAgentRow {
+        name: String,
+        role: String,
+        title: Option<String>,
+        current_task: Option<String>,
+    }
+    if let Ok(agents) = sqlx::query_as::<_, ChatAgentRow>(
+        r#"SELECT a.name, a.role, a.title,
+                  (SELECT t.title FROM tasks t
+                   WHERE t.company_id = $1 AND t.checked_out_by = a.name
+                     AND t.state NOT IN ('done','closed','cancelled')
+                   LIMIT 1) AS current_task
+           FROM company_agents a
+           WHERE a.company_id = $1 AND a.status = 'active'
+           ORDER BY a.sort_order, a.name LIMIT 20"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    {
+        if !agents.is_empty() {
+            out.push_str("## Team roster\n\n");
+            for ag in &agents {
+                let display = ag
+                    .title
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&ag.role);
+                if let Some(t) = &ag.current_task {
+                    out.push_str(&format!(
+                        "- **{}** ({}) — working on: *{}*\n",
+                        ag.name, display, t
+                    ));
+                } else {
+                    out.push_str(&format!("- **{}** ({}) — available\n", ag.name, display));
+                }
+            }
+            out.push('\n');
+        }
+    }
+
+    // Open / in-progress task snapshot
+    #[derive(sqlx::FromRow)]
+    struct ChatTaskRow {
+        title: String,
+        state: String,
+        checked_out_by: Option<String>,
+    }
+    if let Ok(tasks) = sqlx::query_as::<_, ChatTaskRow>(
+        "SELECT title, state, checked_out_by FROM tasks
+         WHERE company_id = $1 AND state IN ('open','in_progress')
+         ORDER BY priority DESC, created_at LIMIT 15",
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    {
+        if !tasks.is_empty() {
+            out.push_str("## Open / in-progress tasks\n\n");
+            for t in &tasks {
+                let agent = t
+                    .checked_out_by
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("unassigned");
+                out.push_str(&format!("- [{}] {} (agent: {})\n", t.state, t.title, agent));
+            }
+            out.push('\n');
+        }
+    }
+
+    // Company skills brief
+    #[derive(sqlx::FromRow)]
+    struct ChatSkillRow {
+        slug: String,
+        description: String,
+    }
+    if let Ok(skills) = sqlx::query_as::<_, ChatSkillRow>(
+        "SELECT slug, LEFT(description, 80) as description FROM company_skills
+         WHERE company_id = $1 ORDER BY slug LIMIT 12",
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    {
+        if !skills.is_empty() {
+            out.push_str("## Available skills\n\n");
+            for s in &skills {
+                out.push_str(&format!("- `{}`: {}\n", s.slug, s.description));
+            }
+            out.push('\n');
+        }
+    }
+
+    out.push_str(company_os_clarification_policy_markdown());
+
+    // Identity + tool directory
+    out.push_str(&format!(
+        "## Your identity\n\n\
+         - **Actor (you)**: {actor}\n\
+         - **company_id**: {company_id}\n\n\
+         When calling any company OS tool always pass `company_id` = `{company_id}` explicitly.\n\n\
+         ## Available company OS tools\n\n\
+         - `company_list_tasks` — list open/in-progress tasks (add state/agent filters)\n\
+         - `company_create_task` — create a task and optionally assign it via `checked_out_by`\n\
+         - `company_update_task` — change task state or append a stigmergic context note\n\
+         - `company_memory_search` — search company shared memory pool\n\
+         - `company_memory_append` — write to shared or private memory\n\
+         - `company_task_requires_human` — escalate a task to the human inbox\n\
+         - `company_tool_discover` / `company_tool_describe` / `company_tool_call` — tool catalog\n\
+         - `company_tools_batch` — fan out multiple independent company tool calls in one round-trip (parallel by default)\n\
+         - `execute_tools_batch` — fan out multiple registered tools (company + general) in one round-trip\n\
+         - Plus 60+ general tools: bash, read_file, write_file, web_search, git_*, http_request, …\n\n",
+    ));
+
+    out
+}
+
+/// POST /api/company/companies/{company_id}/agent-chat
+///
+/// Natural-language Company OS interface. Send any message — the agent has
+/// full tool access and company awareness. Examples:
+///
+/// - "What tasks are open for the marketing agent?"
+/// - "Create a task for the CTO agent to review the API spec"
+/// - "Search company memory for our onboarding policy"
+/// - "Mark task <id> as done and leave a note for the next agent"
+async fn post_agent_chat(
+    Path(company_id): Path<Uuid>,
+    State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Json(body): Json<AgentChatBody>,
+) -> impl IntoResponse {
+    let message = body.message.trim().to_string();
+    if message.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "message is required" })),
+        )
+            .into_response();
+    }
+
+    let Some(ref pool) = st.company_db else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(
+                json!({ "error": "company database not configured (HSM_COMPANY_OS_DATABASE_URL)" }),
+            ),
+        )
+            .into_response();
+    };
+
+    // AgentChat can create tasks, write memory, and execute tools, so transport
+    // bearer access is not authority. Resolve one company-bound principal at
+    // admission and discard the caller's free-text actor claim.
+    let admission_id = Uuid::new_v4();
+    let mut auth_tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("agent-chat authorization failed: {error}")})),
+            )
+                .into_response();
+        }
+    };
+    let (actor, governance) = match super::tool_catalog::require_governed_principal_tx(
+        &mut auth_tx,
+        company_id,
+        &headers,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await
+    {
+        Ok(authority) => authority,
+        Err((status, body)) => return (status, body).into_response(),
+    };
+    if let Err((status, body)) = super::tool_catalog::record_governed_receipt_tx(
+        &mut auth_tx,
+        company_id,
+        &actor,
+        "agent_chat_admitted",
+        "agent_chat_admission",
+        &admission_id.to_string(),
+        json!({"thread_id": body.thread_id, "message_bytes": message.len()}),
+        &governance,
+    )
+    .await
+    {
+        return (status, body).into_response();
+    }
+    if let Err(error) = auth_tx.commit().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("agent-chat authorization commit failed: {error}")})),
+        )
+            .into_response();
+    }
+
+    // ── Canonical identity resolution ────────────────────────────────────────
+    // Resolve the actor string to a stable internal_user_id before creating any
+    // thread or task records so the same person is never split across channels.
+    let (provider, provider_user_id) = crate::company_os::identity::parse_actor(&actor);
+    let canonical_user_id = crate::company_os::identity::resolve_identity(
+        pool,
+        company_id,
+        provider,
+        provider_user_id,
+        None,
+        None,
+    )
+    .await
+    .ok(); // non-fatal: fall back to string actor if identity table doesn't exist yet
+
+    // ── Thread continuity ────────────────────────────────────────────────────
+    let thread_id = match body.thread_id {
+        Some(tid) => {
+            let belongs_to_company: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM chat_threads WHERE id=$1 AND company_id=$2)",
+            )
+            .bind(tid)
+            .bind(company_id)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(false);
+            if !belongs_to_company {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({"error":"chat thread not found for company"})),
+                )
+                    .into_response();
+            }
+            tid
+        }
+        None => {
+            let with_canonical = sqlx::query_scalar::<_, Uuid>(
+                r#"INSERT INTO chat_threads (company_id, actor, canonical_user_id)
+                   VALUES ($1, $2, $3) RETURNING id"#,
+            )
+            .bind(company_id)
+            .bind(&actor)
+            .bind(canonical_user_id)
+            .fetch_one(pool)
+            .await;
+            // Fallback: canonical_user_id column may not exist in older deploys
+            match with_canonical {
+                Ok(id) => id,
+                Err(_) => {
+                    match sqlx::query_scalar::<_, Uuid>(
+                        "INSERT INTO chat_threads (company_id, actor) VALUES ($1, $2) RETURNING id",
+                    )
+                    .bind(company_id)
+                    .bind(&actor)
+                    .fetch_one(pool)
+                    .await
+                    {
+                        Ok(id) => id,
+                        Err(e) => {
+                            return (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                Json(json!({ "error": format!("failed to create chat thread: {e}") })),
+                            )
+                                .into_response();
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    // Load prior turns (last 20) as context
+    #[derive(sqlx::FromRow)]
+    struct ThreadMsg {
+        role: String,
+        content: String,
+    }
+    let prior = sqlx::query_as::<_, ThreadMsg>(
+        r#"SELECT role, content FROM chat_thread_messages
+           WHERE thread_id=$1 ORDER BY created_at ASC LIMIT 20"#,
+    )
+    .bind(thread_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let agent_history: Vec<(String, String)> = prior
+        .iter()
+        .filter(|message| message.role == "user" || message.role == "assistant")
+        .map(|message| (message.role.clone(), message.content.clone()))
+        .collect();
+
+    // Store user message immediately (before agent runs, so it's always recorded)
+    let _ = sqlx::query(
+        r#"INSERT INTO chat_thread_messages (thread_id, role, content) VALUES ($1, 'user', $2)"#,
+    )
+    .bind(thread_id)
+    .bind(&message)
+    .execute(pool)
+    .await;
+
+    let run_id = Uuid::new_v4();
+    let bearer_sha = hash_bearer_for_audit(&headers);
+    let _llm_permit = match st.llm_gateway_run_sem.clone().acquire_owned().await {
+        Ok(p) => p,
+        Err(_) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": "too many concurrent LLM gateway runs; retry shortly",
+                    "thread_id": thread_id,
+                })),
+            )
+                .into_response();
+        }
+    };
+    let (_gw_guard, _) = match self::model_gateway::enter_company_llm_scope(
+        pool,
+        st.company_db_executor.as_ref(),
+        company_id,
+        Some(thread_id),
+        None,
+        run_id,
+        bearer_sha,
+        None,
+        None,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({ "error": e, "thread_id": thread_id })),
+            )
+                .into_response();
+        }
+    };
+
+    let trace_route =
+        trace_router::route_worker_path(Some(pool), Some(company_id), &message, None, None).await;
+    trace_router::log_decision(
+        pool,
+        company_id,
+        &trace_route,
+        None,
+        Some(run_id),
+        None,
+        "agent-chat",
+    )
+    .await;
+
+    // Build rich company context prefix
+    let context = build_company_chat_context(pool, company_id, &actor).await;
+
+    // Prefix with /agent so handle_message always fires the Agent Loop.
+    let prompt_raw = format!("/agent {context}\n---\n\n## Message from {actor}\n\n{message}");
+    let (prompt, controller_stats) = apply_typed_combinator_controller(&prompt_raw);
+    tracing::info!(
+        target: "hsm_typed_controller",
+        company_id = %company_id,
+        actor = %actor,
+        thread_id = %thread_id,
+        applied = controller_stats.applied,
+        original_chars = controller_stats.original_chars,
+        reduced_chars = controller_stats.reduced_chars,
+        chunk_count = controller_stats.chunk_count,
+        kept_chunks = controller_stats.kept_chunks,
+        "{}", controller_stats.summary()
+    );
+    let _ = sqlx::query(
+        r#"INSERT INTO chat_thread_messages (thread_id, role, content)
+           VALUES ($1, 'system', $2)"#,
+    )
+    .bind(thread_id)
+    .bind(format!(
+        "[typed-controller] plan=Split->Filter->Reduce; {}",
+        controller_stats.summary()
+    ))
+    .execute(pool)
+    .await;
+
+    let pool_clone = pool.clone();
+
+    // Lazy-initialize the shared agent once per server process to avoid cold-init
+    // overhead on every request. Access is serialized by the mutex so concurrent
+    // chat messages are queued rather than each paying the full init cost.
+    // Each request resets chat_history to the real prior thread turns so the LLM
+    // sees them as first-class conversation context, not a text blob in the prompt.
+    let mut agent_guard = st.company_chat_agent.lock().await;
+    if agent_guard.is_none() {
+        match EnhancedPersonalAgent::initialize(&st.home).await {
+            Ok(a) => *agent_guard = Some(a),
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("agent init failed: {e}"), "thread_id": thread_id })),
+                )
+                    .into_response();
+            }
+        }
+    }
+    let agent = agent_guard.as_mut().unwrap();
+    trace_router::apply_frontier_model_to_agent(agent, &trace_route);
+    // Pre-seed real LLM conversation turns from the thread (skip system bookkeeping entries).
+    agent.chat_history = agent_history.clone();
+    if let Err(error) = super::prompt_receipts::start_agent_chat_run(
+        pool,
+        company_id,
+        run_id,
+        thread_id,
+        &actor,
+        &prompt,
+        &agent_history,
+    )
+    .await
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": format!("agent chat start receipt failed: {error}"),
+                "thread_id": thread_id,
+            })),
+        )
+            .into_response();
+    }
+    let result: Result<String, String> = {
+        let msg = crate::personal::gateway::Message {
+            id: format!("chat-{}", uuid::Uuid::new_v4()),
+            platform: crate::personal::gateway::Platform::Web,
+            channel_id: format!("company-os-chat-{company_id}"),
+            channel_name: Some("company-os-chat".to_string()),
+            user_id: actor.clone(),
+            user_name: actor.clone(),
+            content: prompt,
+            timestamp: Utc::now(),
+            attachments: Vec::new(),
+            reply_to: None,
+            thread_workspace_root: None,
+        };
+        let agent_timeout_secs = operator_worker_timeout_secs();
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(agent_timeout_secs),
+            agent.handle_message(msg),
+        )
+        .await
+        {
+            Ok(Ok(reply)) => Ok(reply),
+            Ok(Err(e)) => Err(format!("agent error: {e}")),
+            Err(_) => Err(format!("agent timed out after {agent_timeout_secs}s")),
+        }
+    };
+    drop(agent_guard);
+
+    match result {
+        Ok(reply) => {
+            if let Err(error) =
+                super::prompt_receipts::settle_agent_chat_run(pool, company_id, run_id, "success")
+                    .await
+            {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": format!("agent chat success receipt failed: {error}"),
+                        "thread_id": thread_id,
+                    })),
+                )
+                    .into_response();
+            }
+            // Store assistant reply and update thread timestamp
+            let _ = sqlx::query(
+                r#"INSERT INTO chat_thread_messages (thread_id, role, content)
+                   VALUES ($1, 'assistant', $2)"#,
+            )
+            .bind(thread_id)
+            .bind(&reply)
+            .execute(&pool_clone)
+            .await;
+            let _ = sqlx::query("UPDATE chat_threads SET updated_at=now() WHERE id=$1")
+                .bind(thread_id)
+                .execute(&pool_clone)
+                .await;
+
+            Json(json!({
+                "reply": reply,
+                "actor": actor,
+                "company_id": company_id,
+                "thread_id": thread_id,
+                "typed_controller": {
+                    "plan": "Split -> Filter -> Reduce",
+                    "summary": controller_stats.summary(),
+                    "applied": controller_stats.applied,
+                    "original_chars": controller_stats.original_chars,
+                    "reduced_chars": controller_stats.reduced_chars,
+                    "chunk_count": controller_stats.chunk_count,
+                    "kept_chunks": controller_stats.kept_chunks,
+                }
+            }))
+            .into_response()
+        }
+        Err(e) => {
+            if let Err(error) =
+                super::prompt_receipts::settle_agent_chat_run(pool, company_id, run_id, "error")
+                    .await
+            {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": format!(
+                            "agent chat failed ({e}) and its terminal receipt failed: {error}"
+                        ),
+                        "thread_id": thread_id,
+                    })),
+                )
+                    .into_response();
+            }
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e, "thread_id": thread_id })),
+            )
+                .into_response()
+        }
+    }
+}
