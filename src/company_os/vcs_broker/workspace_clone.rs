@@ -738,9 +738,9 @@ fn is_governed_workspace_slug(slug: &str) -> bool {
 pub enum WorkspaceCloneBackend {
     /// APFS `clonefile(2)`: a single-syscall, O(metadata) whole-tree clone.
     AppleClonefile,
-    /// Linux reflink (`FICLONE`): O(metadata) per file on XFS/BTRFS/ext4. A
-    /// later, Linux-verifiable slice; today non-macOS degrades to
-    /// [`Self::RecursiveCopy`].
+    /// Linux reflink (`FICLONE`): O(metadata) per regular file on filesystems
+    /// that implement clone ioctls (including XFS and BTRFS; ext4 support is
+    /// kernel/filesystem dependent).
     LinuxReflink,
     /// Universal recursive copy: the always-available fallback when no native
     /// copy-on-write primitive applies, or when one is forced for coverage.
@@ -770,7 +770,8 @@ impl WorkspaceCloneBackend {
 ///
 /// Fixed probe order ("never assume"):
 ///   1. APFS `clonefile(2)` on macOS — the whole tree in one syscall.
-///   2. Linux reflink — a later slice; today non-macOS falls through to (3).
+///   2. Linux `FICLONE` reflink — each regular file is cloned while the shared
+///      validated traversal recreates directories and contained symlinks.
 ///   3. Recursive copy — the universal fallback ([`copy_broker_content_tree`]),
 ///      which re-applies the entry/byte budget and symlink-containment rules.
 ///
@@ -852,13 +853,113 @@ fn try_native_workspace_clone(
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(target_os = "linux", test))]
+fn linux_reflink_errno_is_fallback(errno: libc::c_int) -> bool {
+    matches!(
+        errno,
+        libc::EOPNOTSUPP | libc::EXDEV | libc::ENOTTY | libc::EINVAL
+    )
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn try_linux_reflink_workspace_clone(
+    source: &Path,
+    destination: &Path,
+) -> Result<Option<WorkspaceCloneBackend>, String> {
+    // Linux _IOW(0x94, 9, int), defined by linux/fs.h as FICLONE. Keep the
+    // value local to this Linux-only implementation: this ioctl ABI is not a
+    // portable Unix interface.
+    const FICLONE_IOCTL: libc::c_ulong = 0x4004_9409;
+
+    std::fs::create_dir(destination)
+        .map_err(|error| format!("VCS broker Linux reflink root creation failed: {error}"))?;
+    if let Err(error) =
+        std::fs::set_permissions(destination, std::fs::Permissions::from_mode(0o700))
+    {
+        let _ = std::fs::remove_dir_all(destination);
+        return Err(format!(
+            "VCS broker Linux reflink root permissions failed: {error}"
+        ));
+    }
+
+    let mut budget = BrokerContentBudget::default();
+    let mut unsupported = false;
+    let mut reflinked_files = 0usize;
+    let copy_result = copy_broker_content_tree_with(
+        source,
+        source,
+        destination,
+        &mut budget,
+        &mut |source_path, destination_path| {
+            let source_file = std::fs::File::open(source_path)
+                .map_err(|error| format!("VCS broker Linux reflink source open failed: {error}"))?;
+            let destination_file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(destination_path)
+                .map_err(|error| {
+                    format!("VCS broker Linux reflink destination open failed: {error}")
+                })?;
+            let result = unsafe {
+                libc::ioctl(
+                    destination_file.as_raw_fd(),
+                    FICLONE_IOCTL,
+                    source_file.as_raw_fd(),
+                )
+            };
+            if result == 0 {
+                reflinked_files += 1;
+                return Ok(());
+            }
+            let error = std::io::Error::last_os_error();
+            if error
+                .raw_os_error()
+                .is_some_and(linux_reflink_errno_is_fallback)
+            {
+                unsupported = true;
+            }
+            Err(format!("VCS broker Linux FICLONE failed: {error}"))
+        },
+    );
+
+    match copy_result {
+        Ok(()) if reflinked_files > 0 => Ok(Some(WorkspaceCloneBackend::LinuxReflink)),
+        Ok(()) => {
+            // An empty/symlink-only tree did not actually probe FICLONE. Do not
+            // emit a false native-backend receipt; the ordinary copy is cheap.
+            std::fs::remove_dir_all(destination).map_err(|error| {
+                format!("VCS broker empty Linux reflink probe cleanup failed: {error}")
+            })?;
+            Ok(None)
+        }
+        Err(_) if unsupported => {
+            std::fs::remove_dir_all(destination).map_err(|error| {
+                format!("VCS broker unsupported Linux reflink cleanup failed: {error}")
+            })?;
+            Ok(None)
+        }
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(destination);
+            Err(error)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn try_native_workspace_clone(
+    source: &Path,
+    destination: &Path,
+) -> Result<Option<WorkspaceCloneBackend>, String> {
+    try_linux_reflink_workspace_clone(source, destination)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn try_native_workspace_clone(
     _source: &Path,
     _destination: &Path,
 ) -> Result<Option<WorkspaceCloneBackend>, String> {
-    // Linux reflink (FICLONE) is a later, Linux-verifiable slice. Until then the
-    // universal recursive copy is the complete, correct behavior on this host.
+    // Other Unix hosts use the universal recursive copy.
     Ok(None)
 }
 
@@ -1325,6 +1426,32 @@ mod tests {
 
     fn effective_broker_identity() -> (u32, u32) {
         (unsafe { libc::geteuid() }, unsafe { libc::getegid() })
+    }
+
+    #[test]
+    fn linux_reflink_probe_degrades_only_for_unsupported_filesystems() {
+        for errno in [libc::EOPNOTSUPP, libc::EXDEV, libc::ENOTTY, libc::EINVAL] {
+            assert!(linux_reflink_errno_is_fallback(errno), "errno {errno}");
+        }
+        for errno in [libc::EIO, libc::EPERM, libc::ENOSPC, libc::EROFS] {
+            assert!(!linux_reflink_errno_is_fallback(errno), "errno {errno}");
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn linux_reflink_probe_cleans_up_after_hard_failure_on_this_host() {
+        let root = tempfile::tempdir().unwrap();
+        let (uid, gid) = effective_broker_identity();
+        let source = broker_private_source_tree(root.path(), uid, gid);
+        let destination = root.path().join("linux-probe");
+        let error = try_linux_reflink_workspace_clone(&source, &destination)
+            .expect_err("foreign ioctl is a hard failure on this host");
+        assert!(error.contains("FICLONE failed"), "{error}");
+        assert!(
+            !destination.exists(),
+            "hard failure must leave no partial tree"
+        );
     }
 
     /// A broker-private source content tree: a 0700 root holding a 0600 file and

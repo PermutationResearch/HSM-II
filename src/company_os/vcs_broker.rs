@@ -4497,6 +4497,29 @@ fn copy_broker_content_tree(
     destination: &Path,
     budget: &mut BrokerContentBudget,
 ) -> Result<(), String> {
+    copy_broker_content_tree_with(
+        content_root,
+        source,
+        destination,
+        budget,
+        &mut |source_path, destination_path| {
+            std::fs::copy(source_path, destination_path)
+                .map(|_| ())
+                .map_err(|error| format!("VCS broker content file copy failed: {error}"))
+        },
+    )
+}
+
+/// Shared validated content-tree traversal. Native CoW backends supply only
+/// the regular-file materializer; directory, symlink, budget, mode, sync, and
+/// forbidden-metadata handling stay identical to the universal copy path.
+fn copy_broker_content_tree_with(
+    content_root: &Path,
+    source: &Path,
+    destination: &Path,
+    budget: &mut BrokerContentBudget,
+    copy_file: &mut dyn FnMut(&Path, &Path) -> Result<(), String>,
+) -> Result<(), String> {
     let mut entries = std::fs::read_dir(source)
         .map_err(|error| format!("VCS broker content cannot be enumerated: {error}"))?
         .collect::<Result<Vec<_>, _>>()
@@ -4536,7 +4559,13 @@ fn copy_broker_content_tree(
                 .map_err(|error| format!("VCS broker content directory copy failed: {error}"))?;
             std::fs::set_permissions(&destination_path, std::fs::Permissions::from_mode(0o700))
                 .map_err(|error| format!("VCS broker content directory mode failed: {error}"))?;
-            copy_broker_content_tree(content_root, &source_path, &destination_path, budget)?;
+            copy_broker_content_tree_with(
+                content_root,
+                &source_path,
+                &destination_path,
+                budget,
+                copy_file,
+            )?;
             sync_directory(&destination_path)?;
         } else if metadata.is_file() {
             budget.bytes = budget
@@ -4546,8 +4575,7 @@ fn copy_broker_content_tree(
             if budget.bytes > VCS_BROKER_MAX_CONTENT_BYTES {
                 return Err("VCS broker content exceeds the byte limit".to_string());
             }
-            std::fs::copy(&source_path, &destination_path)
-                .map_err(|error| format!("VCS broker content file copy failed: {error}"))?;
+            copy_file(&source_path, &destination_path)?;
             let mode = if metadata.mode() & 0o111 == 0 {
                 0o600
             } else {
