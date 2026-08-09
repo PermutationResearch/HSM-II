@@ -13,6 +13,7 @@
 //! same invariants it did in the parent file.
 
 use super::*;
+mod linux_reflink;
 
 /// Evidence of a materialized copy-on-write workspace clone: its governed slug,
 /// the backend that served it, the content digest (proven equal to the parent
@@ -738,9 +739,9 @@ fn is_governed_workspace_slug(slug: &str) -> bool {
 pub enum WorkspaceCloneBackend {
     /// APFS `clonefile(2)`: a single-syscall, O(metadata) whole-tree clone.
     AppleClonefile,
-    /// Linux reflink (`FICLONE`): O(metadata) per file on XFS/BTRFS/ext4. A
-    /// later, Linux-verifiable slice; today non-macOS degrades to
-    /// [`Self::RecursiveCopy`].
+    /// Linux reflink (`FICLONE`): O(metadata) per regular file on filesystems
+    /// that implement clone ioctls (including XFS and BTRFS; ext4 support is
+    /// kernel/filesystem dependent).
     LinuxReflink,
     /// Universal recursive copy: the always-available fallback when no native
     /// copy-on-write primitive applies, or when one is forced for coverage.
@@ -770,7 +771,8 @@ impl WorkspaceCloneBackend {
 ///
 /// Fixed probe order ("never assume"):
 ///   1. APFS `clonefile(2)` on macOS — the whole tree in one syscall.
-///   2. Linux reflink — a later slice; today non-macOS falls through to (3).
+///   2. Linux `FICLONE` reflink — each regular file is cloned while the shared
+///      validated traversal recreates directories and contained symlinks.
 ///   3. Recursive copy — the universal fallback ([`copy_broker_content_tree`]),
 ///      which re-applies the entry/byte budget and symlink-containment rules.
 ///
@@ -852,13 +854,33 @@ fn try_native_workspace_clone(
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(target_os = "linux", test))]
+fn linux_reflink_errno_is_fallback(errno: libc::c_int) -> bool {
+    linux_reflink::linux_reflink_errno_is_fallback(errno)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn try_linux_reflink_workspace_clone(
+    source: &Path,
+    destination: &Path,
+) -> Result<Option<WorkspaceCloneBackend>, String> {
+    linux_reflink::try_linux_reflink_workspace_clone(source, destination)
+}
+
+#[cfg(target_os = "linux")]
+fn try_native_workspace_clone(
+    source: &Path,
+    destination: &Path,
+) -> Result<Option<WorkspaceCloneBackend>, String> {
+    linux_reflink::try_linux_reflink_workspace_clone(source, destination)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn try_native_workspace_clone(
     _source: &Path,
     _destination: &Path,
 ) -> Result<Option<WorkspaceCloneBackend>, String> {
-    // Linux reflink (FICLONE) is a later, Linux-verifiable slice. Until then the
-    // universal recursive copy is the complete, correct behavior on this host.
+    // Other Unix hosts use the universal recursive copy.
     Ok(None)
 }
 

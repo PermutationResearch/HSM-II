@@ -11,6 +11,38 @@ fn effective_broker_identity() -> (u32, u32) {
     (unsafe { libc::geteuid() }, unsafe { libc::getegid() })
 }
 
+#[test]
+fn linux_reflink_probe_degrades_only_for_unsupported_filesystems() {
+    for errno in [libc::EOPNOTSUPP, libc::EXDEV, libc::ENOTTY, libc::EINVAL] {
+        assert!(
+            super::linux_reflink_errno_is_fallback(errno),
+            "errno {errno}"
+        );
+    }
+    for errno in [libc::EIO, libc::EPERM, libc::ENOSPC, libc::EROFS] {
+        assert!(
+            !super::linux_reflink_errno_is_fallback(errno),
+            "errno {errno}"
+        );
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn linux_reflink_probe_cleans_up_after_hard_failure_on_this_host() {
+    let root = tempfile::tempdir().unwrap();
+    let (uid, gid) = effective_broker_identity();
+    let source = broker_private_source_tree(root.path(), uid, gid);
+    let destination = root.path().join("linux-probe");
+    let error = super::try_linux_reflink_workspace_clone(&source, &destination)
+        .expect_err("foreign ioctl is a hard failure on this host");
+    assert!(error.contains("FICLONE failed"), "{error}");
+    assert!(
+        !destination.exists(),
+        "hard failure must leave no partial tree"
+    );
+}
+
 /// A broker-private source content tree: a 0700 root holding a 0600 file and
 /// a nested 0700 directory with its own 0600 file.
 fn broker_private_source_tree(root: &Path, uid: u32, gid: u32) -> PathBuf {
