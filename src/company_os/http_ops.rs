@@ -1220,19 +1220,8 @@ async fn admit_company_mutation_guard(
         }
     }
     let candidates = sqlx::query(
-        r#"SELECT t.company_id,t.id AS token_id,t.principal
-           FROM company_principal_tokens t
-           WHERE t.token_hash=$1 AND t.status='active'
-             AND (t.expires_at IS NULL OR t.expires_at>clock_timestamp())
-             AND (
-               (t.principal_kind='company_agent' AND EXISTS (
-                 SELECT 1 FROM company_agents a WHERE a.company_id=t.company_id
-                   AND a.id=t.principal_id AND a.name=t.principal AND a.status='active'))
-               OR (t.principal_kind='agent_binding' AND EXISTS (
-                 SELECT 1 FROM agent_bindings b WHERE b.company_id=t.company_id
-                   AND b.id=t.principal_id AND b.label=t.principal AND b.status='active'))
-             )
-           LIMIT 2"#,
+        r#"SELECT company_id,token_id,principal
+             FROM company_find_active_principal_token($1)"#,
     )
     .bind(token_hash)
     .fetch_all(&mut *tx)
