@@ -362,14 +362,16 @@ lifecycle envelope, durable external-effect settlement, authoritative
 provider-input ledgers, provider-resolution receipts, and tenant rollout APIs
 are now present. Promotion and rollback serialize across the whole
 tenant/extension rollout set; focused coverage includes double promotion,
-double rollback, and rollback racing promotion. The remaining slices are:
+double rollback, rollback racing promotion, concurrent readmission, trust
+generation drift, global kill-switch filtering, conformance expiry, and exact
+canary window/cohort boundaries. The remaining slices are:
 
 1. route new transports through the token-aware wrappers in
    `src/company_os/extension_host_dispatch.rs` (legacy in-process callers are
    retained only as a compatibility projection);
-2. expand adversarial rollout coverage for trust-generation drift, global
-   revocation/kill-switch races, conformance expiry, canary-window/cohort
-   boundaries, and re-admission under concurrent state changes;
+2. expand adversarial rollout coverage for concurrent registry revocation and
+   kill-switch activation during resolution/mint, plus full transport
+   conformance races;
 3. publish SDKs and the full cancellation, negotiation, resource-isolation,
    settlement, and upgrade/rollback conformance suites;
 4. after runtime-consolidation authorization, add HTTP/WebSocket and stdio
