@@ -24,6 +24,7 @@ members = [
     "crates/hsm-core",
     "crates/hsm-hashline",
     "crates/hsm-extension-sdk",
+    "crates/hsm-extension-wasi-runtime",
     "crates/hsm-session-mux",
     "native/company_os_native",
     "research/hsm-research",

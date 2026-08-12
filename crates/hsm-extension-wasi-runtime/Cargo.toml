@@ -1,0 +1,17 @@
+[package]
+name = "hsm-extension-wasi-runtime"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Fail-closed WASI Component sandbox for governed HSM extensions"
+documentation = "https://docs.rs/hsm-extension-wasi-runtime"
+readme = "README.md"
+
+[dependencies]
+hsm-extension-sdk = { version = "0.1.0", path = "../hsm-extension-sdk" }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+wasmtime = { version = "41.0.3", default-features = false, features = ["component-model", "cranelift", "runtime", "wat"] }
+
+[dev-dependencies]
+wat = "1"

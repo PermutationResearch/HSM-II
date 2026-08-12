@@ -5543,3 +5543,64 @@ left on device`, exit 101). They are not reported as green full runs.
 
 WASI remains absent. It requires a separate runtime-expansion record depending
 on the accepted transport slice and foundation gate before implementation.
+## PREFLIGHT - governed WASI foundation review and landing (2026-08-12)
+
+Goal: land an independently approved, pure-computation WASI Component
+foundation without activating it or absorbing concurrent shared-tree work.
+Risk 1: engine-wide cancellation interrupts a later invocation -> bind cancel
+to exact invocation and monotonic attempt identity and prove the stale race.
+Risk 2: documentation overstates the authority boundary -> reject imports at
+admission and keep mediated host imports explicitly incomplete.
+Risk 3: shared lock/index/task edits leak into the commit -> build and verify an
+isolated HEAD-derived candidate and update the branch atomically.
+Abort if: the slice exposes ambient WASI authority, bypasses the canonical
+lifecycle contract, cannot pass independent security review, or requires
+overwriting another session's changes.
+
+## OUTCOME - governed WASI Component foundation (2026-08-12)
+
+Added a separate opt-in `hsm-extension-wasi-runtime` crate without changing the
+default Company OS runtime. This first slice admits only WebAssembly Components
+whose root import set is empty and exposes one versioned WIT
+`handle(string) -> string` lifecycle boundary. It links no WASI interfaces or
+host functions, so the accepted authority ceiling is pure computation only;
+mediated Company OS host imports remain future work and the WASI Bead stays
+open.
+
+The runtime enforces a 4 MiB component admission limit; 256 KiB request and
+response limits; fuel, epoch, wall-time, memory, table, instance, and memory
+count limits; schema validation; and exact request/method/invocation response
+correlation. Cancellation is bound to the exact invocation ID plus a nonzero,
+strictly increasing runtime-local attempt generation. A stale delayed cancel
+cannot interrupt a later attempt, and active state becomes visible only after
+the Wasmtime store has armed its epoch deadline.
+
+Verification on the final reviewed source:
+
+- focused runtime unit tests: 11/11 passed, 0 failed, including admission-time
+  ambient-import rejection, prompt exact cancellation, stale A-to-B cancel
+  refusal, core-module rejection, fuel exhaustion, memory refusal, frame
+  bounds, malformed response rejection, and response correlation;
+- doc tests: passed, 0 tests;
+- strict package clippy (`--all-targets -- -D warnings`): passed;
+- offline dirty package listing: passed and included the README, WIT, and source;
+- scoped rustfmt and `git diff --check`: passed;
+- independent architecture/security re-review: APPROVE, with no remaining
+  security or lifecycle blockers; its sole wording nit was corrected;
+- shared-tree doctor: 0 fatal, with two unrelated warnings for the untracked
+  reputation migration and a workflow absent from the default branch.
+
+The first verification attempt stopped on rustfmt differences. A subsequent
+compile attempt exposed the sandbox-incompatible configured `sccache`, so final
+Rust checks ran with `RUSTC_WRAPPER` explicitly empty. One complete test command
+then passed all 11 unit tests but failed its zero-test rustdoc phase because the
+disk was full. Narrow `cargo clean -p hyper-stigmergy` removed 2.5 GiB of only
+the root package's rebuildable artifacts; the full 11-test plus doc-test command
+then passed. A `dsymutil` debug-info warning from the earlier disk pressure was
+observed, while the test executable and all assertions completed successfully.
+
+Acceptance remains deliberately incomplete: the crate is not wired into the
+production dispatcher, exposes no mediated host imports, and has not yet run
+the full lifecycle/cancellation conformance plus isolated PostgreSQL extension
+matrix as a production runtime. Do not close
+`hsm-governed-wasi-extension-runtime-efhm` until those governed slices pass.

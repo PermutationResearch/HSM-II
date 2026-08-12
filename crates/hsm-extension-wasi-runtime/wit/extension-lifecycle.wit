@@ -1,0 +1,7 @@
+package hsm:extension-lifecycle@1.0.0;
+
+/// Zero-ambient-authority pure computation boundary. The JSON strings are the
+/// canonical hsm.extension.lifecycle.v1 request and response envelopes.
+world extension {
+  export handle: func(request: string) -> string;
+}
