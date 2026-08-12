@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use tokio::time::{sleep, Duration, Instant};
 use tracing::{debug, info, warn};
 
+use company_os_core::deployment_profile::CompanyOsDeploymentProfile;
+
 use super::bundle::ToolBundle;
 use super::harness_gate::HarnessPolicyGate;
 use super::tool_permissions::ToolPermissionContext;
@@ -20,6 +22,9 @@ static ENV_MUTATION_EXECUTION: tokio::sync::Mutex<()> = tokio::sync::Mutex::cons
 /// Registry of all available tools
 pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
+    /// Immutable model-facing deployment profile. `None` means invalid configuration and denies
+    /// discovery and execution rather than silently restoring Operational authority.
+    model_tool_profile: Option<CompanyOsDeploymentProfile>,
     /// Tool execution timeout
     timeout: Duration,
     /// Borrowable usage snapshot retained for API compatibility.
@@ -1357,6 +1362,7 @@ impl ToolRegistry {
             .into_bytes();
         Self {
             tools: HashMap::new(),
+            model_tool_profile: CompanyOsDeploymentProfile::from_environment().ok(),
             timeout: Duration::from_secs(60),
             stats: HashMap::new(),
             gate: HarnessPolicyGate::new(permissions),
@@ -1380,6 +1386,7 @@ impl ToolRegistry {
     fn clone_for_parallel_child(&self) -> Self {
         Self {
             tools: self.tools.clone(),
+            model_tool_profile: self.model_tool_profile,
             timeout: self.timeout,
             stats: self.stats.clone(),
             gate: self.gate.clone(),
@@ -2039,18 +2046,21 @@ impl ToolRegistry {
 
     /// Get a tool by name
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        self.tools.get(name).cloned()
+        self.model_tool_permitted(name)
+            .then(|| self.tools.get(name).cloned())
+            .flatten()
     }
 
     /// Check if a tool exists
     pub fn has(&self, name: &str) -> bool {
-        self.tools.contains_key(name)
+        self.model_tool_permitted(name) && self.tools.contains_key(name)
     }
 
     /// List all available tools
     pub fn list_tools(&self) -> Vec<(&str, &str)> {
         self.tools
             .values()
+            .filter(|tool| self.model_tool_permitted(tool.name()))
             .map(|t| (t.name(), t.description()))
             .collect()
     }
@@ -2059,6 +2069,7 @@ impl ToolRegistry {
     pub fn get_schemas(&self) -> Vec<Value> {
         self.tools
             .values()
+            .filter(|tool| self.model_tool_permitted(tool.name()))
             .map(|t| {
                 let descriptor = t.descriptor();
                 serde_json::json!({
@@ -2082,6 +2093,16 @@ impl ToolRegistry {
 
     /// Execute a single tool call through the canonical policy, checkpoint, and deadline path.
     pub async fn execute(&mut self, call: ToolCall) -> ToolCallResult {
+        if !self.model_tool_permitted(&call.name) {
+            return ToolCallResult {
+                call,
+                output: ToolOutput::error(
+                    "Governed Analytics profile denied model tool; only the exact approved-query tool is available",
+                ),
+                duration_ms: 0,
+                timestamp: chrono::Utc::now(),
+            };
+        }
         let telemetry_parameters = redacted_tool_parameters(&call.name, &call.parameters);
         let tool_name = call.name.clone();
         let call_id = call.call_id.clone();
@@ -2109,6 +2130,11 @@ impl ToolRegistry {
             ),
         );
         result
+    }
+
+    fn model_tool_permitted(&self, tool_name: &str) -> bool {
+        self.model_tool_profile
+            .is_some_and(|profile| profile.permits_model_tool(tool_name))
     }
 
     async fn execute_inner(&mut self, call: ToolCall) -> ToolCallResult {

@@ -360,6 +360,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/mcp-servers", SCOPE_TOOLS),
     MutationScopeRule::contains("/sandbox-providers", SCOPE_TOOLS),
     MutationScopeRule::contains("/skills-store", SCOPE_TOOLS),
+    MutationScopeRule::contains("/governed-analytics", SCOPE_TOOLS),
     MutationScopeRule::contains("/schema-catalog", SCOPE_TOOLS),
     MutationScopeRule::contains("/rlm-tools", SCOPE_TOOLS),
     MutationScopeRule::contains("/openapi/", SCOPE_TOOLS),
@@ -480,6 +481,13 @@ fn mutation_scope(path: &str) -> &'static str {
 /// DML or durable external-effect claim in that same transaction. Anything not listed keeps the
 /// guard and its existing behaviour.
 const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
+    // Governed Analytics executes source SQL in a separate database-enforced read-only
+    // transaction, then owns one canonical SCOPE_TOOLS transaction that revalidates the
+    // principal and appends the immutable result receipt before anything is returned.
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/governed-analytics/query",
+    ),
     // Workflow frames own one transaction from the canonical SCOPE_TASKS lock
     // through exact admission revalidation, frame/approval DML, wake intent,
     // and commit. Registering them releases the central connection before the
@@ -753,7 +761,6 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/memory/artifacts/*/retry"),
     MutationRoutePattern::template("/api/company/companies/*/models/parity-probe"),
     MutationRoutePattern::template("/api/company/companies/*/promotion-experiments"),
-    MutationRoutePattern::template("/api/company/companies/*/schema-catalog/query"),
     MutationRoutePattern::template("/api/company/companies/*/schema-catalog/sources"),
     MutationRoutePattern::template("/api/company/companies/*/self-improvement/check-functions"),
     MutationRoutePattern::template("/api/company/companies/*/sentinel/baseline"),
@@ -1029,6 +1036,7 @@ fn handler_owns_admission(method: &str, path: &str) -> bool {
 /// A route that starts writing therefore breaks the gate before it can silently lose
 /// serialization.
 const NON_MUTATING_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
+    MutationRoutePattern::template("/api/company/companies/*/schema-catalog/query"),
     MutationRoutePattern::exact("/api/company/external-adapter/diagnose"),
     MutationRoutePattern::template("/api/company/companies/*/admission-control/policy/preview"),
     MutationRoutePattern::template("/api/company/companies/*/intelligence/db-preview"),

@@ -852,10 +852,27 @@ async fn safe_sql_query(
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<QueryBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let Some(ref pool) = st.company_db else {
+    if company_os_core::deployment_profile::CompanyOsDeploymentProfile::from_environment()
+        .map_err(|error| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": error.to_string() })),
+            )
+        })?
+        .requires_approved_analytics_queries()
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "raw SQL is disabled by the Governed Analytics deployment profile",
+                "required_endpoint": "governed-analytics/query",
+            })),
+        ));
+    }
+    let Some(ref read_only_pool) = st.company_db_read_only else {
         return Err(no_db());
     };
-    verify_company(pool, company_id).await?;
+    admission.require_company(company_id)?;
 
     validate_readonly_sql(&body.sql)
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
@@ -866,27 +883,18 @@ async fn safe_sql_query(
         .clamp(1, MAX_QUERY_LIMIT);
     let sql = ensure_limit(body.sql.trim(), limit);
 
-    let mut tx = pool.begin().await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": error.to_string() })),
-        )
-    })?;
-    admission.require_company(company_id)?;
-    super::http_api::lock_mutation_authority_tx(
+    let mut tx =
+        company_os_core::database::begin_read_only_tenant_transaction(read_only_pool, company_id)
+            .await
+            .map_err(db_err)?;
+    super::tool_catalog::require_governed_principal_read_only_tx(
         &mut tx,
         company_id,
-        super::work_package_governance::SCOPE_TOOLS,
-    )
-    .await?;
-    super::http_api::revalidate_mutation_admission_tx(
-        &mut tx,
         &headers,
-        &admission,
         super::work_package_governance::SCOPE_TOOLS,
     )
     .await?;
-    let (target_pool, source_label) = if let Some(sid) = body.source_id {
+    let source_label = if let Some(sid) = body.source_id {
         let kind: String = sqlx::query_scalar(
             "SELECT kind FROM schema_catalog_sources WHERE id = $1 AND company_id = $2",
         )
@@ -909,14 +917,14 @@ async fn safe_sql_query(
                 })),
             ));
         }
-        (pool.clone(), "company_os".to_string())
+        "company_os".to_string()
     } else {
-        (pool.clone(), "company_os".to_string())
+        "company_os".to_string()
     };
 
     let rows = tokio::time::timeout(
         std::time::Duration::from_secs(QUERY_TIMEOUT_SECS),
-        sqlx::query(&sql).fetch_all(&target_pool),
+        sqlx::query(&sql).fetch_all(&mut *tx),
     )
     .await
     .map_err(|_| {
@@ -959,7 +967,8 @@ async fn safe_sql_query(
         "limit": limit,
         "rows": out_rows,
         "safeguards": {
-            "read_only": true,
+            "read_only": "database_enforced_transaction",
+            "database_lane": "company_db_read_only",
             "max_rows": limit,
             "timeout_secs": QUERY_TIMEOUT_SECS,
         }

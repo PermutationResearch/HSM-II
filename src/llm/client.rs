@@ -117,6 +117,49 @@ struct ProviderSlot {
     base_url: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GovernedModelPolicy {
+    provider: String,
+    model_id: String,
+    model_version: String,
+}
+
+impl GovernedModelPolicy {
+    fn from_environment() -> Result<Option<Self>> {
+        use company_os_core::deployment_profile::CompanyOsDeploymentProfile;
+
+        let profile = CompanyOsDeploymentProfile::from_environment()
+            .map_err(|error| anyhow!(error.to_string()))?;
+        if profile != CompanyOsDeploymentProfile::GovernedAnalytics {
+            return Ok(None);
+        }
+        let provider = std::env::var("HSM_GOVERNED_ANALYTICS_MODEL_PROVIDER").unwrap_or_default();
+        let model_id = std::env::var("HSM_GOVERNED_ANALYTICS_MODEL_ID").unwrap_or_default();
+        let model_version =
+            std::env::var("HSM_GOVERNED_ANALYTICS_MODEL_VERSION").unwrap_or_default();
+        company_os_core::governed_analytics::ApprovedModelSelection {
+            provider: &provider,
+            model_id: &model_id,
+            model_version: &model_version,
+        }
+        .validate()
+        .map_err(|error| anyhow!("invalid Governed Analytics model policy: {error:?}"))?;
+        Ok(Some(Self {
+            provider: provider.trim().to_string(),
+            model_id: model_id.trim().to_string(),
+            model_version: model_version.trim().to_string(),
+        }))
+    }
+
+    fn selection(&self) -> company_os_core::governed_analytics::ApprovedModelSelection<'_> {
+        company_os_core::governed_analytics::ApprovedModelSelection {
+            provider: &self.provider,
+            model_id: &self.model_id,
+            model_version: &self.model_version,
+        }
+    }
+}
+
 /// LLM provider types
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LlmProvider {
@@ -528,6 +571,9 @@ pub struct LlmClient {
     providers: Vec<ProviderSlot>,
     retry_config: RetryConfig,
     default_model: String,
+    /// Immutable exact-model policy captured only for the Governed Analytics profile.
+    /// Operational clients retain their existing provider chain and substitutions.
+    governed_model_policy: Option<GovernedModelPolicy>,
     metrics: Arc<LlmMetrics>,
     /// Consecutive full-chain failures; opens breaker when ≥ threshold.
     breaker_failures: Arc<AtomicU32>,
@@ -605,6 +651,7 @@ impl LlmClient {
                 ..RetryConfig::default()
             },
             default_model: "test-model".to_string(),
+            governed_model_policy: None,
             metrics: Arc::new(LlmMetrics::default()),
             breaker_failures: Arc::new(AtomicU32::new(0)),
             breaker_open_until_ms: Arc::new(AtomicU64::new(0)),
@@ -626,14 +673,38 @@ impl LlmClient {
         }
     }
 
+    fn selected_provider_slots(&self) -> impl Iterator<Item = &ProviderSlot> {
+        self.providers.iter().filter(|slot| {
+            self.governed_model_policy
+                .as_ref()
+                .is_none_or(|policy| slot.label == policy.provider)
+        })
+    }
+
+    #[cfg(test)]
+    fn selected_provider_labels(&self) -> Vec<&'static str> {
+        self.selected_provider_slots()
+            .map(|slot| slot.label)
+            .collect()
+    }
+
     /// Create new LLM client from environment variables
     pub fn new() -> Result<Self> {
         let providers = LlmProvider::slots_from_env();
+        let governed_model_policy = GovernedModelPolicy::from_environment()?;
 
         if providers.is_empty() {
             return Err(anyhow!(
                 "No LLM providers configured. Set one of: OPENAI_API_KEY, OPENROUTER_API_KEY, ANTHROPIC_API_KEY, or OLLAMA_URL"
             ));
+        }
+        if let Some(policy) = governed_model_policy.as_ref() {
+            if !providers.iter().any(|slot| slot.label == policy.provider) {
+                return Err(anyhow!(
+                    "Governed Analytics selected provider {:?} is not configured",
+                    policy.provider
+                ));
+            }
         }
 
         info!(
@@ -664,6 +735,7 @@ impl LlmClient {
             retry_config: crate::llm::policy::retry_config_from_env(),
             default_model: std::env::var("DEFAULT_LLM_MODEL")
                 .unwrap_or_else(|_| crate::model_config::resolve_model_from_env("gpt-4o-mini")),
+            governed_model_policy,
             metrics: Arc::new(LlmMetrics::default()),
             breaker_failures: Arc::new(AtomicU32::new(0)),
             breaker_open_until_ms: Arc::new(AtomicU64::new(0)),
@@ -679,6 +751,14 @@ impl LlmClient {
     /// Send chat completion request with automatic failover
     #[instrument(skip(self, request))]
     pub async fn chat(&self, mut request: LlmRequest) -> Result<LlmResponse> {
+        if let Some(policy) = self.governed_model_policy.as_ref() {
+            policy
+                .selection()
+                .validate_request_model(&request.model)
+                .map_err(|error| {
+                    anyhow!("Governed Analytics model selection refused: {error:?}")
+                })?;
+        }
         let _llm_span = crate::harness::llm_chat_span(&request.model, None, None);
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -705,7 +785,11 @@ impl LlmClient {
         // The pre-cap request is also retained as `eval_cache_req_key` and used
         // to *store* the response on success, so the next identical call hits
         // the cache regardless of whether HSM_LLM_MAX_OUTPUT_TOKENS changes.
-        let eval_cache = crate::llm::eval_cache::EvalCache::from_env();
+        let eval_cache = if self.governed_model_policy.is_some() {
+            None
+        } else {
+            crate::llm::eval_cache::EvalCache::from_env()
+        };
         let eval_cache_req_key = eval_cache.as_ref().map(|_| request.clone());
         if let Some(ref c) = eval_cache {
             if let Some(hit) = c.lookup_any(&request.model, &request).await {
@@ -726,7 +810,7 @@ impl LlmClient {
         let mut last_error = None;
 
         // Try each provider in order
-        for slot in &self.providers {
+        for slot in self.selected_provider_slots() {
             match self
                 .try_provider(
                     request.clone(),
@@ -738,6 +822,16 @@ impl LlmClient {
                 .await
             {
                 Ok(response) => {
+                    if let Some(policy) = self.governed_model_policy.as_ref() {
+                        policy
+                            .selection()
+                            .validate_reported_model(&response.model)
+                            .map_err(|error| {
+                                anyhow!(
+                                    "Governed Analytics provider model mismatch; response refused: {error:?}"
+                                )
+                            })?;
+                    }
                     self.breaker_failures.store(0, Ordering::SeqCst);
                     let latency_ms = start.elapsed().as_millis() as u64;
                     let tokens = response.usage.total_tokens;
@@ -843,6 +937,11 @@ impl LlmClient {
     ) -> Result<
         Pin<Box<dyn Stream<Item = anyhow::Result<crate::llm::streaming::LlmStreamEvent>> + Send>>,
     > {
+        if self.governed_model_policy.is_some() {
+            return Err(anyhow!(
+                "streaming is disabled in Governed Analytics until exact provider-reported model identity can be receipt-bound"
+            ));
+        }
         let _llm_span = crate::harness::llm_chat_span(&request.model, None, None);
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1043,7 +1142,7 @@ impl LlmClient {
             }
             LlmProvider::Ollama => {
                 let url = format!("{}/api/chat", base_url);
-                let model = Self::ollama_model_id(&request.model);
+                let model = self.ollama_model_id(&request.model);
                 let body = json!({
                     "model": model,
                     "messages": request.messages.iter().map(|m| json!({
@@ -1209,8 +1308,11 @@ impl LlmClient {
     }
 
     /// If a cloud-only model id leaks into an Ollama call, swap to a local fallback.
-    fn ollama_model_id(model: &str) -> String {
+    fn ollama_model_id(&self, model: &str) -> String {
         let m = model.trim();
+        if self.governed_model_policy.is_some() {
+            return m.to_string();
+        }
         let lowered = m.to_ascii_lowercase();
         let looks_cloud = lowered.contains("claude")
             || lowered.contains("gpt-")
@@ -1359,7 +1461,7 @@ impl LlmClient {
         base_url: &str,
     ) -> Result<LlmResponse> {
         let url = format!("{}/api/chat", base_url);
-        let model = Self::ollama_model_id(&request.model);
+        let model = self.ollama_model_id(&request.model);
 
         let body = json!({
             "model": model,
@@ -1695,10 +1797,108 @@ mod tests {
             providers: Vec::<ProviderSlot>::new(),
             retry_config: RetryConfig::default(),
             default_model: "test".to_string(),
+            governed_model_policy: None,
             metrics: Arc::new(LlmMetrics::default()),
             breaker_failures: Arc::new(AtomicU32::new(0)),
             breaker_open_until_ms: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    #[test]
+    fn operational_clients_preserve_the_full_provider_chain() {
+        let mut client = test_client();
+        client.providers = vec![
+            ProviderSlot {
+                label: "openrouter",
+                transport: LlmProvider::OpenAi,
+                api_key: "test".to_string(),
+                base_url: "http://openrouter.invalid".to_string(),
+            },
+            ProviderSlot {
+                label: "ollama",
+                transport: LlmProvider::Ollama,
+                api_key: String::new(),
+                base_url: "http://ollama.invalid".to_string(),
+            },
+        ];
+
+        assert_eq!(
+            client.selected_provider_labels(),
+            vec!["openrouter", "ollama"]
+        );
+        assert_eq!(client.ollama_model_id("openai/gpt-5.2"), "qwen3.5:4b");
+    }
+
+    #[test]
+    fn governed_clients_select_only_the_exact_provider_and_never_rewrite_the_model() {
+        let mut client = test_client();
+        client.providers = vec![
+            ProviderSlot {
+                label: "openrouter",
+                transport: LlmProvider::OpenAi,
+                api_key: "test".to_string(),
+                base_url: "http://openrouter.invalid".to_string(),
+            },
+            ProviderSlot {
+                label: "ollama",
+                transport: LlmProvider::Ollama,
+                api_key: String::new(),
+                base_url: "http://ollama.invalid".to_string(),
+            },
+        ];
+        client.governed_model_policy = Some(GovernedModelPolicy {
+            provider: "openrouter".to_string(),
+            model_id: "openai/gpt-5.2-2026-07-01".to_string(),
+            model_version: "2026-07-01".to_string(),
+        });
+
+        assert_eq!(client.selected_provider_labels(), vec!["openrouter"]);
+        assert_eq!(
+            client.ollama_model_id("openai/gpt-5.2-2026-07-01"),
+            "openai/gpt-5.2-2026-07-01"
+        );
+    }
+
+    #[test]
+    fn governed_provider_slot_selection_preserves_duplicate_slot_order() {
+        let mut client = test_client();
+        client.providers = vec![
+            ProviderSlot {
+                label: "openrouter",
+                transport: LlmProvider::OpenAi,
+                api_key: "first".to_string(),
+                base_url: "http://first-openrouter.invalid".to_string(),
+            },
+            ProviderSlot {
+                label: "ollama",
+                transport: LlmProvider::Ollama,
+                api_key: String::new(),
+                base_url: "http://ollama.invalid".to_string(),
+            },
+            ProviderSlot {
+                label: "openrouter",
+                transport: LlmProvider::OpenAi,
+                api_key: "second".to_string(),
+                base_url: "http://second-openrouter.invalid".to_string(),
+            },
+        ];
+        client.governed_model_policy = Some(GovernedModelPolicy {
+            provider: "openrouter".to_string(),
+            model_id: "openai/gpt-5.2-2026-07-01".to_string(),
+            model_version: "2026-07-01".to_string(),
+        });
+
+        let selected: Vec<_> = client
+            .selected_provider_slots()
+            .map(|slot| slot.base_url.as_str())
+            .collect();
+        assert_eq!(
+            selected,
+            vec![
+                "http://first-openrouter.invalid",
+                "http://second-openrouter.invalid"
+            ]
+        );
     }
 
     /// Bead `hsm-airflow-primitives-nwy.5`: this call site's hand-rolled

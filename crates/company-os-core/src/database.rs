@@ -664,6 +664,27 @@ pub async fn begin_tenant_transaction<'a>(
     Ok(transaction)
 }
 
+/// Begin a database-enforced read-only transaction and install its tenant RLS context.
+///
+/// `SET TRANSACTION READ ONLY` is deliberately the first statement. PostgreSQL requires the
+/// transaction mode to be selected before ordinary queries, and executing caller-controlled
+/// analytical SQL on the pool after checking it in another transaction would leave a
+/// time-of-check/time-of-use gap (including writable functions invoked through `SELECT`).
+pub async fn begin_read_only_tenant_transaction<'a>(
+    pool: &'a PgPool,
+    company_id: Uuid,
+) -> Result<Transaction<'a, Postgres>, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *transaction)
+        .await?;
+    Ok(transaction)
+}
+
 #[cfg(test)]
 mod session_timeout_tests {
     use super::session_timeouts;
@@ -697,5 +718,68 @@ mod session_timeout_tests {
                 "{role} must bound idle-in-transaction time"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod read_only_tenant_transaction_tests {
+    use super::begin_read_only_tenant_transaction;
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    #[sqlx::test]
+    async fn side_effecting_select_is_rolled_back_by_database_policy(pool: PgPool) {
+        sqlx::query(
+            r#"CREATE FUNCTION company_set_tenant_context(tenant_id uuid) RETURNS void
+               LANGUAGE plpgsql AS $$
+               BEGIN
+                   PERFORM set_config('app.current_company_id', tenant_id::text, true);
+               END
+               $$"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("create tenant-context function");
+        sqlx::query("CREATE TABLE analytics_side_effect_probe(value integer NOT NULL)")
+            .execute(&pool)
+            .await
+            .expect("create side-effect table");
+        sqlx::query(
+            r#"CREATE FUNCTION analytics_mutating_probe() RETURNS integer
+               LANGUAGE plpgsql AS $$
+               BEGIN
+                   INSERT INTO analytics_side_effect_probe(value) VALUES (1);
+                   RETURN 1;
+               END
+               $$"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("create side-effecting function");
+
+        let mut tx = begin_read_only_tenant_transaction(&pool, Uuid::new_v4())
+            .await
+            .expect("begin read-only tenant transaction");
+        let error = sqlx::query_scalar::<_, i32>("SELECT analytics_mutating_probe()")
+            .fetch_one(&mut *tx)
+            .await
+            .expect_err("database must reject a write hidden behind SELECT");
+        assert!(
+            error
+                .as_database_error()
+                .is_some_and(|database| database.message().contains("read-only transaction")),
+            "unexpected database error: {error}"
+        );
+        tx.rollback().await.expect("rollback aborted transaction");
+
+        let side_effects: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM analytics_side_effect_probe")
+                .fetch_one(&pool)
+                .await
+                .expect("count side effects");
+        assert_eq!(
+            side_effects, 0,
+            "refused SELECT must not mutate the database"
+        );
     }
 }

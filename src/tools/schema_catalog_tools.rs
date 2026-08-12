@@ -15,6 +15,12 @@ fn schema_http_client() -> Client {
         .unwrap_or_else(|_| Client::new())
 }
 
+fn governed_analytics_profile() -> Result<bool, String> {
+    company_os_core::deployment_profile::CompanyOsDeploymentProfile::from_environment()
+        .map(|profile| profile.requires_approved_analytics_queries())
+        .map_err(|error| error.to_string())
+}
+
 async fn company_id_from_params(params: &mut Value) -> Result<String, String> {
     inject_company_tool_defaults(params);
     resolve_company_id_param(params).ok_or_else(|| {
@@ -251,20 +257,43 @@ impl Tool for CompanySqlQueryTool {
     }
 
     fn description(&self) -> &str {
-        "Read-only SQL on Company OS Postgres (SELECT/WITH/EXPLAIN; row limit + timeout). \
-         Use company_schema_search/describe first. POST …/schema-catalog/query."
+        match governed_analytics_profile() {
+            Ok(true) =>
+                "Execute an exact approved analytical query/version with governed parameters. \
+                 Returns only validated typed results plus a canonical receipt; raw SQL is forbidden.",
+            Ok(false) => "Read-only SQL on Company OS Postgres (SELECT/WITH/EXPLAIN; row limit + timeout). \
+                          Use company_schema_search/describe first. POST …/schema-catalog/query.",
+            Err(_) => "Unavailable: the Company OS deployment profile is invalid and must be corrected.",
+        }
     }
 
     fn parameters_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "company_id": { "type": "string" },
-                "sql": { "type": "string" },
-                "limit": { "type": "integer" }
-            },
-            "required": ["sql"]
-        })
+        match governed_analytics_profile() {
+            Ok(true) => json!({
+                "type": "object",
+                "properties": {
+                    "company_id": { "type": "string" },
+                    "query_key": { "type": "string" },
+                    "query_version": { "type": "integer", "minimum": 1 },
+                    "parameters": { "type": "object" },
+                    "limit": { "type": "integer" },
+                    "request_id": { "type": "string", "format": "uuid" },
+                    "trace_id": { "type": "string", "format": "uuid" }
+                },
+                "required": ["query_key", "query_version", "parameters"],
+                "additionalProperties": false
+            }),
+            Ok(false) => json!({
+                "type": "object",
+                "properties": {
+                    "company_id": { "type": "string" },
+                    "sql": { "type": "string" },
+                    "limit": { "type": "integer" }
+                },
+                "required": ["sql"]
+            }),
+            Err(_) => json!({ "not": {} }),
+        }
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
@@ -273,13 +302,57 @@ impl Tool for CompanySqlQueryTool {
             Ok(c) => c,
             Err(e) => return ToolOutput::error(e),
         };
-        let sql = match p.get("sql").and_then(|v| v.as_str()) {
-            Some(s) if !s.trim().is_empty() => s.to_string(),
-            _ => return ToolOutput::error("company_sql_query: sql required"),
+        let governed = match governed_analytics_profile() {
+            Ok(governed) => governed,
+            Err(error) => return ToolOutput::error(format!("company_sql_query: {error}")),
         };
-        let body = json!({ "sql": sql, "limit": p.get("limit") });
+        let (body, route) = if governed {
+            let Some(query_key) = p
+                .get("query_key")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+            else {
+                return ToolOutput::error(
+                    "company_sql_query: query_key required in Governed Analytics",
+                );
+            };
+            let Some(query_version) = p
+                .get("query_version")
+                .and_then(Value::as_i64)
+                .filter(|value| *value > 0)
+            else {
+                return ToolOutput::error(
+                    "company_sql_query: positive query_version required in Governed Analytics",
+                );
+            };
+            if p.get("sql").is_some() {
+                return ToolOutput::error(
+                    "company_sql_query: raw SQL forbidden in Governed Analytics",
+                );
+            }
+            (
+                json!({
+                    "query_key": query_key,
+                    "query_version": query_version,
+                    "parameters": p.get("parameters").cloned().unwrap_or_else(|| json!({})),
+                    "limit": p.get("limit"),
+                    "request_id": p.get("request_id"),
+                    "trace_id": p.get("trace_id"),
+                }),
+                "governed-analytics/query",
+            )
+        } else {
+            let sql = match p.get("sql").and_then(|v| v.as_str()) {
+                Some(s) if !s.trim().is_empty() => s.to_string(),
+                _ => return ToolOutput::error("company_sql_query: sql required"),
+            };
+            (
+                json!({ "sql": sql, "limit": p.get("limit") }),
+                "schema-catalog/query",
+            )
+        };
         let url = format!(
-            "{}/api/company/companies/{company_id}/schema-catalog/query",
+            "{}/api/company/companies/{company_id}/{route}",
             company_api_base()
         );
         match self.client.post(&url).json(&body).send().await {

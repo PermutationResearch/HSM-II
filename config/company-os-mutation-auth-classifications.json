@@ -234,6 +234,28 @@
     },
     {
       "method": "POST",
+      "path": "/api/company/companies/:company_id/schema-catalog/query",
+      "handler": "safe_sql_query",
+      "classification": "read_only_operation",
+      "reason": "The catalog SQL endpoint accepts only one bounded SELECT/WITH/EXPLAIN statement, executes it with a row limit and timeout, and persists no Company OS state. It still performs the normal transport and principal admission preflight; any direct DML or process/filesystem effect fails this classification gate.",
+      "evidence": [
+        "validate_readonly_sql",
+        "ensure_limit"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/governed-analytics/query",
+      "handler": "execute_approved_query",
+      "classification": "specialized_auth",
+      "reason": "The handler executes exact approved SQL inside a tenant-bound repeatable-read read-only transaction, validates the typed result, then owns a separate canonical SCOPE_TOOLS transaction that revalidates the admitted principal and atomically appends the immutable execution receipt before publication.",
+      "evidence": [
+        "begin_read_only_tenant_transaction",
+        "record_execution_receipt"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/company/companies/:company_id/trace-router/route",
       "handler": "post_route_preview",
       "classification": "read_only_operation",

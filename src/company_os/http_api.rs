@@ -37,6 +37,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(intelligence_operator::router())
         .merge(business_data::router())
         .merge(db_intelligence::router())
+        .merge(governed_analytics::router())
         .merge(schema_catalog::router())
         .merge(scenario_lab::router())
         .merge(customer_intake::router())

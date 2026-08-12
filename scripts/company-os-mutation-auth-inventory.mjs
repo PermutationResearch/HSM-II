@@ -164,7 +164,7 @@ for (const entry of classificationDocument.routes ?? []) {
 // must not be satisfiable by a string that only appears in test code.
 const consoleSource = productionSource(readFileSync(join(root, 'src/console/mod.rs'), 'utf8'))
 const admissionSource = productionSource(
-  readFileSync(join(root, 'src/company_os/http_api.rs'), 'utf8'),
+  readFileSync(join(root, 'src/company_os/http_ops.rs'), 'utf8'),
 )
 const governanceSource = readFileSync(join(root, 'src/company_os/work_package_governance.rs'), 'utf8')
 const scopeConstants = new Map(

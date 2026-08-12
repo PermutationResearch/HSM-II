@@ -106,6 +106,7 @@ mod flywheel_outcome_lineage;
 pub(crate) mod flywheel_selector;
 mod gepa_service;
 pub mod goal_graph;
+mod governed_analytics;
 pub mod governed_diff_review;
 mod grounded_answer;
 mod hitl_scheduler;

@@ -8,6 +8,8 @@
 
 pub mod acp_session;
 pub mod database;
+pub mod deployment_profile;
+pub mod governed_analytics;
 pub mod identity;
 pub mod migration_provenance;
 pub mod run_advisor;
