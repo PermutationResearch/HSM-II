@@ -23,6 +23,7 @@ members = [
     "crates/hsm-api-contract",
     "crates/hsm-core",
     "crates/hsm-hashline",
+    "crates/hsm-extension-sdk",
     "crates/hsm-session-mux",
     "native/company_os_native",
     "research/hsm-research",

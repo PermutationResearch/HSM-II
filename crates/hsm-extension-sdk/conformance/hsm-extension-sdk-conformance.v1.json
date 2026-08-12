@@ -1,0 +1,14 @@
+{
+  "schema": "hsm.extension.sdk_conformance.v1",
+  "cases": {
+    "negotiation": "sdk", "cancellation": "transport_and_postgresql",
+    "resumability": "sdk_and_transport", "streaming": "sdk_and_transport",
+    "tenant_isolation": "transport_and_postgresql", "resource_isolation": "contract_and_postgresql",
+    "idempotency": "contract_and_postgresql", "prepare_commit_verify": "contract_and_postgresql",
+    "reconciliation": "contract_and_postgresql", "upgrade_invalidation": "sdk_and_postgresql",
+    "rollback_invalidation": "postgresql", "typed_errors": "contract_and_transport",
+    "frame_bounds": "sdk_and_transport", "transport_parity": "transport",
+    "outcome_evidence": "sdk", "pareto_promotion": "sdk"
+  },
+  "runner": "scripts/hsm-extension-full-conformance.sh"
+}

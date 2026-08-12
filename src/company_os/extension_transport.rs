@@ -7,23 +7,23 @@
 
 use async_trait::async_trait;
 use axum::{
+    Json, Router,
     extract::{
-        ws::{Message, WebSocket},
         Extension, Path, State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
     },
     http::HeaderMap,
     response::IntoResponse,
     routing::{get, post},
-    Json, Router,
 };
 use futures_util::StreamExt;
 use hsm_api_contract::extension::{
-    CapabilityToken, ExtensionEffect, ExtensionFeatureSet, ExtensionInvocation,
-    ExtensionLifecycleMethod, ExtensionLifecycleRequest, ExtensionLifecycleResponse,
-    ExtensionNegotiationRequest, ExtensionNegotiationResponse, EXTENSION_LIFECYCLE_SCHEMA,
+    CapabilityToken, EXTENSION_LIFECYCLE_SCHEMA, ExtensionEffect, ExtensionFeatureSet,
+    ExtensionInvocation, ExtensionLifecycleMethod, ExtensionLifecycleRequest,
+    ExtensionLifecycleResponse, ExtensionNegotiationRequest, ExtensionNegotiationResponse,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -39,7 +39,7 @@ pub const MAX_LIFECYCLE_FRAME_BYTES: usize = 256 * 1024;
 struct CompanyOsLifecycleRuntime {
     sessions: ExtensionLifecycleSessions,
     registry: Arc<tokio::sync::Mutex<ToolRegistry>>,
-    cancellations: Arc<Mutex<HashMap<Uuid, tokio::sync::watch::Sender<bool>>>>,
+    cancellations: Arc<Mutex<HashMap<CancellationKey, tokio::sync::watch::Sender<bool>>>>,
 }
 
 impl Default for CompanyOsLifecycleRuntime {
@@ -847,7 +847,32 @@ pub struct CompanyOsLifecycleHost {
     pool: sqlx::PgPool,
     company_id: Uuid,
     registry: Arc<tokio::sync::Mutex<ToolRegistry>>,
-    cancellations: Arc<Mutex<HashMap<Uuid, tokio::sync::watch::Sender<bool>>>>,
+    cancellations: Arc<Mutex<HashMap<CancellationKey, tokio::sync::watch::Sender<bool>>>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct CancellationKey {
+    company_id: Uuid,
+    principal_id: Uuid,
+    run_id: Option<Uuid>,
+    extension_id: String,
+    extension_version: String,
+    generation_epoch: i64,
+    token_id: String,
+    invocation_id: Uuid,
+}
+
+fn cancellation_key(token: &CapabilityToken, invocation_id: Uuid) -> CancellationKey {
+    CancellationKey {
+        company_id: token.company_id,
+        principal_id: token.principal_id,
+        run_id: token.run_id,
+        extension_id: token.extension_id.clone(),
+        extension_version: token.extension_version.clone(),
+        generation_epoch: token.generation_epoch,
+        token_id: token.token_id.clone(),
+        invocation_id,
+    }
 }
 
 impl CompanyOsLifecycleHost {
@@ -870,7 +895,7 @@ impl CompanyOsLifecycleHost {
         pool: sqlx::PgPool,
         company_id: Uuid,
         registry: Arc<tokio::sync::Mutex<ToolRegistry>>,
-        cancellations: Arc<Mutex<HashMap<Uuid, tokio::sync::watch::Sender<bool>>>>,
+        cancellations: Arc<Mutex<HashMap<CancellationKey, tokio::sync::watch::Sender<bool>>>>,
     ) -> Self {
         Self {
             pool,
@@ -1187,7 +1212,8 @@ impl LifecycleHost for CompanyOsLifecycleHost {
             return Err("invocation token company does not match transport company".into());
         }
         let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
-        lock_cancellations(&self.cancellations).insert(invocation.invocation_id, cancel_tx);
+        let cancellation_key = cancellation_key(&invocation.token, invocation.invocation_id);
+        register_cancellation(&self.cancellations, cancellation_key.clone(), cancel_tx)?;
         let result = tokio::select! {
             result = self.dispatch_invocation(&invocation) => result,
             changed = cancel_rx.changed() => {
@@ -1198,7 +1224,7 @@ impl LifecycleHost for CompanyOsLifecycleHost {
                 }
             }
         };
-        lock_cancellations(&self.cancellations).remove(&invocation.invocation_id);
+        lock_cancellations(&self.cancellations).remove(&cancellation_key);
         result
     }
 
@@ -1214,8 +1240,9 @@ impl LifecycleHost for CompanyOsLifecycleHost {
         )
         .await
         .map_err(|error| error.to_string())?;
+        let key = cancellation_key(&cancellation.token, invocation_id);
         let sender = lock_cancellations(&self.cancellations)
-            .get(&invocation_id)
+            .get(&key)
             .cloned()
             .ok_or_else(|| "invocation is not active in this host".to_string())?;
         sender
@@ -1234,11 +1261,29 @@ impl LifecycleHost for CompanyOsLifecycleHost {
 }
 
 fn lock_cancellations(
-    cancellations: &Arc<Mutex<HashMap<Uuid, tokio::sync::watch::Sender<bool>>>>,
-) -> std::sync::MutexGuard<'_, HashMap<Uuid, tokio::sync::watch::Sender<bool>>> {
+    cancellations: &Arc<Mutex<HashMap<CancellationKey, tokio::sync::watch::Sender<bool>>>>,
+) -> std::sync::MutexGuard<'_, HashMap<CancellationKey, tokio::sync::watch::Sender<bool>>> {
     cancellations
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn register_cancellation(
+    cancellations: &Arc<Mutex<HashMap<CancellationKey, tokio::sync::watch::Sender<bool>>>>,
+    key: CancellationKey,
+    sender: tokio::sync::watch::Sender<bool>,
+) -> Result<(), String> {
+    use std::collections::hash_map::Entry;
+
+    match lock_cancellations(cancellations).entry(key) {
+        Entry::Vacant(entry) => {
+            entry.insert(sender);
+            Ok(())
+        }
+        Entry::Occupied(_) => Err(
+            "invocation identity is already active; duplicate cancellation scope refused".into(),
+        ),
+    }
 }
 
 fn to_json<T: Serialize>(
@@ -1249,6 +1294,80 @@ fn to_json<T: Serialize>(
             "host response is not serializable: {error}"
         ))
     })
+}
+
+#[cfg(test)]
+mod cancellation_scope_tests {
+    use super::*;
+    use chrono::Utc;
+    use hsm_api_contract::extension::{
+        CapabilityGrant, EXTENSION_TOKEN_SCHEMA, EffectClass, ExtensionResourceScope,
+    };
+
+    fn token(company_id: Uuid, extension_id: &str, token_id: &str) -> CapabilityToken {
+        CapabilityToken {
+            schema: EXTENSION_TOKEN_SCHEMA.into(),
+            token_id: token_id.into(),
+            company_id,
+            principal_id: Uuid::new_v4(),
+            task_id: None,
+            run_id: Some(Uuid::new_v4()),
+            extension_id: extension_id.into(),
+            extension_version: "1.0.0".into(),
+            grants: vec![CapabilityGrant {
+                capability: "crm.customer.read".into(),
+                effect: EffectClass::ReadOnly,
+                resources: vec![ExtensionResourceScope::Invocation],
+            }],
+            audience: extension_id.into(),
+            issued_at: Utc::now(),
+            expires_at: Utc::now() + chrono::Duration::minutes(5),
+            generation_epoch: 1,
+            delegable: false,
+        }
+    }
+
+    #[test]
+    fn cancellation_identity_binds_tenant_extension_run_principal_and_token() {
+        let company = Uuid::new_v4();
+        let invocation = Uuid::new_v4();
+        let first = token(company, "acme.crm", "token-a");
+        let same = cancellation_key(&first, invocation);
+        assert_eq!(same, cancellation_key(&first, invocation));
+        assert_ne!(
+            same,
+            cancellation_key(&token(Uuid::new_v4(), "acme.crm", "token-a"), invocation)
+        );
+        assert_ne!(
+            same,
+            cancellation_key(&token(company, "acme.billing", "token-a"), invocation)
+        );
+        assert_ne!(
+            same,
+            cancellation_key(&token(company, "acme.crm", "token-b"), invocation)
+        );
+        let mut other_run = first.clone();
+        other_run.run_id = Some(Uuid::new_v4());
+        assert_ne!(same, cancellation_key(&other_run, invocation));
+        let mut other_principal = first.clone();
+        other_principal.principal_id = Uuid::new_v4();
+        assert_ne!(same, cancellation_key(&other_principal, invocation));
+    }
+
+    #[test]
+    fn duplicate_active_cancellation_identity_is_refused_instead_of_overwritten() {
+        let key = cancellation_key(
+            &token(Uuid::new_v4(), "acme.crm", "token-a"),
+            Uuid::new_v4(),
+        );
+        let cancellations = Arc::new(Mutex::new(HashMap::new()));
+        let (first, _) = tokio::sync::watch::channel(false);
+        let (second, _) = tokio::sync::watch::channel(false);
+        register_cancellation(&cancellations, key.clone(), first.clone()).unwrap();
+        assert!(register_cancellation(&cancellations, key.clone(), second.clone()).is_err());
+        assert!(!lock_cancellations(&cancellations)[&key].same_channel(&second));
+        assert!(lock_cancellations(&cancellations)[&key].same_channel(&first));
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]

@@ -2528,6 +2528,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hsm-extension-sdk"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "hsm-hashline"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,10 @@
+{
+  "name": "@hsm/extension-sdk",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": "./src/index.mjs",
+  "files": ["src", "README.md"],
+  "repository": { "type": "git", "url": "https://github.com/cno/hyper-stigmergic-morphogenesisII.git" },
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "license": "MIT"
+}

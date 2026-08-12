@@ -5488,3 +5488,58 @@ slice receives its architecture/security acceptance evidence.
 ## OPERATING PRINCIPLE - verified outcomes per dollar (2026-08-12)
 
 Universal-extension conformance and provider promotion must measure completed-task quality, cost, latency, reliability, and human intervention together. Every attempt should retain bounded, governance-safe context, trajectory, failure, correction, verifier, and spend evidence. Routing may choose among models, tools, retrieval, fine-tunes, and test-time compute only through governed provider policy. Promotion requires an eval-backed Pareto gain; cost savings cannot silently degrade quality, reliability, or human workload. Re-evaluate routing assumptions as model and inference economics change.
+
+## PREFLIGHT - governed extension SDK release (2026-08-12)
+
+Goal: release credential-free Rust and JavaScript lifecycle SDKs with an
+executable conformance composition, independent security approval, and exact
+live PostgreSQL evidence without expanding into WASI.
+Risk 1: client helpers accidentally create authority -> if this happens: keep
+tokens host-minted, bind negotiation to correlated host responses, and expose
+no database, credential, secret, or shell API.
+Risk 2: process-wide cancellation collides across callers -> if this happens:
+bind the active key to the complete token/invocation identity and atomically
+refuse a duplicate instead of overwriting a sender.
+Risk 3: the shared tree changes during verification -> if this happens:
+attribute drift, preserve concurrent edits, and commit through an isolated
+index.
+Abort if: SDK publication requires ambient credentials, a second settlement
+path, fabricated live evidence, or WASI before transport acceptance.
+
+### EVIDENCE - extension SDKs and composed conformance (2026-08-12)
+
+Added credential-free, independently packageable Rust and JavaScript SDKs over
+the canonical lifecycle wire contract. Client state changes only after an
+exactly correlated host response. Malformed renegotiation clears stale
+authority. Attempt evidence is digest-only and spend-bound; Rust fields are
+private and serialize-only, while JavaScript rejects unsupported fields. The
+SDKs cannot mint capability tokens or access Company OS storage, credentials,
+raw shell, or ambient secrets.
+
+The composed gate against isolated PostgreSQL 16 on port 55445 passed in one
+post-cancellation-fix run: contract conformance 14/14; Rust SDK 7/7; JavaScript
+SDK 7/7; HTTP/WebSocket/stdio runtime 13/13; live extension
+security/provider/rollout matrix 43/43 with 0 failed and 3178 filtered out in
+31.53 seconds. This run included cancellation identity binding but preceded
+the later SDK-only state-machine, privacy, validation, and packaging hardening.
+
+Independent architecture/security review initially rejected the slice for a
+same-token/same-invocation cancellation collision, stale authority after
+malformed renegotiation, bypassable Rust evidence construction, an unpublished
+path dependency, and an overstated declarative corpus. All were repaired:
+duplicate active cancellation identity is atomically refused, malformed
+renegotiation invalidates authority in both SDKs, Rust evidence construction is
+sealed, the Rust SDK is self-contained, and the coverage manifest maps every
+claim to an executable suite in `scripts/hsm-extension-full-conformance.sh`.
+Independent re-review then approved with no remaining security or logic
+blockers.
+
+Post-review focused evidence passed: Rust SDK 8/8, JavaScript SDK 8/8,
+composed-runner contract 1/1, `cargo package --offline --list`, npm package
+dry-run, scoped rustfmt, and scoped `git diff --check`. Two attempts to repeat
+the entire composed gate after SDK-only hardening stopped before PostgreSQL
+assertions because concurrent root recompilation exhausted disk (`No space
+left on device`, exit 101). They are not reported as green full runs.
+
+WASI remains absent. It requires a separate runtime-expansion record depending
+on the accepted transport slice and foundation gate before implementation.
