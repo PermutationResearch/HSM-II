@@ -93,6 +93,7 @@ pub mod extension_provider_authority;
 pub mod extension_registry;
 pub mod extension_rollout;
 pub mod extension_state;
+pub mod extension_telemetry;
 pub mod extension_transport;
 pub mod extension_trust;
 pub mod extension_wasi_broker;

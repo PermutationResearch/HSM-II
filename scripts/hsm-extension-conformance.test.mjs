@@ -15,6 +15,7 @@ import {
   validateNegotiation,
   validateProviderResolution,
   validateInvocation,
+  validateTelemetry,
 } from "./hsm-extension-conformance.mjs";
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`../tests/fixtures/${name}`, import.meta.url), "utf8"));
@@ -459,6 +460,148 @@ test("lifecycle envelopes require invocation identity for invocation-scoped verb
   assert.deepEqual(validateLifecycle(rejected), []);
   assert.ok(validateLifecycle({ ...rejected, error: undefined }).some((error) => error.includes("error")));
   assert.ok(validateLifecycle({ ...rejected, error: null }).some((error) => error.includes("error")));
+});
+
+test("extension telemetry captures outcome economics with digest-only evidence", () => {
+  const telemetry = {
+    schema: "hsm.extension.telemetry.v1",
+    eventId: "77777777-7777-4777-8777-777777777777",
+    companyId: "11111111-1111-4111-8111-111111111111",
+    taskId: "88888888-8888-4888-8888-888888888888",
+    runId: "99999999-9999-4999-8999-999999999999",
+    invocationId: "22222222-2222-4222-8222-222222222222",
+    extensionId: "acme.salesforce",
+    extensionVersion: "2.1.0",
+    sequence: 7,
+    attempt: 2,
+    eventType: "invocation_completed",
+    capability: "crm.customer.read",
+    effect: "read_only",
+    routingMode: "tool",
+    occurredAt: "2026-08-12T12:00:00.000Z",
+    latencyMicros: 125000,
+    costMicrounits: 42,
+    retryCount: 1,
+    humanInterventionCount: 0,
+    terminalStatus: "succeeded",
+    qualityMillis: 930,
+    verifierStatus: "passed",
+    verifierEvidenceDigest: `sha256:${"a".repeat(64)}`,
+    contextDigest: `sha256:${"b".repeat(64)}`,
+    trajectoryDigest: `sha256:${"c".repeat(64)}`,
+    correctionDigest: `sha256:${"d".repeat(64)}`,
+  };
+  assert.deepEqual(validateTelemetry(telemetry), []);
+});
+
+test("extension telemetry rejects raw evidence, secret-shaped fields, and false terminal claims", () => {
+  const base = {
+    schema: "hsm.extension.telemetry.v1",
+    eventId: "77777777-7777-4777-8777-777777777777",
+    companyId: "11111111-1111-4111-8111-111111111111",
+    taskId: "88888888-8888-4888-8888-888888888888",
+    runId: "99999999-9999-4999-8999-999999999999",
+    invocationId: "22222222-2222-4222-8222-222222222222",
+    extensionId: "acme.salesforce",
+    extensionVersion: "2.1.0",
+    sequence: 1,
+    attempt: 1,
+    eventType: "invocation_started",
+    capability: "crm.customer.read",
+    effect: "read_only",
+    routingMode: "tool",
+    occurredAt: "2026-08-12T12:00:00.000Z",
+    latencyMicros: 0,
+    costMicrounits: 0,
+    retryCount: 0,
+    humanInterventionCount: 0,
+    terminalStatus: "non_terminal",
+    verifierStatus: "not_run",
+    contextDigest: `sha256:${"b".repeat(64)}`,
+    trajectoryDigest: `sha256:${"c".repeat(64)}`,
+  };
+
+  assert.ok(validateTelemetry({ ...base, rawContext: { customer: "secret" } })
+    .some((error) => error.includes("not permitted")));
+  assert.ok(validateTelemetry({ ...base, authorization: "Bearer secret" })
+    .some((error) => error.includes("secret-shaped")));
+  assert.ok(validateTelemetry({ ...base, terminalStatus: "succeeded" })
+    .some((error) => error.includes("terminalStatus")));
+  assert.ok(validateTelemetry({
+    ...base,
+    eventType: "invocation_failed",
+    terminalStatus: "failed",
+  }).some((error) => error.includes("failureCode")));
+  assert.ok(validateTelemetry({
+    ...base,
+    verifierStatus: "passed",
+  }).some((error) => error.includes("verifierEvidenceDigest")));
+  assert.ok(validateTelemetry({ ...base, runId: undefined })
+    .some((error) => error.includes("runId")));
+  assert.ok(validateTelemetry({ ...base, capability: `x${"y".repeat(256)}` })
+    .some((error) => error.includes("capability")));
+  assert.ok(validateTelemetry({ ...base, occurredAt: 0 })
+    .some((error) => error.includes("occurredAt")));
+  assert.ok(validateTelemetry({ ...base, occurredAt: "2026-08-12" })
+    .some((error) => error.includes("occurredAt")));
+  assert.deepEqual(validateTelemetry({
+    ...base,
+    qualityMillis: null,
+    failureCode: null,
+    correctionDigest: null,
+    verifierEvidenceDigest: null,
+  }), []);
+});
+
+test("extension telemetry has a closed schema and host-only append path", () => {
+  const schema = readFileSync(
+    new URL("../schemas/hsm_extension_telemetry.v1.json", import.meta.url),
+    "utf8",
+  );
+  const migration = readFileSync(
+    new URL("../migrations/20260812030000__extension_telemetry.sql", import.meta.url),
+    "utf8",
+  );
+  const transport = readFileSync(
+    new URL("../src/company_os/extension_transport.rs", import.meta.url),
+    "utf8",
+  );
+  const recorder = readFileSync(
+    new URL("../src/company_os/extension_telemetry.rs", import.meta.url),
+    "utf8",
+  );
+  assert.match(schema, /"additionalProperties": false/);
+  assert.match(schema, /"costMicrounits"/);
+  assert.match(schema, /"humanInterventionCount"/);
+  const parsedSchema = JSON.parse(schema);
+  for (const field of [
+    "qualityMillis",
+    "failureCode",
+    "correctionDigest",
+    "verifierEvidenceDigest",
+  ]) {
+    assert.ok(
+      parsedSchema.properties[field].anyOf.some((candidate) => candidate.type === "null"),
+      `${field} must share Rust's absent-or-null optional semantics`,
+    );
+  }
+  assert.doesNotMatch(schema, /"payload"\s*:/);
+  assert.match(migration, /extension telemetry is append-only/);
+  assert.match(migration, /evidence_authority/);
+  assert.match(migration, /promotion_eligible/);
+  assert.match(migration, /company_append_extension_telemetry/);
+  assert.match(migration, /company_record_extension_telemetry/);
+  assert.match(migration, /provider_resolution_receipt_id/);
+  assert.match(migration, /company_extension_tenant_rollouts/);
+  assert.match(migration, /REVOKE INSERT ON company_extension_telemetry FROM hsm_company_runtime/);
+  assert.match(migration, /REVOKE INSERT, UPDATE, DELETE ON company_extension_telemetry FROM hsm_admin/);
+  assert.doesNotMatch(migration, /GRANT SELECT, INSERT ON company_extension_telemetry TO hsm_company_runtime/);
+  assert.match(recorder, /verify_capability_token_tx/);
+  assert.match(recorder, /company_set_tenant_context/);
+  assert.match(recorder, /company_record_extension_telemetry/);
+  assert.doesNotMatch(recorder, /fetch_one\(pool\)/);
+  assert.doesNotMatch(recorder, /set_config\('app\.current_company_id'/);
+  assert.doesNotMatch(transport, /TelemetryRecord|ExtensionTelemetry/);
 });
 
 test("CLI returns machine-readable success and failure exit codes", () => {

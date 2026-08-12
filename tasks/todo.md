@@ -5744,3 +5744,166 @@ exports a default reviewed migration directory for the broker test. Production
 routing remains absent and the WASI Bead remains open; runtime activation still
 requires an explicit governed composition seam and acceptance of its operator
 deployment/rollback policy.
+
+## PREFLIGHT - universal-extension completion audit continuation (2026-08-12)
+
+Goal: prove and complete every requirement in the 16-part universal-extension
+specification plus its P0–P2 deliverables, without redefining success around the
+already-landed runtime slices.
+Risk 1: broad names imply features that are not executable -> if this happens:
+grade code, tests, CLI, SDK, UI, and deployment evidence separately and treat
+indirect documentation as incomplete.
+Risk 2: the dirty shared checkout contaminates conclusions or commits -> if
+this happens: inspect HEAD and working state separately, use immutable archives
+for final gates, and commit through isolated indexes.
+Risk 3: ecosystem breadth encourages an unsafe custom adapter -> if this
+happens: extend only the stable kernel, closed schemas, mediated host boundary,
+and existing receipt/token/policy paths.
+Abort if: a slice requires unrestricted plugin authority, direct extension
+PostgreSQL access, ambient credentials, raw shell, wildcard resources, guest
+token minting, or an alternate effect-settlement path.
+
+Plan:
+
+1. Map all 16 requirements and P0–P2 artifacts to authoritative implementation
+   and verification evidence.
+2. Implement the highest-priority unproved governed slice with failing tests
+   first.
+3. Re-run focused and composed gates, record limitations faithfully, and repeat
+   until the full matrix is proved.
+
+### EVIDENCE - universal-extension requirement matrix and telemetry slice (2026-08-12)
+
+Committed-HEAD evidence was graded independently from documentation for all 16
+requirements. Requirements 1-8 are partial end-to-end despite substantial
+foundations; requirement 9 capability negotiation is proved; requirements
+10-13 are partial; requirement 14 constrained policy composition is absent;
+requirements 15-16 are partial. P0 artifacts mostly exist, while the complete
+registry/conformance ecosystem is partial. P1 is partial because blob/state
+governance remains incomplete. P2 is partial because package registry/UI,
+templates, automatic rollback, workflow binding, and production-governed WASI
+composition remain incomplete.
+
+The next owned slice standardizes outcome economics as
+`hsm.extension.telemetry.v1`:
+
+- closed Rust, JavaScript, and JSON Schema contracts record company/task/run,
+  invocation, extension version, capability, effect, routing class, sequence,
+  attempt, latency, cost, retries, human interventions, terminal state,
+  fixed-point quality, and verifier state;
+- context, trajectory, correction, and verifier evidence are digest-only; raw
+  payloads, headers, prompts, credentials, secrets, and unknown fields fail
+  closed;
+- PostgreSQL stores the validated envelope in an append-only, tenant-RLS
+  ledger with exact run/task/extension foreign keys and shape constraints;
+- the recorder revalidates the database-bound run token, exact tenant/task/run,
+  extension version, capability, and effect before insert;
+- no transport or guest operation exposes telemetry recording yet, avoiding
+  self-reported cost/quality. Automatic host instrumentation is still pending.
+
+Focused verification:
+
+- JS telemetry conformance: 3/3 passed;
+- Rust telemetry contract: 2/2 passed;
+- `hsm-api-contract` check passed;
+- shared-tree doctor: 0 fatal, four warnings (this telemetry migration plus two
+  unrelated untracked migrations and the already-known default-branch workflow
+  warning).
+
+The live PostgreSQL migration/role/token matrix and committed-tree composed
+gate have not yet run for this new telemetry slice.
+
+## PREFLIGHT - governed extension telemetry hardening and live proof (2026-08-12)
+
+Goal: make extension outcome telemetry transaction-bound, ordered, provenance-bearing, and writable only through a governed host path, then prove its tenant/token/role/concurrency boundaries on isolated PostgreSQL and commit only the owned slice.
+Risk 1: token authority can change between verification and insert -> if this happens: verify the exact durable token/extension row inside the same database transaction and fail on concurrent revocation or generation drift.
+Risk 2: append-only rows can create contradictory outcomes -> if this happens: add a concurrency-serialized per-attempt head with contiguous sequences, legal transitions, and one terminal result.
+Risk 3: shared-tree overlap or build pressure obscures evidence -> if this happens: use an immutable migration snapshot plus narrow harnesses and an isolated Git index; leave all unrelated files and migrations untouched.
+Abort if: authoritative cost, quality, or verifier claims cannot be bound to host provenance without exposing direct extension/runtime writes, or the owned diff cannot be separated from concurrent work safely.
+
+Plan:
+
+1. Resolve the four independent security-review findings in the contract, migration, recorder, and adversarial tests.
+2. Run cross-language contract tests and isolated PostgreSQL token/RLS/order/concurrency proofs.
+3. Re-review, record exact evidence, and commit only the governed telemetry slice.
+4. Continue with constrained policy composition, then workflow/provider binding.
+
+### OUTCOME - hardened extension telemetry ledger and isolated live proof (2026-08-12)
+
+The initial telemetry implementation did not land as reviewed. Independent
+security review found non-atomic token verification, wrong-extension-row
+binding, no ordered attempt state machine, Rust/JavaScript/SQL contract drift,
+and direct runtime INSERT authority over caller-supplied economics. The slice
+was hardened before commit:
+
+- the Rust recorder now installs the signed tenant context and performs
+  `verify_capability_token_tx` plus the governed database append in one
+  transaction against the exact durable token and extension row;
+- the database trigger independently rechecks durable token identity, expiry,
+  revocation, trust generation, capabilities/effect, kill switches, and any
+  rollout/provider-resolution receipt, so calling the granted function cannot
+  bypass the Rust precheck;
+- a concurrency-serialized per-attempt head requires sequence 1
+  `invocation_started`, contiguous sequences, immutable identity, legal
+  suspend/resume transitions, one terminal outcome, no post-terminal append,
+  and retry lineage only after failed/cancelled attempts;
+- Rust, JavaScript, JSON Schema, and SQL now agree that `runId` is required and
+  extension/capability/failure identifiers are bounded to 256 ASCII bytes;
+- runtime and admin roles have SELECT only on the ledger/head tables. Runtime
+  can execute the SECURITY DEFINER host append function but cannot directly
+  INSERT/UPDATE/DELETE;
+- economics and verifier values remain explicitly `observed`, carry no source
+  receipt, and are `promotion_eligible=false`. They are not authoritative
+  Pareto evidence until automatic host instrumentation binds them to governed
+  settlement/verifier receipts.
+
+Verification evidence:
+
+- focused JavaScript telemetry conformance: 3/3 passed;
+- focused Rust telemetry contract tests: 2/2 passed;
+- immutable snapshot SHA-256 for the final telemetry migration:
+  `f2ab908cf7b7297623f7c50e67caf011c4751396903fd7621f9ee7339d0abb0b`;
+  the repository file and applied snapshot copy were byte-for-byte identical;
+- isolated PostgreSQL 16 database `_sqlx_test_extension_telemetry_20260812`
+  applied 333 immutable HEAD-plus-telemetry migrations successfully;
+- the final direct live SQL matrix passed: governed append,
+  digest/provenance/non-promotion shape, wrong-row refusal, duplicate start,
+  sequence gap, terminal replay, valid retry, skipped/unretryable attempt,
+  revoked token, active kill switch, append-only update/delete, and exact
+  runtime-role table/function privileges;
+- the dedicated Rust live test target source compiled, but Cargo also built
+  unrelated package binaries and then failed on the pre-existing missing
+  `Message.external_source` field in `hsm-longmemeval`/`hsm-native-eval`. A
+  second attempt exhausted disk while producing another monolithic root
+  library archive. No Rust live PostgreSQL assertion executed; the database
+  invariants were instead proved directly against the final migrated schema.
+
+The temporary PostgreSQL cluster and disposable database were used only for
+this proof and are stopped/removed after final review.
+
+### FINAL REVIEW - extension telemetry release gate (2026-08-12)
+
+The follow-up release review initially found two remaining blockers: direct
+runtime execution of the database append function did not re-check current
+extension capability authority, and date/null acceptance drifted between Rust,
+JavaScript, and JSON Schema. Both were corrected before landing:
+
+- the database trigger now validates the complete durable token grant set
+  against current `granted_capabilities` and the immutable manifest's exact
+  capability/effect pairs;
+- the JavaScript validator now requires a calendar-valid RFC 3339 date-time
+  string, and all three contracts consistently treat optional telemetry fields
+  as absent-or-null;
+- focused parity regressions and a runtime direct-function call after current
+  capability removal were added.
+
+Final evidence on the corrected bytes: independent security re-review
+`APPROVE` with no remaining release blockers; JavaScript telemetry conformance
+3/3 passed; Rust telemetry contract tests 2/2 passed; `hsm-api-contract` check,
+JSON parse, owned rustfmt, and owned diff check passed. Repository-wide
+`cargo fmt --all -- --check` remains red on extensive unrelated shared-tree
+format drift and was not used to rewrite other sessions' work. A fresh isolated
+PostgreSQL 16.14 database applied all 333 immutable HEAD-plus-telemetry
+migrations and passed the direct adversarial SQL matrix, including the new
+post-capability-removal runtime-function refusal. Final migration SHA-256:
+`b24899c88b60a8e2dbfa35d6ac31d8b5e23fec74fda6b741bf69854b10bfa02c`.
