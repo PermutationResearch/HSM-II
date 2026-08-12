@@ -18,6 +18,7 @@ import {
   Mic,
   RefreshCw,
   Send,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -85,6 +86,8 @@ import { buildIssueSpecFromPlan, buildIssueTitleFromPlan, isDoneTask, isPlanTask
 import { AGENT_TEMPLATES } from "@/app/lib/agent-templates";
 import { detectMissingCredential, detectAgentInviteSignal } from "@/app/lib/agent-chat-detectors";
 import { useOperatorDictation } from "@/app/lib/use-operator-dictation";
+import { AgentChatRefinementPreview } from "@/app/components/console/AgentChatRefinementPreview";
+import { parseRefinementTrigger } from "@/app/lib/agent-chat-refinement.mjs";
 
 /** Markdown body for file preview and agent transcript (stream + notes) — same styling end-to-end. */
 const WORKSPACE_MARKDOWN_PROSE_CN = cn(
@@ -1497,6 +1500,13 @@ export function WorkspaceRightRail() {
   const [draft, setDraft] = useState("");
   const [sendErr, setSendErr] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [refining, setRefining] = useState(false);
+  const [refinementPreview, setRefinementPreview] = useState<{
+    original: string;
+    refined: string;
+    model?: string;
+  } | null>(null);
+  const [refinementUndo, setRefinementUndo] = useState<string | null>(null);
   const [thinking, setThinking] = useState(false);
   const [liveRuntime, setLiveRuntime] = useState<{ label: string; demoLine?: string; smallModelDemo?: boolean } | null>(null);
   /** Token / partial assistant text from NDJSON stream (OpenRouter deltas or future worker tokens). */
@@ -2148,6 +2158,8 @@ export function WorkspaceRightRail() {
   const clearAgent = useCallback(() => {
     setSendErr(null);
     setDraft("");
+    setRefinementPreview(null);
+    setRefinementUndo(null);
     setCompactionBanner(null);
     setRunHarnessOpen(false);
     if (propertiesSelection?.kind === "agent") {
@@ -2312,12 +2324,63 @@ export function WorkspaceRightRail() {
     [apiBase, companyId, persistNotes, resetStreamAppend],
   );
 
+  const requestRefinement = useCallback(
+    async (raw: string) => {
+      if (!companyId) return;
+      const triggered = parseRefinementTrigger(raw);
+      const message = (triggered?.text ?? raw).trim();
+      if (!message) {
+        setSendErr("Add a draft after /refine, or write a draft and choose Refine.");
+        return;
+      }
+
+      setSendErr(null);
+      setRefining(true);
+      setRefinementPreview(null);
+      try {
+        const response = await fetch("/api/agent-chat-refine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            companyId,
+            message,
+            persona: chatPersona,
+            taskTitle: activeTaskTitle,
+          }),
+        });
+        const payload = (await response.json().catch(() => ({}))) as {
+          error?: string;
+          original?: string;
+          refined?: string;
+          model?: string;
+        };
+        if (!response.ok || !payload.refined) {
+          throw new Error(payload.error || `Intent refinement failed (${response.status})`);
+        }
+        setRefinementPreview({
+          original: payload.original || message,
+          refined: payload.refined,
+          model: payload.model,
+        });
+      } catch (error) {
+        setSendErr(error instanceof Error ? error.message : String(error));
+      } finally {
+        setRefining(false);
+      }
+    },
+    [activeTaskTitle, chatPersona, companyId],
+  );
+
   const sendHandoff = useCallback(async () => {
     const persona = (focusedPersona || agentChatPersonaRef.current).trim();
     if (!companyId || !persona) return;
     const text = draft.trim();
     if (!text) {
       setSendErr("Message required.");
+      return;
+    }
+    if (parseRefinementTrigger(text)) {
+      await requestRefinement(text);
       return;
     }
     setSendErr(null);
@@ -2834,6 +2897,7 @@ export function WorkspaceRightRail() {
     selectedRow,
     tasks,
     pushRunTimeline,
+    requestRefinement,
   ]);
 
   const onRefreshList = useCallback(() => {
@@ -3882,11 +3946,33 @@ export function WorkspaceRightRail() {
                 {sendErr}
               </p>
             ) : null}
+            {refinementPreview ? (
+              <AgentChatRefinementPreview
+                original={refinementPreview.original}
+                refined={refinementPreview.refined}
+                model={refinementPreview.model}
+                onCancel={() => {
+                  setDraft(refinementPreview.original);
+                  setRefinementPreview(null);
+                  chatInputRef.current?.focus();
+                }}
+                onAccept={() => {
+                  setRefinementUndo(refinementPreview.original);
+                  setDraft(refinementPreview.refined);
+                  setRefinementPreview(null);
+                  chatInputRef.current?.focus();
+                }}
+              />
+            ) : null}
             <div className="relative">
               <Textarea
                 ref={chatInputRef}
                 value={draft}
-                onChange={(e) => setDraft(e.target.value)}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  setRefinementPreview(null);
+                  setRefinementUndo(null);
+                }}
                 onKeyDown={(e) => {
                   if (e.key !== "Enter") return;
                   if (e.shiftKey) return;
@@ -3896,12 +3982,29 @@ export function WorkspaceRightRail() {
                 }}
                 placeholder={`Message ${chatPersona}…`}
                 rows={1}
-                disabled={sending}
-                className="chat-composer__input min-h-[44px] max-h-[160px] pr-20"
+                disabled={sending || refining}
+                className="chat-composer__input min-h-[44px] max-h-[160px] pr-28"
               />
               <button
                 type="button"
-                disabled={sending || dictation.busy}
+                disabled={sending || refining || dictation.busy || !draft.trim()}
+                title="Refine intent before sending"
+                aria-label="Refine intent before sending"
+                className={cn(
+                  "absolute bottom-2.5 right-[5.25rem] flex size-8 items-center justify-center rounded-lg transition-colors",
+                  refining
+                    ? "text-[#6f9ac9]"
+                    : draft.trim()
+                      ? "text-[#7593b1] hover:bg-[#202a33] hover:text-[#b9d2ea]"
+                      : "text-[#444444]",
+                )}
+                onClick={() => void requestRefinement(draft)}
+              >
+                <Sparkles className={cn("size-4", refining && "animate-pulse")} strokeWidth={1.5} />
+              </button>
+              <button
+                type="button"
+                disabled={sending || refining || dictation.busy}
                 title={dictation.listening ? "Stop FluidVoice dictation" : "Dictate with FluidVoice"}
                 aria-pressed={dictation.listening}
                 className={cn(
@@ -3918,7 +4021,7 @@ export function WorkspaceRightRail() {
               </button>
               <button
                 type="button"
-                disabled={sending || !draft.trim()}
+                disabled={sending || refining || !draft.trim()}
                 title="Send"
                 className={cn(
                   "absolute bottom-2.5 right-3 flex size-8 items-center justify-center rounded-lg transition-colors",
@@ -3931,10 +4034,27 @@ export function WorkspaceRightRail() {
                 <Send className="size-4" strokeWidth={1.5} />
               </button>
             </div>
-            <p className="chat-composer__hint">
-              <kbd className="font-sans">↵</kbd> send · <kbd className="font-sans">⇧↵</kbd> new line
-              {dictation.busy ? " · FluidVoice listening…" : " · FluidVoice voice input"}
-            </p>
+            <div className="chat-composer__hint flex items-center justify-between gap-3">
+              <p>
+                <kbd className="font-sans">↵</kbd> send · <kbd className="font-sans">⇧↵</kbd> new line
+                {dictation.busy
+                  ? " · FluidVoice listening…"
+                  : " · FluidVoice voice input · /refine previews intent"}
+              </p>
+              {refinementUndo ? (
+                <button
+                  type="button"
+                  className="shrink-0 text-[#7593b1] hover:text-[#b9d2ea]"
+                  onClick={() => {
+                    setDraft(refinementUndo);
+                    setRefinementUndo(null);
+                    chatInputRef.current?.focus();
+                  }}
+                >
+                  Undo refinement
+                </button>
+              ) : null}
+            </div>
           </div>
         </div>
       )}
