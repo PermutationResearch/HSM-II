@@ -203,9 +203,15 @@ The pure resolver remains inert, but the Company OS integration now projects
 tenant-enabled candidates by joining the rollout ledger to the current
 registry authority. It admits only active versions and cohort-selected
 canaries with matching manifest hash/trust generation, non-expired conformance
-evidence, and a live canary window. Operational health, residency, cost,
-quality, negotiated features, and policy facts remain host inputs; the
-projection overwrites extension-supplied trust and tenant-enablement fields.
+evidence, and a live canary window. Resolution callers now submit only company,
+capability, effect, resource, and cohort intent. The host derives the policy
+digest and constraints from `company_extension_provider_policies`, and derives
+health, observation time, residency, negotiated features, denials, tenant
+preference, fixed-point quality, and cost from
+`company_extension_provider_authority`. Both projections are receipt-bound,
+CAS-versioned, tenant-RLS protected, and paired with immutable events. Missing,
+stale, or inconsistent authority fails closed; caller-provided candidate facts
+are no longer an input to the integrated resolver.
 
 Each integrated resolution writes a complete governance receipt before token
 mint. Tenant-routed tokens persist that receipt ID, rollout ID, and rollout CAS
@@ -329,6 +335,7 @@ and policy checks.
 | src/company_os/extension_state.rs | Tenant-scoped CAS state with tombstones, bounded values, and digest receipts |
 | src/company_os/extension_artifacts.rs | Tenant-safe blob pointers with digest/size validation and deletion receipts |
 | src/company_os/extension_effects.rs | Token-bound prepare/commit/verify ledger, idempotent prepare replay, CAS transitions, and reconciliation reads |
+| src/company_os/extension_provider_authority.rs | Receipt-bound tenant policy, negotiated features, health, residency, preference, quality, and cost projections |
 | crates/hsm-api-contract/src/extension_provider_resolution.rs | Host-owned hard-gate provider selector, deterministic ranking, and explainable decision validation |
 | crates/hsm-agent-adapters | In-process product-neutral adapter ports and effect fencing |
 | crates/hsm-api-contract/src/control_plane | Company control-plane offers, effect states, idempotency, and reconciliation |
@@ -351,24 +358,25 @@ grant a third-party extension direct access to any of them.
 
 The P0 wire foundation, conformance runner, canonical registry projection,
 database-bound resource-scoped token authority, namespaced state/artifacts,
-lifecycle envelope, and durable external-effect settlement are now present.
-The next implementation slices are:
+lifecycle envelope, durable external-effect settlement, authoritative
+provider-input ledgers, provider-resolution receipts, and tenant rollout APIs
+are now present. Promotion and rollback serialize across the whole
+tenant/extension rollout set; focused coverage includes double promotion,
+double rollback, and rollback racing promotion. The remaining slices are:
 
 1. route new transports through the token-aware wrappers in
    `src/company_os/extension_host_dispatch.rs` (legacy in-process callers are
    retained only as a compatibility projection);
-2. project live registry, tenant-policy, health, residency, cost, and quality
-   facts into the provider resolver and record the selected/failed decision as
-   governance evidence before token minting;
-3. add host mutation APIs and adversarial concurrent tests for the tenant
-   admission/rollout ledger, then feed its active/canary projection into
-   provider resolution;
-4. publish SDKs and the full cancellation, negotiation, resource-isolation,
+2. expand adversarial rollout coverage for trust-generation drift, global
+   revocation/kill-switch races, conformance expiry, canary-window/cohort
+   boundaries, and re-admission under concurrent state changes;
+3. publish SDKs and the full cancellation, negotiation, resource-isolation,
    settlement, and upgrade/rollback conformance suites;
-5. after runtime-consolidation authorization, add HTTP/WebSocket and stdio
+4. after runtime-consolidation authorization, add HTTP/WebSocket and stdio
    adapters over the lifecycle envelope;
-6. after the same authorization, add a WASI Component execution mode and
+5. after the same authorization, add a WASI Component execution mode and
    sandboxed package boundary;
-7. execute the complete token/resource/effect migration and adversarial role
+6. execute the complete token/resource/effect/rollout/provider-authority
+   migration and adversarial role
    matrix against live PostgreSQL; static checks do not substitute for this
    gate.

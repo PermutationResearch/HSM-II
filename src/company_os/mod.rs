@@ -89,6 +89,7 @@ pub mod extension_artifacts;
 pub mod extension_effects;
 pub mod extension_host;
 pub mod extension_host_dispatch;
+pub mod extension_provider_authority;
 pub mod extension_registry;
 pub mod extension_rollout;
 pub mod extension_state;

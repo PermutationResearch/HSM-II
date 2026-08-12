@@ -368,6 +368,39 @@ test("tenant-routed tokens retain exact rollout and resolution authority", () =>
   assert.match(migration, /company_extension_tokens_rollout_binding_chk/);
 });
 
+test("provider resolution operational facts come only from receipt-bound tenant ledgers", () => {
+  const migration = readFileSync(
+    new URL(
+      "../migrations/20260811077000__extension_provider_authority_ledgers.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const rollout = readFileSync(
+    new URL("../src/company_os/extension_rollout.rs", import.meta.url),
+    "utf8",
+  );
+  assert.match(migration, /company_extension_provider_policies/);
+  assert.match(migration, /company_extension_provider_authority/);
+  assert.match(migration, /health_observed_at\s+TIMESTAMPTZ NOT NULL/);
+  assert.match(migration, /estimated_cost_microunits BIGINT NOT NULL/);
+  assert.match(migration, /DEFERRABLE INITIALLY DEFERRED/);
+  assert.match(migration, /ENABLE ROW LEVEL SECURITY/g);
+  assert.match(migration, /extension provider authority events are append-only/);
+  assert.match(migration, /projection has no exact event/);
+  assert.match(rollout, /ExtensionProviderResolutionIntent/);
+  assert.match(rollout, /load_provider_policy/);
+  assert.match(rollout, /project_provider_candidates/);
+  assert.doesNotMatch(
+    rollout,
+    /resolve_tenant_extension_provider\([\s\S]{0,220}ProviderResolutionRequest/,
+  );
+  assert.doesNotMatch(
+    rollout,
+    /project_authoritative_provider_candidates\([\s\S]{0,260}operational_candidates:\s*Vec/,
+  );
+});
+
 test("negotiation envelopes reject unsupported or internally inconsistent features", () => {
   const request = {
     schema: "hsm.extension.negotiation.v1",

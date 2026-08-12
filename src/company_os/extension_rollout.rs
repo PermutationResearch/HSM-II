@@ -7,8 +7,8 @@
 
 use chrono::{DateTime, Utc};
 use hsm_api_contract::extension_provider_resolution::{
-    resolve_extension_provider, ExtensionProviderCandidate, ProviderAdmissionStatus,
-    ProviderResolution, ProviderResolutionRequest,
+    ExtensionProviderCandidate, ProviderAdmissionStatus, ProviderResolution,
+    ProviderResolutionRequest, resolve_extension_provider,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1135,10 +1135,15 @@ pub async fn project_authoritative_provider_candidates(
     pool: &PgPool,
     company_id: Uuid,
     cohort_key: &str,
-    operational_candidates: Vec<ExtensionProviderCandidate>,
+    capability: &str,
     resolved_at: DateTime<Utc>,
 ) -> Result<Vec<ExtensionProviderProjection>, ExtensionRolloutError> {
     validate_cohort_key(cohort_key)?;
+    let operational_candidates = super::extension_provider_authority::project_provider_candidates(
+        pool, company_id, capability,
+    )
+    .await
+    .map_err(|error| ExtensionRolloutError::Invalid(error.to_string()))?;
     let rows = sqlx::query_as::<_, RolloutDbRow>(
         r#"SELECT rollout.rollout_id, rollout.company_id, rollout.extension_row_id,
                   rollout.extension_id, rollout.extension_version, rollout.status,
@@ -1188,10 +1193,11 @@ pub async fn project_authoritative_provider_candidates(
         {
             continue;
         }
-        if let Some(mut candidate) = operational_candidates
+        if let Some((_, mut candidate)) = operational_candidates
             .iter()
-            .find(|candidate| {
-                candidate.extension_id == entry.extension_id
+            .find(|(extension_row_id, candidate)| {
+                *extension_row_id == entry.extension_row_id
+                    && candidate.extension_id == entry.extension_id
                     && candidate.extension_version == entry.extension_version
             })
             .cloned()
@@ -1218,26 +1224,43 @@ pub async fn project_authoritative_provider_candidates(
 /// remains a separate authority boundary and must re-read rollout state.
 pub async fn resolve_tenant_extension_provider(
     pool: &PgPool,
-    mut request: ProviderResolutionRequest,
+    intent: super::extension_provider_authority::ExtensionProviderResolutionIntent,
     cohort_key: &str,
     actor: &str,
 ) -> Result<RecordedProviderResolution, ExtensionRolloutError> {
     validate_actor_reason(actor, "provider resolution")?;
     let resolved_at = Utc::now();
-    request.resolved_at = resolved_at;
-    let operational_candidates = std::mem::take(&mut request.candidates);
+    let policy = super::extension_provider_authority::load_provider_policy(
+        pool,
+        intent.company_id,
+        &intent.capability,
+    )
+    .await
+    .map_err(|error| ExtensionRolloutError::Invalid(error.to_string()))?;
     let projections = project_authoritative_provider_candidates(
         pool,
-        request.company_id,
+        intent.company_id,
         cohort_key,
-        operational_candidates,
+        &intent.capability,
         resolved_at,
     )
     .await?;
-    request.candidates = projections
-        .iter()
-        .map(|projection| projection.candidate.clone())
-        .collect();
+    let request = ProviderResolutionRequest {
+        schema:
+            hsm_api_contract::extension_provider_resolution::EXTENSION_PROVIDER_RESOLUTION_SCHEMA
+                .into(),
+        company_id: intent.company_id,
+        capability: intent.capability,
+        effect: intent.effect,
+        resource: intent.resource,
+        resolved_at,
+        policy_digest: policy.policy_digest,
+        constraints: policy.constraints,
+        candidates: projections
+            .iter()
+            .map(|projection| projection.candidate.clone())
+            .collect(),
+    };
     let resolution = resolve_extension_provider(&request).map_err(|error| {
         ExtensionRolloutError::Invalid(format!("provider resolution contract rejected: {error}"))
     })?;
@@ -1274,14 +1297,17 @@ mod tests {
     };
     use hsm_api_contract::extension_provider_resolution::{
         ProviderConstraints, ProviderFeature, ProviderHealthStatus,
-        EXTENSION_PROVIDER_RESOLUTION_SCHEMA,
     };
     use serde_json::json;
 
+    use super::super::extension_provider_authority::{
+        ExtensionProviderAuthorityInput, ExtensionProviderResolutionIntent,
+        record_provider_authority, record_provider_policy,
+    };
     use super::super::extension_trust::{
-        canonical_manifest_hash, grant_capabilities, mint_tenant_capability_token,
-        register_extension, transition_extension, verify_capability_token, CapabilityTokenContext,
-        ExtensionRow, ProviderResolutionAuthority,
+        CapabilityTokenContext, ExtensionRow, ProviderResolutionAuthority, canonical_manifest_hash,
+        grant_capabilities, mint_tenant_capability_token, register_extension, transition_extension,
+        verify_capability_token,
     };
 
     async fn seed_company(pool: &PgPool, slug: &str) -> Uuid {
@@ -1372,25 +1398,20 @@ mod tests {
             .expect("trust provider")
     }
 
-    fn operational_candidate(now: DateTime<Utc>) -> ExtensionProviderCandidate {
-        ExtensionProviderCandidate {
-            extension_id: "acme.salesforce".into(),
-            extension_version: "2.1.0".into(),
-            admission_status: ProviderAdmissionStatus::Staged,
-            tenant_enabled: false,
-            policy_denials: Vec::new(),
-            capability: "crm.customer.read".into(),
+    fn operational_authority(now: DateTime<Utc>) -> ExtensionProviderAuthorityInput {
+        ExtensionProviderAuthorityInput {
             effect: EffectClass::ReadOnly,
-            resources: vec![ExtensionResourceScope::Tenant {
+            resource_scopes: vec![ExtensionResourceScope::Tenant {
                 resource_type: "crm.customer".into(),
             }],
             residency: "ca-central-1".into(),
             health_status: ProviderHealthStatus::Healthy,
             health_observed_at: now - Duration::seconds(1),
-            features: ExtensionFeatureSet {
+            negotiated_features: ExtensionFeatureSet {
                 idempotency: true,
                 ..ExtensionFeatureSet::default()
             },
+            policy_denials: Vec::new(),
             tenant_preference_rank: 1,
             quality_millis: 900,
             estimated_cost_microunits: 100,
@@ -1585,6 +1606,194 @@ mod tests {
         assert_eq!(active_count, 1);
     }
 
+    async fn seed_promoted_pair(
+        pool: &PgPool,
+        company_id: Uuid,
+    ) -> (ExtensionRolloutEntry, ExtensionRolloutEntry) {
+        let v1 = seed_trusted_version(pool, company_id, "1.0.0").await;
+        let v2 = seed_trusted_version(pool, company_id, "2.0.0").await;
+        let admitted_v1 =
+            admit_extension_version(pool, company_id, v1.id, evidence(), "test", "v1")
+                .await
+                .expect("admit v1");
+        let active_v1 = promote_extension_version(
+            pool,
+            company_id,
+            ExtensionRolloutCas {
+                rollout_id: admitted_v1.rollout_id,
+                state_version: admitted_v1.state_version,
+            },
+            None,
+            "test",
+            "activate v1",
+        )
+        .await
+        .expect("activate v1")
+        .active;
+        let admitted_v2 =
+            admit_extension_version(pool, company_id, v2.id, evidence(), "test", "v2")
+                .await
+                .expect("admit v2");
+        let promoted = promote_extension_version(
+            pool,
+            company_id,
+            ExtensionRolloutCas {
+                rollout_id: admitted_v2.rollout_id,
+                state_version: admitted_v2.state_version,
+            },
+            Some(ExtensionRolloutCas {
+                rollout_id: active_v1.rollout_id,
+                state_version: active_v1.state_version,
+            }),
+            "test",
+            "promote v2",
+        )
+        .await
+        .expect("promote v2");
+        (promoted.active, promoted.superseded.expect("v1 superseded"))
+    }
+
+    async fn assert_single_active_and_event_agreement(pool: &PgPool, company_id: Uuid) {
+        let active_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_extension_tenant_rollouts WHERE company_id=$1 AND extension_id='provider.crm' AND status='active'",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("count active rollout");
+        assert_eq!(active_count, 1);
+        let mismatches: i64 = sqlx::query_scalar(
+            r#"SELECT count(*)
+                 FROM company_extension_tenant_rollouts rollout
+                WHERE rollout.company_id=$1 AND NOT EXISTS (
+                      SELECT 1 FROM company_extension_tenant_rollout_events event
+                       WHERE event.company_id=rollout.company_id
+                         AND event.rollout_id=rollout.rollout_id
+                         AND event.sequence=rollout.state_version
+                         AND event.to_status=rollout.status
+                         AND event.receipt_id=rollout.latest_receipt_id
+                )"#,
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("projection and event agreement");
+        assert_eq!(mismatches, 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_double_rollback_has_exactly_one_cas_winner(pool: PgPool) {
+        let company_id = seed_company(&pool, "rollout-double-rollback").await;
+        let (active, predecessor) = seed_promoted_pair(&pool, company_id).await;
+        let current = ExtensionRolloutCas {
+            rollout_id: active.rollout_id,
+            state_version: active.state_version,
+        };
+        let expected_predecessor = ExtensionRolloutCas {
+            rollout_id: predecessor.rollout_id,
+            state_version: predecessor.state_version,
+        };
+        let pool_left = pool.clone();
+        let left = tokio::spawn(async move {
+            rollback_extension_version(
+                &pool_left,
+                company_id,
+                current,
+                expected_predecessor,
+                "rollback-left",
+                "concurrent rollback",
+            )
+            .await
+        });
+        let pool_right = pool.clone();
+        let right = tokio::spawn(async move {
+            rollback_extension_version(
+                &pool_right,
+                company_id,
+                current,
+                expected_predecessor,
+                "rollback-right",
+                "concurrent rollback",
+            )
+            .await
+        });
+        let outcomes = [
+            left.await.expect("left rollback join"),
+            right.await.expect("right rollback join"),
+        ];
+        assert_eq!(outcomes.iter().filter(|outcome| outcome.is_ok()).count(), 1);
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| matches!(outcome, Err(ExtensionRolloutError::Conflict(_))))
+                .count(),
+            1
+        );
+        assert_single_active_and_event_agreement(&pool, company_id).await;
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_rollback_and_promotion_serialize_without_partial_state(pool: PgPool) {
+        let company_id = seed_company(&pool, "rollout-rollback-promotion").await;
+        let (active, predecessor) = seed_promoted_pair(&pool, company_id).await;
+        let v3 = seed_trusted_version(&pool, company_id, "3.0.0").await;
+        let admitted_v3 =
+            admit_extension_version(&pool, company_id, v3.id, evidence(), "test", "v3")
+                .await
+                .expect("admit v3");
+        let current = ExtensionRolloutCas {
+            rollout_id: active.rollout_id,
+            state_version: active.state_version,
+        };
+        let expected_predecessor = ExtensionRolloutCas {
+            rollout_id: predecessor.rollout_id,
+            state_version: predecessor.state_version,
+        };
+        let target_v3 = ExtensionRolloutCas {
+            rollout_id: admitted_v3.rollout_id,
+            state_version: admitted_v3.state_version,
+        };
+        let rollback_pool = pool.clone();
+        let rollback = tokio::spawn(async move {
+            rollback_extension_version(
+                &rollback_pool,
+                company_id,
+                current,
+                expected_predecessor,
+                "rollback-racer",
+                "rollback versus promotion",
+            )
+            .await
+            .map(|_| ())
+        });
+        let promotion_pool = pool.clone();
+        let promotion = tokio::spawn(async move {
+            promote_extension_version(
+                &promotion_pool,
+                company_id,
+                target_v3,
+                Some(current),
+                "promotion-racer",
+                "promotion versus rollback",
+            )
+            .await
+            .map(|_| ())
+        });
+        let outcomes = [
+            rollback.await.expect("rollback racer join"),
+            promotion.await.expect("promotion racer join"),
+        ];
+        assert_eq!(outcomes.iter().filter(|outcome| outcome.is_ok()).count(), 1);
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| matches!(outcome, Err(ExtensionRolloutError::Conflict(_))))
+                .count(),
+            1
+        );
+        assert_single_active_and_event_agreement(&pool, company_id).await;
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn resolution_receipt_is_bound_to_live_rollout_before_token_mint(pool: PgPool) {
         let company_id = seed_company(&pool, "rollout-routing-token").await;
@@ -1614,8 +1823,38 @@ mod tests {
         .expect("activate provider")
         .active;
         let now = Utc::now();
-        let request = ProviderResolutionRequest {
-            schema: EXTENSION_PROVIDER_RESOLUTION_SCHEMA.into(),
+        let constraints = ProviderConstraints {
+            allowed_residencies: vec!["ca-central-1".into()],
+            accepted_health: vec![ProviderHealthStatus::Healthy],
+            max_health_age_seconds: 60,
+            required_features: vec![ProviderFeature::Idempotency],
+            max_estimated_cost_microunits: Some(500),
+            minimum_quality_millis: Some(700),
+        };
+        let policy = record_provider_policy(
+            &pool,
+            company_id,
+            "crm.customer.read",
+            constraints,
+            None,
+            "test",
+            "seed provider resolution policy",
+        )
+        .await
+        .expect("record authoritative provider policy");
+        record_provider_authority(
+            &pool,
+            company_id,
+            provider.id,
+            "crm.customer.read",
+            operational_authority(now),
+            None,
+            "test",
+            "seed negotiated health, residency, cost, and quality",
+        )
+        .await
+        .expect("record authoritative provider facts");
+        let intent = ExtensionProviderResolutionIntent {
             company_id,
             capability: "crm.customer.read".into(),
             effect: EffectClass::ReadOnly,
@@ -1623,21 +1862,11 @@ mod tests {
                 resource_type: "crm.customer".into(),
                 resource_id: "customer-1".into(),
             },
-            resolved_at: now,
-            policy_digest: format!("sha256:{}", "f".repeat(64)),
-            constraints: ProviderConstraints {
-                allowed_residencies: vec!["ca-central-1".into()],
-                accepted_health: vec![ProviderHealthStatus::Healthy],
-                max_health_age_seconds: 60,
-                required_features: vec![ProviderFeature::Idempotency],
-                max_estimated_cost_microunits: Some(500),
-                minimum_quality_millis: Some(700),
-            },
-            candidates: vec![operational_candidate(now)],
         };
-        let recorded = resolve_tenant_extension_provider(&pool, request, "customer-1", "test")
+        let recorded = resolve_tenant_extension_provider(&pool, intent, "customer-1", "test")
             .await
             .expect("resolve provider");
+        assert_eq!(recorded.resolution.policy_digest, policy.policy_digest);
         assert_eq!(
             recorded
                 .resolution
@@ -1684,16 +1913,18 @@ mod tests {
             effect: EffectClass::ReadOnly,
             resources: vec![ExtensionResourceScope::Invocation],
         }];
-        assert!(mint_tenant_capability_token(
-            &pool,
-            provider.id,
-            context,
-            &mismatched_grants,
-            Duration::minutes(1),
-            selection,
-        )
-        .await
-        .is_err());
+        assert!(
+            mint_tenant_capability_token(
+                &pool,
+                provider.id,
+                context,
+                &mismatched_grants,
+                Duration::minutes(1),
+                selection,
+            )
+            .await
+            .is_err()
+        );
 
         quarantine_extension_version(
             &pool,
@@ -1705,35 +1936,41 @@ mod tests {
         )
         .await
         .expect("quarantine provider");
-        assert!(verify_capability_token(&pool, context, &token, Utc::now())
+        assert!(
+            verify_capability_token(&pool, context, &token, Utc::now())
+                .await
+                .is_err()
+        );
+        assert!(
+            mint_tenant_capability_token(
+                &pool,
+                provider.id,
+                context,
+                &grants,
+                Duration::minutes(1),
+                selection,
+            )
             .await
-            .is_err());
-        assert!(mint_tenant_capability_token(
-            &pool,
-            provider.id,
-            context,
-            &grants,
-            Duration::minutes(1),
-            selection,
-        )
-        .await
-        .is_err());
+            .is_err()
+        );
     }
 
     #[test]
     fn canary_boundaries_and_expired_evidence_fail_closed() {
         let now = Utc::now();
         for traffic_bps in [0, 10_000] {
-            assert!(validate_canary(
-                &ExtensionCanaryPolicy {
-                    traffic_bps,
-                    cohort_digest: format!("sha256:{}", "d".repeat(64)),
-                    started_at: now - Duration::seconds(1),
-                    ends_at: now + Duration::minutes(1),
-                },
-                now,
-            )
-            .is_err());
+            assert!(
+                validate_canary(
+                    &ExtensionCanaryPolicy {
+                        traffic_bps,
+                        cohort_digest: format!("sha256:{}", "d".repeat(64)),
+                        started_at: now - Duration::seconds(1),
+                        ends_at: now + Duration::minutes(1),
+                    },
+                    now,
+                )
+                .is_err()
+            );
         }
         let expired = ExtensionConformanceEvidence {
             suite: "suite.v1".into(),
