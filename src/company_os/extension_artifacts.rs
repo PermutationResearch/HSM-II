@@ -9,17 +9,17 @@
 
 use chrono::{DateTime, Utc};
 use hsm_api_contract::extension::{
-    canonical_json_bytes, CapabilityToken, EffectClass, ExtensionResourceScope,
+    CapabilityToken, EffectClass, ExtensionResourceScope, canonical_json_bytes,
 };
 use serde::Serialize;
-use serde_json::{json, Value};
-use sqlx::types::Json as SqlxJson;
+use serde_json::{Value, json};
 use sqlx::PgPool;
+use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 use super::extension_trust::{
-    verify_capability_token, verify_capability_token_tx, CapabilityTokenContext,
-    ExtensionTrustError,
+    CapabilityTokenContext, ExtensionTrustError, verify_capability_token,
+    verify_capability_token_tx,
 };
 
 pub const ARTIFACT_READ_CAPABILITY: &str = "artifact:read";
@@ -587,10 +587,10 @@ mod tests {
         );
         assert_eq!(
             normalize_digest(
-                "sha256:ABCDEFabcdef01234567890123456789012345678901234567890123456789"
+                "sha256:ABCDEFabcdef0123456789012345678901234567890123456789012345678901"
             )
             .expect("valid digest"),
-            "sha256:abcdefabcdef01234567890123456789012345678901234567890123456789"
+            "sha256:abcdefabcdef0123456789012345678901234567890123456789012345678901"
         );
         assert!(normalize_digest("sha1:abcdef").is_err());
         assert!(normalize_digest("sha256:xyz").is_err());

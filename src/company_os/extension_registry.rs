@@ -5,17 +5,17 @@
 //! read surface for operators and extension-aware clients.
 
 use axum::{
+    Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use hsm_api_contract::extension::{
-    ExtensionFeatureSet, ExtensionManifest, ExtensionNegotiationRequest,
-    ExtensionNegotiationResponse, EXTENSION_CONTRACT_VERSION, EXTENSION_NEGOTIATION_SCHEMA,
+    EXTENSION_CONTRACT_VERSION, EXTENSION_NEGOTIATION_SCHEMA, ExtensionFeatureSet,
+    ExtensionManifest, ExtensionNegotiationRequest, ExtensionNegotiationResponse,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;

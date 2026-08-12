@@ -8,14 +8,14 @@
 
 use chrono::Utc;
 use hsm_api_contract::extension::{CapabilityToken, ExtensionEffect, ExtensionResourceScope};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::types::Json as SqlxJson;
 use sqlx::PgPool;
+use sqlx::types::Json as SqlxJson;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-use super::extension_host::{admit_request, cap_response, CapabilityRequest, HostPolicy};
+use super::extension_host::{CapabilityRequest, HostPolicy, admit_request, cap_response};
 use crate::tools::{ToolCall, ToolRegistry};
 
 const TOOL_CAPABILITY: &str = "tool:invoke";
@@ -1729,17 +1729,17 @@ mod tests {
     use super::*;
     use crate::company_os::dialogue_store::DialogueStore;
     use crate::company_os::extension_trust::{
-        canonical_manifest_bytes, canonical_manifest_hash, grant_capabilities, register_extension,
-        transition_extension, TrustedSigner,
+        TrustedSigner, canonical_manifest_bytes, canonical_manifest_hash, grant_capabilities,
+        register_extension, transition_extension,
     };
     use crate::tools::{Tool, ToolAnnotations, ToolOutput, ToolPermissionContext};
     use async_trait::async_trait;
-    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+    use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
     use ed25519_dalek::{Signer, SigningKey};
+    use hsm_core::CompanyId;
     use hsm_core::dialogue_event::{
         DialogueEvent, DialogueEventId, DialogueEventPayload, ThreadId,
     };
-    use hsm_core::CompanyId;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -2018,16 +2018,18 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(configure_run_tool_quota(
-            &pool,
-            company_id,
-            staged.id,
-            staged.generation_epoch,
-            run_id,
-            1,
-        )
-        .await
-        .is_err());
+        assert!(
+            configure_run_tool_quota(
+                &pool,
+                company_id,
+                staged.id,
+                staged.generation_epoch,
+                run_id,
+                1,
+            )
+            .await
+            .is_err()
+        );
 
         grant_capabilities(
             &pool,
@@ -2092,28 +2094,32 @@ mod tests {
             tool_name: tool_name.to_string(),
             arguments: json!({"secret": "RAW_ARGUMENT_MUST_NOT_ENTER_RECEIPTS"}),
         };
-        assert!(dispatch_tool_request(
-            &pool,
-            &mut registry,
-            company_id,
-            trusted.id,
-            trusted.generation_epoch - 1,
-            run_id,
-            call("extension_probe"),
-        )
-        .await
-        .is_err());
-        assert!(dispatch_tool_request(
-            &pool,
-            &mut registry,
-            company_id,
-            trusted.id,
-            trusted.generation_epoch,
-            run_id,
-            call("not_granted"),
-        )
-        .await
-        .is_err());
+        assert!(
+            dispatch_tool_request(
+                &pool,
+                &mut registry,
+                company_id,
+                trusted.id,
+                trusted.generation_epoch - 1,
+                run_id,
+                call("extension_probe"),
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            dispatch_tool_request(
+                &pool,
+                &mut registry,
+                company_id,
+                trusted.id,
+                trusted.generation_epoch,
+                run_id,
+                call("not_granted"),
+            )
+            .await
+            .is_err()
+        );
         assert_eq!(executions.load(Ordering::SeqCst), 0);
 
         let dispatched = dispatch_tool_request(
@@ -2130,17 +2136,19 @@ mod tests {
         assert!(dispatched.success, "{dispatched:?}");
         assert_eq!(dispatched.response, "probe-ok");
         assert_eq!(executions.load(Ordering::SeqCst), 1);
-        assert!(dispatch_tool_request(
-            &pool,
-            &mut registry,
-            company_id,
-            trusted.id,
-            trusted.generation_epoch,
-            run_id,
-            call("extension_probe"),
-        )
-        .await
-        .is_err());
+        assert!(
+            dispatch_tool_request(
+                &pool,
+                &mut registry,
+                company_id,
+                trusted.id,
+                trusted.generation_epoch,
+                run_id,
+                call("extension_probe"),
+            )
+            .await
+            .is_err()
+        );
         assert_eq!(executions.load(Ordering::SeqCst), 1);
 
         configure_run_tool_quota(
@@ -2161,17 +2169,19 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        assert!(dispatch_tool_request(
-            &pool,
-            &mut registry,
-            company_id,
-            trusted.id,
-            trusted.generation_epoch,
-            run_id,
-            call("extension_probe"),
-        )
-        .await
-        .is_err());
+        assert!(
+            dispatch_tool_request(
+                &pool,
+                &mut registry,
+                company_id,
+                trusted.id,
+                trusted.generation_epoch,
+                run_id,
+                call("extension_probe"),
+            )
+            .await
+            .is_err()
+        );
         assert_eq!(executions.load(Ordering::SeqCst), 1);
 
         let receipts: Vec<Value> = sqlx::query_scalar(
@@ -2639,9 +2649,11 @@ mod tests {
         assert!(!read.truncated);
         assert!(read.response.contains("DIALOGUE_RECENT_ONE"));
         assert!(read.response.contains("DIALOGUE_RECENT_TWO"));
-        assert!(!read
-            .response
-            .contains("DIALOGUE_OLD_MUST_BE_OUTSIDE_WINDOW"));
+        assert!(
+            !read
+                .response
+                .contains("DIALOGUE_OLD_MUST_BE_OUTSIDE_WINDOW")
+        );
 
         let exhausted = dispatch_session_request(
             &pool,
