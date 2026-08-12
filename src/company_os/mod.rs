@@ -93,6 +93,7 @@ pub mod extension_provider_authority;
 pub mod extension_registry;
 pub mod extension_rollout;
 pub mod extension_state;
+pub mod extension_transport;
 pub mod extension_trust;
 pub mod external_adapter;
 mod flat_intake;

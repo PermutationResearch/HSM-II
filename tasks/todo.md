@@ -5419,3 +5419,72 @@ Abort if: any classified exception remains guard-held, any release lacks a seria
 
 - Result: the stated `hsm-20f` scope is complete. The inventory reports 33 classified exceptions, zero classification errors, zero unexplained/review-required routes, zero central-lock-only routes, and an exact 55-route guard-held ratchet owned by the separate self-resolving-principal bead. Every classification has a documented authority/serialization rule; all nine bounded-pool tests pass.
 - Test hardening: adversarial fixtures now copy the migrations scanned by the inventory, and the agent-principal lock probe removes the routine-scoped SECURITY DEFINER SQL lock rather than a retired inline Rust clause. Full adversarial suite passed 22/22.
+## PREFLIGHT - governed universal-extension lifecycle transports (2026-08-12)
+
+Goal: land one canonical lifecycle dispatcher with HTTP, WebSocket, and stdio
+codecs that derive authority from server-minted tokens and route every
+capability invocation through the existing token-aware host wrappers.
+Risk 1: transports acquire divergent semantics -> if this happens: keep all
+method/state/feature checks in one dispatcher and test each codec against the
+same corpus.
+Risk 2: transport metadata becomes authority -> if this happens: reject
+caller-supplied company/principal/generation fields and derive context only
+from the registered capability token plus canonical extension row.
+Risk 3: cancellation/resume claims exceed implementation -> if this happens:
+advertise only proven negotiated features, make unsupported transitions typed
+rejections, and add them incrementally through red/green cycles.
+Abort if: implementation would expose direct PostgreSQL, ambient credentials,
+raw shell, wildcard resource grants, a second settlement path, or a WASI mode
+before the transport Bead passes review.
+
+Governance: runtime-expansion Bead `hsm-universal-extension-transports-ws54`
+is in progress, labeled `runtime-expansion`, and depends on closed foundation
+gate `hsm-th1.3`. This authorizes HTTP/WebSocket/stdio plus SDK/conformance work
+under the Bead acceptance criteria; it does not authorize WASI.
+
+### EVIDENCE - lifecycle transport production slice (2026-08-12)
+
+Implemented one shared lifecycle dispatcher and bounded JSON codecs for HTTP,
+WebSocket, and stdio. Production Company OS now exposes tenant-path HTTP and
+WebSocket routes backed by one process-shared negotiated-session registry,
+ToolRegistry, and active-cancellation registry. Tenant identity is included in
+the session namespace; company, principal, run, extension version, generation,
+and resource authority still come from the server-minted capability token and
+canonical extension row. The stdio runner scopes state to one stream and never
+mints authority.
+
+Red/green adversarial repairs made during review:
+
+- active invocation state is reserved before host work is awaited, so a
+  concurrent cancellation can reach and interrupt the canonical host dispatch;
+- failed host work removes only its still-active reservation, without
+  overwriting a concurrent terminal transition;
+- lifecycle and signed invocation payload IDs must match before host dispatch;
+- HTTP sessions are isolated by explicit UUID session ID, and production
+  namespaces also include the tenant UUID;
+- HTTP and WebSocket routes fail closed without Company OS PostgreSQL, and
+  WebSocket upgrades require an explicit UUID connection session.
+
+Verification on the current transport revision:
+
+- focused lifecycle transport suite: 11/11 passed, including a real ephemeral
+  localhost WebSocket upgrade/negotiation roundtrip;
+- the first isolated live-PostgreSQL `extension_` gate attempt did not reach
+  tests because rustc linking failed with `No space left on device`;
+- package-scoped `cargo clean -p hyper-stigmergy` removed 4.2 GiB of rebuildable
+  artifacts without touching source or PostgreSQL data;
+- the exact retry against PostgreSQL 16 on localhost port 55445 passed 42/42,
+  0 failed, 3178 filtered out, in 31.28 seconds after a 6m44s low-debug build;
+- the passing matrix covers trust/registry, kill switches, database-bound
+  tokens, active host-operation draining, exact resource mediation, state,
+  artifacts, effects, authoritative provider inputs, routing, and rollout
+  races.
+
+WASI remains unimplemented and unauthorized by this Bead. It requires a
+separate runtime-expansion record after this transport plus SDK/conformance
+slice receives its architecture/security acceptance evidence.
+
+
+## OPERATING PRINCIPLE - verified outcomes per dollar (2026-08-12)
+
+Universal-extension conformance and provider promotion must measure completed-task quality, cost, latency, reliability, and human intervention together. Every attempt should retain bounded, governance-safe context, trajectory, failure, correction, verifier, and spend evidence. Routing may choose among models, tools, retrieval, fine-tunes, and test-time compute only through governed provider policy. Promotion requires an eval-backed Pareto gain; cost savings cannot silently degrade quality, reliability, or human workload. Re-evaluate routing assumptions as model and inference economics change.
