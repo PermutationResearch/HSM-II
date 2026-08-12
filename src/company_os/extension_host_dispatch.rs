@@ -6,6 +6,8 @@
 //! the registry can observe the request. An authored admission receipt is
 //! committed before the effect; arguments are represented only by a digest.
 
+use chrono::Utc;
+use hsm_api_contract::extension::{CapabilityToken, ExtensionEffect, ExtensionResourceScope};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
@@ -31,6 +33,9 @@ const MAX_HTTP_RESPONSE_BYTES: usize = 256 * 1024;
 #[derive(Debug)]
 pub enum ExtensionDispatchError {
     Db(sqlx::Error),
+    Artifact(super::extension_artifacts::ExtensionArtifactError),
+    Effect(super::extension_effects::ExtensionEffectError),
+    State(super::extension_state::ExtensionStateError),
     Refused(String),
     Unsupported(String),
     Cancelled(String),
@@ -41,6 +46,9 @@ impl std::fmt::Display for ExtensionDispatchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Db(error) => write!(f, "extension dispatch database error: {error}"),
+            Self::Artifact(error) => write!(f, "extension artifact dispatch failed: {error}"),
+            Self::Effect(error) => write!(f, "extension effect dispatch failed: {error}"),
+            Self::State(error) => write!(f, "extension state dispatch failed: {error}"),
             Self::Refused(reason) => write!(f, "extension dispatch refused: {reason}"),
             Self::Unsupported(capability) => {
                 write!(
@@ -62,6 +70,33 @@ impl std::error::Error for ExtensionDispatchError {}
 impl From<sqlx::Error> for ExtensionDispatchError {
     fn from(error: sqlx::Error) -> Self {
         Self::Db(error)
+    }
+}
+
+impl From<super::extension_artifacts::ExtensionArtifactError> for ExtensionDispatchError {
+    fn from(error: super::extension_artifacts::ExtensionArtifactError) -> Self {
+        match error {
+            super::extension_artifacts::ExtensionArtifactError::Db(error) => Self::Db(error),
+            other => Self::Artifact(other),
+        }
+    }
+}
+
+impl From<super::extension_effects::ExtensionEffectError> for ExtensionDispatchError {
+    fn from(error: super::extension_effects::ExtensionEffectError) -> Self {
+        match error {
+            super::extension_effects::ExtensionEffectError::Db(error) => Self::Db(error),
+            other => Self::Effect(other),
+        }
+    }
+}
+
+impl From<super::extension_state::ExtensionStateError> for ExtensionDispatchError {
+    fn from(error: super::extension_state::ExtensionStateError) -> Self {
+        match error {
+            super::extension_state::ExtensionStateError::Db(error) => Self::Db(error),
+            other => Self::State(other),
+        }
     }
 }
 
@@ -88,6 +123,55 @@ pub struct ExtensionGovernanceDispatch {
 pub struct ExtensionSessionDispatch {
     pub response: String,
     pub truncated: bool,
+}
+
+/// Token-aware admission used by every transport adapter before it delegates
+/// to one of the legacy typed dispatch functions below. The existing durable
+/// quota/trust checks remain in those functions; this check adds the
+/// server-minted universal-token binding at the outer host boundary.
+pub async fn authorize_token_for_host(
+    pool: &PgPool,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    generation_epoch: i64,
+    run_id: Uuid,
+    token: &CapabilityToken,
+    required_capability: &str,
+    resource: &ExtensionResourceScope,
+) -> Result<(), ExtensionDispatchError> {
+    resource
+        .validate()
+        .map_err(|error| ExtensionDispatchError::Refused(error.to_string()))?;
+    if token.generation_epoch != generation_epoch
+        || token.run_id != context.run_id
+        || context.run_id != Some(run_id)
+    {
+        return Err(ExtensionDispatchError::Refused(
+            "capability token does not match the host generation/run context".into(),
+        ));
+    }
+    if !token.grants_resource(required_capability, resource) {
+        return Err(ExtensionDispatchError::Refused(format!(
+            "capability token does not grant `{required_capability}` for the requested resource"
+        )));
+    }
+    let row_matches: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_extensions WHERE id=$1 AND company_id=$2 AND extension_id=$3 AND version=$4)",
+    )
+    .bind(extension_row_id)
+    .bind(context.company_id)
+    .bind(&token.extension_id)
+    .bind(&token.extension_version)
+    .fetch_one(pool)
+    .await?;
+    if !row_matches {
+        return Err(ExtensionDispatchError::Refused(
+            "capability token extension identity does not match the dispatch row".into(),
+        ));
+    }
+    super::extension_trust::verify_capability_token(pool, context, token, Utc::now())
+        .await
+        .map_err(|error| ExtensionDispatchError::Refused(error.to_string()))
 }
 
 async fn wait_for_invocation_revocation(
@@ -433,6 +517,53 @@ pub async fn dispatch_tool_request(
         response,
         truncated,
     })
+}
+
+/// Token-aware ToolRegistry dispatch. New transports should call this
+/// wrapper; the older function remains for existing in-process test/compatibility
+/// callers while the migration to universal invocation envelopes proceeds.
+pub async fn dispatch_tool_request_with_token(
+    pool: &PgPool,
+    registry: &mut ToolRegistry,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    generation_epoch: i64,
+    run_id: Uuid,
+    token: &CapabilityToken,
+    request: CapabilityRequest,
+) -> Result<ExtensionToolDispatch, ExtensionDispatchError> {
+    let required = match &request {
+        CapabilityRequest::Tool { tool_name, .. } => format!("tool:{tool_name}"),
+        _ => request.required_grant().to_string(),
+    };
+    let resource = match &request {
+        CapabilityRequest::Tool { tool_name, .. } => ExtensionResourceScope::Exact {
+            resource_type: "tool".into(),
+            resource_id: tool_name.clone(),
+        },
+        _ => ExtensionResourceScope::Invocation,
+    };
+    authorize_token_for_host(
+        pool,
+        context,
+        extension_row_id,
+        generation_epoch,
+        run_id,
+        token,
+        &required,
+        &resource,
+    )
+    .await?;
+    dispatch_tool_request(
+        pool,
+        registry,
+        context.company_id,
+        extension_row_id,
+        generation_epoch,
+        run_id,
+        request,
+    )
+    .await
 }
 
 /// Dispatch one typed extension Exec request through the canonical sandbox
@@ -1205,6 +1336,392 @@ where
         response,
         truncated,
     })
+}
+
+/// Token-aware wrappers for the remaining typed hostcalls. They preserve the
+/// existing receipt/quota implementations while making the universal token
+/// check unavoidable for new transport adapters.
+pub async fn dispatch_exec_request_with_token(
+    pool: &PgPool,
+    registry: &mut ToolRegistry,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    generation_epoch: i64,
+    run_id: Uuid,
+    token: &CapabilityToken,
+    request: CapabilityRequest,
+) -> Result<ExtensionToolDispatch, ExtensionDispatchError> {
+    let resource = match &request {
+        CapabilityRequest::Exec { argv } => ExtensionResourceScope::Exact {
+            resource_type: "executable".into(),
+            resource_id: argv
+                .first()
+                .and_then(|program| program.rsplit('/').next())
+                .unwrap_or_default()
+                .to_string(),
+        },
+        _ => ExtensionResourceScope::Invocation,
+    };
+    authorize_token_for_host(
+        pool,
+        context,
+        extension_row_id,
+        generation_epoch,
+        run_id,
+        token,
+        EXEC_CAPABILITY,
+        &resource,
+    )
+    .await?;
+    dispatch_exec_request(
+        pool,
+        registry,
+        context.company_id,
+        extension_row_id,
+        generation_epoch,
+        run_id,
+        request,
+    )
+    .await
+}
+
+pub async fn dispatch_session_request_with_token(
+    pool: &PgPool,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    generation_epoch: i64,
+    run_id: Uuid,
+    host_session_id: &str,
+    token: &CapabilityToken,
+    request: CapabilityRequest,
+) -> Result<ExtensionSessionDispatch, ExtensionDispatchError> {
+    let resource = ExtensionResourceScope::Exact {
+        resource_type: "dialogue_session".into(),
+        resource_id: host_session_id.into(),
+    };
+    authorize_token_for_host(
+        pool,
+        context,
+        extension_row_id,
+        generation_epoch,
+        run_id,
+        token,
+        SESSION_CAPABILITY,
+        &resource,
+    )
+    .await?;
+    dispatch_session_request(
+        pool,
+        context.company_id,
+        extension_row_id,
+        generation_epoch,
+        run_id,
+        host_session_id,
+        request,
+    )
+    .await
+}
+
+pub async fn dispatch_governance_request_with_token(
+    pool: &PgPool,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    generation_epoch: i64,
+    run_id: Uuid,
+    token: &CapabilityToken,
+    request: CapabilityRequest,
+) -> Result<ExtensionGovernanceDispatch, ExtensionDispatchError> {
+    let required = request.required_grant();
+    let resource = match &request {
+        CapabilityRequest::Ui { .. } => ExtensionResourceScope::Exact {
+            resource_type: "operator_ui".into(),
+            resource_id: run_id.to_string(),
+        },
+        CapabilityRequest::Event { topic } => ExtensionResourceScope::Exact {
+            resource_type: "event_topic".into(),
+            resource_id: topic.clone(),
+        },
+        _ => ExtensionResourceScope::Invocation,
+    };
+    authorize_token_for_host(
+        pool,
+        context,
+        extension_row_id,
+        generation_epoch,
+        run_id,
+        token,
+        required,
+        &resource,
+    )
+    .await?;
+    dispatch_governance_request(
+        pool,
+        context.company_id,
+        extension_row_id,
+        generation_epoch,
+        run_id,
+        request,
+    )
+    .await
+}
+
+pub async fn dispatch_http_request_with_token(
+    pool: &PgPool,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    generation_epoch: i64,
+    run_id: Uuid,
+    token: &CapabilityToken,
+    request: CapabilityRequest,
+) -> Result<ExtensionHttpDispatch, ExtensionDispatchError> {
+    let resource = match &request {
+        CapabilityRequest::Http { url, .. } => {
+            let parsed = url::Url::parse(url).map_err(|_| {
+                ExtensionDispatchError::Refused("HTTP resource URL is invalid".into())
+            })?;
+            ExtensionResourceScope::Exact {
+                resource_type: "network_origin".into(),
+                resource_id: parsed.origin().ascii_serialization(),
+            }
+        }
+        _ => ExtensionResourceScope::Invocation,
+    };
+    authorize_token_for_host(
+        pool,
+        context,
+        extension_row_id,
+        generation_epoch,
+        run_id,
+        token,
+        HTTP_CAPABILITY,
+        &resource,
+    )
+    .await?;
+    dispatch_http_request(
+        pool,
+        context.company_id,
+        extension_row_id,
+        generation_epoch,
+        run_id,
+        request,
+    )
+    .await
+}
+
+/// Token-aware namespaced state wrappers for universal transport adapters.
+/// The state module performs the same database-bound token recheck and keeps
+/// CAS/receipt semantics in one implementation; these wrappers only provide
+/// the canonical host-dispatch error surface.
+#[allow(clippy::too_many_arguments)]
+pub async fn dispatch_artifact_register_with_token(
+    pool: &PgPool,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    token: &CapabilityToken,
+    namespace: &str,
+    artifact_name: &str,
+    blob_artifact_id: Uuid,
+    media_type: &str,
+    content_digest: &str,
+    size_bytes: i64,
+    metadata: Value,
+) -> Result<super::extension_artifacts::ExtensionArtifactEntry, ExtensionDispatchError> {
+    super::extension_artifacts::register_artifact(
+        pool,
+        context,
+        extension_row_id,
+        token,
+        namespace,
+        artifact_name,
+        blob_artifact_id,
+        media_type,
+        content_digest,
+        size_bytes,
+        metadata,
+    )
+    .await
+    .map_err(Into::into)
+}
+
+pub async fn dispatch_artifact_list_with_token(
+    pool: &PgPool,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    token: &CapabilityToken,
+    namespace: &str,
+    limit: i64,
+) -> Result<Vec<super::extension_artifacts::ExtensionArtifactEntry>, ExtensionDispatchError> {
+    super::extension_artifacts::list_artifacts(
+        pool,
+        context,
+        extension_row_id,
+        token,
+        namespace,
+        limit,
+    )
+    .await
+    .map_err(Into::into)
+}
+
+pub async fn dispatch_artifact_delete_with_token(
+    pool: &PgPool,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    token: &CapabilityToken,
+    artifact_id: Uuid,
+) -> Result<super::extension_artifacts::ExtensionArtifactEntry, ExtensionDispatchError> {
+    super::extension_artifacts::delete_artifact(pool, context, extension_row_id, token, artifact_id)
+        .await
+        .map_err(Into::into)
+}
+
+pub async fn dispatch_state_get_with_token(
+    pool: &PgPool,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    token: &CapabilityToken,
+    namespace: &str,
+    state_key: &str,
+) -> Result<Option<super::extension_state::ExtensionStateEntry>, ExtensionDispatchError> {
+    super::extension_state::get_state(pool, context, extension_row_id, token, namespace, state_key)
+        .await
+        .map_err(Into::into)
+}
+
+pub async fn dispatch_state_list_with_token(
+    pool: &PgPool,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    token: &CapabilityToken,
+    namespace: &str,
+    limit: i64,
+) -> Result<Vec<super::extension_state::ExtensionStateEntry>, ExtensionDispatchError> {
+    super::extension_state::list_state(pool, context, extension_row_id, token, namespace, limit)
+        .await
+        .map_err(Into::into)
+}
+
+pub async fn dispatch_state_put_cas_with_token(
+    pool: &PgPool,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    token: &CapabilityToken,
+    namespace: &str,
+    state_key: &str,
+    expected_version: Option<i64>,
+    value: Value,
+) -> Result<super::extension_state::ExtensionStateEntry, ExtensionDispatchError> {
+    super::extension_state::put_state_cas(
+        pool,
+        context,
+        extension_row_id,
+        token,
+        namespace,
+        state_key,
+        expected_version,
+        value,
+    )
+    .await
+    .map_err(Into::into)
+}
+
+pub async fn dispatch_state_delete_cas_with_token(
+    pool: &PgPool,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    token: &CapabilityToken,
+    namespace: &str,
+    state_key: &str,
+    expected_version: i64,
+) -> Result<super::extension_state::ExtensionStateEntry, ExtensionDispatchError> {
+    super::extension_state::delete_state_cas(
+        pool,
+        context,
+        extension_row_id,
+        token,
+        namespace,
+        state_key,
+        expected_version,
+    )
+    .await
+    .map_err(Into::into)
+}
+
+/// Canonical prepare/commit/verify wrappers used by every transport adapter.
+/// The effect service owns token rechecks, CAS fencing, receipts, and event
+/// append; adapters cannot implement a weaker settlement path.
+pub async fn dispatch_effect_prepare_with_token(
+    pool: &PgPool,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    token: &CapabilityToken,
+    effect: ExtensionEffect,
+) -> Result<super::extension_effects::ExtensionEffectOperation, ExtensionDispatchError> {
+    super::extension_effects::prepare_effect_operation(
+        pool,
+        context,
+        extension_row_id,
+        token,
+        effect,
+    )
+    .await
+    .map_err(Into::into)
+}
+
+pub async fn dispatch_effect_transition_with_token(
+    pool: &PgPool,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    token: &CapabilityToken,
+    expected_state_version: i64,
+    effect: ExtensionEffect,
+) -> Result<super::extension_effects::ExtensionEffectOperation, ExtensionDispatchError> {
+    super::extension_effects::transition_effect_operation(
+        pool,
+        context,
+        extension_row_id,
+        token,
+        expected_state_version,
+        effect,
+    )
+    .await
+    .map_err(Into::into)
+}
+
+pub async fn dispatch_effect_get_with_token(
+    pool: &PgPool,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    token: &CapabilityToken,
+    operation_id: Uuid,
+) -> Result<Option<super::extension_effects::ExtensionEffectOperation>, ExtensionDispatchError> {
+    super::extension_effects::get_effect_operation(
+        pool,
+        context,
+        extension_row_id,
+        token,
+        operation_id,
+    )
+    .await
+    .map_err(Into::into)
+}
+
+pub async fn dispatch_effect_reconciliation_list_with_token(
+    pool: &PgPool,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    token: &CapabilityToken,
+    limit: i64,
+) -> Result<Vec<super::extension_effects::ExtensionEffectOperation>, ExtensionDispatchError> {
+    super::extension_effects::list_reconciliation_required(
+        pool,
+        context,
+        extension_row_id,
+        token,
+        limit,
+    )
+    .await
+    .map_err(Into::into)
 }
 
 #[cfg(test)]

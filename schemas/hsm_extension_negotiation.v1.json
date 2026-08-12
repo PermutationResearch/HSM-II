@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/hsm_extension_negotiation.v1.json",
+  "title": "HSM Extension Capability Negotiation v1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/response"
+    }
+  ],
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    },
+    "request": {
+      "title": "Negotiation request",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "protocolVersions", "transport"],
+      "properties": {
+        "schema": {
+          "const": "hsm.extension.negotiation.v1"
+        },
+        "protocolVersions": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/identifier"
+          }
+        },
+        "transport": {
+          "$ref": "#/$defs/identifier"
+        },
+        "requestedCapabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/identifier"
+          }
+        }
+      }
+    },
+    "features": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "streaming",
+        "cancellation",
+        "resumability",
+        "dryRun",
+        "idempotency",
+        "artifactUpload",
+        "prepareCommitVerify"
+      ],
+      "properties": {
+        "streaming": {"type": "boolean"},
+        "cancellation": {"type": "boolean"},
+        "resumability": {"type": "boolean"},
+        "dryRun": {"type": "boolean"},
+        "idempotency": {"type": "boolean"},
+        "artifactUpload": {"type": "boolean"},
+        "prepareCommitVerify": {"type": "boolean"}
+      }
+    },
+    "response": {
+      "title": "Negotiation response",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "extensionId",
+        "extensionVersion",
+        "protocolVersion",
+        "accepted",
+        "capabilities",
+        "features"
+      ],
+      "properties": {
+        "schema": {
+          "const": "hsm.extension.negotiation.v1"
+        },
+        "extensionId": {
+          "$ref": "#/$defs/identifier"
+        },
+        "extensionVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "protocolVersion": {
+          "$ref": "#/$defs/identifier"
+        },
+        "accepted": {
+          "type": "boolean"
+        },
+        "capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/identifier"
+          }
+        },
+        "features": {
+          "$ref": "#/$defs/features"
+        },
+        "rejectionReason": {
+          "type": ["string", "null"],
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

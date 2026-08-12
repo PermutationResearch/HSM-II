@@ -1,0 +1,27 @@
+{
+  "apiVersion": "hsm.extension.manifest.v1",
+  "kind": "Extension",
+  "metadata": {
+    "id": "acme.salesforce",
+    "version": "2.1.0",
+    "publisher": "acme",
+    "digest": "sha256:short"
+  },
+  "spec": {
+    "type": "connector",
+    "protocol": "https",
+    "capabilities": [
+      {
+        "id": "crm.customer.update",
+        "effect": "external_mutation",
+        "idempotencyRequired": false,
+        "verificationRequired": false
+      }
+    ],
+    "governance": {
+      "idempotency": "unsupported",
+      "verification": "unsupported",
+      "receipts": false
+    }
+  }
+}

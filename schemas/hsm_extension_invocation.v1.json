@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/hsm_extension_invocation.v1.json",
+  "title": "HSM Universal Extension Invocation v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "invocationId",
+    "capability",
+    "resource",
+    "token",
+    "idempotencyKey",
+    "inputDigest",
+    "input"
+  ],
+  "properties": {
+    "schema": {
+      "const": "hsm.extension.invocation.v1"
+    },
+    "invocationId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "capability": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    },
+    "resource": {
+      "$ref": "hsm_extension_resource_scope.v1.json"
+    },
+    "token": {
+      "$ref": "hsm_extension_capability_token.v1.json"
+    },
+    "idempotencyKey": {
+      "type": "string",
+      "minLength": 1
+    },
+    "inputDigest": {
+      "type": "string",
+      "pattern": "^sha256:[A-Fa-f0-9]{64}$"
+    },
+    "input": {}
+  }
+}

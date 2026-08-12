@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/hsm_extension_capability_token.v1.json",
+  "title": "HSM Extension Capability Token v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "tokenId",
+    "companyId",
+    "principalId",
+    "extensionId",
+    "extensionVersion",
+    "grants",
+    "audience",
+    "issuedAt",
+    "expiresAt",
+    "generationEpoch"
+  ],
+  "properties": {
+    "schema": {
+      "const": "hsm.extension.capability_token.v1"
+    },
+    "tokenId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "companyId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "principalId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "taskId": {
+      "type": ["string", "null"],
+      "format": "uuid"
+    },
+    "runId": {
+      "type": ["string", "null"],
+      "format": "uuid"
+    },
+    "extensionId": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    },
+    "extensionVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "grants": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["capability", "effect", "resources"],
+        "properties": {
+          "capability": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+          },
+          "effect": {
+            "type": "string",
+            "enum": [
+              "pure",
+              "read_only",
+              "local_artifact",
+              "database_mutation",
+              "workspace_mutation",
+              "external_mutation",
+              "financial_effect",
+              "communication_effect",
+              "identity_or_permission_change",
+              "destructive_effect"
+            ]
+          },
+          "resources": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "hsm_extension_resource_scope.v1.json"
+            }
+          }
+        }
+      }
+    },
+    "audience": {
+      "type": "string",
+      "minLength": 1
+    },
+    "issuedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "expiresAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "generationEpoch": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "delegable": {
+      "type": "boolean",
+      "default": false
+    }
+  }
+}

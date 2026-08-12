@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/hsm_extension_effect.v1.json",
+  "title": "HSM Extension Effect Settlement v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "extensionId",
+    "extensionVersion",
+    "companyId",
+    "invocationId",
+    "operationId",
+    "capability",
+    "effect",
+    "resource",
+    "state",
+    "idempotencyKey",
+    "inputDigest",
+    "preparedEffect",
+    "verification",
+    "failure",
+    "occurredAt"
+  ],
+  "properties": {
+    "schema": {
+      "const": "hsm.extension.effect.v1"
+    },
+    "extensionId": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    },
+    "extensionVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "companyId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "taskId": {
+      "type": ["string", "null"],
+      "format": "uuid"
+    },
+    "runId": {
+      "type": ["string", "null"],
+      "format": "uuid"
+    },
+    "invocationId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "operationId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "capability": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    },
+    "effect": {
+      "type": "string",
+      "enum": [
+        "external_mutation",
+        "financial_effect",
+        "communication_effect",
+        "identity_or_permission_change",
+        "destructive_effect"
+      ]
+    },
+    "resource": {
+      "$ref": "hsm_extension_resource_scope.v1.json"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "prepared",
+        "committed",
+        "verified",
+        "reconciliation_required",
+        "failed"
+      ]
+    },
+    "idempotencyKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "inputDigest": {
+      "type": "string",
+      "pattern": "^sha256:[A-Fa-f0-9]{64}$"
+    },
+    "externalReference": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "preparedEffect": { "type": "object" },
+    "verification": { "type": "object" },
+    "failure": { "type": "object" },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

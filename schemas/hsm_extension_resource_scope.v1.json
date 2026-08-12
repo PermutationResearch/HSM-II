@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/hsm_extension_resource_scope.v1.json",
+  "title": "HSM Extension Resource Scope v1",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope"],
+      "properties": {
+        "scope": { "const": "invocation" }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "resourceType"],
+      "properties": {
+        "scope": { "const": "tenant" },
+        "resourceType": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "resourceType", "resourceId"],
+      "properties": {
+        "scope": { "const": "exact" },
+        "resourceType": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+        },
+        "resourceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "pattern": "^[^\\u0000-\\u001F\\u007F*?\\[\\]{}]+$",
+          "allOf": [
+            { "not": { "pattern": "^ " } },
+            { "not": { "pattern": " $" } }
+          ]
+        }
+      }
+    }
+  ]
+}

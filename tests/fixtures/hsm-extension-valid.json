@@ -1,0 +1,53 @@
+{
+  "apiVersion": "hsm.extension.manifest.v1",
+  "kind": "Extension",
+  "metadata": {
+    "id": "acme.salesforce",
+    "version": "2.1.0",
+    "publisher": "acme",
+    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "spec": {
+    "type": "connector",
+    "protocol": "https",
+    "entrypoint": "https://connector.example.com/hsm",
+    "capabilities": [
+      {
+        "id": "crm.customer.read",
+        "effect": "read_only",
+        "inputSchema": "acme.salesforce.customer_read.v1",
+        "outputSchema": "acme.salesforce.customer.v1",
+        "idempotencyRequired": false,
+        "verificationRequired": false
+      },
+      {
+        "id": "crm.customer.update",
+        "effect": "external_mutation",
+        "inputSchema": "acme.salesforce.customer_update.v1",
+        "outputSchema": "acme.salesforce.customer.v1",
+        "eventSchema": "acme.salesforce.event.v1",
+        "idempotencyRequired": true,
+        "verificationRequired": true
+      }
+    ],
+    "permissions": {
+      "network": ["api.salesforce.com"],
+      "secrets": ["salesforce.oauth"],
+      "companyScopes": ["customer:read", "customer:write"]
+    },
+    "lifecycle": {
+      "health": "/health",
+      "timeoutSeconds": 30,
+      "streaming": true,
+      "cancellation": true,
+      "resumability": true
+    },
+    "governance": {
+      "dryRun": true,
+      "humanApproval": "policy_controlled",
+      "idempotency": "required",
+      "verification": "required",
+      "receipts": true
+    }
+  }
+}

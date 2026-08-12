@@ -8,11 +8,17 @@
 //! switches at global/company/extension/version/run scope veto invocation.
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use chrono::{DateTime, Duration, Utc};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use hsm_api_contract::extension::{
+    CapabilityGrant, CapabilityToken, ExtensionContractError, ExtensionManifest,
+    EXTENSION_TOKEN_SCHEMA, MAX_EXTENSION_TOKEN_LIFETIME,
+};
+use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 #[derive(Debug)]
@@ -77,7 +83,10 @@ pub(crate) fn canonical_manifest_bytes(manifest: &Value) -> Vec<u8> {
 }
 
 pub fn canonical_manifest_hash(manifest: &Value) -> String {
-    format!("{:x}", Sha256::digest(canonical_manifest_bytes(manifest)))
+    format!(
+        "sha256:{:x}",
+        Sha256::digest(canonical_manifest_bytes(manifest))
+    )
 }
 
 /// A signer admitted by company policy. The detached Ed25519 signature in the
@@ -157,8 +166,133 @@ pub struct ExtensionRow {
     pub generation_epoch: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CapabilityTokenContext {
+    pub company_id: Uuid,
+    pub principal_id: Uuid,
+    pub task_id: Option<Uuid>,
+    pub run_id: Option<Uuid>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProviderResolutionAuthority {
+    pub resolution_receipt_id: Uuid,
+    pub rollout_id: Uuid,
+    pub rollout_state_version: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionRegistryEntry {
+    pub id: Uuid,
+    pub company_id: Uuid,
+    pub extension_id: String,
+    pub version: String,
+    pub publisher: String,
+    pub manifest_hash: String,
+    pub status: String,
+    pub generation_epoch: i64,
+    pub requested_capabilities: Value,
+    pub granted_capabilities: Value,
+    pub manifest: Value,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ExtensionRegistryDbRow {
+    id: Uuid,
+    company_id: Uuid,
+    extension_id: String,
+    version: String,
+    publisher: String,
+    manifest_hash: String,
+    status: String,
+    generation_epoch: i64,
+    requested_capabilities: SqlxJson<Value>,
+    granted_capabilities: SqlxJson<Value>,
+    manifest: SqlxJson<Value>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ExtensionAuthorityDbRow {
+    extension_id: String,
+    version: String,
+    manifest_hash: String,
+    status: String,
+    generation_epoch: i64,
+    granted_capabilities: SqlxJson<Value>,
+    manifest: SqlxJson<Value>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct CapabilityTokenDbRow {
+    token_id: Uuid,
+    company_id: Uuid,
+    extension_row_id: Uuid,
+    principal_id: Uuid,
+    task_id: Option<Uuid>,
+    run_id: Option<Uuid>,
+    extension_id: String,
+    extension_version: String,
+    grants: SqlxJson<Value>,
+    audience: String,
+    issued_at: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+    generation_epoch: i64,
+    delegable: bool,
+    revoked: bool,
+    rollout_id: Option<Uuid>,
+    rollout_state_version: Option<i64>,
+    provider_resolution_receipt_id: Option<Uuid>,
+}
+
 const REQUIRED_MANIFEST_FIELDS: [&str; 4] =
     ["extension_id", "version", "publisher", "capabilities"];
+
+fn string_array(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+fn registry_entry(row: ExtensionRegistryDbRow) -> ExtensionRegistryEntry {
+    ExtensionRegistryEntry {
+        id: row.id,
+        company_id: row.company_id,
+        extension_id: row.extension_id,
+        version: row.version,
+        publisher: row.publisher,
+        manifest_hash: row.manifest_hash,
+        status: row.status,
+        generation_epoch: row.generation_epoch,
+        requested_capabilities: row.requested_capabilities.0,
+        granted_capabilities: row.granted_capabilities.0,
+        manifest: row.manifest.0,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    }
+}
+
+fn parse_universal_manifest(value: &Value) -> Result<ExtensionManifest, ExtensionTrustError> {
+    let parsed: ExtensionManifest = serde_json::from_value(value.clone()).map_err(|error| {
+        ExtensionTrustError::ManifestRejected(format!(
+            "universal manifest cannot be decoded: {error}"
+        ))
+    })?;
+    parsed.validate().map_err(|error| {
+        ExtensionTrustError::ManifestRejected(format!(
+            "universal manifest contract rejected: {error}"
+        ))
+    })?;
+    Ok(parsed)
+}
 
 /// Register (stage) an extension. Never grants authority. In production mode
 /// (`require_signature=true`) unsigned artifacts are rejected. The provided
@@ -171,14 +305,21 @@ pub async fn register_extension(
     require_signature: bool,
     trusted_signers: &[TrustedSigner<'_>],
 ) -> Result<ExtensionRow, ExtensionTrustError> {
-    // Schema drift: required fields must exist.
-    for field in REQUIRED_MANIFEST_FIELDS {
-        if manifest.get(field).is_none() {
-            return Err(ExtensionTrustError::ManifestRejected(format!(
-                "manifest missing required field `{field}` (schema drift)"
-            )));
+    let universal_manifest = if manifest.get("apiVersion").is_some() {
+        Some(parse_universal_manifest(manifest)?)
+    } else {
+        // Compatibility projection for the pre-universal adapter manifest.
+        // New registrations should use the universal shape; old callers are
+        // retained so installation does not silently break during migration.
+        for field in REQUIRED_MANIFEST_FIELDS {
+            if manifest.get(field).is_none() {
+                return Err(ExtensionTrustError::ManifestRejected(format!(
+                    "manifest missing required field `{field}` (schema drift)"
+                )));
+            }
         }
-    }
+        None
+    };
     // Tamper check: canonical bytes must hash to the expected identity.
     let actual = canonical_manifest_hash(manifest);
     if actual != expected_hash {
@@ -193,29 +334,113 @@ pub async fn register_extension(
         verify_manifest_signature(manifest, trusted_signers)?;
     }
 
+    let (extension_id, version, publisher, requested_capabilities) =
+        if let Some(ref universal) = universal_manifest {
+            (
+                universal.metadata.id.clone(),
+                universal.metadata.version.clone(),
+                universal.metadata.publisher.clone(),
+                universal
+                    .spec
+                    .capabilities
+                    .iter()
+                    .map(|capability| capability.id.clone())
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            (
+                manifest["extension_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                manifest["version"].as_str().unwrap_or_default().to_string(),
+                manifest["publisher"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                string_array(&manifest["capabilities"]),
+            )
+        };
+
     let row = sqlx::query_as::<_, ExtensionRow>(
         r#"INSERT INTO company_extensions
            (company_id, extension_id, version, manifest_hash, publisher, signer, signature,
-            provenance, requested_capabilities, status)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'staged')
+            provenance, requested_capabilities, manifest, status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'staged')
            RETURNING id, extension_id, version, manifest_hash, status, generation_epoch"#,
     )
     .bind(company_id)
-    .bind(manifest["extension_id"].as_str().unwrap_or_default())
-    .bind(manifest["version"].as_str().unwrap_or_default())
+    .bind(&extension_id)
+    .bind(&version)
     .bind(&actual)
-    .bind(manifest["publisher"].as_str().unwrap_or_default())
+    .bind(&publisher)
     .bind(signer)
     .bind(signature)
     .bind(SqlxJson(
         manifest.get("provenance").cloned().unwrap_or(json!({})),
     ))
-    .bind(SqlxJson(
-        manifest.get("capabilities").cloned().unwrap_or(json!([])),
-    ))
+    .bind(SqlxJson(json!(requested_capabilities)))
+    .bind(SqlxJson(manifest.clone()))
     .fetch_one(pool)
     .await?;
     Ok(row)
+}
+
+/// Read the tenant-scoped extension registry projection. This intentionally
+/// queries `company_extensions`, the same table used by trust transitions and
+/// host dispatch; there is no parallel installation registry.
+pub async fn list_registry(
+    pool: &PgPool,
+    company_id: Uuid,
+    status: Option<&str>,
+    extension_id: Option<&str>,
+    limit: i64,
+) -> Result<Vec<ExtensionRegistryEntry>, sqlx::Error> {
+    let limit = limit.clamp(1, 500);
+    let rows = sqlx::query_as::<_, ExtensionRegistryDbRow>(
+        r#"SELECT id, company_id, extension_id, version, publisher, manifest_hash,
+                  status, generation_epoch, requested_capabilities,
+                  granted_capabilities, manifest, created_at, updated_at
+             FROM company_extensions
+            WHERE company_id = $1
+              AND ($2::text IS NULL OR status = $2)
+              AND ($3::text IS NULL OR extension_id = $3)
+            ORDER BY extension_id, version DESC
+            LIMIT $4"#,
+    )
+    .bind(company_id)
+    .bind(status)
+    .bind(extension_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(registry_entry).collect())
+}
+
+/// Read one installed version from the canonical registry projection.
+pub async fn get_registry_entry(
+    pool: &PgPool,
+    company_id: Uuid,
+    extension_id: &str,
+    version: Option<&str>,
+) -> Result<Option<ExtensionRegistryEntry>, sqlx::Error> {
+    let row = sqlx::query_as::<_, ExtensionRegistryDbRow>(
+        r#"SELECT id, company_id, extension_id, version, publisher, manifest_hash,
+                  status, generation_epoch, requested_capabilities,
+                  granted_capabilities, manifest, created_at, updated_at
+             FROM company_extensions
+            WHERE company_id = $1
+              AND extension_id = $2
+              AND ($3::text IS NULL OR version = $3)
+            ORDER BY version DESC
+            LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(extension_id)
+    .bind(version)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(registry_entry))
 }
 
 fn transition_allowed(from: &str, to: &str) -> bool {
@@ -380,6 +605,717 @@ pub async fn authorize_invocation(
     Ok(())
 }
 
+async fn load_authority_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    row_id: Uuid,
+) -> Result<ExtensionAuthorityDbRow, ExtensionTrustError> {
+    sqlx::query_as::<_, ExtensionAuthorityDbRow>(
+        r#"SELECT extension_id, version, manifest_hash,
+                  status, generation_epoch, granted_capabilities, manifest
+             FROM company_extensions
+            WHERE id = $1 AND company_id = $2
+            FOR SHARE"#,
+    )
+    .bind(row_id)
+    .bind(company_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(ExtensionTrustError::Db)
+}
+
+fn require_trusted_authority(row: &ExtensionAuthorityDbRow) -> Result<(), ExtensionTrustError> {
+    if row.status != "trusted" {
+        return Err(ExtensionTrustError::InvocationRefused(format!(
+            "extension is `{}`, not trusted",
+            row.status
+        )));
+    }
+    if row.generation_epoch < 0 {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "extension generation epoch is invalid".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn require_no_kill_switch_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    context: CapabilityTokenContext,
+    extension_id: &str,
+    version: &str,
+) -> Result<(), ExtensionTrustError> {
+    let switched: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM company_extension_kill_switches
+           WHERE active = TRUE AND (
+                 scope = 'global'
+              OR (scope = 'company' AND company_id = $1)
+              OR (scope = 'extension' AND company_id = $1 AND extension_id = $2)
+              OR (scope = 'version' AND company_id = $1 AND extension_id = $2 AND version = $3)
+              OR (scope = 'run' AND company_id = $1 AND run_id = $4)
+           )"#,
+    )
+    .bind(context.company_id)
+    .bind(extension_id)
+    .bind(version)
+    .bind(context.run_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(ExtensionTrustError::Db)?;
+    if switched > 0 {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "an active kill switch vetoes this capability token".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn require_scope_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    context: CapabilityTokenContext,
+) -> Result<(), ExtensionTrustError> {
+    if let Some(task_id) = context.task_id {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = $1 AND company_id = $2)",
+        )
+        .bind(task_id)
+        .bind(context.company_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(ExtensionTrustError::Db)?;
+        if !exists {
+            return Err(ExtensionTrustError::InvocationRefused(
+                "task scope does not belong to the token company".into(),
+            ));
+        }
+    }
+    if let Some(run_id) = context.run_id {
+        let run: Option<(Option<Uuid>, String)> = sqlx::query_as(
+            "SELECT task_id, status FROM agent_runs WHERE id = $1 AND company_id = $2",
+        )
+        .bind(run_id)
+        .bind(context.company_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(ExtensionTrustError::Db)?;
+        let Some((run_task_id, _status)) = run else {
+            return Err(ExtensionTrustError::InvocationRefused(
+                "run scope does not belong to the token company".into(),
+            ));
+        };
+        if context.task_id.is_some() && context.task_id != run_task_id {
+            return Err(ExtensionTrustError::InvocationRefused(
+                "task and run scopes do not agree".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn universal_manifest_for_authority(
+    row: &ExtensionAuthorityDbRow,
+) -> Result<ExtensionManifest, ExtensionTrustError> {
+    let actual_hash = canonical_manifest_hash(&row.manifest.0);
+    if actual_hash != row.manifest_hash {
+        return Err(ExtensionTrustError::ManifestRejected(
+            "stored manifest hash no longer matches its canonical bytes".into(),
+        ));
+    }
+    let manifest = parse_universal_manifest(&row.manifest.0)?;
+    if manifest.metadata.id != row.extension_id || manifest.metadata.version != row.version {
+        return Err(ExtensionTrustError::ManifestRejected(
+            "stored manifest identity does not match registry identity".into(),
+        ));
+    }
+    Ok(manifest)
+}
+
+fn contract_error(error: ExtensionContractError) -> ExtensionTrustError {
+    ExtensionTrustError::ManifestRejected(format!("capability token contract rejected: {error}"))
+}
+
+const MAX_PROVIDER_RESOLUTION_AGE: Duration = Duration::seconds(60);
+
+fn stored_provider_authority(
+    stored: &CapabilityTokenDbRow,
+) -> Result<Option<ProviderResolutionAuthority>, ExtensionTrustError> {
+    match (
+        stored.provider_resolution_receipt_id,
+        stored.rollout_id,
+        stored.rollout_state_version,
+    ) {
+        (None, None, None) => Ok(None),
+        (Some(resolution_receipt_id), Some(rollout_id), Some(rollout_state_version)) => {
+            Ok(Some(ProviderResolutionAuthority {
+                resolution_receipt_id,
+                rollout_id,
+                rollout_state_version,
+            }))
+        }
+        _ => Err(ExtensionTrustError::InvocationRefused(
+            "stored capability token has an incomplete rollout binding".into(),
+        )),
+    }
+}
+
+async fn require_provider_resolution_authority_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    extension_row_id: Uuid,
+    authority: &ExtensionAuthorityDbRow,
+    selected: ProviderResolutionAuthority,
+    now: DateTime<Utc>,
+    maximum_receipt_age: Option<Duration>,
+    grants: &[CapabilityGrant],
+) -> Result<(), ExtensionTrustError> {
+    let rollout: Option<(
+        String,
+        i64,
+        String,
+        i64,
+        DateTime<Utc>,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+    )> = sqlx::query_as(
+        r#"SELECT status, state_version, admitted_manifest_hash,
+                  admitted_generation_epoch, conformance_expires_at,
+                  canary_started_at, canary_ends_at
+             FROM company_extension_tenant_rollouts
+            WHERE company_id=$1 AND rollout_id=$2 AND extension_row_id=$3
+            FOR SHARE"#,
+    )
+    .bind(company_id)
+    .bind(selected.rollout_id)
+    .bind(extension_row_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(ExtensionTrustError::Db)?;
+    let Some((
+        status,
+        state_version,
+        admitted_manifest_hash,
+        admitted_generation_epoch,
+        conformance_expires_at,
+        canary_started_at,
+        canary_ends_at,
+    )) = rollout
+    else {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "selected tenant rollout no longer exists".into(),
+        ));
+    };
+    if state_version != selected.rollout_state_version
+        || admitted_manifest_hash != authority.manifest_hash
+        || admitted_generation_epoch != authority.generation_epoch
+        || conformance_expires_at <= now
+        || !matches!(status.as_str(), "active" | "canary")
+    {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "selected tenant rollout authority is stale or disabled".into(),
+        ));
+    }
+    if status == "canary"
+        && !matches!((canary_started_at, canary_ends_at), (Some(start), Some(end)) if start <= now && end > now)
+    {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "selected tenant canary window is not active".into(),
+        ));
+    }
+
+    let receipt: Option<(SqlxJson<Value>, DateTime<Utc>)> = sqlx::query_as(
+        r#"SELECT payload, created_at
+             FROM governance_events_stored
+            WHERE company_id=$1 AND id=$2
+              AND origin='system'
+              AND action='extension_provider_resolution'
+              AND subject_type='extension_capability'
+            FOR SHARE"#,
+    )
+    .bind(company_id)
+    .bind(selected.resolution_receipt_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(ExtensionTrustError::Db)?;
+    let Some((receipt, created_at)) = receipt else {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "provider resolution receipt is missing".into(),
+        ));
+    };
+    if created_at > now
+        || maximum_receipt_age
+            .is_some_and(|maximum| now.signed_duration_since(created_at) > maximum)
+    {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "provider resolution receipt is stale".into(),
+        ));
+    }
+    let selected_identity = receipt
+        .0
+        .pointer("/resolution/selected")
+        .filter(|value| !value.is_null());
+    if selected_identity
+        .and_then(|value| value.get("extensionId"))
+        .and_then(Value::as_str)
+        != Some(authority.extension_id.as_str())
+        || selected_identity
+            .and_then(|value| value.get("extensionVersion"))
+            .and_then(Value::as_str)
+            != Some(authority.version.as_str())
+    {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "provider resolution receipt selected a different extension".into(),
+        ));
+    }
+    let request = receipt.0.get("request").ok_or_else(|| {
+        ExtensionTrustError::InvocationRefused(
+            "provider resolution receipt has no canonical request".into(),
+        )
+    })?;
+    let exact_grant = grants
+        .first()
+        .filter(|grant| grants.len() == 1 && grant.resources.len() == 1);
+    let matches_request = exact_grant.is_some_and(|grant| {
+        request.get("capability").and_then(Value::as_str) == Some(grant.capability.as_str())
+            && request.get("effect") == serde_json::to_value(grant.effect).ok().as_ref()
+            && request.get("resource") == serde_json::to_value(&grant.resources[0]).ok().as_ref()
+    });
+    if !matches_request {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "capability token grant is not the exact capability/effect/resource resolved by the receipt"
+                .into(),
+        ));
+    }
+    let rollout_id = selected.rollout_id.to_string();
+    let extension_row_id = extension_row_id.to_string();
+    let projection_matches = receipt
+        .0
+        .get("authoritativeProjections")
+        .and_then(Value::as_array)
+        .is_some_and(|projections| {
+            projections.iter().any(|projection| {
+                projection.get("rolloutId").and_then(Value::as_str) == Some(rollout_id.as_str())
+                    && projection
+                        .get("rolloutStateVersion")
+                        .and_then(Value::as_i64)
+                        == Some(selected.rollout_state_version)
+                    && projection.get("extensionRowId").and_then(Value::as_str)
+                        == Some(extension_row_id.as_str())
+            })
+        });
+    if !projection_matches {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "provider resolution receipt is not bound to the selected rollout state".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Mint a short-lived, database-bound capability token for one invocation
+/// context. The token is never broader than the trusted extension's granted
+/// capabilities. Every capability/effect/resource tuple is checked against
+/// the stored universal manifest before the token is persisted.
+pub async fn mint_capability_token(
+    pool: &PgPool,
+    extension_row_id: Uuid,
+    context: CapabilityTokenContext,
+    grants: &[CapabilityGrant],
+    ttl: Duration,
+) -> Result<CapabilityToken, ExtensionTrustError> {
+    mint_capability_token_at(pool, extension_row_id, context, grants, ttl, Utc::now()).await
+}
+
+pub async fn mint_capability_token_at(
+    pool: &PgPool,
+    extension_row_id: Uuid,
+    context: CapabilityTokenContext,
+    grants: &[CapabilityGrant],
+    ttl: Duration,
+    now: DateTime<Utc>,
+) -> Result<CapabilityToken, ExtensionTrustError> {
+    mint_capability_token_at_with_authority(pool, extension_row_id, context, grants, ttl, now, None)
+        .await
+}
+
+/// Mint on the tenant-routed path. The selected rollout and its resolution
+/// receipt are re-read inside the same transaction that persists the token, so
+/// a stale/quarantined/superseded provider decision cannot become authority.
+pub async fn mint_tenant_capability_token(
+    pool: &PgPool,
+    extension_row_id: Uuid,
+    context: CapabilityTokenContext,
+    grants: &[CapabilityGrant],
+    ttl: Duration,
+    provider_authority: ProviderResolutionAuthority,
+) -> Result<CapabilityToken, ExtensionTrustError> {
+    mint_capability_token_at_with_authority(
+        pool,
+        extension_row_id,
+        context,
+        grants,
+        ttl,
+        Utc::now(),
+        Some(provider_authority),
+    )
+    .await
+}
+
+async fn mint_capability_token_at_with_authority(
+    pool: &PgPool,
+    extension_row_id: Uuid,
+    context: CapabilityTokenContext,
+    grants: &[CapabilityGrant],
+    ttl: Duration,
+    now: DateTime<Utc>,
+    provider_authority: Option<ProviderResolutionAuthority>,
+) -> Result<CapabilityToken, ExtensionTrustError> {
+    if ttl <= Duration::zero() || ttl > MAX_EXTENSION_TOKEN_LIFETIME {
+        return Err(contract_error(ExtensionContractError::TokenLifetimeTooLong));
+    }
+    if grants.is_empty() {
+        return Err(contract_error(
+            ExtensionContractError::TokenHasNoCapabilities,
+        ));
+    }
+    let mut tx = pool.begin().await.map_err(ExtensionTrustError::Db)?;
+    let authority = load_authority_tx(&mut tx, context.company_id, extension_row_id).await?;
+    require_trusted_authority(&authority)?;
+    if let Some(provider_authority) = provider_authority {
+        require_provider_resolution_authority_tx(
+            &mut tx,
+            context.company_id,
+            extension_row_id,
+            &authority,
+            provider_authority,
+            now,
+            Some(MAX_PROVIDER_RESOLUTION_AGE),
+            grants,
+        )
+        .await?;
+    }
+    require_no_kill_switch_tx(
+        &mut tx,
+        context,
+        &authority.extension_id,
+        &authority.version,
+    )
+    .await?;
+    require_scope_tx(&mut tx, context).await?;
+
+    let granted = string_array(&authority.granted_capabilities.0);
+    if grants
+        .iter()
+        .any(|grant| !granted.contains(&grant.capability))
+    {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "requested capability is not granted to the extension version".into(),
+        ));
+    }
+    let manifest = universal_manifest_for_authority(&authority)?;
+    let token = CapabilityToken {
+        schema: EXTENSION_TOKEN_SCHEMA.into(),
+        token_id: Uuid::new_v4().to_string(),
+        company_id: context.company_id,
+        principal_id: context.principal_id,
+        task_id: context.task_id,
+        run_id: context.run_id,
+        extension_id: authority.extension_id.clone(),
+        extension_version: authority.version.clone(),
+        grants: grants.to_vec(),
+        audience: authority.extension_id.clone(),
+        issued_at: now,
+        expires_at: now + ttl,
+        generation_epoch: authority.generation_epoch,
+        delegable: false,
+    };
+    token
+        .validate_for_manifest(&manifest, now)
+        .map_err(contract_error)?;
+    let token_id = Uuid::parse_str(&token.token_id).map_err(|error| {
+        ExtensionTrustError::ManifestRejected(format!("generated token id is invalid: {error}"))
+    })?;
+    sqlx::query(
+        r#"INSERT INTO company_extension_capability_tokens
+           (token_id, company_id, extension_row_id, principal_id, task_id, run_id,
+            extension_id, extension_version, grants, audience,
+            issued_at, expires_at, generation_epoch, delegable, rollout_id,
+            rollout_state_version, provider_resolution_receipt_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)"#,
+    )
+    .bind(token_id)
+    .bind(token.company_id)
+    .bind(extension_row_id)
+    .bind(token.principal_id)
+    .bind(token.task_id)
+    .bind(token.run_id)
+    .bind(&token.extension_id)
+    .bind(&token.extension_version)
+    .bind(SqlxJson(json!(&token.grants)))
+    .bind(&token.audience)
+    .bind(token.issued_at)
+    .bind(token.expires_at)
+    .bind(token.generation_epoch)
+    .bind(token.delegable)
+    .bind(provider_authority.map(|authority| authority.rollout_id))
+    .bind(provider_authority.map(|authority| authority.rollout_state_version))
+    .bind(provider_authority.map(|authority| authority.resolution_receipt_id))
+    .execute(&mut *tx)
+    .await
+    .map_err(ExtensionTrustError::Db)?;
+    tx.commit().await.map_err(ExtensionTrustError::Db)?;
+    Ok(token)
+}
+
+/// Verify a token against the durable token record and current trust state.
+/// The caller supplies the authenticated context; equality is required for
+/// every tenant/principal/task/run field, so a token cannot be replayed in a
+/// neighboring scope.
+pub async fn verify_capability_token(
+    pool: &PgPool,
+    context: CapabilityTokenContext,
+    token: &CapabilityToken,
+    now: DateTime<Utc>,
+) -> Result<(), ExtensionTrustError> {
+    token.validate(now).map_err(contract_error)?;
+    if token.company_id != context.company_id
+        || token.principal_id != context.principal_id
+        || token.task_id != context.task_id
+        || token.run_id != context.run_id
+    {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "capability token context does not match the authenticated invocation".into(),
+        ));
+    }
+    let token_id = Uuid::parse_str(&token.token_id).map_err(|_| {
+        ExtensionTrustError::InvocationRefused("capability token id is not a UUID".into())
+    })?;
+    let mut tx = pool.begin().await.map_err(ExtensionTrustError::Db)?;
+    let stored = sqlx::query_as::<_, CapabilityTokenDbRow>(
+        r#"SELECT token_id, company_id, extension_row_id, principal_id, task_id, run_id,
+                  extension_id, extension_version, grants,
+                  audience, issued_at, expires_at, generation_epoch, delegable, revoked,
+                  rollout_id, rollout_state_version, provider_resolution_receipt_id
+             FROM company_extension_capability_tokens
+            WHERE token_id = $1 AND company_id = $2"#,
+    )
+    .bind(token_id)
+    .bind(context.company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ExtensionTrustError::Db)?
+    .ok_or_else(|| {
+        ExtensionTrustError::InvocationRefused("capability token is not registered".into())
+    })?;
+    if stored.revoked {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "capability token has been revoked".into(),
+        ));
+    }
+    let provider_authority = stored_provider_authority(&stored)?;
+    let extension_row_id = stored.extension_row_id;
+    let stored_token = CapabilityToken {
+        schema: EXTENSION_TOKEN_SCHEMA.into(),
+        token_id: stored.token_id.to_string(),
+        company_id: stored.company_id,
+        principal_id: stored.principal_id,
+        task_id: stored.task_id,
+        run_id: stored.run_id,
+        extension_id: stored.extension_id,
+        extension_version: stored.extension_version,
+        grants: serde_json::from_value(stored.grants.0).map_err(|error| {
+            ExtensionTrustError::InvocationRefused(format!(
+                "stored token grants are invalid: {error}"
+            ))
+        })?,
+        audience: stored.audience,
+        issued_at: stored.issued_at,
+        expires_at: stored.expires_at,
+        generation_epoch: stored.generation_epoch,
+        delegable: stored.delegable,
+    };
+    if &stored_token != token {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "capability token does not match its registered record".into(),
+        ));
+    }
+    let authority = load_authority_tx(&mut tx, context.company_id, extension_row_id).await?;
+    require_trusted_authority(&authority)?;
+    if authority.generation_epoch != token.generation_epoch {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "capability token generation epoch is stale".into(),
+        ));
+    }
+    if let Some(provider_authority) = provider_authority {
+        require_provider_resolution_authority_tx(
+            &mut tx,
+            context.company_id,
+            extension_row_id,
+            &authority,
+            provider_authority,
+            now,
+            None,
+            &token.grants,
+        )
+        .await?;
+    }
+    require_no_kill_switch_tx(
+        &mut tx,
+        context,
+        &authority.extension_id,
+        &authority.version,
+    )
+    .await?;
+    require_scope_tx(&mut tx, context).await?;
+    let granted = string_array(&authority.granted_capabilities.0);
+    if token
+        .grants
+        .iter()
+        .any(|grant| !granted.contains(&grant.capability))
+    {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "capability token grant is no longer present".into(),
+        ));
+    }
+    let manifest = universal_manifest_for_authority(&authority)?;
+    token
+        .validate_for_manifest(&manifest, now)
+        .map_err(contract_error)?;
+    tx.commit().await.map_err(ExtensionTrustError::Db)?;
+    Ok(())
+}
+
+/// Transaction-bound verification for mutation paths. This repeats the wire
+/// and durable-row comparison while holding shared locks on the token and
+/// extension authority, then rechecks scope, trust, grants, and kill switches
+/// before the caller writes its domain row and receipt.
+pub async fn verify_capability_token_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    extension_row_id: Uuid,
+    context: CapabilityTokenContext,
+    token: &CapabilityToken,
+    now: DateTime<Utc>,
+) -> Result<(), ExtensionTrustError> {
+    token.validate(now).map_err(contract_error)?;
+    if token.company_id != context.company_id
+        || token.principal_id != context.principal_id
+        || token.task_id != context.task_id
+        || token.run_id != context.run_id
+    {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "capability token context does not match the authenticated invocation".into(),
+        ));
+    }
+    let token_id = Uuid::parse_str(&token.token_id).map_err(|_| {
+        ExtensionTrustError::InvocationRefused("capability token id is not a UUID".into())
+    })?;
+    let stored = sqlx::query_as::<_, CapabilityTokenDbRow>(
+        r#"SELECT token_id, company_id, extension_row_id, principal_id, task_id, run_id,
+                  extension_id, extension_version, grants, audience, issued_at,
+                  expires_at, generation_epoch, delegable, revoked, rollout_id,
+                  rollout_state_version, provider_resolution_receipt_id
+             FROM company_extension_capability_tokens
+            WHERE token_id=$1 AND company_id=$2
+            FOR SHARE"#,
+    )
+    .bind(token_id)
+    .bind(context.company_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(ExtensionTrustError::Db)?
+    .ok_or_else(|| {
+        ExtensionTrustError::InvocationRefused("capability token is not registered".into())
+    })?;
+    if stored.extension_row_id != extension_row_id || stored.revoked {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "capability token authority row is mismatched or revoked".into(),
+        ));
+    }
+    let provider_authority = stored_provider_authority(&stored)?;
+    let stored_token = CapabilityToken {
+        schema: EXTENSION_TOKEN_SCHEMA.into(),
+        token_id: stored.token_id.to_string(),
+        company_id: stored.company_id,
+        principal_id: stored.principal_id,
+        task_id: stored.task_id,
+        run_id: stored.run_id,
+        extension_id: stored.extension_id,
+        extension_version: stored.extension_version,
+        grants: serde_json::from_value(stored.grants.0).map_err(|error| {
+            ExtensionTrustError::InvocationRefused(format!(
+                "stored token grants are invalid: {error}"
+            ))
+        })?,
+        audience: stored.audience,
+        issued_at: stored.issued_at,
+        expires_at: stored.expires_at,
+        generation_epoch: stored.generation_epoch,
+        delegable: stored.delegable,
+    };
+    if &stored_token != token {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "capability token does not match its registered record".into(),
+        ));
+    }
+    let authority = load_authority_tx(tx, context.company_id, extension_row_id).await?;
+    require_trusted_authority(&authority)?;
+    if authority.extension_id != token.extension_id
+        || authority.version != token.extension_version
+        || authority.generation_epoch != token.generation_epoch
+    {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "capability token extension identity or generation is stale".into(),
+        ));
+    }
+    if let Some(provider_authority) = provider_authority {
+        require_provider_resolution_authority_tx(
+            tx,
+            context.company_id,
+            extension_row_id,
+            &authority,
+            provider_authority,
+            now,
+            None,
+            &token.grants,
+        )
+        .await?;
+    }
+    require_no_kill_switch_tx(tx, context, &authority.extension_id, &authority.version).await?;
+    require_scope_tx(tx, context).await?;
+    let granted = string_array(&authority.granted_capabilities.0);
+    if token
+        .grants
+        .iter()
+        .any(|grant| !granted.contains(&grant.capability))
+    {
+        return Err(ExtensionTrustError::InvocationRefused(
+            "capability token grant is no longer present".into(),
+        ));
+    }
+    let manifest = universal_manifest_for_authority(&authority)?;
+    token
+        .validate_for_manifest(&manifest, now)
+        .map_err(contract_error)
+}
+
+/// Revoke one token in its tenant. Callers must wrap this decision in the
+/// normal Company OS mutation-admission and receipt path.
+pub async fn revoke_capability_token(
+    pool: &PgPool,
+    company_id: Uuid,
+    token_id: Uuid,
+) -> Result<bool, ExtensionTrustError> {
+    let result = sqlx::query(
+        r#"UPDATE company_extension_capability_tokens
+              SET revoked = TRUE, revoked_at = now()
+            WHERE token_id = $1 AND company_id = $2 AND revoked = FALSE"#,
+    )
+    .bind(token_id)
+    .bind(company_id)
+    .execute(pool)
+    .await
+    .map_err(ExtensionTrustError::Db)?;
+    Ok(result.rows_affected() == 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,6 +1349,50 @@ mod tests {
             m["signature"] = json!(BASE64.encode(signature.to_bytes()));
         }
         m
+    }
+
+    fn universal_manifest() -> Value {
+        json!({
+            "apiVersion": "hsm.extension.manifest.v1",
+            "kind": "Extension",
+            "metadata": {
+                "id": "acme.salesforce",
+                "version": "2.1.0",
+                "publisher": "acme",
+                "digest": format!("sha256:{}", "a".repeat(64))
+            },
+            "spec": {
+                "type": "connector",
+                "protocol": "https",
+                "entrypoint": "https://connector.example.com/hsm",
+                "capabilities": [
+                    {
+                        "id": "crm.customer.read",
+                        "effect": "read_only",
+                        "idempotencyRequired": false,
+                        "verificationRequired": false
+                    },
+                    {
+                        "id": "crm.customer.update",
+                        "effect": "external_mutation",
+                        "idempotencyRequired": true,
+                        "verificationRequired": true
+                    }
+                ],
+                "permissions": {
+                    "network": ["api.salesforce.com"],
+                    "secrets": ["salesforce.oauth"],
+                    "companyScopes": ["customer:read", "customer:write"]
+                },
+                "governance": {
+                    "dryRun": true,
+                    "humanApproval": "policy_controlled",
+                    "idempotency": "required",
+                    "verification": "required",
+                    "receipts": true
+                }
+            }
+        })
     }
 
     fn trusted_public_key() -> String {
@@ -686,5 +1666,82 @@ mod tests {
         authorize_invocation(&pool, company, row.id, trusted.generation_epoch, None)
             .await
             .expect("invoke after deactivation");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn universal_registry_and_database_bound_tokens_follow_trust_and_scope(pool: PgPool) {
+        let company = seed_company(&pool, "ext-universal-token").await;
+        let m = universal_manifest();
+        let hash = canonical_manifest_hash(&m);
+        let row = register_extension(&pool, company, &m, &hash, false, &[])
+            .await
+            .expect("universal manifest registers");
+
+        let entries = list_registry(&pool, company, None, None, 10)
+            .await
+            .expect("registry list");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].extension_id, "acme.salesforce");
+        assert_eq!(
+            entries[0].manifest["apiVersion"],
+            "hsm.extension.manifest.v1"
+        );
+
+        grant_capabilities(
+            &pool,
+            company,
+            row.id,
+            &["crm.customer.read", "crm.customer.update"],
+        )
+        .await
+        .expect("grant requested universal capabilities");
+        transition_extension(&pool, company, row.id, "reviewed", None)
+            .await
+            .expect("review");
+        let trusted = transition_extension(&pool, company, row.id, "trusted", Some("operator"))
+            .await
+            .expect("trust");
+
+        let context = CapabilityTokenContext {
+            company_id: company,
+            principal_id: Uuid::new_v4(),
+            task_id: None,
+            run_id: None,
+        };
+        let now = Utc::now();
+        let token = mint_capability_token_at(
+            &pool,
+            row.id,
+            context,
+            &[CapabilityGrant {
+                capability: "crm.customer.read".into(),
+                effect: hsm_api_contract::extension::EffectClass::ReadOnly,
+                resources: vec![hsm_api_contract::extension::ExtensionResourceScope::Invocation],
+            }],
+            Duration::minutes(5),
+            now,
+        )
+        .await
+        .expect("mint token");
+        assert_eq!(token.generation_epoch, trusted.generation_epoch);
+        verify_capability_token(&pool, context, &token, now)
+            .await
+            .expect("fresh token verifies");
+
+        let mut forged = token.clone();
+        forged.grants[0].capability = "crm.customer.update".into();
+        assert!(matches!(
+            verify_capability_token(&pool, context, &forged, now).await,
+            Err(ExtensionTrustError::InvocationRefused(_))
+        ));
+
+        let token_id = Uuid::parse_str(&token.token_id).expect("token uuid");
+        assert!(revoke_capability_token(&pool, company, token_id)
+            .await
+            .expect("revoke token"));
+        assert!(matches!(
+            verify_capability_token(&pool, context, &token, now).await,
+            Err(ExtensionTrustError::InvocationRefused(_))
+        ));
     }
 }

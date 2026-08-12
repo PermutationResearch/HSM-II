@@ -1,0 +1,346 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/hsm_extension_provider_resolution.v1.json",
+  "title": "HSM Extension Provider Resolution v1",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/resolution" }
+  ],
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    },
+    "effect": {
+      "type": "string",
+      "enum": [
+        "pure",
+        "read_only",
+        "local_artifact",
+        "database_mutation",
+        "workspace_mutation",
+        "external_mutation",
+        "financial_effect",
+        "communication_effect",
+        "identity_or_permission_change",
+        "destructive_effect"
+      ]
+    },
+    "health": {
+      "type": "string",
+      "enum": ["healthy", "degraded", "unhealthy", "unknown"]
+    },
+    "feature": {
+      "type": "string",
+      "enum": [
+        "streaming",
+        "cancellation",
+        "resumability",
+        "dry_run",
+        "idempotency",
+        "artifact_upload",
+        "prepare_commit_verify"
+      ]
+    },
+    "features": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "streaming",
+        "cancellation",
+        "resumability",
+        "dryRun",
+        "idempotency",
+        "artifactUpload",
+        "prepareCommitVerify"
+      ],
+      "properties": {
+        "streaming": { "type": "boolean" },
+        "cancellation": { "type": "boolean" },
+        "resumability": { "type": "boolean" },
+        "dryRun": { "type": "boolean" },
+        "idempotency": { "type": "boolean" },
+        "artifactUpload": { "type": "boolean" },
+        "prepareCommitVerify": { "type": "boolean" }
+      }
+    },
+    "constraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "allowedResidencies",
+        "acceptedHealth",
+        "maxHealthAgeSeconds"
+      ],
+      "properties": {
+        "allowedResidencies": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/identifier" }
+        },
+        "acceptedHealth": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/health" }
+        },
+        "maxHealthAgeSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400
+        },
+        "requiredFeatures": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/feature" }
+        },
+        "maxEstimatedCostMicrounits": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "minimumQualityMillis": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        }
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "extensionId",
+        "extensionVersion",
+        "admissionStatus",
+        "tenantEnabled",
+        "capability",
+        "effect",
+        "residency",
+        "healthStatus",
+        "healthObservedAt",
+        "features",
+        "tenantPreferenceRank",
+        "qualityMillis",
+        "estimatedCostMicrounits"
+      ],
+      "properties": {
+        "extensionId": { "$ref": "#/$defs/identifier" },
+        "extensionVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[!-~]+$"
+        },
+        "admissionStatus": {
+          "type": "string",
+          "enum": [
+            "staged",
+            "reviewed",
+            "trusted",
+            "quarantined",
+            "disabled",
+            "revoked"
+          ]
+        },
+        "tenantEnabled": { "type": "boolean" },
+        "policyDenials": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/identifier" }
+        },
+        "capability": { "$ref": "#/$defs/identifier" },
+        "effect": { "$ref": "#/$defs/effect" },
+        "resources": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "hsm_extension_resource_scope.v1.json" }
+        },
+        "residency": { "$ref": "#/$defs/identifier" },
+        "healthStatus": { "$ref": "#/$defs/health" },
+        "healthObservedAt": { "type": "string", "format": "date-time" },
+        "features": { "$ref": "#/$defs/features" },
+        "tenantPreferenceRank": { "type": "integer", "minimum": 0 },
+        "qualityMillis": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "estimatedCostMicrounits": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "rank": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tenantPreferenceRank",
+        "qualityMillis",
+        "estimatedCostMicrounits"
+      ],
+      "properties": {
+        "tenantPreferenceRank": { "type": "integer", "minimum": 0 },
+        "qualityMillis": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "estimatedCostMicrounits": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "rejection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "admission_not_trusted",
+            "tenant_disabled",
+            "policy_denied",
+            "capability_mismatch",
+            "effect_mismatch",
+            "resource_not_permitted",
+            "health_observation_in_future",
+            "health_stale",
+            "health_unacceptable",
+            "residency_denied",
+            "required_feature_missing",
+            "cost_ceiling_exceeded",
+            "quality_floor_not_met"
+          ]
+        },
+        "detail": { "type": "string", "minLength": 1 }
+      }
+    },
+    "consideration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "extensionId",
+        "extensionVersion",
+        "eligible",
+        "selected",
+        "rank",
+        "rejections"
+      ],
+      "properties": {
+        "extensionId": { "$ref": "#/$defs/identifier" },
+        "extensionVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[!-~]+$"
+        },
+        "eligible": { "type": "boolean" },
+        "selected": { "type": "boolean" },
+        "rank": { "$ref": "#/$defs/rank" },
+        "rejections": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/rejection" }
+        }
+      }
+    },
+    "selection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["extensionId", "extensionVersion", "rank"],
+      "properties": {
+        "extensionId": { "$ref": "#/$defs/identifier" },
+        "extensionVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[!-~]+$"
+        },
+        "rank": { "$ref": "#/$defs/rank" }
+      }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "companyId",
+        "capability",
+        "effect",
+        "resource",
+        "resolvedAt",
+        "policyDigest",
+        "constraints",
+        "candidates"
+      ],
+      "properties": {
+        "schema": { "const": "hsm.extension.provider_resolution.v1" },
+        "companyId": { "type": "string", "format": "uuid" },
+        "capability": { "$ref": "#/$defs/identifier" },
+        "effect": { "$ref": "#/$defs/effect" },
+        "resource": { "$ref": "hsm_extension_resource_scope.v1.json" },
+        "resolvedAt": { "type": "string", "format": "date-time" },
+        "policyDigest": {
+          "type": "string",
+          "pattern": "^sha256:[A-Fa-f0-9]{64}$"
+        },
+        "constraints": { "$ref": "#/$defs/constraints" },
+        "candidates": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/candidate" }
+        }
+      }
+    },
+    "resolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "companyId",
+        "capability",
+        "effect",
+        "resource",
+        "resolvedAt",
+        "policyDigest",
+        "status",
+        "considered"
+      ],
+      "properties": {
+        "schema": { "const": "hsm.extension.provider_resolution.v1" },
+        "companyId": { "type": "string", "format": "uuid" },
+        "capability": { "$ref": "#/$defs/identifier" },
+        "effect": { "$ref": "#/$defs/effect" },
+        "resource": { "$ref": "hsm_extension_resource_scope.v1.json" },
+        "resolvedAt": { "type": "string", "format": "date-time" },
+        "policyDigest": {
+          "type": "string",
+          "pattern": "^sha256:[A-Fa-f0-9]{64}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["selected", "no_eligible_provider"]
+        },
+        "selected": { "$ref": "#/$defs/selection" },
+        "considered": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/consideration" }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "selected" } } },
+          "then": { "required": ["selected"] },
+          "else": { "not": { "required": ["selected"] } }
+        }
+      ]
+    }
+  }
+}

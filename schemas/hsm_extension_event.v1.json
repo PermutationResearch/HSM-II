@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/hsm_extension_event.v1.json",
+  "title": "HSM Universal Extension Event v1",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "extensionId",
+    "extensionVersion",
+    "companyId",
+    "invocationId",
+    "sequence",
+    "eventType",
+    "occurredAt",
+    "payloadSchema",
+    "payload"
+  ],
+  "properties": {
+    "schema": {
+      "const": "hsm.extension.event.v1"
+    },
+    "extensionId": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    },
+    "extensionVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "companyId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "taskId": {
+      "type": ["string", "null"],
+      "format": "uuid"
+    },
+    "runId": {
+      "type": ["string", "null"],
+      "format": "uuid"
+    },
+    "invocationId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "eventType": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "payloadSchema": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    },
+    "payload": {}
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/hsm_extension_lifecycle.v1.json",
+  "title": "HSM Universal Extension Lifecycle v1",
+  "description": "Transport-neutral lifecycle envelope shared by HTTP, WebSocket, stdio, MCP, WASI, and in-process adapters.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "requestId",
+    "method",
+    "extensionId",
+    "extensionVersion",
+    "payload"
+  ],
+  "properties": {
+    "schema": {
+      "const": "hsm.extension.lifecycle.v1"
+    },
+    "requestId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "method": {
+      "enum": [
+        "initialize",
+        "negotiate",
+        "invoke",
+        "event",
+        "cancel",
+        "suspend",
+        "resume",
+        "health",
+        "finalize",
+        "shutdown"
+      ]
+    },
+    "extensionId": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    },
+    "extensionVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "invocationId": {
+      "type": ["string", "null"],
+      "format": "uuid"
+    },
+    "accepted": {
+      "type": "boolean"
+    },
+    "terminal": {
+      "type": "boolean"
+    },
+    "error": {},
+    "payload": {}
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "method": {
+            "enum": ["invoke", "event", "cancel", "suspend", "resume", "finalize"]
+          }
+        }
+      },
+      "then": {
+        "required": ["invocationId"],
+        "properties": {
+          "invocationId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      }
+    }
+  ]
+}

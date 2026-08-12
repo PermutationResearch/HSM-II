@@ -21,10 +21,14 @@
 //! types here.
 
 pub mod control_plane;
+pub mod extension;
+pub mod extension_provider_resolution;
 pub mod gateway;
 pub mod tasks;
 
 pub use control_plane::*;
+pub use extension::*;
+pub use extension_provider_resolution::*;
 pub use gateway::{Attachment, Message, Platform};
 pub use hsm_core::{
     Agent, AgentId, Belief, BeliefSource, CompanyId, Drives, Experience, ExperienceOutcome, Role,
