@@ -5713,3 +5713,34 @@ Independent architecture/security review approved the async runtime and broker
 with no security, cancellation, mutex, authority, constructor-binding,
 generation, or cleanup blockers. The reviewer relied on the reported evidence
 and did not rerun the suite.
+### FINAL GATE - committed universal-extension runtime (2026-08-12)
+
+Final conformance ran from an immutable archive of commit `3a436dbd`, sharing
+only rebuildable Cargo artifacts with the dirty checkout. This excluded both
+the unrelated `Message.external_source` binary compile break and untracked
+migration contamination without modifying either concurrent change.
+
+- JavaScript contract conformance: 14/14 passed.
+- Rust SDK conformance: 8/8 passed.
+- JavaScript SDK conformance: 8/8 passed.
+- HTTP/WebSocket/stdio lifecycle transports: 13/13 passed. The first sandboxed
+  attempt was 12/13 because macOS refused the WebSocket localhost bind; the
+  approved rerun passed all 13.
+- WASI runtime: 22/22 plus doc tests passed.
+- Serialized live PostgreSQL 16.14 `extension_` matrix: 46/46 passed, 0 failed,
+  3046 filtered out, in 30.60 seconds. It included the new WASI state broker's
+  same-tenant success, exact-resource refusal, cross-tenant refusal, and
+  post-construction token-revocation proof.
+
+The full matrix initially could not compile because committed
+`background_scheduler_regression_tests.rs` omitted the existing
+`company_ops_overview` import. A one-line test-module import was applied only
+inside the disposable archive; production/runtime source stayed byte-for-byte
+at `3a436dbd`. This is a harness accommodation, not a claim that the raw commit
+has a completely green unfiltered library-test build.
+
+The one-command conformance runner now includes the WASI package suite and
+exports a default reviewed migration directory for the broker test. Production
+routing remains absent and the WASI Bead remains open; runtime activation still
+requires an explicit governed composition seam and acceptance of its operator
+deployment/rollback policy.
