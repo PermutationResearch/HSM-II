@@ -1,7 +1,14 @@
-package hsm:extension-lifecycle@1.0.0;
+package hsm:extension-host@1.0.0;
+
+/// The guest submits only a canonical host-operation JSON object. Capability
+/// tokens and tenant/run authority remain host-owned and are never parameters.
+interface operations {
+  invoke: func(request: string) -> string;
+}
 
 /// Zero-ambient-authority pure computation boundary. The JSON strings are the
 /// canonical hsm.extension.lifecycle.v1 request and response envelopes.
 world extension {
+  import operations;
   export handle: func(request: string) -> string;
 }

@@ -2540,6 +2540,7 @@ dependencies = [
 name = "hsm-extension-wasi-runtime"
 version = "0.1.0"
 dependencies = [
+ "hsm-api-contract",
  "hsm-extension-sdk",
  "serde_json",
  "uuid",

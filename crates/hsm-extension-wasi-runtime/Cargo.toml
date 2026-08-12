@@ -8,6 +8,7 @@ documentation = "https://docs.rs/hsm-extension-wasi-runtime"
 readme = "README.md"
 
 [dependencies]
+hsm-api-contract = { version = "0.1.0", path = "../hsm-api-contract" }
 hsm-extension-sdk = { version = "0.1.0", path = "../hsm-extension-sdk" }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }

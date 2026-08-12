@@ -23,6 +23,9 @@ pub const EXTENSION_ERROR_SCHEMA: &str = "hsm.extension.error.v1";
 pub const EXTENSION_EFFECT_SCHEMA: &str = "hsm.extension.effect.v1";
 pub const EXTENSION_NEGOTIATION_SCHEMA: &str = "hsm.extension.negotiation.v1";
 pub const EXTENSION_LIFECYCLE_SCHEMA: &str = "hsm.extension.lifecycle.v1";
+pub const EXTENSION_HOST_OPERATION_SCHEMA: &str = "hsm.extension.host_operation.v1";
+pub const EXTENSION_HOST_OPERATION_RESPONSE_SCHEMA: &str =
+    "hsm.extension.host_operation_response.v1";
 pub const EXTENSION_CONTRACT_VERSION: &str = "hsm-extension/1";
 pub const MAX_EXTENSION_TOKEN_LIFETIME: Duration = Duration::hours(24);
 const SHA256_HEX_LENGTH: usize = 64;
@@ -142,6 +145,81 @@ impl ExtensionLifecycleRequest {
             return Err(ExtensionContractError::InvalidField {
                 field: "invocationId",
                 reason: "required for this lifecycle method".into(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// First governed Component hostcall. Authority is intentionally absent: the
+/// host binds company, principal, run, extension version, generation, grants,
+/// and token outside guest memory.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "operation",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ExtensionHostOperation {
+    StateGet {
+        schema: String,
+        request_id: Uuid,
+        namespace: String,
+        state_key: String,
+    },
+}
+
+impl ExtensionHostOperation {
+    #[must_use]
+    pub const fn request_id(&self) -> Uuid {
+        match self {
+            Self::StateGet { request_id, .. } => *request_id,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ExtensionContractError> {
+        let Self::StateGet {
+            schema,
+            namespace,
+            state_key,
+            ..
+        } = self;
+        if schema != EXTENSION_HOST_OPERATION_SCHEMA {
+            return Err(ExtensionContractError::InvalidField {
+                field: "schema",
+                reason: format!("expected {EXTENSION_HOST_OPERATION_SCHEMA}"),
+            });
+        }
+        validate_identifier("namespace", namespace)?;
+        validate_identifier("stateKey", state_key)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtensionHostOperationResponse {
+    pub schema: String,
+    pub request_id: Uuid,
+    pub accepted: bool,
+    #[serde(default)]
+    pub result: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<Value>,
+}
+
+impl ExtensionHostOperationResponse {
+    pub fn validate(&self) -> Result<(), ExtensionContractError> {
+        if self.schema != EXTENSION_HOST_OPERATION_RESPONSE_SCHEMA {
+            return Err(ExtensionContractError::InvalidField {
+                field: "schema",
+                reason: format!("expected {EXTENSION_HOST_OPERATION_RESPONSE_SCHEMA}"),
+            });
+        }
+        if self.accepted == self.error.is_some() {
+            return Err(ExtensionContractError::InvalidField {
+                field: "error",
+                reason: "must be absent exactly when the host operation is accepted".into(),
             });
         }
         Ok(())
@@ -2091,5 +2169,46 @@ mod tests {
         let mut invalid = rejected;
         invalid.error = None;
         assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn component_host_operation_contains_no_guest_authority() {
+        let request_id = Uuid::new_v4();
+        let operation = ExtensionHostOperation::StateGet {
+            schema: EXTENSION_HOST_OPERATION_SCHEMA.into(),
+            request_id,
+            namespace: "cache".into(),
+            state_key: "customer_42".into(),
+        };
+        operation.validate().unwrap();
+        let encoded = serde_json::to_value(&operation).unwrap();
+        assert_eq!(encoded["requestId"], request_id.to_string());
+        for forbidden in [
+            "token",
+            "companyId",
+            "principalId",
+            "runId",
+            "extensionId",
+            "extensionVersion",
+            "generationEpoch",
+        ] {
+            assert!(
+                encoded.get(forbidden).is_none(),
+                "guest authority field {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn component_host_operation_rejects_guest_supplied_authority_fields() {
+        let encoded = json!({
+            "operation": "state_get",
+            "schema": EXTENSION_HOST_OPERATION_SCHEMA,
+            "requestId": Uuid::new_v4(),
+            "namespace": "cache",
+            "stateKey": "customer_42",
+            "token": "guest-controlled"
+        });
+        assert!(serde_json::from_value::<ExtensionHostOperation>(encoded).is_err());
     }
 }

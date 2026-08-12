@@ -1,13 +1,17 @@
 //! Opt-in, zero-ambient-authority WebAssembly Component execution.
 //!
-//! This first governed slice deliberately links no WASI or host interfaces.
-//! Components may perform pure computation over the canonical lifecycle JSON
-//! envelope. Every import therefore fails closed during admission.
+//! Pure components link no imports. Governed components may opt into one
+//! versioned host-operation interface whose callback is supplied by Company OS;
+//! every other import fails closed during admission.
 
+use hsm_api_contract::extension::{ExtensionHostOperation, ExtensionHostOperationResponse};
 use hsm_extension_sdk::{
     ExtensionLifecycleRequest, ExtensionLifecycleResponse, MAX_LIFECYCLE_FRAME_BYTES,
 };
-use std::{sync::Mutex, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use uuid::Uuid;
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
@@ -15,6 +19,20 @@ use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 pub const DEFAULT_MAX_FUEL: u64 = 10_000_000;
 pub const DEFAULT_MAX_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 pub const DEFAULT_MAX_TABLE_ELEMENTS: usize = 10_000;
+pub const HOST_OPERATIONS_IMPORT: &str = "hsm:extension-host/operations@1.0.0";
+
+pub trait HostOperationHandler: Send + Sync + 'static {
+    fn invoke(&self, request: &str) -> Result<String, String>;
+}
+
+impl<F> HostOperationHandler for F
+where
+    F: Fn(&str) -> Result<String, String> + Send + Sync + 'static,
+{
+    fn invoke(&self, request: &str) -> Result<String, String> {
+        self(request)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SandboxLimits {
@@ -43,6 +61,7 @@ impl Default for SandboxLimits {
 
 struct StoreState {
     limits: StoreLimits,
+    host: Option<Arc<dyn HostOperationHandler>>,
 }
 
 pub struct ComponentRuntime {
@@ -51,6 +70,7 @@ pub struct ComponentRuntime {
     limits: SandboxLimits,
     invocation: Mutex<()>,
     invocation_state: Mutex<InvocationState>,
+    host: Option<Arc<dyn HostOperationHandler>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +103,22 @@ impl Drop for ActiveInvocation<'_> {
 
 impl ComponentRuntime {
     pub fn new(bytes: &[u8], limits: SandboxLimits) -> Result<Self, String> {
+        Self::admit(bytes, limits, None)
+    }
+
+    pub fn with_host_handler(
+        bytes: &[u8],
+        limits: SandboxLimits,
+        host: impl HostOperationHandler,
+    ) -> Result<Self, String> {
+        Self::admit(bytes, limits, Some(Arc::new(host)))
+    }
+
+    fn admit(
+        bytes: &[u8],
+        limits: SandboxLimits,
+        host: Option<Arc<dyn HostOperationHandler>>,
+    ) -> Result<Self, String> {
         if bytes.len() > MAX_LIFECYCLE_FRAME_BYTES * 16 {
             return Err("component package exceeds 4 MiB admission limit".into());
         }
@@ -99,10 +135,18 @@ impl ComponentRuntime {
             .imports(&engine)
             .map(|(name, _)| name.to_owned())
             .collect::<Vec<_>>();
-        if !imports.is_empty() {
+        let permitted = match host {
+            Some(_) => imports.as_slice() == [HOST_OPERATIONS_IMPORT],
+            None => imports.is_empty(),
+        };
+        if !permitted {
             return Err(format!(
-                "component imports are not permitted: {}",
-                imports.join(", ")
+                "component imports are not permitted for this runtime: {}",
+                if imports.is_empty() {
+                    "<none>".into()
+                } else {
+                    imports.join(", ")
+                }
             ));
         }
         Ok(Self {
@@ -111,6 +155,7 @@ impl ComponentRuntime {
             limits,
             invocation: Mutex::new(()),
             invocation_state: Mutex::new(InvocationState::default()),
+            host,
         })
     }
 
@@ -174,7 +219,13 @@ impl ComponentRuntime {
             .tables(self.limits.max_tables)
             .memories(self.limits.max_memories)
             .build();
-        let mut store = Store::new(&self.engine, StoreState { limits });
+        let mut store = Store::new(
+            &self.engine,
+            StoreState {
+                limits,
+                host: self.host.clone(),
+            },
+        );
         store.limiter(|state| &mut state.limits);
         store
             .set_fuel(self.limits.max_fuel)
@@ -202,11 +253,72 @@ impl ComponentRuntime {
             key,
         };
         let result = (|| {
-            // No WASI or host functions are linked. Any ambient import is refused.
-            let linker = Linker::<StoreState>::new(&self.engine);
+            let mut linker = Linker::<StoreState>::new(&self.engine);
+            if self.host.is_some() {
+                linker
+                    .instance(HOST_OPERATIONS_IMPORT)
+                    .map_err(|error| format!("host import cannot be defined: {error}"))?
+                    .func_wrap(
+                        "invoke",
+                        |store, (request,): (String,)| -> wasmtime::Result<(String,)> {
+                            if request.len() > MAX_LIFECYCLE_FRAME_BYTES {
+                                return Err(wasmtime::Error::msg(
+                                    "host operation request exceeds 256 KiB",
+                                ));
+                            }
+                            let request: ExtensionHostOperation = serde_json::from_str(&request)
+                                .map_err(|_| {
+                                    wasmtime::Error::msg("invalid governed host operation request")
+                                })?;
+                            request.validate().map_err(|_| {
+                                wasmtime::Error::msg("invalid governed host operation request")
+                            })?;
+                            let request_id = request.request_id();
+                            let encoded_request =
+                                serde_json::to_string(&request).map_err(|_| {
+                                    wasmtime::Error::msg(
+                                        "governed host operation request cannot be encoded",
+                                    )
+                                })?;
+                            let host = store.data().host.as_ref().ok_or_else(|| {
+                                wasmtime::Error::msg("host operation handler is unavailable")
+                            })?;
+                            let response = host
+                                .invoke(&encoded_request)
+                                .map_err(wasmtime::Error::msg)?;
+                            if response.len() > MAX_LIFECYCLE_FRAME_BYTES {
+                                return Err(wasmtime::Error::msg(
+                                    "host operation response exceeds 256 KiB",
+                                ));
+                            }
+                            let response: ExtensionHostOperationResponse =
+                                serde_json::from_str(&response).map_err(|_| {
+                                    wasmtime::Error::msg("invalid governed host operation response")
+                                })?;
+                            response.validate().map_err(|_| {
+                                wasmtime::Error::msg("invalid governed host operation response")
+                            })?;
+                            if response.request_id != request_id {
+                                return Err(wasmtime::Error::msg(
+                                    "host operation response does not correlate to request",
+                                ));
+                            }
+                            let encoded_response =
+                                serde_json::to_string(&response).map_err(|_| {
+                                    wasmtime::Error::msg(
+                                        "governed host operation response cannot be encoded",
+                                    )
+                                })?;
+                            Ok((encoded_response,))
+                        },
+                    )
+                    .map_err(|error| format!("host import cannot be defined: {error}"))?;
+            }
             let instance = linker
                 .instantiate(&mut store, &self.component)
-                .map_err(|error| format!("component imports are not permitted: {error}"))?;
+                .map_err(|error| {
+                    format!("component imports do not match the governed ABI: {error}")
+                })?;
             let handle = instance
                 .get_typed_func::<(String,), (String,)>(&mut store, "handle")
                 .map_err(|error| {
@@ -306,6 +418,124 @@ mod tests {
         .unwrap()
     }
 
+    fn host_passthrough_component(import_name: &str) -> Vec<u8> {
+        wat::parse_str(format!(
+            r#"(component
+                (type $handle-type (func (param "request" string) (result string)))
+                (import "{import_name}" (instance $host
+                    (export "invoke" (func (type $handle-type)))))
+                (alias export $host "invoke" (func $invoke))
+                (core module $allocator
+                    (memory (export "memory") 8)
+                    (global $next (mut i32) (i32.const 4096))
+                    (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+                        (local $result i32)
+                        global.get $next
+                        local.tee $result
+                        local.get 3
+                        i32.add
+                        i32.const 15
+                        i32.add
+                        i32.const -16
+                        i32.and
+                        global.set $next
+                        local.get $result))
+                (core instance $allocator-instance (instantiate $allocator))
+                (core func $invoke-lowered
+                    (canon lower (func $invoke)
+                        (memory $allocator-instance "memory")
+                        (realloc (func $allocator-instance "realloc"))))
+                (core module $wrapper
+                    (import "" "invoke" (func $invoke (param i32 i32 i32)))
+                    (func (export "handle") (param i32 i32) (result i32)
+                        local.get 0
+                        local.get 1
+                        i32.const 2048
+                        call $invoke
+                        i32.const 2048))
+                (core instance $wrapper-instance
+                    (instantiate $wrapper
+                        (with "" (instance
+                            (export "invoke" (func $invoke-lowered))))))
+                (func (export "handle") (type $handle-type)
+                    (canon lift (core func $wrapper-instance "handle")
+                        (memory $allocator-instance "memory")
+                        (realloc (func $allocator-instance "realloc")))))"#,
+        ))
+        .unwrap()
+    }
+
+    fn host_operation_component(
+        import_name: &str,
+        host_request: &str,
+        lifecycle_response: &str,
+    ) -> Vec<u8> {
+        let escaped_host_request = host_request
+            .bytes()
+            .map(|byte| format!("\\{:02x}", byte))
+            .collect::<String>();
+        let escaped_lifecycle_response = lifecycle_response
+            .bytes()
+            .map(|byte| format!("\\{:02x}", byte))
+            .collect::<String>();
+        wat::parse_str(format!(
+            r#"(component
+                (type $handle-type (func (param "request" string) (result string)))
+                (import "{import_name}" (instance $host
+                    (export "invoke" (func (type $handle-type)))))
+                (alias export $host "invoke" (func $invoke))
+                (core module $allocator
+                    (memory (export "memory") 8)
+                    (data (i32.const 8) "{escaped_host_request}")
+                    (data (i32.const 131072) "{escaped_lifecycle_response}")
+                    (global $next (mut i32) (i32.const 196608))
+                    (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+                        (local $result i32)
+                        global.get $next
+                        local.tee $result
+                        local.get 3
+                        i32.add
+                        i32.const 15
+                        i32.add
+                        i32.const -16
+                        i32.and
+                        global.set $next
+                        local.get $result))
+                (core instance $allocator-instance (instantiate $allocator))
+                (core func $invoke-lowered
+                    (canon lower (func $invoke)
+                        (memory $allocator-instance "memory")
+                        (realloc (func $allocator-instance "realloc"))))
+                (core module $wrapper
+                    (import "" "invoke" (func $invoke (param i32 i32 i32)))
+                    (import "" "memory" (memory 8))
+                    (func (export "handle") (param i32 i32) (result i32)
+                        i32.const 8
+                        i32.const {host_request_length}
+                        i32.const 2048
+                        call $invoke
+                        i32.const 4096
+                        i32.const 131072
+                        i32.store
+                        i32.const 4096
+                        i32.const {lifecycle_response_length}
+                        i32.store offset=4
+                        i32.const 4096))
+                (core instance $wrapper-instance
+                    (instantiate $wrapper
+                        (with "" (instance
+                            (export "invoke" (func $invoke-lowered))
+                            (export "memory" (memory $allocator-instance "memory"))))))
+                (func (export "handle") (type $handle-type)
+                    (canon lift (core func $wrapper-instance "handle")
+                        (memory $allocator-instance "memory")
+                        (realloc (func $allocator-instance "realloc")))))"#,
+            host_request_length = host_request.len(),
+            lifecycle_response_length = lifecycle_response.len(),
+        ))
+        .unwrap()
+    }
+
     fn health_request() -> ExtensionLifecycleRequest {
         ExtensionLifecycleRequest {
             schema: hsm_extension_sdk::EXTENSION_LIFECYCLE_SCHEMA.into(),
@@ -351,6 +581,157 @@ mod tests {
             Err(error) => error,
         };
         assert!(error.contains("imports are not permitted"));
+    }
+
+    #[test]
+    fn governed_host_import_requires_an_explicit_handler() {
+        let component = host_passthrough_component(HOST_OPERATIONS_IMPORT);
+        assert!(ComponentRuntime::new(&component, SandboxLimits::default()).is_err());
+    }
+
+    #[test]
+    fn governed_host_import_rejects_arbitrary_lifecycle_json() {
+        let component = host_passthrough_component(HOST_OPERATIONS_IMPORT);
+        let runtime = ComponentRuntime::with_host_handler(
+            &component,
+            SandboxLimits::default(),
+            |_request: &str| unreachable!("invalid DTO must not reach the host handler"),
+        )
+        .unwrap();
+        let error = runtime.invoke(1, &health_request()).unwrap_err();
+        assert!(
+            error.contains("component trapped"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn governed_host_import_refuses_uncorrelated_host_response() {
+        let host_request = serde_json::json!({
+            "operation": "state_get",
+            "schema": "hsm.extension.host_operation.v1",
+            "requestId": "33333333-3333-4333-8333-333333333333",
+            "namespace": "cache",
+            "stateKey": "customer_42"
+        })
+        .to_string();
+        let lifecycle_response = r#"{"schema":"hsm.extension.lifecycle.v1","requestId":"11111111-1111-4111-8111-111111111111","method":"health","accepted":true,"terminal":false,"payload":{"hostMediated":true}}"#;
+        let component =
+            host_operation_component(HOST_OPERATIONS_IMPORT, &host_request, lifecycle_response);
+        let runtime = ComponentRuntime::with_host_handler(
+            &component,
+            SandboxLimits::default(),
+            |_request: &str| {
+                Ok(serde_json::json!({
+                    "schema": "hsm.extension.host_operation_response.v1",
+                    "requestId": "44444444-4444-4444-8444-444444444444",
+                    "accepted": true,
+                    "result": null
+                })
+                .to_string())
+            },
+        )
+        .unwrap();
+        let error = runtime.invoke(1, &health_request()).unwrap_err();
+        assert!(
+            error.contains("component trapped"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn governed_state_get_roundtrips_only_the_correlated_host_dto() {
+        let request_id = "33333333-3333-4333-8333-333333333333";
+        let host_request = serde_json::json!({
+            "operation": "state_get",
+            "schema": "hsm.extension.host_operation.v1",
+            "requestId": request_id,
+            "namespace": "cache",
+            "stateKey": "customer_42"
+        })
+        .to_string();
+        let lifecycle_response = r#"{"schema":"hsm.extension.lifecycle.v1","requestId":"11111111-1111-4111-8111-111111111111","method":"health","accepted":true,"terminal":false,"payload":{"hostMediated":true}}"#;
+        let component =
+            host_operation_component(HOST_OPERATIONS_IMPORT, &host_request, lifecycle_response);
+        let runtime = ComponentRuntime::with_host_handler(
+            &component,
+            SandboxLimits::default(),
+            move |request: &str| {
+                let request: ExtensionHostOperation =
+                    serde_json::from_str(request).map_err(|error| error.to_string())?;
+                assert!(matches!(request, ExtensionHostOperation::StateGet { .. }));
+                Ok(serde_json::json!({
+                    "schema": "hsm.extension.host_operation_response.v1",
+                    "requestId": request_id,
+                    "accepted": true,
+                    "result": {"value": {"status": "cached"}}
+                })
+                .to_string())
+            },
+        )
+        .unwrap();
+        let response = runtime.invoke(1, &health_request()).unwrap();
+        assert_eq!(response.payload["hostMediated"], true);
+    }
+
+    #[test]
+    fn governed_host_import_refuses_malformed_host_response() {
+        let host_request = serde_json::json!({
+            "operation": "state_get",
+            "schema": "hsm.extension.host_operation.v1",
+            "requestId": "33333333-3333-4333-8333-333333333333",
+            "namespace": "cache",
+            "stateKey": "customer_42"
+        })
+        .to_string();
+        let lifecycle_response = r#"{"schema":"hsm.extension.lifecycle.v1","requestId":"11111111-1111-4111-8111-111111111111","method":"health","accepted":true,"terminal":false,"payload":{"hostMediated":true}}"#;
+        let component =
+            host_operation_component(HOST_OPERATIONS_IMPORT, &host_request, lifecycle_response);
+        let runtime = ComponentRuntime::with_host_handler(
+            &component,
+            SandboxLimits::default(),
+            |_request: &str| Ok("not-json".into()),
+        )
+        .unwrap();
+        let error = runtime.invoke(1, &health_request()).unwrap_err();
+        assert!(
+            error.contains("component trapped"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn published_wit_names_the_exact_governed_import_package() {
+        let wit = include_str!("../wit/extension-lifecycle.wit");
+        assert!(wit.contains("package hsm:extension-host@1.0.0;"));
+        assert!(!wit.contains("package hsm:extension-lifecycle@1.0.0;"));
+    }
+
+    #[test]
+    fn governed_constructor_rejects_any_noncanonical_import() {
+        let component = host_passthrough_component("hsm:extension-host/other@1.0.0");
+        let result = ComponentRuntime::with_host_handler(
+            &component,
+            SandboxLimits::default(),
+            |_request: &str| Ok("{}".into()),
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn governed_host_response_is_bounded_before_guest_reentry() {
+        let component = host_passthrough_component(HOST_OPERATIONS_IMPORT);
+        let runtime = ComponentRuntime::with_host_handler(
+            &component,
+            SandboxLimits::default(),
+            |_request: &str| Ok("x".repeat(MAX_LIFECYCLE_FRAME_BYTES + 1)),
+        )
+        .unwrap();
+        let error = runtime.invoke(1, &health_request()).unwrap_err();
+        assert!(
+            error.contains("component trapped"),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]

@@ -5604,3 +5604,49 @@ production dispatcher, exposes no mediated host imports, and has not yet run
 the full lifecycle/cancellation conformance plus isolated PostgreSQL extension
 matrix as a production runtime. Do not close
 `hsm-governed-wasi-extension-runtime-efhm` until those governed slices pass.
+## PREFLIGHT - WASI mediated host-import slice (2026-08-12)
+
+Goal: let a Component request canonical Company OS host operations through one
+token-bound, fail-closed import without exposing the token or any ambient WASI
+authority to guest memory.
+Risk 1: a generic JSON import becomes an authority escape -> accept only the
+existing closed transport operation enum and dispatch with host-owned token and
+context through canonical wrappers.
+Risk 2: synchronous Component execution blocks or races async host work -> keep
+the runtime adapter explicit, cancellation-correlated, and prove cleanup at the
+runtime/dispatcher boundary.
+Risk 3: shared extension files contain concurrent edits -> isolate new code in
+the WASI crate and one audited integration seam; stop on overlapping intent.
+Abort if: integration requires guest-supplied tokens, direct database access,
+ambient filesystem/network/process interfaces, raw shell, or a second effect
+settlement path.
+
+### EVIDENCE - WASI mediated ABI contract slice (2026-08-12)
+
+Added one exact Component import allowlist,
+`hsm:extension-host/operations@1.0.0`, with a bounded
+`invoke(string) -> string` callback. Pure components still require an empty
+root import set; the governed constructor rejects every other import. Neither
+the WIT interface nor the new neutral API-contract DTO contains a capability
+token, company, principal, run, extension identity/version, or generation.
+The first closed operation contract is read-only `state_get`; broader transport
+operations and all mutation/effect classes are intentionally absent.
+
+Focused final evidence: API-contract host-operation regressions 2/2 passed;
+WASI runtime 19/19 plus doc tests passed; strict WASI clippy, offline package
+listing, and scoped diff check passed. Runtime tests prove explicit-handler
+admission, exact published-WIT/import identity, noncanonical-import refusal,
+closed `state_get` decoding, guest-supplied authority-field rejection,
+typed/correlated response validation, and response bounding before guest
+reentry in addition to the foundation sandbox/cancellation matrix. Independent
+architecture/security review approved the corrected slice with no remaining
+security or ABI blockers.
+
+Production activation remains blocked on one deliberate architectural slice:
+canonical state access is async PostgreSQL, while the current callback is
+synchronous. Do not call `block_on` from a Tokio worker or activate this ABI as
+production. Convert the governed path to Wasmtime async Component execution,
+replace the blocking invocation serialization guard, bind exact cancellation
+to the in-flight host future, then have a Company OS-owned broker inject the
+validated token/context/extension row and delegate only to
+`dispatch_state_get_with_token`. The WASI Bead remains open.
