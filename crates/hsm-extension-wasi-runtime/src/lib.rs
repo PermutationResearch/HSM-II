@@ -9,6 +9,8 @@ use hsm_extension_sdk::{
     ExtensionLifecycleRequest, ExtensionLifecycleResponse, MAX_LIFECYCLE_FRAME_BYTES,
 };
 use std::{
+    future::Future,
+    pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -31,6 +33,30 @@ where
 {
     fn invoke(&self, request: &str) -> Result<String, String> {
         self(request)
+    }
+}
+
+pub trait AsyncHostOperationHandler: Send + Sync + 'static {
+    fn invoke_async(
+        &self,
+        operation: ExtensionHostOperation,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<ExtensionHostOperationResponse, String>> + Send + 'static>,
+    >;
+}
+
+impl<F, Fut> AsyncHostOperationHandler for F
+where
+    F: Fn(ExtensionHostOperation) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<ExtensionHostOperationResponse, String>> + Send + 'static,
+{
+    fn invoke_async(
+        &self,
+        operation: ExtensionHostOperation,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<ExtensionHostOperationResponse, String>> + Send + 'static>,
+    > {
+        Box::pin(self(operation))
     }
 }
 
@@ -64,6 +90,12 @@ struct StoreState {
     host: Option<Arc<dyn HostOperationHandler>>,
 }
 
+struct AsyncStoreState {
+    limits: StoreLimits,
+    host: Arc<dyn AsyncHostOperationHandler>,
+    cancellation: tokio::sync::watch::Receiver<bool>,
+}
+
 pub struct ComponentRuntime {
     engine: Engine,
     component: Component,
@@ -83,6 +115,39 @@ struct InvocationKey {
 struct InvocationState {
     active: Option<InvocationKey>,
     last_generation: u64,
+}
+
+#[derive(Default)]
+struct AsyncInvocationState {
+    active: Option<InvocationKey>,
+    last_generation: u64,
+    cancellation: Option<tokio::sync::watch::Sender<bool>>,
+}
+
+pub struct AsyncComponentRuntime {
+    engine: Engine,
+    component: Component,
+    limits: SandboxLimits,
+    invocation: tokio::sync::Mutex<()>,
+    invocation_state: Mutex<AsyncInvocationState>,
+    host: Arc<dyn AsyncHostOperationHandler>,
+}
+
+struct AsyncActiveInvocation<'a> {
+    state: &'a Mutex<AsyncInvocationState>,
+    key: InvocationKey,
+}
+
+impl Drop for AsyncActiveInvocation<'_> {
+    fn drop(&mut self) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if state.active == Some(self.key) {
+            state.active = None;
+            state.cancellation = None;
+        }
+    }
 }
 
 struct ActiveInvocation<'a> {
@@ -335,6 +400,249 @@ impl ComponentRuntime {
         let _ = completed_tx.send(());
         let _ = interrupt.join();
         let response = result?;
+        if response.len() > MAX_LIFECYCLE_FRAME_BYTES {
+            return Err("lifecycle response exceeds 256 KiB".into());
+        }
+        let response: ExtensionLifecycleResponse =
+            serde_json::from_str(&response).map_err(|error| error.to_string())?;
+        response
+            .validate()
+            .map_err(|_| "invalid lifecycle response")?;
+        if response.request_id != request.request_id
+            || response.method != request.method
+            || response.invocation_id != request.invocation_id
+        {
+            return Err("component response does not correlate to lifecycle request".into());
+        }
+        Ok(response)
+    }
+}
+
+impl AsyncComponentRuntime {
+    pub fn with_host_handler(
+        bytes: &[u8],
+        limits: SandboxLimits,
+        host: impl AsyncHostOperationHandler,
+    ) -> Result<Self, String> {
+        if bytes.len() > MAX_LIFECYCLE_FRAME_BYTES * 16 {
+            return Err("component package exceeds 4 MiB admission limit".into());
+        }
+        let mut config = Config::new();
+        config.wasm_component_model(true);
+        config.async_support(true);
+        config.consume_fuel(true);
+        config.epoch_interruption(true);
+        #[cfg(target_os = "macos")]
+        config.macos_use_mach_ports(false);
+        let engine = Engine::new(&config).map_err(|error| format!("{error:#}"))?;
+        let component = Component::new(&engine, bytes).map_err(|error| format!("{error:#}"))?;
+        let imports = component
+            .component_type()
+            .imports(&engine)
+            .map(|(name, _)| name.to_owned())
+            .collect::<Vec<_>>();
+        if imports.as_slice() != [HOST_OPERATIONS_IMPORT] {
+            return Err(format!(
+                "component imports are not permitted for async governed runtime: {}",
+                if imports.is_empty() {
+                    "<none>".into()
+                } else {
+                    imports.join(", ")
+                }
+            ));
+        }
+        Ok(Self {
+            engine,
+            component,
+            limits,
+            invocation: tokio::sync::Mutex::new(()),
+            invocation_state: Mutex::new(AsyncInvocationState::default()),
+            host: Arc::new(host),
+        })
+    }
+
+    #[must_use]
+    pub fn is_active(&self, generation: u64, invocation_id: Uuid) -> bool {
+        self.invocation_state.lock().is_ok_and(|state| {
+            state.active
+                == Some(InvocationKey {
+                    invocation_id,
+                    generation,
+                })
+        })
+    }
+
+    pub fn cancel(&self, generation: u64, invocation_id: Uuid) -> bool {
+        let Ok(state) = self.invocation_state.lock() else {
+            return false;
+        };
+        if state.active
+            != Some(InvocationKey {
+                invocation_id,
+                generation,
+            })
+        {
+            return false;
+        }
+        let Some(cancellation) = state.cancellation.as_ref() else {
+            return false;
+        };
+        let _ = cancellation.send(true);
+        self.engine.increment_epoch();
+        true
+    }
+
+    pub async fn invoke_async(
+        &self,
+        generation: u64,
+        request: &ExtensionLifecycleRequest,
+    ) -> Result<ExtensionLifecycleResponse, String> {
+        request
+            .validate()
+            .map_err(|_| "invalid lifecycle request")?;
+        let invocation_id = request
+            .invocation_id
+            .ok_or_else(|| "async governed invocation requires invocation id".to_string())?;
+        let _invocation = self.invocation.lock().await;
+        let key = InvocationKey {
+            invocation_id,
+            generation,
+        };
+        {
+            let mut state = self
+                .invocation_state
+                .lock()
+                .map_err(|_| "component invocation state lock is poisoned")?;
+            if generation == 0 || generation <= state.last_generation {
+                return Err("invocation generation must be nonzero and strictly increasing".into());
+            }
+            state.last_generation = generation;
+            state.active = None;
+            state.cancellation = None;
+        }
+        let encoded = serde_json::to_string(request).map_err(|error| error.to_string())?;
+        if encoded.len() > MAX_LIFECYCLE_FRAME_BYTES {
+            return Err("lifecycle request exceeds 256 KiB".into());
+        }
+        let limits = StoreLimitsBuilder::new()
+            .memory_size(self.limits.max_memory_bytes)
+            .table_elements(self.limits.max_table_elements)
+            .instances(self.limits.max_instances)
+            .tables(self.limits.max_tables)
+            .memories(self.limits.max_memories)
+            .build();
+        let (cancellation_tx, cancellation_rx) = tokio::sync::watch::channel(false);
+        let mut store = Store::new(
+            &self.engine,
+            AsyncStoreState {
+                limits,
+                host: Arc::clone(&self.host),
+                cancellation: cancellation_rx,
+            },
+        );
+        store.limiter(|state| &mut state.limits);
+        store
+            .set_fuel(self.limits.max_fuel)
+            .map_err(|error| error.to_string())?;
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_trap();
+        {
+            let mut state = self
+                .invocation_state
+                .lock()
+                .map_err(|_| "component invocation state lock is poisoned")?;
+            state.active = Some(key);
+            state.cancellation = Some(cancellation_tx);
+        }
+        let _active = AsyncActiveInvocation {
+            state: &self.invocation_state,
+            key,
+        };
+
+        let mut linker = Linker::<AsyncStoreState>::new(&self.engine);
+        linker
+            .instance(HOST_OPERATIONS_IMPORT)
+            .map_err(|error| format!("host import cannot be defined: {error}"))?
+            .func_wrap_async(
+                "invoke",
+                |store, (request,): (String,)| {
+                    Box::new(async move {
+                        if request.len() > MAX_LIFECYCLE_FRAME_BYTES {
+                            return Err(wasmtime::Error::msg(
+                                "host operation request exceeds 256 KiB",
+                            ));
+                        }
+                        let request: ExtensionHostOperation = serde_json::from_str(&request)
+                            .map_err(|_| {
+                                wasmtime::Error::msg("invalid governed host operation request")
+                            })?;
+                        request.validate().map_err(|_| {
+                            wasmtime::Error::msg("invalid governed host operation request")
+                        })?;
+                        let request_id = request.request_id();
+                        let host = Arc::clone(&store.data().host);
+                        let mut cancellation = store.data().cancellation.clone();
+                        if *cancellation.borrow() {
+                            return Err(wasmtime::Error::msg("host operation cancelled"));
+                        }
+                        let response = tokio::select! {
+                            response = host.invoke_async(request) => response,
+                            changed = cancellation.changed() => {
+                                match changed {
+                                    Ok(()) if *cancellation.borrow() => Err("host operation cancelled".into()),
+                                    _ => Err("host operation cancellation channel closed".into()),
+                                }
+                            }
+                        }
+                        .map_err(wasmtime::Error::msg)?;
+                        response.validate().map_err(|_| {
+                            wasmtime::Error::msg("invalid governed host operation response")
+                        })?;
+                        if response.request_id != request_id {
+                            return Err(wasmtime::Error::msg(
+                                "host operation response does not correlate to request",
+                            ));
+                        }
+                        let response = serde_json::to_string(&response).map_err(|_| {
+                            wasmtime::Error::msg(
+                                "governed host operation response cannot be encoded",
+                            )
+                        })?;
+                        if response.len() > MAX_LIFECYCLE_FRAME_BYTES {
+                            return Err(wasmtime::Error::msg(
+                                "host operation response exceeds 256 KiB",
+                            ));
+                        }
+                        Ok((response,))
+                    })
+                },
+            )
+            .map_err(|error| format!("host import cannot be defined: {error}"))?;
+        let invocation = async {
+            let instance = linker
+                .instantiate_async(&mut store, &self.component)
+                .await
+                .map_err(|error| {
+                    format!("component imports do not match the governed ABI: {error}")
+                })?;
+            let handle = instance
+                .get_typed_func::<(String,), (String,)>(&mut store, "handle")
+                .map_err(|error| {
+                    format!("component must export handle(string) -> string: {error}")
+                })?;
+            let (response,) = handle
+                .call_async(&mut store, (encoded,))
+                .await
+                .map_err(|error| format!("component trapped: {error}"))?;
+            handle
+                .post_return_async(&mut store)
+                .await
+                .map_err(|error| format!("component post-return failed: {error}"))?;
+            Ok::<String, String>(response)
+        };
+        let response = tokio::time::timeout(self.limits.max_wall_time, invocation)
+            .await
+            .map_err(|_| "component exceeded wall-time limit".to_string())??;
         if response.len() > MAX_LIFECYCLE_FRAME_BYTES {
             return Err("lifecycle response exceeds 256 KiB".into());
         }
@@ -760,10 +1068,12 @@ mod tests {
             SandboxLimits::default(),
         )
         .unwrap();
-        assert!(runtime
-            .invoke(1, &health_request())
-            .unwrap_err()
-            .contains("does not correlate"));
+        assert!(
+            runtime
+                .invoke(1, &health_request())
+                .unwrap_err()
+                .contains("does not correlate")
+        );
     }
 
     #[test]
@@ -776,10 +1086,12 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(runtime
-            .invoke(1, &health_request())
-            .unwrap_err()
-            .contains("trapped"));
+        assert!(
+            runtime
+                .invoke(1, &health_request())
+                .unwrap_err()
+                .contains("trapped")
+        );
         assert!(
             !runtime.cancel(1, Uuid::new_v4()),
             "trap cleanup must clear active state"
@@ -905,5 +1217,194 @@ mod tests {
         .unwrap();
         runtime.invoke(1, &health_request()).unwrap();
         assert!(runtime.invoke(1, &health_request()).is_err());
+    }
+
+    #[tokio::test]
+    async fn async_governed_state_get_roundtrips_a_correlated_response() {
+        let invocation_id = Uuid::new_v4();
+        let lifecycle_request_id = Uuid::new_v4();
+        let request_id = "33333333-3333-4333-8333-333333333333";
+        let host_request = serde_json::json!({
+            "operation": "state_get",
+            "schema": "hsm.extension.host_operation.v1",
+            "requestId": request_id,
+            "namespace": "cache",
+            "stateKey": "customer_42"
+        })
+        .to_string();
+        let lifecycle_response = serde_json::json!({
+            "schema": hsm_extension_sdk::EXTENSION_LIFECYCLE_SCHEMA,
+            "requestId": lifecycle_request_id,
+            "method": "invoke",
+            "accepted": true,
+            "terminal": false,
+            "invocationId": invocation_id,
+            "payload": {"asyncHostMediated": true}
+        })
+        .to_string();
+        let component =
+            host_operation_component(HOST_OPERATIONS_IMPORT, &host_request, &lifecycle_response);
+        let runtime = AsyncComponentRuntime::with_host_handler(
+            &component,
+            SandboxLimits::default(),
+            move |operation: ExtensionHostOperation| async move {
+                Ok(ExtensionHostOperationResponse {
+                    schema: hsm_api_contract::extension::EXTENSION_HOST_OPERATION_RESPONSE_SCHEMA
+                        .into(),
+                    request_id: operation.request_id(),
+                    accepted: true,
+                    result: serde_json::json!({"value": {"status": "cached"}}),
+                    error: None,
+                })
+            },
+        )
+        .unwrap();
+        let mut request = invocation_request(invocation_id);
+        request.request_id = lifecycle_request_id;
+        let response = runtime.invoke_async(1, &request).await.unwrap();
+        assert_eq!(response.payload["asyncHostMediated"], true);
+    }
+
+    #[tokio::test]
+    async fn exact_cancel_interrupts_an_in_flight_async_host_operation() {
+        use std::{sync::Arc, time::Instant};
+
+        let invocation_id = Uuid::new_v4();
+        let request_id = Uuid::new_v4();
+        let host_request = serde_json::json!({
+            "operation": "state_get",
+            "schema": "hsm.extension.host_operation.v1",
+            "requestId": Uuid::new_v4(),
+            "namespace": "cache",
+            "stateKey": "customer_42"
+        })
+        .to_string();
+        let lifecycle_response = serde_json::json!({
+            "schema": hsm_extension_sdk::EXTENSION_LIFECYCLE_SCHEMA,
+            "requestId": request_id,
+            "method": "invoke",
+            "accepted": true,
+            "terminal": false,
+            "invocationId": invocation_id,
+            "payload": null
+        })
+        .to_string();
+        let component =
+            host_operation_component(HOST_OPERATIONS_IMPORT, &host_request, &lifecycle_response);
+        let runtime = Arc::new(
+            AsyncComponentRuntime::with_host_handler(
+                &component,
+                SandboxLimits {
+                    max_wall_time: Duration::from_secs(5),
+                    ..SandboxLimits::default()
+                },
+                |_operation: ExtensionHostOperation| async move {
+                    std::future::pending::<Result<ExtensionHostOperationResponse, String>>().await
+                },
+            )
+            .unwrap(),
+        );
+        let mut request = invocation_request(invocation_id);
+        request.request_id = request_id;
+        let attempt_runtime = Arc::clone(&runtime);
+        let attempt = tokio::spawn(async move { attempt_runtime.invoke_async(1, &request).await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if runtime.is_active(1, invocation_id) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("async invocation did not become active");
+        let cancel_started = Instant::now();
+        assert!(runtime.cancel(1, invocation_id));
+        let result = tokio::time::timeout(Duration::from_secs(1), attempt)
+            .await
+            .expect("cancelled host future did not stop promptly")
+            .unwrap();
+        assert!(result.is_err());
+        assert!(cancel_started.elapsed() < Duration::from_secs(1));
+        assert!(!runtime.cancel(1, invocation_id));
+    }
+
+    #[tokio::test]
+    async fn stale_async_cancel_cannot_interrupt_a_later_host_operation() {
+        use std::sync::Arc;
+
+        fn request_and_response(invocation_id: Uuid) -> (String, ExtensionLifecycleRequest) {
+            let request_id = Uuid::new_v4();
+            let response = serde_json::json!({
+                "schema": hsm_extension_sdk::EXTENSION_LIFECYCLE_SCHEMA,
+                "requestId": request_id,
+                "method": "invoke",
+                "accepted": true,
+                "terminal": false,
+                "invocationId": invocation_id,
+                "payload": null
+            })
+            .to_string();
+            let mut request = invocation_request(invocation_id);
+            request.request_id = request_id;
+            (response, request)
+        }
+
+        let invocation_a = Uuid::new_v4();
+        let invocation_b = Uuid::new_v4();
+        let (response_a, request_a) = request_and_response(invocation_a);
+        let (_response_b, request_b) = request_and_response(invocation_b);
+        let host_request = serde_json::json!({
+            "operation": "state_get",
+            "schema": "hsm.extension.host_operation.v1",
+            "requestId": Uuid::new_v4(),
+            "namespace": "cache",
+            "stateKey": "customer_42"
+        })
+        .to_string();
+        let component =
+            host_operation_component(HOST_OPERATIONS_IMPORT, &host_request, &response_a);
+        let runtime = Arc::new(
+            AsyncComponentRuntime::with_host_handler(
+                &component,
+                SandboxLimits {
+                    max_wall_time: Duration::from_secs(5),
+                    ..SandboxLimits::default()
+                },
+                |_operation: ExtensionHostOperation| async move {
+                    std::future::pending::<Result<ExtensionHostOperationResponse, String>>().await
+                },
+            )
+            .unwrap(),
+        );
+
+        let attempt_a_runtime = Arc::clone(&runtime);
+        let attempt_a =
+            tokio::spawn(async move { attempt_a_runtime.invoke_async(1, &request_a).await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !runtime.is_active(1, invocation_a) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(runtime.cancel(1, invocation_a));
+        assert!(attempt_a.await.unwrap().is_err());
+
+        let attempt_b_runtime = Arc::clone(&runtime);
+        let attempt_b =
+            tokio::spawn(async move { attempt_b_runtime.invoke_async(2, &request_b).await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !runtime.is_active(2, invocation_b) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!runtime.cancel(1, invocation_a));
+        tokio::task::yield_now().await;
+        assert!(runtime.is_active(2, invocation_b));
+        assert!(runtime.cancel(2, invocation_b));
+        assert!(attempt_b.await.unwrap().is_err());
     }
 }

@@ -95,6 +95,7 @@ pub mod extension_rollout;
 pub mod extension_state;
 pub mod extension_transport;
 pub mod extension_trust;
+pub mod extension_wasi_broker;
 pub mod external_adapter;
 mod flat_intake;
 pub(crate) mod flywheel_calibration;

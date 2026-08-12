@@ -5650,3 +5650,66 @@ replace the blocking invocation serialization guard, bind exact cancellation
 to the in-flight host future, then have a Company OS-owned broker inject the
 validated token/context/extension row and delegate only to
 `dispatch_state_get_with_token`. The WASI Bead remains open.
+## PREFLIGHT - async WASI state broker slice (2026-08-12)
+
+Goal: prove an async WebAssembly Component can perform only token-bound
+`state_get` through Company OS while exact cancellation interrupts both guest
+execution and an in-flight host future.
+Risk 1: async conversion holds a blocking mutex across await -> if this happens:
+keep the existing synchronous runtime non-production and add a separate async
+runtime using Tokio serialization plus brief synchronous state locks only.
+Risk 2: the broker leaks or accepts guest authority -> if this happens: keep
+pool, company/principal/run context, extension row, generation, and token in an
+immutable Company OS-owned handler and accept only the closed neutral DTO.
+Risk 3: cancellation stops Wasm but leaves PostgreSQL work alive -> if this
+happens: race the handler future against an invocation-local cancellation
+signal and prove prompt exact/stale-attempt behavior.
+Abort if: the slice requires `block_on`, guest-visible tokens, a second state
+authorization path, direct guest PostgreSQL, or production activation before
+the isolated live PostgreSQL tenant/resource/revocation matrix passes.
+
+Plan:
+
+1. Add async Wasmtime execution and exact host-future cancellation regressions.
+2. Add one Company OS-owned `state_get` broker delegating to
+   `dispatch_state_get_with_token`.
+3. Run focused runtime tests, strict clippy, broker unit checks, and isolated
+   live PostgreSQL adversarial tests before independent security review.
+
+### EVIDENCE - async WASI state broker slice (2026-08-12)
+
+Added a separate `AsyncComponentRuntime` using Wasmtime async support,
+`func_wrap_async`, async instantiation/calls/post-return, and Tokio invocation
+serialization. It never calls `block_on` and holds no `std::sync::MutexGuard`
+across await. Exact cancellation sends an invocation-local signal to the host
+future and increments the Wasmtime epoch; active state becomes visible only
+after the store deadline is armed. A stale attempt-A cancel cannot interrupt
+attempt B.
+
+Added `CompanyOsWasiStateBroker`, whose constructor binds the Company OS pool,
+company/principal/task/run context, extension row, and server-minted capability
+token outside guest memory. Construction fails unless context exactly matches
+the run-bound token. Its only operation is the closed neutral `state_get` DTO,
+delegated directly to `dispatch_state_get_with_token`; it contains no alternate
+state authorization or settlement path.
+
+Fresh evidence: WASI runtime 22/22 plus doc tests passed; strict WASI clippy
+passed. Root `check --lib` passed before the final broker-fixture/test-only
+hardening with six unrelated dead-code warnings. Focused live PostgreSQL 16.14
+broker security test passed 1/1 against port 55445 using an immutable migration
+snapshot exported from commit `6fe8e65a`; it proved exact-resource refusal,
+cross-tenant context/token refusal, successful same-tenant state read, and
+stored-token revocation after broker construction. The first normal live-test
+build exhausted disk; after clearing only 6.7 GiB of rebuildable Cargo
+artifacts, the low-debug binary built. A first execution lacked `DATABASE_URL`;
+the next was contaminated by an unrelated untracked migration; the committed
+migration snapshot removed that ambiguity. A legacy manifest fixture then
+failed token minting and was corrected to the universal manifest contract
+before the final green run.
+
+This slice is still not production-routed. The WASI Bead remains open pending
+full composed lifecycle/transport/PostgreSQL conformance on the final revision.
+Independent architecture/security review approved the async runtime and broker
+with no security, cancellation, mutex, authority, constructor-binding,
+generation, or cleanup blockers. The reviewer relied on the reported evidence
+and did not rerun the suite.

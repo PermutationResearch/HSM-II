@@ -11,8 +11,10 @@ readme = "README.md"
 hsm-api-contract = { version = "0.1.0", path = "../hsm-api-contract" }
 hsm-extension-sdk = { version = "0.1.0", path = "../hsm-extension-sdk" }
 serde_json = "1"
+tokio = { version = "1", features = ["sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
-wasmtime = { version = "41.0.3", default-features = false, features = ["component-model", "cranelift", "runtime", "wat"] }
+wasmtime = { version = "41.0.3", default-features = false, features = ["async", "component-model", "cranelift", "runtime", "wat"] }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 wat = "1"

@@ -20,3 +20,10 @@ Any component importing WASI, filesystem, network, environment, clocks, random,
 credentials, PostgreSQL, or another host interface is rejected at admission.
 Production binding of the callback to the canonical Company OS host dispatcher
 remains a separate integration slice; this crate does not mint or decode tokens.
+
+`AsyncComponentRuntime` is the governed integration path for async Company OS
+operations. It uses Wasmtime async host functions, never blocks a Tokio worker,
+serializes invocations with an async mutex, and binds cancellation to the exact
+invocation/generation plus the in-flight host future. The synchronous runtime
+remains available for pure computation and contract tests but is not a
+production database integration path.

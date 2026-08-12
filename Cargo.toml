@@ -54,6 +54,7 @@ hsm-agent-runtime = { path = "crates/hsm-agent-runtime" }
 hsm-agent-tools = { path = "crates/hsm-agent-tools" }
 hsm-agent-transport = { path = "crates/hsm-agent-transport" }
 hsm-core = { path = "crates/hsm-core" }
+hsm-extension-wasi-runtime = { path = "crates/hsm-extension-wasi-runtime" }
 hsm-hashline = { path = "crates/hsm-hashline" }
 
 # Async Runtime
