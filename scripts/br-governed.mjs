@@ -82,6 +82,28 @@ function flagValue(args, flag) {
   return index >= 0 && index + 1 < args.length ? args[index + 1] : null;
 }
 
+function rejectImplicitMutationTarget(args, commandIndex) {
+  // `br close` (and friends) with no ID falls back to the last-touched issue,
+  // which silently mutates an arbitrary bead. Governed mutations must name
+  // their target explicitly.
+  const command = args[commandIndex];
+  if (!["close", "reopen", "delete", "update", "defer", "undefer"].includes(command)) return;
+  const optionsWithValues = new Set([
+    "--db", "--actor", "--lock-timeout", "--reason", "-r", "--transition-comment",
+    "--session", "--agent-name", "--harness", "--model", "--bypass-reason",
+  ]);
+  for (let index = commandIndex + 1; index < args.length; index += 1) {
+    const arg = args[index];
+    if (optionsWithValues.has(arg)) {
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("-")) continue;
+    return;
+  }
+  throw new Error(`br ${command} requires an explicit issue ID under governance; the bare form mutates the last-touched issue`);
+}
+
 function rejectExplicitWorkspaceSelection(args) {
   if (args.some((arg) => (
     arg === "--db"
@@ -270,6 +292,7 @@ try {
   if (commandIndex < 0) throw new Error("a supported br command is required");
   const mutation = isMutation(args, commandIndex);
   if (mutation) {
+    rejectImplicitMutationTarget(args, commandIndex);
     rejectExplicitWorkspaceSelection(args);
     releaseMutationLock = acquireGovernedMutationLock();
   }

@@ -6,6 +6,12 @@ workflow:
   gates:
     "open -> closed":
       require_if:
+        - label: standing-verification
+          gate: bv_drift
+        - label: standing-verification
+          gate: bv_capacity
+        - label: standing-verification
+          gate: bv_claim_integrity
         - label: gate7-cutover
           gate: gate7_cutover_suite
         - label: gate7-cutover
