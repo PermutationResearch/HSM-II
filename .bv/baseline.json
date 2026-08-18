@@ -1,217 +1,229 @@
 {
   "version": 1,
-  "created_at": "2026-07-16T13:47:26.438501-04:00",
-  "commit_sha": "811ba7833067c16b8d2ebd68e29d7c1ca8271fdc",
-  "commit_message": "feat: add Company OS scenario lab and data layer",
-  "branch": "main",
-  "description": "runtime program baseline 2026-07-16 (post dialogue dual-read, Task 15 fixtures, correlation + runtime-baseline cores)",
+  "created_at": "2026-08-18T19:05:43.949957-04:00",
+  "commit_sha": "edd7453a87601db0f533673f1ef6ab6fcdac8191",
+  "commit_message": "fix(company-os): track August 14 migration history",
+  "branch": "feat/org-chart-authority-and-project-hierarchy",
+  "description": "2026-08-18 deliberate refresh: re-arm boot drift gate after ~150 closes since 2026-07-21 baseline; five stale five-loop fixtures closed and policy.yaml committed alongside",
   "stats": {
-    "node_count": 19,
-    "edge_count": 21,
-    "density": 0.06140350877192982,
-    "open_count": 15,
-    "closed_count": 4,
-    "blocked_count": 0,
+    "node_count": 263,
+    "edge_count": 156,
+    "density": 0.002263953792122602,
+    "open_count": 29,
+    "closed_count": 225,
+    "blocked_count": 1,
     "cycle_count": 0,
-    "actionable_count": 6
+    "actionable_count": 20
   },
   "top_metrics": {
     "pagerank": [
       {
+        "id": "hsm-th1.3",
+        "value": 0.020026513360306707
+      },
+      {
+        "id": "hsm-th1.2",
+        "value": 0.019505316893068312
+      },
+      {
+        "id": "hsm-th1.1",
+        "value": 0.019062226313813904
+      },
+      {
+        "id": "hsm-adaptive-retrieval-controller-49z2.1",
+        "value": 0.017856300543154652
+      },
+      {
+        "id": "hsm-scenario-lab-workflow-economics-6jr.1",
+        "value": 0.01736369229853844
+      },
+      {
+        "id": "hsm-review-control-tower-my1p.1",
+        "value": 0.01629976850675836
+      },
+      {
+        "id": "hsm-nanocodex-vendor-license-7us",
+        "value": 0.014070921717897023
+      },
+      {
+        "id": "hsm-first-observed-si-cycle-9soq",
+        "value": 0.013706430093963863
+      },
+      {
         "id": "hsm-runtime-foundation-validation-v99",
-        "value": 0.17077660372385065
+        "value": 0.013083008546812883
       },
       {
-        "id": "hsm-durable-dialogue-storage-emn",
-        "value": 0.09590373570051068
-      },
-      {
-        "id": "hsm-native-vcs-git-jj-m0z",
-        "value": 0.08154713358146148
-      },
-      {
-        "id": "hsm-e3q",
-        "value": 0.0648899979203893
-      },
-      {
-        "id": "hsm-govern-beads-write-lane-nqo",
-        "value": 0.05592995144389934
-      },
-      {
-        "id": "hsm-typed-worker-external-lane-5dq",
-        "value": 0.051272316138869484
-      },
-      {
-        "id": "hsm-extension-trust-structured-runtime-m2k",
-        "value": 0.04950556686570385
-      },
-      {
-        "id": "hsm-agent-file-leases-vnz",
-        "value": 0.04755214211580146
-      },
-      {
-        "id": "hsm-agent-coordination-channel-hsn",
-        "value": 0.04755214211580146
-      },
-      {
-        "id": "hsm-bead-task-run-correlation-7mm",
-        "value": 0.04370553847906923
+        "id": "hsm-scenario-lab-workflow-economics-6jr.5",
+        "value": 0.01183389384207022
       }
     ],
     "betweenness": [
       {
-        "id": "hsm-typed-worker-external-lane-5dq",
-        "value": 11
+        "id": "hsm-scenario-lab-workflow-economics-6jr.6",
+        "value": 25
       },
       {
-        "id": "hsm-extension-trust-structured-runtime-m2k",
-        "value": 9.333333333333334
+        "id": "hsm-scenario-lab-workflow-economics-6jr.7",
+        "value": 24
       },
       {
-        "id": "hsm-agent-coordination-channel-hsn",
-        "value": 6.333333333333333
+        "id": "hsm-scenario-lab-workflow-economics-6jr.5",
+        "value": 24
+      },
+      {
+        "id": "hsm-th1.3",
+        "value": 20
       },
       {
         "id": "hsm-native-vcs-git-jj-m0z",
-        "value": 6
+        "value": 13
       },
       {
-        "id": "hsm-agent-file-leases-vnz",
-        "value": 2
+        "id": "hsm-th1.2",
+        "value": 11
       },
       {
-        "id": "hsm-durable-dialogue-storage-emn",
-        "value": 2
+        "id": "hsm-th1.5",
+        "value": 10
       },
       {
-        "id": "hsm-semantic-compaction-resume-qcu",
-        "value": 0.3333333333333333
+        "id": "hsm-scenario-lab-workflow-economics-6jr.10",
+        "value": 9
+      },
+      {
+        "id": "hsm-th1.8",
+        "value": 8
+      },
+      {
+        "id": "hsm-typed-worker-external-lane-5dq",
+        "value": 7.5
       }
     ],
     "critical_path": [
       {
+        "id": "hsm-scenario-lab-workflow-economics-6jr.1",
+        "value": 8
+      },
+      {
+        "id": "hsm-scenario-lab-workflow-economics-6jr.2",
+        "value": 7
+      },
+      {
+        "id": "hsm-adaptive-retrieval-controller-49z2.1",
+        "value": 7
+      },
+      {
+        "id": "hsm-scenario-lab-workflow-economics-6jr.3",
+        "value": 7
+      },
+      {
+        "id": "hsm-vcs-broker-process-bound-handoff-rgc",
+        "value": 7
+      },
+      {
+        "id": "hsm-scenario-lab-workflow-economics-6jr.4",
+        "value": 7
+      },
+      {
+        "id": "hsm-adaptive-retrieval-controller-49z2.2",
+        "value": 6
+      },
+      {
+        "id": "hsm-th1.1",
+        "value": 6
+      },
+      {
         "id": "hsm-runtime-foundation-validation-v99",
         "value": 6
       },
       {
-        "id": "hsm-e3q",
+        "id": "hsm-review-control-tower-my1p.1",
         "value": 6
-      },
-      {
-        "id": "hsm-durable-dialogue-storage-emn",
-        "value": 5
-      },
-      {
-        "id": "hsm-native-vcs-git-jj-m0z",
-        "value": 5
-      },
-      {
-        "id": "hsm-bead-task-run-correlation-7mm",
-        "value": 5
-      },
-      {
-        "id": "hsm-agent-coordination-channel-hsn",
-        "value": 4
-      },
-      {
-        "id": "hsm-agent-file-leases-vnz",
-        "value": 4
-      },
-      {
-        "id": "hsm-typed-worker-external-lane-5dq",
-        "value": 3
-      },
-      {
-        "id": "hsm-govern-beads-write-lane-nqo",
-        "value": 2
-      },
-      {
-        "id": "hsm-extension-trust-structured-runtime-m2k",
-        "value": 2
       }
     ],
     "hubs": [
       {
-        "id": "hsm-typed-worker-external-lane-5dq",
-        "value": 0.6844421444315022
+        "id": "hsm-adaptive-retrieval-controller-49z2.9",
+        "value": 0.5945496272402169
       },
       {
-        "id": "hsm-swarm-console-rollout-gng",
-        "value": 0.5140892131812573
+        "id": "hsm-adaptive-retrieval-controller-49z2.7",
+        "value": 0.5014540810856718
       },
       {
-        "id": "hsm-agent-coordination-channel-hsn",
-        "value": 0.3413692265101614
+        "id": "hsm-adaptive-retrieval-controller-49z2.5",
+        "value": 0.39914796533501895
       },
       {
-        "id": "hsm-native-vcs-git-jj-m0z",
-        "value": 0.25600236435498547
+        "id": "hsm-adaptive-retrieval-controller-49z2.6",
+        "value": 0.2819674752610432
       },
       {
-        "id": "hsm-durable-dialogue-storage-emn",
-        "value": 0.21868247392359644
+        "id": "hsm-adaptive-retrieval-controller-49z2.3",
+        "value": 0.27249953339373545
       },
       {
-        "id": "hsm-agent-file-leases-vnz",
-        "value": 0.11669478023081105
+        "id": "hsm-adaptive-retrieval-controller-49z2.2",
+        "value": 0.16524494286789207
       },
       {
-        "id": "hsm-3c8",
-        "value": 0.105544111987857
+        "id": "hsm-adaptive-retrieval-controller-49z2.8",
+        "value": 0.16524494286789207
       },
       {
-        "id": "hsm-extension-trust-structured-runtime-m2k",
-        "value": 0.08536686215598543
+        "id": "hsm-adaptive-retrieval-controller-49z2.4",
+        "value": 0.16524494286789207
       },
       {
-        "id": "hsm-semantic-compaction-resume-qcu",
-        "value": 0.07289935245986669
+        "id": "hsm-80yk.7",
+        "value": 0.0034659774401606604
       },
       {
-        "id": "hsm-promotion-gates-as-br-gates-6vs",
-        "value": 8.095381301955632e-13
+        "id": "hsm-th1.8",
+        "value": 0.0032138009179514294
       }
     ],
     "authorities": [
       {
-        "id": "hsm-runtime-foundation-validation-v99",
-        "value": 0.5729575931947832
+        "id": "hsm-adaptive-retrieval-controller-49z2.1",
+        "value": 0.5677660852213525
       },
       {
-        "id": "hsm-agent-coordination-channel-hsn",
-        "value": 0.457282597488451
+        "id": "hsm-adaptive-retrieval-controller-49z2.3",
+        "value": 0.43515210302207247
       },
       {
-        "id": "hsm-agent-file-leases-vnz",
-        "value": 0.457282597488451
+        "id": "hsm-adaptive-retrieval-controller-49z2.5",
+        "value": 0.4010476455365022
       },
       {
-        "id": "hsm-native-vcs-git-jj-m0z",
-        "value": 0.30574539980190507
+        "id": "hsm-adaptive-retrieval-controller-49z2.2",
+        "value": 0.36851668757912454
       },
       {
-        "id": "hsm-extension-trust-structured-runtime-m2k",
-        "value": 0.23630035589770754
+        "id": "hsm-adaptive-retrieval-controller-49z2.6",
+        "value": 0.3189832356139711
       },
       {
-        "id": "hsm-semantic-compaction-resume-qcu",
-        "value": 0.19607054778432426
+        "id": "hsm-adaptive-retrieval-controller-49z2.8",
+        "value": 0.17303898005952123
       },
       {
-        "id": "hsm-durable-dialogue-storage-emn",
-        "value": 0.19099947417576985
+        "id": "hsm-adaptive-retrieval-controller-49z2.7",
+        "value": 0.17303898005952123
       },
       {
-        "id": "hsm-bead-task-run-correlation-7mm",
-        "value": 0.1304451538168767
+        "id": "hsm-adaptive-retrieval-controller-49z2.4",
+        "value": 0.17303898005952123
       },
       {
-        "id": "hsm-e3q",
-        "value": 0.09777973614535018
+        "id": "hsm-first-observed-si-cycle-9soq",
+        "value": 0.006575502987381234
       },
       {
-        "id": "hsm-tokio-runtime-baseline-harness-n6b",
-        "value": 0.040229808113383274
+        "id": "hsm-80yk.3",
+        "value": 0.0022696257133194013
       }
     ]
   }

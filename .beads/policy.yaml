@@ -1,0 +1,24 @@
+allow_bypass: false
+
+workflow:
+  strict: true
+  statuses: [open, in_progress, blocked, deferred, draft, closed, tombstone, pinned]
+  gates:
+    "open -> closed":
+      require_if:
+        - label: gate7-cutover
+          gate: gate7_cutover_suite
+        - label: gate7-cutover
+          gate: gate7_runtime_entrypoints
+        - label: gate7-cutover
+          gate: gate7_rollback
+        - label: gate7-cutover
+          gate: gate7_architecture_review
+        - label: gate7-cutover
+          gate: gate7_security_review
+        - label: gate7-cutover
+          gate: bv_drift
+        - label: gate7-cutover
+          gate: bv_capacity
+        - label: gate7-cutover
+          gate: bv_claim_integrity
