@@ -307,3 +307,27 @@ a held drag beyond the visible window edge against a long rendered response.
   invocation — use `--help` or a read-only subcommand. Before calling a lock
   file stale, check its PID is dead; before calling a config value stale,
   check what the runtime actually has installed/resolves.
+
+## 2026-08-19 — A bead description is not a bead status
+
+- Evidence: recommended building two features as "open beads duplicating omp
+  harness features" (`hsm-run-advisor-role-bqb`, `hsm-headless-streaming-json-0vt`).
+  Both were already CLOSED and shipped — the advisor on 2026-08-10
+  (`src/company_os/run_advisor.rs`, 1068 lines with tests), the streaming CLI on
+  2026-07-22 at 74fc2ac (`crates/hsm-agent-cli/`, plus
+  `docs/company-os/HEADLESS_STREAMING_JSON.md`). The descriptions had been read
+  out of a broad `.beads/issues.jsonl` grep, which contains every bead —
+  220 of 258 closed — and `status` was never checked. A delegated scout caught it
+  in one minute.
+- Guardrail: `.beads/issues.jsonl` is an archive, not a work queue. Never cite a
+  bead as open, ready, or unbuilt from a description alone: confirm with
+  `br show <id> --json` (status/closed_at/close_reason), or source the claim from
+  `br ready`/`br blocked`, which only surface live work. Before proposing to build
+  anything, grep the tree for the artifact the bead would produce — a shipped
+  module answers the question faster than any planning.
+- Second-order: the shipped implementations were *stronger* than the external
+  reference on the axes that mattered (ledger-counted budgets surviving restart
+  vs an in-memory map; a trait boundary withholding mutator/writer/control
+  handles vs a prompt-only bound; metadata-only evaluator input, so there is no
+  secret to redact). Assuming this repo lags a reference harness was itself the
+  error worth correcting.
