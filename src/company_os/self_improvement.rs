@@ -2269,6 +2269,9 @@ struct SelfImprovementCycleConfig {
     enabled: bool,
     per_cycle: i64,
     autonomous_apply: bool,
+    /// Cool-off before a `replay_failed` proposal becomes replay-eligible
+    /// again in the auto-cycle. 0 disables retries (pre-retry behavior).
+    replay_retry_hours: i64,
 }
 
 impl Default for SelfImprovementCycleConfig {
@@ -2277,6 +2280,7 @@ impl Default for SelfImprovementCycleConfig {
             enabled: true,
             per_cycle: 10,
             autonomous_apply: false,
+            replay_retry_hours: 6,
         }
     }
 }
@@ -2286,6 +2290,7 @@ impl SelfImprovementCycleConfig {
         enabled: Option<&str>,
         per_cycle: Option<&str>,
         autonomous_apply: Option<&str>,
+        replay_retry_hours: Option<&str>,
     ) -> Self {
         Self {
             enabled: flag_value(enabled, true),
@@ -2294,6 +2299,10 @@ impl SelfImprovementCycleConfig {
                 .map(|value: i64| value.clamp(1, 100))
                 .unwrap_or(10),
             autonomous_apply: opt_in_flag_value(autonomous_apply),
+            replay_retry_hours: replay_retry_hours
+                .and_then(|value| value.trim().parse().ok())
+                .map(|value: i64| value.clamp(0, 24 * 30))
+                .unwrap_or(6),
         }
     }
 
@@ -2306,6 +2315,7 @@ impl SelfImprovementCycleConfig {
             std::env::var("HSM_SELF_IMPROVEMENT_AUTONOMOUS_APPLY")
                 .ok()
                 .as_deref(),
+            std::env::var("HSM_SI_REPLAY_RETRY_HOURS").ok().as_deref(),
         )
     }
 }
@@ -2448,14 +2458,25 @@ async fn run_self_improvement_cycle_with_config(
             }
         }
 
-        // 2. Replay every freshly-proposed proposal.
+        // 2. Replay every freshly-proposed proposal, plus a bounded retry of
+        //    replay_failed ones once their cool-off elapses. A replay can fail
+        //    for environmental reasons (unseeded tenant, provider outage) —
+        //    without a retry lane those proposals are dead forever, because
+        //    generation dedup also blocks a replacement, and the loop stalls.
+        //    `replayed_at` advances on every attempt, so each proposal retries
+        //    at most once per cool-off window.
         let proposed: Vec<Uuid> = sqlx::query_scalar(
             r#"SELECT id FROM self_improvement_proposals
-               WHERE company_id = $1 AND status = 'proposed'
+               WHERE company_id = $1
+                 AND (status = 'proposed'
+                      OR ($3 > 0 AND status = 'replay_failed'
+                          AND (replayed_at IS NULL
+                               OR replayed_at < now() - make_interval(hours => $3::int))))
                ORDER BY created_at ASC LIMIT $2"#,
         )
         .bind(company_id)
         .bind(per_cycle)
+        .bind(config.replay_retry_hours)
         .fetch_all(pool)
         .await?;
         for proposal_id in proposed {

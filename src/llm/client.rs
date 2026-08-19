@@ -1463,28 +1463,66 @@ impl LlmClient {
         let url = format!("{}/api/chat", base_url);
         let model = self.ollama_model_id(&request.model);
 
-        let body = json!({
-            "model": model,
-            "messages": request.messages.iter().map(|m| json!({
-                "role": m.role,
-                "content": m.content
-            })).collect::<Vec<_>>(),
-            "options": {
-                "temperature": request.temperature,
-                "top_p": request.top_p,
-            },
-            "stream": request.stream,
-        });
+        let chat_body = |model: &str| {
+            json!({
+                "model": model,
+                "messages": request.messages.iter().map(|m| json!({
+                    "role": m.role,
+                    "content": m.content
+                })).collect::<Vec<_>>(),
+                "options": {
+                    "temperature": request.temperature,
+                    "top_p": request.top_p,
+                },
+                "stream": request.stream,
+            })
+        };
 
         let response = self
             .http
             .post(&url)
             .header("Content-Type", "application/json")
-            .json(&body)
+            .json(&chat_body(&model))
             .send()
             .await?;
 
+        // A configured tag can name a model this Ollama has never pulled —
+        // env pins (`OLLAMA_MODEL`, `DEFAULT_LLM_MODEL`) and the cloud-id swap
+        // in `ollama_model_id` are both guesses about what is installed. Ollama
+        // answers 404 "model ... not found"; recover once by asking the daemon
+        // what it actually serves instead of failing the provider outright.
+        if response.status().as_u16() == 404 {
+            let error_text = read_response_text_limited(response).await.unwrap_or_default();
+            if let Some(installed) = self.installed_ollama_chat_model(base_url).await {
+                if installed != model {
+                    warn!(
+                        requested = %model,
+                        installed = %installed,
+                        "Ollama model not installed; retrying with installed chat model"
+                    );
+                    let retry = self
+                        .http
+                        .post(&url)
+                        .header("Content-Type", "application/json")
+                        .json(&chat_body(&installed))
+                        .send()
+                        .await?;
+                    return self.handle_response(retry, LlmProvider::Ollama).await;
+                }
+            }
+            return Err(anyhow!("Ollama model {model} unavailable: {error_text}"));
+        }
+
         self.handle_response(response, LlmProvider::Ollama).await
+    }
+
+    /// Largest installed non-embedding chat model reported by `GET /api/tags`,
+    /// or `None` when the daemon is unreachable or serves nothing usable.
+    async fn installed_ollama_chat_model(&self, base_url: &str) -> Option<String> {
+        let url = format!("{}/api/tags", base_url);
+        let response = self.http.get(&url).send().await.ok()?;
+        let tags: Value = response.json().await.ok()?;
+        pick_installed_chat_model(&tags)
     }
 
     /// Handle HTTP response
@@ -1786,6 +1824,28 @@ async fn read_response_text_limited(response: Response) -> Result<String> {
     Ok(String::from_utf8_lossy(&out).to_string())
 }
 
+/// Choose the model a bare Ollama daemon can actually serve for chat: the
+/// largest installed model that is not an embedding/reranking model. Size
+/// comes from the tags payload so no name-format heuristics are needed.
+fn pick_installed_chat_model(tags: &Value) -> Option<String> {
+    let models = tags.get("models")?.as_array()?;
+    let mut best: Option<(i64, String)> = None;
+    for entry in models {
+        let Some(name) = entry.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let lowered = name.to_ascii_lowercase();
+        if lowered.contains("embed") || lowered.contains("rerank") {
+            continue;
+        }
+        let size = entry.get("size").and_then(Value::as_i64).unwrap_or(0);
+        if best.as_ref().is_none_or(|(top, _)| size > *top) {
+            best = Some((size, name.to_string()));
+        }
+    }
+    best.map(|(_, name)| name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1802,6 +1862,21 @@ mod tests {
             breaker_failures: Arc::new(AtomicU32::new(0)),
             breaker_open_until_ms: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    #[test]
+    fn installed_chat_model_prefers_largest_non_embedding_tag() {
+        let tags = json!({"models": [
+            {"name": "qwen3-embedding:0.6b", "size": 639_000_000_i64},
+            {"name": "dengcao/Qwen3-Reranker-0.6B:Q8_0", "size": 640_000_000_i64},
+            {"name": "qwen2.5:1.5b", "size": 986_061_892_i64},
+        ]});
+        assert_eq!(
+            pick_installed_chat_model(&tags).as_deref(),
+            Some("qwen2.5:1.5b")
+        );
+        assert_eq!(pick_installed_chat_model(&json!({"models": []})), None);
+        assert_eq!(pick_installed_chat_model(&json!({})), None);
     }
 
     #[test]

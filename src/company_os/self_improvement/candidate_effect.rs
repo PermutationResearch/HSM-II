@@ -331,13 +331,22 @@ struct CandidateRow {
     failure_class: String,
 }
 
-fn shadow_model() -> String {
-    std::env::var("HSM_SI_CANDIDATE_EFFECT_MODEL")
-        .or_else(|_| std::env::var("HSM_SI_LLM_MODEL"))
-        .or_else(|_| std::env::var("DEFAULT_LLM_MODEL"))
+fn named_model(var: &str) -> Option<String> {
+    std::env::var(var)
         .ok()
         .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.is_empty() && value != "auto")
+}
+
+fn shadow_model() -> String {
+    // The shadow eval must run on the model the runtime actually serves runs
+    // with. HSM_AGENT_CHAT_MODEL is the provider-neutral selection and
+    // outranks DEFAULT_LLM_MODEL, which may pin a provider id (e.g.
+    // `openrouter/...`) the current stack is not using at all.
+    named_model("HSM_SI_CANDIDATE_EFFECT_MODEL")
+        .or_else(|| named_model("HSM_SI_LLM_MODEL"))
+        .or_else(|| named_model("HSM_AGENT_CHAT_MODEL"))
+        .or_else(|| named_model("DEFAULT_LLM_MODEL"))
         .unwrap_or_else(|| crate::model_config::resolve_model_from_env("gpt-4o-mini"))
 }
 
