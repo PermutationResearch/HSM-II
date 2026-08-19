@@ -7,6 +7,7 @@ import {
   runTask,
 } from './runner.js';
 import { runCompanyTask } from './company_runner.js';
+import { handleChatCompletions } from './chat_completions.js';
 import { mirrorExecutionEvent } from './execution_events.js';
 import { optimizeAxTurn, runAxTurn } from './ax_runner.js';
 import type {
@@ -256,6 +257,10 @@ export function startServer(): http.Server {
       if (method === 'POST' && url === '/run') {
         await handleRun(req, res);
 
+      // OpenAI-compatible single-turn completion over the local claude CLI.
+      } else if (method === 'POST' && url === '/v1/chat/completions') {
+        await handleChatCompletions(await readBody(req), res);
+
       // Ax (DSPy-style) typed agent turn — emits CompletionEvents.
       } else if (method === 'POST' && url === '/run-ax') {
         let runReq: AxRunRequest;
@@ -348,6 +353,8 @@ export function startServer(): http.Server {
             'POST /run': 'Claude Code CLI stream-json harness',
             'POST /run-ax': '@ax-llm/ax typed turn (ax_runner.ts)',
             'POST /optimize-ax': 'AxGEPA optimize',
+            'POST /v1/chat/completions':
+              'OpenAI-compatible single-turn completion (claude models only)',
           },
         });
 

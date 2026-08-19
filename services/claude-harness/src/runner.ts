@@ -424,7 +424,7 @@ function buildClaudeCliEnv(req: RunRequest): NodeJS.ProcessEnv {
   return env;
 }
 
-function resolveClaudeCommand(): { cmd: string; argsPrefix: string[] } {
+export function resolveClaudeCommand(): { cmd: string; argsPrefix: string[] } {
   const requireLocal = (process.env['HSM_CLAUDE_CLI_REQUIRE_LOCAL'] ?? '').trim().toLowerCase();
   const localRequired =
     requireLocal === '1' ||
