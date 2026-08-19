@@ -23,6 +23,27 @@ Track repeated mistakes and the guardrails that prevent them.
 
 ## Latest Entry
 
+- **Date:** 2026-08-17
+- **Trigger (user correction or failure):** The compact follow-up affordance used a vector approximation and the close behavior was not explicitly confirmed against the supplied image.
+- **Root cause:** The first pass optimized for a lightweight asset instead of treating the user-provided reference image and reversible disclosure interaction as acceptance criteria.
+- **Preventive rule:** When a user supplies a visual asset for a UI affordance, embed that exact asset (or state why it cannot be embedded), and test both open and close transitions on the same control.
+- **Applied in files/areas:** `external/company-os-desktop/crates/ui/assets/icons/chief-keef.png`, `crates/ui/src/transcript.rs`, and the native desktop relaunch check.
+- **Verification that rule worked:** The exact supplied PNG is now embedded at build time; the same 24px image button sets the panel open/closed state, with tooltip coverage and focused UI compilation/tests.
+
+- **Date:** 2026-07-28
+- **Trigger (user correction or failure):** Company OS converted legacy `br doctor` false positives into a cleanup policy that deleted closed dependency edges, even though those edges are satisfied historical prerequisites.
+- **Root cause:** The project treated diagnostic cleanliness as the authority instead of reconciling the dependency graph with `br ready`, `br blocked`, and `bv --robot-plan`.
+- **Preventive rule:** Preserve closed/tombstoned dependency edges. Classify the two legacy doctor findings as informational only after the project verifier proves every target exists and live ranking agrees; retain missing-target or ranking contradictions as failures.
+- **Applied in files/areas:** `scripts/verify-beads-ranking-consistency.mjs`, `scripts/br-governed.mjs`, Console Doctor routing, red-squigglies, `AGENTS.md`, and `skills/resume-beads-work/SKILL.md`.
+- **Verification that rule worked:** Focused integration tests passed 31/31; a real closed-prerequisite workspace reproduced both legacy warnings and the project verifier filtered exactly those two while confirming ready/blocked/robot-plan agreement; the live 90-Bead verifier, Console production build, and skill validation passed.
+
+- **Date:** 2026-07-28
+- **Trigger (user correction or failure):** Direct `br close` preserved incoming blocking edges, direct `br dep add` accepted already-closed blockers, and the Console had no shared lifecycle mutation boundary, leaving recurring doctor cleanup and a missing merge anchor.
+- **Root cause:** Project callers relied on upstream `br 0.2.16` mutation semantics while correctness and hygiene were enforced only by later diagnostics. There was no project-owned postcondition step and no guard preventing closed-target dependency creation.
+- **Preventive rule:** Raw `br` is read-only. Route every Beads mutation through `node scripts/br-governed.mjs`; reject closed blocking targets before mutation, clean satisfied/missing blockers afterward, flush and refresh the merge anchor only from a synchronized ledger, and warn when a changed ledger violates those postconditions.
+- **Applied in files/areas:** `scripts/br-governed.mjs`, Console Beads actions, `AGENTS.md`, `skills/resume-beads-work/SKILL.md`, ranking consistency verification, and the red-squiggle drift guard.
+- **Verification that rule worked:** Focused Node tests passed 17/17, Console governance passed 11/11, the Console production build passed, live ranking consistency reported 9 ready/12 blocked with zero errors, and `br doctor` returned `ok:true` with clean dependency and merge-anchor checks.
+
 - **Date:** 2026-07-25
 - **Trigger (user correction or failure):** The user warned that a skill/flywheel loop could turn agents into “skilled automata” following reinforced grooves while the product continued to describe the score as advisory and the model as free.
 - **Root cause:** Authority analysis considered direct database mutations but underweighted attention and exposure as causal links. The audit also found that the historical CASS loop had been conflated with the canonical selector, while projection-only operator holds and default imperative learned-rule injection were described more strongly than the code justified.
@@ -78,3 +99,211 @@ Track repeated mistakes and the guardrails that prevent them.
 - **Preventive rule:** Any claimed action must be backed by in-session evidence (tool output, changed files, or explicit blocker). After proposing a plan, execute first concrete steps immediately when permissions allow.
 - **Applied in files/areas:** `.cursor/rules/execution-evidence.mdc`, `AGENTS.md` execution discipline.
 - **Verification that rule worked:** Rule and policy updates committed in workspace; future sessions will load the always-apply rule before agent execution.
+## 2026-07-29 — Verify the displayed tldraw, not only the data source
+
+- Evidence: the existing portfolio canvas displayed recent ledger cards but did not contain the requested dated reconciliation, workflow-economics proof state, `hsm-147` code/ledger mismatch, or next-action lane.
+- Root cause: tldraw offline 1.11 stores native documents as ZIP-backed SQLite bundles. A legacy JSON `.tldraw` can pass `jq` yet be silently rejected by the app; JSON validity is not document compatibility.
+- Guardrail: update the native live document through the supported Canvas API and end the mutation with `helpers.saveDoc()`. Never manufacture or edit a `.tldraw` archive directly, and never treat a launcher/API return code as visual proof.
+- Verification: assert the API mutation result, save result, native file timestamp, and a fresh screen capture showing the requested canvas state.
+
+## 2026-07-30 — SQL/Rust numeric parity in validation triggers
+
+When a PL/pgSQL guard validates values that Rust serialized from sqlx
+BigDecimal, never compare text: `numeric::text` preserves the column's
+insertion scale ("2.0000") while BigDecimal::to_string can normalize ("2").
+Compare `column = (claimed)::numeric` for value equality and let a digest
+bind the canonical text. Found via the workflow-economics snapshot grounding
+trigger refusing an honest snapshot (migration 20260730040000).
+
+Also: when a validation trigger must mirror a Rust aggregation, treat the
+existing tricky-case test suite as the parity oracle (duplicates, reopens,
+censoring) — every divergence fails loudly as 23514 in tests rather than
+accepting divergent evidence in production.
+
+## 2026-08-08 — Never put a quit-first desktop launcher under a restart manager
+
+- Evidence: `launchctl submit` repeatedly restarted the Codex launcher after its restricted PATH could not find Node; every restart executed the launcher's quit step again.
+- Root cause: runtime dependencies were checked after quitting the app, and a one-shot lifecycle script was placed under a manager with restart semantics.
+- Guardrail: resolve and exercise every launcher dependency before touching the app; run quit/relaunch scripts from a plainly visible one-shot Terminal process; never use launchd/KeepAlive for a launcher whose first action quits its host.
+- Verification: the submitted job was removed, no Attune process remained, and the normal Codex process stayed running. The replacement launcher has a regression asserting Node validation precedes the quit and contains no `launchctl` path.
+
+## 2026-08-13 — Atmospheric backgrounds must stay subordinate to the argument
+
+- Evidence: the final CTA's oversized cobalt concentric dome read as a sci-fi radar object and pulled attention away from “Run one real task through the whole system.”
+- Root cause: scale and symmetry turned a supporting background device into the section's dominant subject; the centered geometry also created a large, undifferentiated dead zone.
+- Guardrail: treat reference-site motion as interaction grammar, not an asset to clone. Keep ambient forms off-axis, edge-clipped, low-contrast, and slower than content motion; pause them off-screen and remove them for reduced-motion users.
+- Verification: desktop and mobile browser captures must show the CTA copy as the highest-contrast focal point, with no decorative object reading as a standalone portal, dome, or card.
+
+## 2026-08-13 — Marketing diagrams should demonstrate work, not merely name architecture
+
+- Evidence: the abstract “company context → coordination layer → governed work units” panel explained system topology but did not let viewers see Company OS perform a recognizable task; the user preferred Buildr's concrete document-to-result workflow.
+- Root cause: the illustration optimized for conceptual completeness over product legibility and therefore read as infrastructure decoration rather than usable software.
+- Guardrail: when a marketing panel can show a real input, visible processing steps, and a structured output, prefer that concrete product narrative over an abstract node diagram. Preserve inspectability by making the intermediate work visible, not by adding more architecture labels.
+- Verification: a capture should let a new viewer identify the source document, requested action, agent trail, authority boundary, and returned artifact without reading surrounding prose.
+## 2026-08-08 — CDP auto-attachment must be a bounded app-lifetime state machine
+
+- Evidence: the one-shot Attune launcher safely stopped when `com.openai.codex` ignored a graceful quit while an active task was running; the stale port file remained at dead port `49210`, and no Kanban was injected.
+- Guardrail: automatic attachment may restart only exact resolved Codex main-process PIDs, at most once per observed app lifetime, with a failure cooldown and a live loopback-CDP success check. Never use `launchd`, KeepAlive, name-wide kill commands, or an unbounded quit/relaunch loop.
+- Verification: the supervisor contract test, a live `/json/list` probe, and stable main-process PID checks before and after the cooldown window.
+
+## 2026-08-08 — Electron overlay clicks need host-boundary verification
+
+- Evidence: trusted CDP clicks hit the visible Tasks Manager `Files` button, but its target-level listener never changed the Board/Files hidden state; a document-capture trace received the same click.
+- Root cause: the Electron host's event handling can intercept a physical event before an injected out-of-tree control reaches its target listener. Synthetic `element.click()` checks therefore overstated reliability.
+- Guardrail: delegate injected overlay controls from a capture listener at the proven document boundary, consume only recognized overlay actions, and leave native navigation handling separate.
+- Verification: use trusted CDP mouse events and assert both the hit-tested element and resulting parent/child visibility. For file browsers, also click a real folder or file; do not treat a button's enabled styling as interaction proof.
+
+When locating a host app's content pane, validate the measured rectangle even for a named selector. A class-name match whose left edge is zero may be the whole application shell; accepting it lets an interactive overlay cover native navigation. Fall back to the known-safe content offset when no positive-left main surface is present.
+
+## 2026-08-08 — CDP `isTrusted` is not proof of macOS mouse behavior
+
+- Evidence: CDP-dispatched `mousePressed`/`mouseReleased` changed Tasks Manager views, while the user's real mouse still could not operate the same controls in Codex's top window strip. A renderer trace then showed genuine user `pointerdown` events on Files, Board, and the project trigger even when relying on the later `click` was unreliable.
+- Root cause: Codex uses a frameless macOS titlebar region. CDP input enters Chromium below the native window hit-testing boundary, so an `isTrusted: true` renderer event can still overstate real-mouse behavior.
+- Guardrail: mark every injected top-strip control `-webkit-app-region: no-drag`, activate critical toolbar actions from capture-phase primary-button `pointerdown`, and deduplicate the follow-up click. Verify the native pointer path separately from CDP state checks.
+- Applied in: `services/company-os-attune/attunements/codex-thread-kanban/{main.js,style.css}` and the shipped-attunement contract tests.
+
+## 2026-08-08 — A live CDP port does not mean its injector is alive
+
+- Evidence: Codex and `127.0.0.1:51820/json/list` remained healthy while the Attune injector process was gone, leaving a visible but dead Tasks Manager layer. The supervisor returned early on `cdp_ready` and never replaced the sidecar.
+- Guardrail: when CDP is ready, explicitly verify the supervised sidecar PID; if absent, attach directly to the existing loopback endpoint with a bounded retry instead of quitting Codex.
+- Verification: terminating only the injector caused the revised supervisor to replace it under the same Codex PID and port.
+
+## 2026-08-08 — Never manufacture CDP by restarting a running desktop app
+
+- Evidence: the automatic supervisor reached a no-CDP ChatGPT process and invoked `attune-codex.sh` with `HSM_CODEX_FORCE_RESTART=1`; its log showed graceful quit followed by exact-process termination and relaunch. This directly violated the user's requirement that ChatGPT remain open.
+- Root cause: one state machine combined two incompatible responsibilities: safe attachment to an existing endpoint and destructive creation of a startup-only endpoint.
+- Guardrail: the supervisor is attach-only and the launcher is launch-only. A running app without CDP is an explicit non-destructive blocked state: log once and leave it untouched. Never claim an injected layer can be added to an existing Electron process when its required startup debugging transport is absent.
+- Verification: the launcher refusal returned exit 2, ChatGPT stayed on PID 8084, the safe supervisor logged "leaving the app untouched," and launcher/supervisor contract tests passed.
+
+## 2026-08-11 — A persistent Electron injector must own the cold-launch entrypoint
+
+- Evidence: the normal ChatGPT Dock/Spotlight launch had no CDP startup flag, while the existing login item ran only an attach-only supervisor; a login-item shell could also omit Homebrew's Node path.
+- Root cause: CDP cannot be added after Electron starts, and macOS login items do not inherit an interactive shell PATH. An attach-only process cannot repair either condition.
+- Guardrail: keep the signed host app untouched; provide one visible Dock/login-item wrapper that starts the supervisor and then cold-launches ChatGPT with loopback CDP. If ChatGPT is already running, only focus it. Resolve Node from `HSM_ATTUNE_NODE_BINARY`, PATH, `/opt/homebrew/bin/node`, or `/usr/local/bin/node`; never quit/restart the host to manufacture CDP.
+- Verification: the launcher contract passed 7/7, the full Attune suite passed 60/60, the installed wrapper matched the repository bundle, the Dock persisted its wrapper URL, and invoking it preserved live ChatGPT PID 718.
+## 2026-08-09 — Keep workflow implementation review proportional
+
+- Evidence: the user explicitly asked to relax excessive RED/review ceremony while the phased workflow-authoring program was underway.
+- Guardrail: for this program, use one focused test or proof per load-bearing boundary, fix failures that reveal product defects, and avoid repetitive re-review once unchanged code already has current evidence. Keep required compilation, tenant/ledger constraints, shared-tree checks, and honest failure reporting; do not turn every small refactor into a separate ceremony.
+## 2026-08-13 — Section drama still needs visible continuity
+
+- Evidence: the rounded full-viewport “The gap” section followed by generous `Control plane` top padding produced a viewport dominated by empty black space and a detached chapter label.
+- Guardrail: when two dark narrative sections are consecutive, keep their boundary full-width and ensure the outgoing statement and incoming heading can share a transition viewport; chapter labels must visually belong to nearby content.
+- Verification: capture the exact section boundary at desktop and mobile widths, not only each section's centered resting state.
+
+## 2026-08-17 — Authorization is not a usable model connection
+
+- Evidence: the Company OS principal-session check returned HTTP 200 and the
+  desktop authorization code was corrected, but the freshly launched catalog
+  still reported OpenRouter/local as unavailable until a provider environment
+  was supplied; the user correctly identified that a governed desktop with no
+  live model path is not useful.
+- Guardrail: verify three separate facts before handoff: protected identity
+  validation, harness/model catalog availability, and (when authorized) a
+  bounded provider completion. Keep Company OS ACP's governed data boundary
+  separate from direct text-only compatible providers; never imply that a
+  provider key alone makes Company OS data safe to export.
+- Verification: the safe relaunch made Codex the default; `ListModels` returned
+  the installed Codex catalog (`gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`,
+  `gpt-5.5`, `gpt-5.2`), and Company OS/Claude Code/OMP remained enabled.
+
+Correction: when the user explicitly chose the direct OpenRouter test, launch
+the text-only compatible harness with the credential and verify a bounded
+completion through the desktop RPC. Keep that key out of Company OS ACP's
+provider environment unless the user separately approves sending governed
+Company OS prompts to the external provider.
+
+## 2026-08-17 — Provider wiring is not complete until canonical run admission accepts it
+
+- Evidence: ZeroN could discover OMP, bridge the Codex subscription, and pass
+  broker-focused tests, yet every prompt still failed before provider launch.
+  The desktop sent `meta.execution_mode=company_os_broker`, while the canonical
+  Company OS agent-run route accepts only its normalized execution-mode enum and
+  returned HTTP 400.
+- Guardrail: verify the real Company OS admission request before declaring a
+  governed provider path fixed. Use a canonical execution mode such as `worker`
+  and record the concrete transport in `execution_backend`; add a contract test
+  for both fields and a live prompt receipt for the selected provider/model.
+- Lifecycle note: a completed turn in a persistent ACP session produces a
+  journal `done=completed` and a nonterminal `ACP turn completed` receipt while
+  the server-owned run remains `running`; terminal settlement belongs to child
+  session shutdown, not every prompt boundary.
+
+## 2026-08-17 — Governed subscription bridges must not fall back to ambient profiles
+
+- Evidence: removing the synthetic `CODEX_HOME/auth.json` from an admitted
+  `omp + openai-codex/*` test still launched the OMP adapter. That allowed OMP
+  to consult its ordinary profile even though Company OS had selected the
+  short-lived subscription bridge as the credential boundary.
+- Guardrail: provider-qualified subscription lanes must require their named
+  local login and fail before provider launch when it is missing, unreadable,
+  malformed, or cannot be imported. Never reinterpret absence as permission
+  to search a broader ambient credential store or silently switch providers.
+- Verification: remove the synthetic login and assert no adapter output/import;
+  repeat with malformed auth, then prove the positive bridge uses a mode-0600
+  import file, clears `CODEX_HOME`, removes its temporary store, and completes
+  one bounded live ACP prompt.
+
+## 2026-08-18 — A desktop product handoff requires an installed app bundle
+
+- Evidence: the Company OS desktop binary ran correctly from `target/debug`,
+  but the user had no `Company OS.app` in Applications to find and click.
+- Guardrail: do not treat a directly launched build artifact as a completed
+  desktop handoff. Install the canonical signed `.app` in the user's
+  Applications folder, preserve application data, open that exact bundle, and
+  verify the running executable path points inside it.
+- Verification: validate `Info.plist` and the code signature, launch through
+  macOS `open`, confirm the bundle executable PID, and remove only a separately
+  confirmed stale direct-build process.
+
+## 2026-08-18 — Tool telemetry should preserve provenance without dominating the transcript
+
+- Evidence: OMP supplied patch filenames inside raw patch text, but ACP
+  normalization discarded them, so ZeroN repeatedly rendered `Patch workspace`.
+  The trailing streaming tool group also remained forcibly expanded regardless
+  of length, turning normal incremental agent work into a wall of activity rows.
+- Guardrail: recover provider-supplied path provenance into typed tool metadata,
+  including all paths for multi-file patches. Keep short live groups open for
+  useful feedback, compact long groups by default, and preserve expandable
+  individual calls and failures.
+- Verification: cover provider event normalization, additive transcript
+  compatibility, multi-file summaries, and the live-group compaction threshold
+  at their separate test seams.
+
+## 2026-08-18 — Document selection must outlive the rendered viewport
+
+- Evidence: ZeroN already registered visible Markdown text for drag selection,
+  but the registry was rebuilt from only the virtualized rows painted in each
+  frame. Once the anchor row scrolled out, range resolution stopped; no edge
+  controller advanced the list while the pointer was held still.
+- Guardrail: keep paint geometry frame-local but retain the drag's ordered text
+  document and anchor for the gesture lifetime. Merge overlapping virtualized
+  windows, resolve the stationary pointer after newly visible rows paint, and
+  drive edge motion with a bounded per-frame curve that yields the viewport to
+  the user rather than fighting stick-to-bottom.
+- Product rule: response-level Copy uses the authored text model, preserving
+  raw Markdown and paragraph boundaries while excluding tool/activity chrome;
+  partial selection remains independently copyable through the standard
+  clipboard shortcut.
+
+Correction: an edge-speed unit test and durable selection model do not prove
+selection autoscroll if pointer routing is still element-scoped. The gesture
+must be observed at the window boundary, remain armed without fresh mouse-move
+events, and stop on release. In GPUI, `Window::on_mouse_event` is paint-only:
+install frame-scoped observers from an invisible paint canvas, not from
+`Render::render`. Verify both by launching the real executable and by performing
+a held drag beyond the visible window edge against a long rendered response.
+
+## 2026-08-18 — Implicit mutation targets and unverified "stale" verdicts
+
+- Evidence: probing `br-governed.mjs close` for usage output closed `hsm-is1x`
+  because bare `br close` mutates the last-touched issue (reopened immediately;
+  guard added — close/reopen/delete/update/defer/undefer now require an explicit
+  ID). Separately, an audit flagged `.env.br-bv.local.sync.lock` as stale (it
+  held the live PID of the running sync watcher) and `qwen2.5:*` model values
+  as drift (it is the only installed Ollama chat tag; the launcher resolver
+  already validates against `ollama list`).
+- Guardrail: never probe a mutation command's CLI surface with a bare
+  invocation — use `--help` or a read-only subcommand. Before calling a lock
+  file stale, check its PID is dead; before calling a config value stale,
+  check what the runtime actually has installed/resolves.

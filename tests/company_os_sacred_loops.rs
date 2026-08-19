@@ -192,7 +192,7 @@ async fn sacred_loop_trace_skill_promotion() {
     .await
     .expect("insert trace");
 
-    let promotion_id = trace2skill_bridge::propose_skill_from_trace(
+    let disposition = trace2skill_bridge::propose_skill_from_trace(
         &pool,
         company_id,
         trace_id,
@@ -205,13 +205,17 @@ async fn sacred_loop_trace_skill_promotion() {
     )
     .await
     .expect("proposal created");
+    assert_eq!(disposition, "created");
 
-    let slug_row: Option<String> =
-        sqlx::query_scalar("SELECT proposed_skill_slug FROM trace_skill_promotions WHERE id = $1")
-            .bind(promotion_id)
-            .fetch_optional(&pool)
-            .await
-            .expect("fetch promotion");
+    let slug_row: Option<String> = sqlx::query_scalar(
+        "SELECT proposed_skill_slug FROM trace_skill_promotions
+         WHERE company_id = $1 AND trace_id = $2",
+    )
+    .bind(company_id)
+    .bind(trace_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("fetch promotion");
     assert!(slug_row.is_some());
 }
 

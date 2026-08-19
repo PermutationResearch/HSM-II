@@ -12,6 +12,8 @@ workflow:
           gate: bv_capacity
         - label: standing-verification
           gate: bv_claim_integrity
+        - label: standing-verification
+          gate: sacred_loops
         - label: gate7-cutover
           gate: gate7_cutover_suite
         - label: gate7-cutover
