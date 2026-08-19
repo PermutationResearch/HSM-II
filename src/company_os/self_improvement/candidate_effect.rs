@@ -425,6 +425,31 @@ pub(super) async fn prepare_from_db(
         )));
     }
 
+    // The trace-replay stage requires target traces for the proposal's
+    // failure class, and replay only passes when BOTH stages pass — so when
+    // the tenant holds no such traces the verdict is already decided. Skip
+    // the shadow arms rather than spending paired provider calls on a
+    // proposal that cannot pass this replay regardless of their outcome.
+    let target_traces: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM agent_run_traces
+           WHERE company_id=$1 AND failure_class=$2"#,
+    )
+    .bind(company_id)
+    .bind(&row.failure_class)
+    .fetch_one(pool)
+    .await?;
+    if target_traces == 0 {
+        return Ok(Some(PreparedCandidateEffect::Unavailable(
+            unavailable_report(
+                &binding,
+                dataset_hash,
+                model,
+                "no_target_traces_for_failure_class",
+                minimum_delta,
+            ),
+        )));
+    }
+
     let rows = sqlx::query_as::<_, ShadowCaseRow>(
         r#"SELECT label,prompt,kpis,threshold::float8 AS threshold,weight::float8 AS weight
            FROM company_eval_packs

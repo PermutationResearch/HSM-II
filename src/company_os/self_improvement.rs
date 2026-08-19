@@ -2427,14 +2427,21 @@ async fn run_self_improvement_cycle_with_config(
     }
     let per_cycle = config.per_cycle;
 
-    // Companies with fresh failure signal or applies still awaiting an
-    // effectiveness verdict — the only ones with work to do this pass.
+    // Companies with work to do this pass: fresh failure signal, applies
+    // still awaiting an effectiveness verdict, or proposals still awaiting a
+    // replay verdict. The third arm matters once failure signal ages out —
+    // without it, a tenant whose only remaining work is proposed or
+    // retry-eligible replay_failed proposals never re-qualifies, and that
+    // work is stranded forever (step 2's cool-off still bounds retry rate).
     let companies: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT DISTINCT company_id FROM run_failure_events
            WHERE created_at > now() - interval '3 days'
            UNION
            SELECT DISTINCT company_id FROM self_improvement_applies
-           WHERE outcome = 'applied' AND effectiveness_checked_at IS NULL"#,
+           WHERE outcome = 'applied' AND effectiveness_checked_at IS NULL
+           UNION
+           SELECT DISTINCT company_id FROM self_improvement_proposals
+           WHERE status IN ('proposed', 'replay_failed')"#,
     )
     .fetch_all(pool)
     .await?;
