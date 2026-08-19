@@ -69,10 +69,6 @@ async fn seed_curation_admission(
         },
     )
 }
-use axum::body::Body;
-use axum::http::{Method, Request};
-use tower::ServiceExt;
-
 async fn seed_company(pool: &PgPool, slug: &str) -> Uuid {
     sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO companies (slug, display_name) VALUES ($1, $1) RETURNING id",
@@ -1503,24 +1499,32 @@ async fn http_apply_rejects_a_forged_free_text_verifier(pool: PgPool) {
         std::path::PathBuf::from("/tmp/hsm-si-apply-auth"),
         Some(pool),
     );
-    let request = Request::builder()
-        .method(Method::POST)
-        .uri(format!(
-            "/api/company/companies/{company_id}/self-improvement/proposals/{proposal_id}/apply"
-        ))
-        .header("content-type", "application/json")
-        .body(Body::from(
-            json!({"approved_by":"forged-reviewer","force":true}).to_string(),
-        ))
-        .unwrap();
-
-    let status = router()
-        .with_state(state)
-        .oneshot(request)
-        .await
-        .unwrap()
-        .status();
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // Handler-owned admission: the route revalidates the principal token
+    // inside its own transaction. A caller presenting NO token but a
+    // free-text approved_by must be rejected by revalidation — the claimed
+    // verifier string grants nothing.
+    let admission = super::super::http_api::VerifiedMutationAdmission {
+        company_id,
+        actor: "forged-reviewer".to_string(),
+        platform_authority: false,
+    };
+    let result = post_apply_proposal(
+        State(state),
+        Path((company_id, proposal_id)),
+        HeaderMap::new(),
+        Extension(admission),
+        Json(ApplyBody {
+            approved_by: Some("forged-reviewer".to_string()),
+            force: Some(true),
+        }),
+    )
+    .await;
+    assert_eq!(
+        result
+            .expect_err("a forged free-text verifier must be rejected")
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1957,5 +1961,120 @@ async fn ineffective_patch_rolls_back_and_reenqueues(pool: PgPool) {
     assert_eq!(
         fresh, 1,
         "exactly one fresh proposal for the re-opened failure"
+    );
+}
+
+/// A company created after the one-shot backfill migration has no SI seed data,
+/// so every proposal it generates dies at the replay gate. The lazy provisioner
+/// must give it the same inputs a backfilled company got.
+///
+/// This is the regression for the live failure: 63/63 proposals `replay_failed`
+/// with "no check functions apply" / "no_executable_answer_keyword_cases",
+/// because `si_check_functions` and `company_eval_packs` are resolved by
+/// `company_id` and the working tenant had neither.
+#[sqlx::test(migrations = "./migrations")]
+async fn lazy_seed_provisions_replay_gate_inputs_for_a_post_backfill_company(pool: PgPool) {
+    let company = seed_company(&pool, "post-backfill-tenant").await;
+
+    // The backfill only covered companies existing when it ran, and `seed_company`
+    // inserts directly — so this tenant starts with nothing, exactly like
+    // hsm-ii-control-plane did.
+    sqlx::query("DELETE FROM si_check_functions WHERE company_id = $1")
+        .bind(company)
+        .execute(&pool)
+        .await
+        .expect("clear inherited check functions");
+    let checks_before: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM si_check_functions WHERE company_id = $1")
+            .bind(company)
+            .fetch_one(&pool)
+            .await
+            .expect("count checks");
+    let packs_before: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM company_eval_packs WHERE company_id = $1")
+            .bind(company)
+            .fetch_one(&pool)
+            .await
+            .expect("count packs");
+    assert_eq!(checks_before, 0, "precondition: no check functions");
+    assert_eq!(packs_before, 0, "precondition: no eval packs");
+
+    super::ensure_si_seed_data(&pool, company)
+        .await
+        .expect("seed provisioning");
+
+    // trace_evidence_present resolves si_check_functions by company_id, and
+    // treats failure_class NULL as applying to every evaluation.
+    let global_checks: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM si_check_functions WHERE company_id = $1 AND failure_class IS NULL",
+    )
+    .bind(company)
+    .fetch_one(&pool)
+    .await
+    .expect("count global checks");
+    assert_eq!(global_checks, 2, "both global invariants must be present");
+
+    // The candidate-effect shadow requires an enabled answer_keywords pack whose
+    // kpis carry a non-empty answer_keywords array — an empty one yields
+    // `no_executable_answer_keyword_cases`.
+    let usable_cases: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM company_eval_packs
+           WHERE company_id = $1 AND enabled = true AND scorer = 'answer_keywords'
+             AND jsonb_array_length(coalesce(kpis->'answer_keywords','[]'::jsonb)) > 0"#,
+    )
+    .bind(company)
+    .fetch_one(&pool)
+    .await
+    .expect("count usable shadow cases");
+    assert_eq!(usable_cases, 1, "shadow evaluator needs a usable case");
+
+    // Idempotent: the cycle calls this every pass for every active company.
+    super::ensure_si_seed_data(&pool, company)
+        .await
+        .expect("second seed provisioning");
+    let checks_after: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM si_check_functions WHERE company_id = $1")
+            .bind(company)
+            .fetch_one(&pool)
+            .await
+            .expect("recount checks");
+    let packs_after: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM company_eval_packs WHERE company_id = $1")
+            .bind(company)
+            .fetch_one(&pool)
+            .await
+            .expect("recount packs");
+    assert_eq!(checks_after, 2, "re-running must not duplicate check functions");
+    assert_eq!(packs_after, 3, "re-running must not duplicate eval packs");
+}
+
+/// A company that already curated its own packs keeps them — lazy provisioning
+/// must never overwrite or supplement a hand-authored set.
+#[sqlx::test(migrations = "./migrations")]
+async fn lazy_seed_leaves_a_curated_pack_set_untouched(pool: PgPool) {
+    let company = seed_company(&pool, "curated-tenant").await;
+    sqlx::query(
+        "INSERT INTO company_eval_packs (company_id,label,persona,prompt,scorer,kpis,enabled)
+         VALUES ($1,'house-answer','ops','Custom prompt','answer_keywords','{\"answer_keywords\":[\"ok\"]}'::jsonb,true)",
+    )
+    .bind(company)
+    .execute(&pool)
+    .await
+    .expect("seed curated pack");
+
+    super::ensure_si_seed_data(&pool, company)
+        .await
+        .expect("seed provisioning");
+
+    let labels: Vec<String> =
+        sqlx::query_scalar("SELECT label FROM company_eval_packs WHERE company_id = $1")
+            .bind(company)
+            .fetch_all(&pool)
+            .await
+            .expect("list packs");
+    assert_eq!(
+        labels,
+        vec!["house-answer".to_string()],
+        "curated packs must survive untouched"
     );
 }
