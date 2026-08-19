@@ -351,3 +351,30 @@ a held drag beyond the visible window edge against a long rendered response.
   invariant but applied it to only one axis is the highest-yield place to look
   for a real defect — the reasoning is present, so the gap is an oversight
   rather than a disagreement.
+
+## 2026-08-19 — Never `git checkout --` a file you did not solely author
+
+- Evidence: to undo one inert edit of my own in
+  `web/company-console/app/lib/agent-chat-runtime.ts`, I ran
+  `git checkout -- <file>`. That restores from HEAD, so it discarded the whole
+  working-tree delta — which was `+30/-15`, of which only about `+9/-2` was
+  mine. Roughly twenty insertions of another session's uncommitted work were
+  destroyed in a shared tree. Not byte-recoverable: the webpack cache holds no
+  raw TypeScript and the compiled bundle is minified.
+- Guardrail: in this tree, `git checkout --`, `git restore`, and `git stash` are
+  destructive to other sessions by default. Check `git diff --stat <file>`
+  BEFORE editing to learn whether you are the sole author; if you are not, undo
+  your own change by applying the inverse edit with the editor, never by
+  restoring the file. If a file-level revert is unavoidable, snapshot first:
+  `git diff <file> > /tmp/<file>.patch`.
+- Root cause of the wasted edit: I changed code on an unverified hypothesis. I
+  assumed a `?? "ollama"` fallback fabricated the provider, without first
+  checking whether the fallback was even reached — `llm_providers` came back as
+  `["ollama"]`, non-empty, so upstream had supplied the value and my edit was
+  inert. Prove the suspected line is on the executed path (log it, or check the
+  input that would bypass it) before editing, or a revert can cost more than the
+  fix was worth.
+- Partial mitigation for this instance: three byte-identical 376-line copies of
+  the same file exist under `.claude/worktrees/{exciting-heisenberg,
+  nostalgic-sinoussi-ad4472,objective-mccarthy}`, and the pre-revert main-tree
+  logic survives minified in `target/recovery/`.
