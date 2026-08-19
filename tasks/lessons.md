@@ -331,3 +331,23 @@ a held drag beyond the visible window edge against a long rendered response.
   handles vs a prompt-only bound; metadata-only evaluator input, so there is no
   secret to redact). Assuming this repo lags a reference harness was itself the
   error worth correcting.
+
+## 2026-08-19 — Rank findings by leverage, and say which axis is already defended
+
+- Evidence: presented four model-lane deltas (bead hsm-i7wm) ordered by the
+  sequence I discovered them. Independent review reordered them correctly: the
+  keystone was the provenance delta, not the contained CLI-flag delta that
+  happened to be easiest to see. Same failure earlier the same session in a
+  recommendations list. Discovery order is not an argument and silently reads as
+  a priority claim.
+- Guardrail: when reporting N findings, state the ranking axis explicitly and
+  rank by leverage — what unblocks or protects the most — with the cheap-and-
+  contained items labelled as such rather than placed first.
+- Sharper technique worth reusing: when a guard defends one axis of a query,
+  check the adjacent binds for the axes it does NOT defend. In
+  model_governance.rs:93-101 the comment "never compare across instruments"
+  justifies a dataset_content_hash pin, while `model_id = $2` one line above
+  carries no provenance at all. A codebase that has already articulated an
+  invariant but applied it to only one axis is the highest-yield place to look
+  for a real defect — the reasoning is present, so the gap is an oversight
+  rather than a disagreement.
