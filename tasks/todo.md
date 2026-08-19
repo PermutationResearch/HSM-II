@@ -16949,3 +16949,12 @@ PREFLIGHT: goal=run trace→skill promotion (closed loop #4) end to end and reco
 - [x] `bash scripts/company-os-sacred-loops.sh` (hub `sacred-loops6`, sourced .env, HSM_COMPANY_OS_AUTO_MIGRATE=0): **6/6 pass, zero skips** — including `sacred_loop_trace_skill_promotion` (trace insert → trace2skill_bridge proposal → trace_skill_promotions row with proposed_skill_slug).
 - Found + fixed hollow green: `tests/company_os_sacred_loops.rs` converted every `connect_optional` failure into skip-and-ok, and had been silently skipping since `propose_skill_from_trace` changed its return from promotion UUID to disposition `&'static str`. Test updated: asserts disposition == "created" and fetches the promotion by (company_id, trace_id) — the product's own lookup key.
 - Environment notes: connect_optional demands all five role-split lane URLs; auto-migrate refused (correctly, bead hsm-vmuz) because 5 staged-but-uncommitted migrations from another session are unpublished — ran with AUTO_MIGRATE=0 against the already-migrated DB (345 applied).
+
+## 2026-08-19 — hsm-first-observed-si-cycle-9soq: SI seed root-cause fix landed + proven live
+
+PREFLIGHT: goal=fix SI seed provisioning at the root and prove it in production; risks=stale codex claim -> operator-directed takeover with trail; shared dirty tree -> commit only SI slice after verifying all consumed contracts exist at HEAD; provider/db unavailable -> hub-managed processes, no fabricated evidence. Abort=fabricating production evidence.
+
+- [x] Adopted + finished sibling session's uncommitted fix: ensure_si_seed_data (idempotent, cycle step 0) + candidate_effect module. Commit 5a0938fb (4 files; excluded failure_recording.rs telemetry slice — separate owner).
+- [x] Fixed stale forged-verifier test for handler-owned admission (direct handler call, no principal token -> 401). 47/47 company_os::self_improvement tests vs live Postgres.
+- [x] LIVE: restarted hsm_console from the fixed binary; automation tick seeded 6 qualifying tenants 0->2 checks / 0->1 usable pack in production (psql readback).
+- [ ] Remaining: control-plane re-qualifies on next failure event; full observed cycle needs separate-verifier promotion (HITL) + outcome measurement + immutable artifact. Bead stays in_progress.
