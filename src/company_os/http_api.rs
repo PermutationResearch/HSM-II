@@ -49,8 +49,6 @@ pub fn router() -> Router<ConsoleState> {
         // GET /api/company/external-adapter/contract
         // POST /api/company/external-adapter/diagnose
         .merge(external_adapter::router())
-        .merge(extension_registry::router())
-        .merge(extension_transport::company_os_lifecycle_router())
         .merge(paperclip_parity::router())
         .merge(work_package_api::router())
         .merge(validation_broker::router())

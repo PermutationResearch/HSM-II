@@ -100,30 +100,26 @@ impl From<super::extension_state::ExtensionStateError> for ExtensionDispatchErro
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionToolDispatch {
     pub success: bool,
     pub response: String,
     pub truncated: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionHttpDispatch {
     pub status: u16,
     pub response: String,
     pub truncated: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionGovernanceDispatch {
     pub event_id: Uuid,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionSessionDispatch {
     pub response: String,
     pub truncated: bool,

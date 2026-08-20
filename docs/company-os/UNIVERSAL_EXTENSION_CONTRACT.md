@@ -46,7 +46,6 @@ crates/hsm-api-contract/src/extension.rs; the machine-readable contracts are:
 - schemas/hsm_extension_negotiation.v1.json
 - schemas/hsm_extension_lifecycle.v1.json
 - schemas/hsm_extension_provider_resolution.v1.json
-- schemas/hsm_extension_telemetry.v1.json
 
 ## What is unified
 
@@ -272,24 +271,6 @@ consumers; unsupported major schemas must fail closed.
 Reconciliation-required errors are explicitly non-blind-retryable. An unknown
 external outcome is a state requiring lookup or operator reconciliation, not an
 automatic second side effect.
-
-Extension outcome telemetry uses `hsm.extension.telemetry.v1`. It is a closed,
-host-recorded envelope rather than an arbitrary extension payload. Every event
-binds company, task/run, invocation, extension version, capability, effect,
-routing mode, attempt and sequence. It records latency, cost, retries, human
-interventions, terminal status, optional fixed-point quality, and verifier
-status. Proprietary context, trajectories, corrections, and verifier evidence
-are stored only as SHA-256 digests; the contract has no raw payload, header,
-credential, prompt, or secret field. The append-only tenant-RLS ledger is
-`company_extension_telemetry`. Appends are transaction-bound to the durable
-run token, exact extension row, trust generation, kill switches, and any
-rollout/provider-resolution receipt. A concurrency-serialized attempt head
-enforces contiguous sequences, legal suspend/resume transitions, one terminal
-outcome, and retry lineage. Direct table inserts are unavailable to runtime and
-admin roles. Until automatic host instrumentation binds cost, quality, and
-verifier values to settlement/verifier receipts, rows are explicitly
-`observed`, have no source receipt, and are ineligible for promotion or Pareto
-evaluation. No guest or transport operation can record telemetry.
 
 Governed external effects use `hsm.extension.effect.v1` and move through an
 explicit settlement state: `prepared`, `committed`, `verified`,

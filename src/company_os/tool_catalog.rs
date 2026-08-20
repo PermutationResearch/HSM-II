@@ -1,11 +1,11 @@
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -71,10 +71,27 @@ pub(crate) async fn require_governed_principal_tx(
             .and_then(Value::as_str)
             != Some("delegated")
     {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({"error":format!("delegation required for {scope}")})),
-        ));
+        // Mirror the admission-layer exemption (http_ops
+        // require_company_mutation_admission): an ACTIVE owner/admin holds
+        // root authority and is not required to hold a self-delegation.
+        // Without this, admission admits the owner and this revalidation
+        // rejects them — and because the delegation-grant route revalidates
+        // through here too, a company with enforcement on and no policy
+        // delegation could never mint one again (authority deadlock).
+        let is_owner_or_admin: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        )
+        .bind(company_id)
+        .bind(&principal)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| db_err("tool governance", e))?;
+        if !is_owner_or_admin {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":format!("delegation required for {scope}")})),
+            ));
+        }
     }
     Ok((principal, governance))
 }
@@ -178,6 +195,60 @@ pub(crate) async fn record_governed_receipt_returning_id_tx(
         .bind(SqlxJson(super::work_package_governance::with_governance(payload, governance)))
         .fetch_one(&mut **tx).await.map_err(|e| db_err("tool governance receipt", e))?;
     Ok(receipt_id)
+}
+
+/// Record a receipt keyed by the immutable operation subject. Review-policy
+/// HTTP handlers use this on replay paths so returning the same event cannot
+/// append a second governance receipt. The transaction lock makes the
+/// read-before-insert decision atomic, while the narrow SECURITY DEFINER
+/// lookup keeps expired receipts visible without widening stored-ledger reads.
+pub(crate) async fn record_governed_receipt_idempotent_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    action: &str,
+    subject_type: &str,
+    subject_id: &str,
+    payload: Value,
+    governance: &Value,
+) -> Result<Uuid, (StatusCode, Json<Value>)> {
+    let payload = super::work_package_governance::with_governance(payload, governance);
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| db_err("idempotent governance receipt tenant context", error))?;
+    let lock_key = format!("governance-receipt:{company_id}:{action}:{subject_type}:{subject_id}");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(lock_key)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| db_err("idempotent governance receipt lock", error))?;
+    let existing: Option<(Uuid, SqlxJson<Value>)> = sqlx::query_as(
+        "SELECT receipt_id,receipt_payload FROM company_review_lookup_governance_receipt($1,$2,$3,$4)",
+    )
+    .bind(company_id)
+    .bind(action)
+    .bind(subject_type)
+    .bind(subject_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| db_err("idempotent governance receipt lookup", error))?;
+    if let Some((receipt_id, stored_payload)) = existing {
+        if stored_payload.0 != payload {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({"error":"governance receipt key already owns different evidence"})),
+            ));
+        }
+        return Ok(receipt_id);
+    }
+    sqlx::query_scalar("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,$3,$4,$5,$6,'system') RETURNING id")
+        .bind(company_id).bind(actor).bind(action).bind(subject_type).bind(subject_id)
+        .bind(SqlxJson(payload))
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| db_err("idempotent governance receipt", error))
 }
 
 pub fn router() -> Router<ConsoleState> {
@@ -965,14 +1036,14 @@ async fn call_tool(
     State(st): State<ConsoleState>,
     Path((company_id, tool_key)): Path<(Uuid, String)>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<CallBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let (actor, governance) =
-        require_governed_principal(pool, company_id, &headers, "company_os:tools").await?;
+    let (actor, governance) = admit_call_tool(&st, &headers, &admission, company_id).await?;
     let tk = sanitize_tool_key(&tool_key);
     let row: Option<(String, SqlxJson<Value>)> = sqlx::query_as(
         "SELECT tool_key, meta FROM company_tool_catalog WHERE company_id = $1 AND tool_key = $2 AND active = TRUE",
@@ -1231,6 +1302,43 @@ async fn call_tool(
     .await?;
     tx.commit().await.map_err(|e| db_err("tool pause", e))?;
     Ok((StatusCode::CREATED, Json(json!({ "execution": execution }))))
+}
+
+/// Handler-owned admission for the native/OpenAPI tool execution surface.
+/// Tool execution may perform multiple durable writes and may call an external
+/// provider, so the central connection is released and this short transaction
+/// carries the canonical lock plus the exact principal/delegation recheck.
+async fn admit_call_tool(
+    st: &ConsoleState,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
+    company_id: Uuid,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    admission.require_company(company_id)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("tool call admission", error))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        admission.company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let result = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        headers,
+        admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("tool call admission commit", error))?;
+    Ok(result)
 }
 
 #[derive(Deserialize)]
@@ -1751,14 +1859,108 @@ mod tests {
                        now()+interval '1 hour','company_agent',$2,'company_agent',$3)
                ON CONFLICT DO NOTHING"#,
         )
-        .bind(company_id).bind(grantor_id).bind(principal_id)
-        .execute(pool).await.unwrap();
+        .bind(company_id)
+        .bind(grantor_id)
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(
             super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
             raw.parse().unwrap(),
         );
         headers
+    }
+
+    /// One principal token for `name`, no delegations. Returns its headers.
+    async fn principal_headers(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        name: &str,
+        role: &str,
+    ) -> HeaderMap {
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,$3,'active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(role)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let raw = format!("hsmp_{}_test", Uuid::new_v4());
+        sqlx::query("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,$2,'company_agent',$4)")
+            .bind(company_id)
+            .bind(name)
+            .bind(super::super::work_package_governance::hash_principal_token(&raw))
+            .bind(principal_id)
+            .execute(pool)
+            .await
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            raw.parse().unwrap(),
+        );
+        headers
+    }
+
+    /// The revalidation layer must mirror the admission layer's owner/admin
+    /// exemption. Before this held, an active owner passed admission and was
+    /// then refused here — and since the delegation-grant route revalidates
+    /// through this same helper, a company with enforcement on and no policy
+    /// delegation could never mint one again (authority deadlock).
+    #[sqlx::test(migrations = "./migrations")]
+    async fn active_owner_without_delegation_passes_but_worker_is_refused(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('tool-owner-exempt','Tool owner exempt') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // enforce_delegation defaults ON (tbh.1); no delegations exist here.
+        let owner = principal_headers(&pool, company_id, "owner_probe", "owner").await;
+        let (actor, governance) =
+            require_governed_principal(&pool, company_id, &owner, "company_os:policy")
+                .await
+                .expect("active owner must not need a self-delegation");
+        assert_eq!(actor, "owner_probe");
+        assert_ne!(
+            governance
+                .pointer("/delegation/mode")
+                .and_then(Value::as_str),
+            Some("delegated"),
+            "the pass must come from rank, not a phantom delegation"
+        );
+
+        let worker = principal_headers(&pool, company_id, "worker_probe", "worker").await;
+        let error = require_governed_principal(&pool, company_id, &worker, "company_os:policy")
+            .await
+            .unwrap_err();
+        assert_eq!(error.0, StatusCode::FORBIDDEN);
+        assert!(
+            error.1.0["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("delegation required"),
+            "non-admin without a grant stays refused"
+        );
+
+        // Rank only counts while ACTIVE. A paused owner is refused one layer
+        // earlier: the token verifier invalidates tokens whose backing agent
+        // is no longer active, so the request never reaches the rank check.
+        sqlx::query(
+            "UPDATE company_agents SET status='paused' WHERE company_id=$1 AND name='owner_probe'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let error = require_governed_principal(&pool, company_id, &owner, "company_os:policy")
+            .await
+            .unwrap_err();
+        assert_eq!(error.0, StatusCode::UNAUTHORIZED);
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1908,6 +2110,11 @@ mod tests {
             State(state),
             Path((company_id, "billing.charge".to_string())),
             headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "tool-owner".to_string(),
+                platform_authority: false,
+            }),
             Json(CallBody {
                 args: Some(args),
                 flow: Some(json!({
@@ -1947,11 +2154,26 @@ mod tests {
             Some(pool),
         );
 
-        let result = call_tool(State(state), Path((company_id, "unwired.invoke".into())), headers, Json(CallBody {
-            args: Some(json!({})), flow: Some(json!({
-                "discovered_tool_keys": ["unwired.invoke"], "described_tool_key": "unwired.invoke"
-            })), dry_run: Some(false), simulate_pause: None,
-        })).await;
+        let result = call_tool(
+            State(state),
+            Path((company_id, "unwired.invoke".into())),
+            headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "tool-owner".to_string(),
+                platform_authority: false,
+            }),
+            Json(CallBody {
+                args: Some(json!({})),
+                flow: Some(json!({
+                    "discovered_tool_keys": ["unwired.invoke"],
+                    "described_tool_key": "unwired.invoke"
+                })),
+                dry_run: Some(false),
+                simulate_pause: None,
+            }),
+        )
+        .await;
 
         assert!(matches!(result, Err((StatusCode::NOT_IMPLEMENTED, _))));
     }
@@ -1999,7 +2221,7 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn resume_requires_both_principal_and_one_shot_capability(pool: sqlx::PgPool) {
-        let _env = super::super::workspace_catalog::credential_env_lock();
+        let _env = super::super::workspace_catalog::credential_env_lock().await;
         std::env::set_var(
             "HSM_COMPANY_CREDENTIALS_KEY",
             "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -2015,6 +2237,11 @@ mod tests {
             State(state.clone()),
             Path((company_id, "uuid".into())),
             headers.clone(),
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "tool-owner".to_string(),
+                platform_authority: false,
+            }),
             Json(CallBody {
                 args: Some(json!({"note":"sk_live_paused_operand_secret_123456789"})),
                 flow: None,
@@ -2036,9 +2263,11 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(audit_args.0["note"], "[redacted]");
-        assert!(escrow
-            .as_deref()
-            .is_some_and(|value| value.starts_with("enc:v2:")));
+        assert!(
+            escrow
+                .as_deref()
+                .is_some_and(|value| value.starts_with("enc:v2:"))
+        );
         assert!(!escrow.unwrap().contains("paused_operand_secret"));
 
         let _ = resume_execution(
