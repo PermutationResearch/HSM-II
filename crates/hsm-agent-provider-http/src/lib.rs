@@ -14,6 +14,8 @@ mod local;
 mod native;
 mod openai;
 mod transport;
+#[cfg(all(feature = "wasi-http", target_arch = "wasm32", target_os = "wasi"))]
+mod wasi_http;
 
 pub use anthropic::{AnthropicConfig, AnthropicModel};
 pub use generic::{
@@ -32,6 +34,8 @@ pub use transport::{
     HttpChunkFuture, HttpDispatchBoundary, HttpDispatchError, HttpDispatchFuture, HttpRequest,
     HttpResponse, StreamingHttpBody, StreamingHttpTransport,
 };
+#[cfg(all(feature = "wasi-http", target_arch = "wasm32", target_os = "wasi"))]
+pub use wasi_http::WasiHttpTransport;
 
 use std::{
     future::Future,

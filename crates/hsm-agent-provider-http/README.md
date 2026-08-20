@@ -21,6 +21,8 @@ The shared module sits above one small `StreamingHttpTransport` seam:
 - `native-http` (default) uses Reqwest and the platform HTTP/TLS stack;
 - `js-fetch` on `wasm32-unknown-unknown` uses `globalThis.fetch()` and the
   host's DNS, sockets, pooling, TLS, timeout, and streaming implementation;
+- `wasi-http` on `wasm32-wasip2` uses the standard WASI 0.2
+  `wasi:http/outgoing-handler` capability supplied by the component host;
 - custom embedders may inject another adapter without changing provider
   codecs or recovery policy.
 
@@ -43,15 +45,26 @@ DNS, or TLS failure pre-dispatch.
 Direct browser calls can expose provider credentials to page code and are
 subject to provider CORS policy. Untrusted clients should call a
 capability-scoped host proxy instead. WASI does not inherently provide
-JavaScript; a future `wasi:http` or explicit host-import adapter is a separate
-profile.
+JavaScript; it is a separate profile:
+
+```text
+cargo build -p hsm-agent-provider-http \
+  --example wasi_http_probe \
+  --target wasm32-wasip2 \
+  --no-default-features \
+  --features wasi-http
+```
+
+The WASI adapter imports no socket or TLS library. Its host owns networking
+and policy; `RequestOptions` carries connect, first-byte, and between-byte
+timeouts. Run `bash scripts/hsm-agent-wasi-http-gate.sh` to exercise a real
+chunked request through Wasmtime and verify dependency isolation.
 
 Hosted WASM is intentionally not the canonical standalone distribution: it
 requires a JavaScript runtime. The no-runtime native `hsm_agent` artifact keeps
 `native-http`; the Fetch profile exists for embeddings that already own a JS
-host. A full browser agent shell still requires the kernel's runtime/spawn seam
-to support browser-local execution; this crate only removes HTTP/TLS from the
-WASM provider path.
+host. The complete Promise shell lives in `hsm-agent-web`; this crate remains
+the shared provider/HTTP layer beneath native, browser/Node, and WASI hosts.
 
 Construction performs no network or filesystem I/O. The first socket is
 opened only when the accepted turn calls the selected model.

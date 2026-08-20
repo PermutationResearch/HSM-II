@@ -21,16 +21,23 @@ reqwest = { version = "0.12", optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = { version = "0.3", optional = true }
-wasm-bindgen = { version = "0.2", optional = true }
-wasm-bindgen-futures = { version = "0.4", optional = true }
+wasm-bindgen = { version = "=0.2.127", optional = true }
+wasm-bindgen-futures = { version = "=0.4.77", optional = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "wasi"))'.dependencies]
+wasi = { version = "0.14.7", optional = true }
 
 [features]
 default = ["native-http"]
 native-http = ["dep:reqwest"]
 js-fetch = ["dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures"]
+wasi-http = ["dep:wasi"]
 
 [dev-dependencies]
 async-stream = "0.3"
+futures-executor = "0.3"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 axum = { version = "0.7", features = ["json"] }
 hsm-agent-core = { path = "../hsm-agent-core" }
 tokio = { version = "1.36", features = ["macros", "net", "rt-multi-thread", "time"] }

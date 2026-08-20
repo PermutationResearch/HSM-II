@@ -121,6 +121,16 @@ impl Turn {
         self.cancellation.cancel()
     }
 
+    /// Returns a cloneable cancellation capability independent of result
+    /// ownership.
+    ///
+    /// Promise-based hosts move the turn into a result future while retaining
+    /// this handle so a later UI action can still cancel the in-flight work.
+    #[must_use]
+    pub fn cancellation(&self) -> TurnCancellation {
+        self.cancellation.clone()
+    }
+
     /// Returns whether cancellation has been requested.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
@@ -175,7 +185,10 @@ impl TurnCancellation {
         }
     }
 
-    fn cancel(&self) -> bool {
+    /// Requests cancellation through a retained host capability.
+    ///
+    /// Returns `true` only for the first request, matching [`Turn::cancel`].
+    pub fn cancel(&self) -> bool {
         let first = !self.cancelled.swap(true, Ordering::AcqRel);
         if first {
             self.notify.notify(usize::MAX);

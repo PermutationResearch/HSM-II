@@ -76,8 +76,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown,wasm32-wasip2
       - uses: Swatinem/rust-cache@v2
+      - name: Install hosted-WASM glue generator
+        run: cargo install wasm-bindgen-cli --version 0.2.127 --locked
+      - name: Install Wasmtime
+        uses: bytecodealliance/actions/wasmtime/setup@v1
+        with:
+          version: "41.0.1"
       - name: Install syscall tracer
         run: sudo apt-get update && sudo apt-get install -y strace
       - name: Core runtime-neutral and provider adapter tests
@@ -90,6 +96,10 @@ jobs:
           -p hsm-agent-cli
       - name: Hosted-WASM Fetch adapter isolation
         run: bash scripts/hsm-agent-wasm-fetch-gate.sh
+      - name: Live Node Fetch browser shell
+        run: bash scripts/hsm-agent-browser-gate.sh
+      - name: Live WASI HTTP adapter
+        run: bash scripts/hsm-agent-wasi-http-gate.sh
       - name: Minimal and full tool profiles
         run: |
           cargo check --locked -p hsm-agent-tools --no-default-features

@@ -21,6 +21,7 @@ members = [
     "crates/hsm-agent-tools",
     "crates/hsm-agent-tools-macros",
     "crates/hsm-agent-transport",
+    "crates/hsm-agent-web",
     "crates/hsm-api-contract",
     "crates/hsm-core",
     "crates/hsm-hashline",

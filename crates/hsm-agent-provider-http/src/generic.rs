@@ -751,9 +751,15 @@ fn default_transport() -> Result<Arc<dyn StreamingHttpTransport>, TransportError
     Ok(Arc::new(crate::JsFetchTransport))
 }
 
+#[cfg(all(feature = "wasi-http", target_arch = "wasm32", target_os = "wasi"))]
+fn default_transport() -> Result<Arc<dyn StreamingHttpTransport>, TransportError> {
+    Ok(Arc::new(crate::WasiHttpTransport))
+}
+
 #[cfg(not(any(
     all(feature = "native-http", not(target_arch = "wasm32")),
-    all(feature = "js-fetch", target_arch = "wasm32", target_os = "unknown")
+    all(feature = "js-fetch", target_arch = "wasm32", target_os = "unknown"),
+    all(feature = "wasi-http", target_arch = "wasm32", target_os = "wasi")
 )))]
 fn default_transport() -> Result<Arc<dyn StreamingHttpTransport>, TransportError> {
     Err(TransportError::not_dispatched(

@@ -7,13 +7,13 @@ cd "$repo_root"
 target="wasm32-unknown-unknown"
 features="js-fetch"
 
-cargo check --locked \
+RUSTC_WRAPPER= cargo check --locked \
   -p hsm-agent-provider-http \
   --target "$target" \
   --no-default-features \
   --features "$features"
 
-tree="$(cargo tree --locked \
+tree="$(RUSTC_WRAPPER= cargo tree --locked \
   -p hsm-agent-provider-http \
   --target "$target" \
   --no-default-features \

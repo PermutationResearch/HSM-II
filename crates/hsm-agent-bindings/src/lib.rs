@@ -53,14 +53,11 @@
 //! `hsm_agent` binary in `hsm-agent-cli` is a headless streaming-JSON adapter
 //! over this same kernel, and `acp::AcpAgent` speaks the editor protocol.
 //!
-//! **WASM is not a thin shell over this core, and cannot be made into one
-//! without kernel work.** Two hard blockers, both verified rather than assumed:
-//! [`BlockingAgent`] builds a `new_multi_thread` runtime and uses `block_on`
-//! and `spawn_blocking`, none of which exist on `wasm32-unknown-unknown`; and
-//! `Agent::build` requires a live `tokio::runtime::Handle` and `spawn`s the
-//! driver, so even an async wrapper cannot construct a session in a browser.
-//! A WASM shell therefore needs a promise-returning adapter plus a runtime
-//! abstraction in `hsm-agent-core` — a kernel change, not a binding.
+//! Browser WASM deliberately does not port [`BlockingAgent`]. The kernel now
+//! accepts an `AgentRuntime`, and `hsm-agent-web` supplies browser-local task
+//! and clock adapters plus a Promise/event/cancellation shell. Provider HTTP
+//! delegates to `globalThis.fetch()`. This native binding crate remains free
+//! of wasm-bindgen and browser dependencies.
 //!
 //! This crate is original work over Company OS's own kernel. Upstream nanocodex
 //! ships bindings of its own, but they are not part of the vendored subset in

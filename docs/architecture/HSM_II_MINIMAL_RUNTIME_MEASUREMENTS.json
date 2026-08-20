@@ -1,5 +1,5 @@
 {
-  "schema": "hsm.minimal-runtime.measurements.v4",
+  "schema": "hsm.minimal-runtime.measurements.v5",
   "measured_at": "2026-08-20",
   "profile": "stripped hsm_agent release, arm64 macOS",
   "measurement_command": "HSM_AGENT_STARTUP_TRACE=1 bash scripts/hsm-agent-minimal-measure.sh target/release/hsm_agent",
@@ -30,9 +30,9 @@
         "js-fetch"
       ],
       "required_host_packages_observed": [
-        "js-sys 0.3.85",
-        "wasm-bindgen 0.2.108",
-        "wasm-bindgen-futures 0.4.58"
+        "js-sys 0.3.104",
+        "wasm-bindgen 0.2.127",
+        "wasm-bindgen-futures 0.4.77"
       ],
       "forbidden_native_http_tls_packages_observed": [],
       "forbidden_set": [
@@ -44,9 +44,36 @@
         "openssl",
         "socket2"
       ],
-      "status": "target compile and normal dependency isolation passed",
-      "module_bytes": null,
-      "module_size_interpretation": "The provider crate is an rlib, not a standalone browser agent artifact. Reporting a synthetic cdylib size would not measure a usable product; a full browser shell remains gated by browser-local kernel runtime support."
+      "status": "live Node 22 globalThis.fetch integration and dependency isolation passed",
+      "browser_shell_command": "bash scripts/hsm-agent-browser-gate.sh",
+      "module_bytes": 498579,
+      "module_size_interpretation": "Usable hsm-agent-web browser artifact including kernel lifecycle, provider codecs, Promise/event/cancellation shell, and JS Fetch transport; JavaScript glue is separate.",
+      "live_assertions": [
+        "request headers and JSON body crossed real Node Fetch",
+        "first SSE delta arrived before host EOF",
+        "provider finish marker completed before host EOF",
+        "timeout remained reconciliation-required",
+        "cancellation was idempotent and abort-safe",
+        "response byte bound remained fail-closed",
+        "one ordered terminal event agreed with the typed result"
+      ]
+    },
+    "wasi_http": {
+      "target": "wasm32-wasip2",
+      "command": "bash scripts/hsm-agent-wasi-http-gate.sh",
+      "features": [
+        "wasi-http"
+      ],
+      "abi": "WASI 0.2 wasi:http/outgoing-handler",
+      "host": "wasmtime 41.0.1",
+      "forbidden_native_http_tls_packages_observed": [],
+      "status": "live chunked HTTP request through Wasmtime and dependency isolation passed",
+      "live_assertions": [
+        "1,200,000-byte request crossed bounded host backpressure without pre-dispatch buffering deadlock",
+        "chunked response was consumed through StreamingHttpTransport",
+        "method, headers, path, query, and JSON body reached the host server"
+      ],
+      "probe_component_bytes": 130755
     }
   },
   "line_counts": {
@@ -62,6 +89,18 @@
       "rust_files": 1,
       "rust_code": 257,
       "rust_comment": 2
+    },
+    "optional_browser_shell": {
+      "scope": "browser-local runtime adapter plus Promise, event, result, cancellation, provider selection, and error mapping shell",
+      "rust_files": 1,
+      "rust_code": 212,
+      "rust_comment": 0
+    },
+    "optional_wasi_http": {
+      "scope": "standard WASI 0.2 outgoing HTTP transport adapter; provider codecs and neutral policy are counted in release_source",
+      "rust_files": 1,
+      "rust_code": 164,
+      "rust_comment": 7
     },
     "optional_tool_features": {
       "scope": "code mode, MCP configuration/protocol/host, deferred tool search, and web-search wire modules",
