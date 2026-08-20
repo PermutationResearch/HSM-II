@@ -63,6 +63,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(dead_star::router())
         .merge(agents::router())
         .merge(agent_runs::router())
+        .merge(run_story::router())
         .merge(run_execution_events::router())
         .merge(vcs_rewind::router())
         .merge(review_artifacts::router())

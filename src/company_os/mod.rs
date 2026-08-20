@@ -49,6 +49,7 @@ pub mod mcp_transport;
 pub(crate) mod research_workflow;
 pub mod run_advisor;
 pub mod run_fork;
+mod run_story;
 // The single authority for run-status terminality. Every Rust and SQL site that
 // decides whether a status stamps `finished_at` derives from `RunStatus::is_finished`
 // (bead `hsm-run-lifecycle-terminality-authority-u2q.1`).

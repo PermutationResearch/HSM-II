@@ -1,5 +1,16 @@
 # Task Plan Board
 
+## PREFLIGHT — restore readonly workflow-story approval access (2026-08-20)
+
+Goal: make the live run-story endpoint project an admitted workflow approval through the dedicated readonly database lane, then complete the HTTP decision/replay proof.
+Risk 1: granting approval-table access could broaden mutation authority -> if this happens: grant SELECT only and explicitly keep INSERT, UPDATE, and DELETE revoked for the readonly role.
+Risk 2: the approval table may be only the first missing relation in the story query -> if this happens: run the exact snapshot query under `hsm_company_readonly` and repair only relations proven necessary.
+Risk 3: the shared tree contains unrelated migration and run-story edits -> if this happens: use the next verified migration version, patch only the grant and focused regression, and attribute unrelated failures.
+Abort if: completing the story read requires bypassing role separation, granting readonly mutations, weakening tenant predicates, or changing approval authority.
+
+Outcome: admission now omits only the optional HTTP `Idempotency-Key` header and the complete live approval path passes. Migration `20260820020000__workflow_story_approval_read_grant.sql` makes the run-story statement's full 22-relation read contract explicit for `hsm_company_readonly` and revokes all mutation verbs on the same relations. The focused SQLx regression executes the exact snapshot query under that role and passed 1/1. The live ACL audit reported 22/22 readable and 0/22 mutable. The final isolated HTTP proof (`company=f551eb45-461f-4ecc-8705-fcc8633691b5`, `run=ad3ca6bf-7b14-4f36-bb4f-ca0e7e9a2b8e`, `approval=1d8e2c6f-1909-4283-8984-9232008c0357`) passed company/requester/token/grants/import/task/link/run/admission, pending story, decision, exact replay, and approved story. It bound the subject/presentation/request digests, replayed onto event `ecd88888-0fd8-4b70-9a8a-bf235c416f88`, advanced story revision 3 -> 4, and removed the legal decision action. The separate optional-header fan-out defect is tracked as `hsm-workflow-admission-http-idempotency-fanout-tu30`.
+
+Verification: live HTTP proof exited 0 with `verified=true`; focused SQLx readonly-role regression passed 1/1; migration rollback syntax/ownership probe passed; live ACL audit returned `relation_count=22`, `all_story_reads=true`, `any_story_mutation=false`; scoped `git diff --check` passed; shared-tree doctor reported 0 fatal and 3 warnings (the two untracked migrations plus an unrelated default-branch workflow warning); scoped red-squigglies exited 0 with one conservative nearby-test warning.
 
 ## PREFLIGHT — canonicalize native worker identity (2026-08-18)
 
