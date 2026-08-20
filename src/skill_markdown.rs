@@ -11,11 +11,14 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
+use hsm_agent_tools::skills::{LazySkillCatalog, LoadedSkill, SkillDescriptor, SkillLoadError};
 use serde::Deserialize;
 use serde_json::json;
 use serde_yaml::Value as YamlValue;
+use sha2::{Digest, Sha256};
 
 const MAX_SKILL_MD_BYTES: u64 = 1024 * 1024;
+const MAX_SKILL_FRONTMATTER_BYTES: usize = 64 * 1024;
 
 /// [Agent Skills](https://agentskills.io/specification) YAML front matter (all optional at parse time;
 /// the spec requires `name` + `description` for compliant skills).
@@ -66,9 +69,9 @@ pub struct SkillMdSummary {
     /// Display label for prompts (often derived from spec `name` or slug).
     pub name: String,
     pub description: String,
-    pub path: PathBuf,
+    path: PathBuf,
     /// Skill root directory (parent of `SKILL.md`); `scripts/`, `references/`, etc. live here.
-    pub skill_dir: PathBuf,
+    skill_dir: PathBuf,
     /// Agent Skills `name` from front matter when present.
     pub skill_id: Option<String>,
     pub license: Option<String>,
@@ -82,13 +85,43 @@ pub struct SkillMdSummary {
     pub requires_toolsets: Vec<String>,
     pub fallback_for_tools: Vec<String>,
     pub requires_tools: Vec<String>,
-    pub contract_complete: bool,
-    pub missing_sections: Vec<String>,
+    /// Unknown until this skill is explicitly selected and its body is read.
+    pub contract_complete: Option<bool>,
+    /// Unknown until this skill is explicitly selected and its body is read.
+    pub missing_sections: Option<Vec<String>>,
+    locator: String,
+}
+
+impl SkillMdSummary {
+    fn descriptor(&self) -> SkillDescriptor {
+        let mut capabilities = self
+            .tags
+            .iter()
+            .map(|tag| format!("tag:{tag}"))
+            .collect::<Vec<_>>();
+        capabilities.extend(
+            self.requires_toolsets
+                .iter()
+                .map(|toolset| format!("requires-toolset:{toolset}")),
+        );
+        capabilities.extend(
+            self.requires_tools
+                .iter()
+                .map(|tool| format!("requires-tool:{tool}")),
+        );
+        SkillDescriptor::new(
+            self.slug.clone(),
+            self.description.clone(),
+            self.locator.clone(),
+        )
+        .with_capabilities(capabilities)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct SkillMdCatalog {
     entries: BTreeMap<String, SkillMdSummary>,
+    descriptors: LazySkillCatalog,
 }
 
 impl SkillMdCatalog {
@@ -126,7 +159,10 @@ impl SkillMdCatalog {
         for p in paths {
             if let Ok(summary) = summarize_skill_file(root, &p) {
                 // First root in `from_roots` wins (e.g. `<home>/skills` beats `HSM_SKILL_EXTERNAL_DIRS`).
-                self.entries.entry(summary.slug.clone()).or_insert(summary);
+                if !self.entries.contains_key(&summary.slug) {
+                    self.descriptors.insert(summary.descriptor());
+                    self.entries.insert(summary.slug.clone(), summary);
+                }
             }
         }
         Ok(())
@@ -144,15 +180,46 @@ impl SkillMdCatalog {
         self.entries.get(slug)
     }
 
+    /// Descriptor-only view for discovery and prompt indexes.
+    pub fn lazy_catalog(&self) -> &LazySkillCatalog {
+        &self.descriptors
+    }
+
+    /// Load exactly one selected markdown body through the shared lazy-skill
+    /// ABI. The host resolves the opaque locator; callers never receive a
+    /// filesystem path.
+    pub fn load_selected_skill(
+        &self,
+        slug: &str,
+        max_bytes: usize,
+    ) -> Result<LoadedSkill, SkillLoadError> {
+        self.descriptors.load(slug, |locator| {
+            let summary = self
+                .entries
+                .values()
+                .find(|entry| entry.locator == locator)
+                .ok_or_else(|| {
+                    "skill locator is not owned by this filesystem catalog".to_string()
+                })?;
+            let raw = read_text_capped(&summary.path, MAX_SKILL_MD_BYTES)
+                .with_context(|| summary.path.display().to_string())
+                .map_err(|error| error.to_string())?;
+            let (_, _, body) = parse_skill_md_raw(&raw).map_err(|error| error.to_string())?;
+            Ok(truncate_utf8(&body, max_bytes))
+        })
+    }
+
     /// Full markdown body (for tools / slash commands). Caps size.
     pub fn read_body(&self, slug: &str, max_bytes: usize) -> Result<String> {
-        let s = self
-            .get(slug)
-            .ok_or_else(|| anyhow!("unknown skill slug: {}", slug))?;
-        let raw = read_text_capped(&s.path, MAX_SKILL_MD_BYTES)
-            .with_context(|| s.path.display().to_string())?;
-        let (_, _, body) = parse_skill_md_raw(&raw)?;
-        Ok(truncate_utf8(&body, max_bytes))
+        self.load_selected_skill(slug, max_bytes)
+            .map(|loaded| loaded.prompt)
+            .map_err(|error| anyhow!(error))
+    }
+
+    /// Evaluate body-backed contract fields after explicit selection.
+    pub fn evaluate_loaded_contract(body: &str) -> (bool, Vec<String>) {
+        let missing = skill_contract_missing_sections(body);
+        (missing.is_empty(), missing)
     }
 
     /// Read a file under the skill root (`references/…`, `scripts/…`, `assets/…`). Paths must be relative with no `..`.
@@ -173,21 +240,21 @@ impl SkillMdCatalog {
 
     /// JSON list for `skills_list` tool.
     pub fn to_json_list(&self, limit: Option<usize>) -> serde_json::Value {
-        let mut v: Vec<_> = self.entries.values().cloned().collect();
-        v.sort_by(|a, b| a.slug.cmp(&b.slug));
+        let mut v: Vec<_> = self.descriptors.descriptors().collect();
         if let Some(n) = limit {
             v.truncate(n.clamp(1, 500));
         }
         let rows: Vec<serde_json::Value> = v
             .iter()
-            .map(|e| {
-                json!({
+            .filter_map(|descriptor| {
+                let e = self.entries.get(&descriptor.name)?;
+                Some(json!({
                     "slug": e.slug,
                     "name": e.name,
                     "skill_id": e.skill_id,
-                    "description": e.description,
-                    "path": e.path.to_string_lossy(),
-                    "skill_dir": e.skill_dir.to_string_lossy(),
+                    "description": descriptor.description,
+                    "capabilities": descriptor.capabilities,
+                    "locator": descriptor.locator,
                     "license": e.license,
                     "compatibility": e.compatibility,
                     "metadata": e.metadata,
@@ -201,7 +268,8 @@ impl SkillMdCatalog {
                     "requires_tools": e.requires_tools,
                     "contract_complete": e.contract_complete,
                     "missing_sections": e.missing_sections,
-                })
+                    "contract_evaluation": "deferred_until_selected_load",
+                }))
             })
             .collect();
         json!(rows)
@@ -209,46 +277,56 @@ impl SkillMdCatalog {
 
     /// Short index block for system prompt (names + blurbs only).
     pub fn format_prompt_index(&self, max_entries: usize, max_line_chars: usize) -> String {
-        if self.entries.is_empty() {
+        if self.descriptors.descriptors().next().is_none() {
             return String::new();
         }
-        let mut v: Vec<_> = self.entries.values().cloned().collect();
-        v.sort_by(|a, b| a.slug.cmp(&b.slug));
+        let mut v: Vec<_> = self.descriptors.descriptors().collect();
         v.truncate(max_entries.clamp(1, 200));
         let mut lines: Vec<String> = vec![
             "## Markdown skills (index only)".to_string(),
             "Full instructions are **not** loaded here. Use `skills_list`, `skill_md_read`, `skill_resource_read` (or `/skills`, `/skill <slug>`). Format: [Agent Skills](https://agentskills.io/specification).".to_string(),
             String::new(),
         ];
-        for e in v {
-            let blurb = if e.description.is_empty() {
+        for descriptor in v {
+            let Some(summary) = self.entries.get(&descriptor.name) else {
+                continue;
+            };
+            let blurb = if descriptor.description.is_empty() {
                 "(no description)".to_string()
             } else {
-                clamp_line(&e.description, max_line_chars)
+                clamp_line(&descriptor.description, max_line_chars)
             };
-            lines.push(format!("- `{}` — **{}** — {}", e.slug, e.name, blurb));
+            lines.push(format!(
+                "- `{}` — **{}** — {}",
+                descriptor.name, summary.name, blurb
+            ));
         }
         lines.join("\n")
     }
 
     /// User-facing markdown list (slash `/skills`).
     pub fn format_list_markdown(&self, limit: Option<usize>) -> String {
-        if self.entries.is_empty() {
+        if self.descriptors.descriptors().next().is_none() {
             return "No **SKILL.md** entries found. Add folders under `<HSMII_HOME>/skills/<slug>/SKILL.md` or set `HSM_SKILL_EXTERNAL_DIRS`.".to_string();
         }
-        let mut v: Vec<_> = self.entries.values().cloned().collect();
-        v.sort_by(|a, b| a.slug.cmp(&b.slug));
+        let mut v: Vec<_> = self.descriptors.descriptors().collect();
         if let Some(n) = limit {
             v.truncate(n);
         }
         let mut out = String::from("## Markdown skills\n\n");
-        for e in v {
-            let blurb = if e.description.is_empty() {
+        for descriptor in v {
+            let Some(summary) = self.entries.get(&descriptor.name) else {
+                continue;
+            };
+            let blurb = if descriptor.description.is_empty() {
                 String::new()
             } else {
-                format!(" — {}", e.description)
+                format!(" — {}", descriptor.description)
             };
-            out.push_str(&format!("- **`{}`** — {}{}\n", e.slug, e.name, blurb));
+            out.push_str(&format!(
+                "- **`{}`** — {}{}\n",
+                descriptor.name, summary.name, blurb
+            ));
         }
         out.push_str(
             "\nUse `/skill <slug>` or the `skill_md_read` tool for the full SKILL.md body.\n",
@@ -412,6 +490,112 @@ fn parse_frontmatter_block(raw: &str) -> Result<(Option<AgentSkillFrontmatter>, 
     Ok((Some(fm), body))
 }
 
+/// Read only the bounded YAML frontmatter prefix used for discovery. The file
+/// cursor stops at the closing fence, so prompt bodies are not loaded while a
+/// catalog is enumerated.
+fn read_frontmatter_capped(
+    skill_md: &Path,
+    max_bytes: usize,
+) -> Result<Option<AgentSkillFrontmatter>> {
+    let meta = std::fs::symlink_metadata(skill_md)
+        .with_context(|| format!("stat {}", skill_md.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(anyhow!("refusing to read symlinked skill file"));
+    }
+    if !meta.file_type().is_file() {
+        return Err(anyhow!("skill path is not a regular file"));
+    }
+
+    let mut file =
+        std::fs::File::open(skill_md).with_context(|| format!("open {}", skill_md.display()))?;
+    let mut bytes_read = 0usize;
+
+    let first = loop {
+        let Some(byte) = read_byte_capped(&mut file, &mut bytes_read, max_bytes)? else {
+            return Ok(None);
+        };
+        if !byte.is_ascii_whitespace() {
+            break byte;
+        }
+    };
+    if first != b'-'
+        || read_byte_capped(&mut file, &mut bytes_read, max_bytes)? != Some(b'-')
+        || read_byte_capped(&mut file, &mut bytes_read, max_bytes)? != Some(b'-')
+    {
+        return Ok(None);
+    }
+
+    let mut opening_tail = Vec::new();
+    loop {
+        let byte = read_byte_capped(&mut file, &mut bytes_read, max_bytes)?
+            .ok_or_else(|| anyhow!("unclosed YAML front matter"))?;
+        if byte == b'\n' {
+            break;
+        }
+        opening_tail.push(byte);
+    }
+    if !trim_ascii(&opening_tail).is_empty() {
+        return Err(anyhow!("invalid YAML front matter opening fence"));
+    }
+
+    let mut yaml = Vec::new();
+    let mut line = Vec::new();
+    loop {
+        let byte = read_byte_capped(&mut file, &mut bytes_read, max_bytes)?
+            .ok_or_else(|| anyhow!("unclosed YAML front matter"))?;
+        if byte != b'\n' {
+            line.push(byte);
+            continue;
+        }
+        if trim_ascii(&line) == b"---" {
+            let yaml = String::from_utf8(yaml).context("skill front matter is not valid UTF-8")?;
+            let parsed = serde_yaml::from_str(yaml.trim()).context("skill front matter YAML")?;
+            return Ok(Some(parsed));
+        }
+        yaml.extend_from_slice(&line);
+        yaml.push(b'\n');
+        line.clear();
+    }
+}
+
+fn read_byte_capped(
+    file: &mut std::fs::File,
+    bytes_read: &mut usize,
+    max_bytes: usize,
+) -> Result<Option<u8>> {
+    if *bytes_read >= max_bytes {
+        return Err(anyhow!(
+            "skill front matter exceeds discovery cap of {max_bytes} bytes"
+        ));
+    }
+    let mut byte = [0u8; 1];
+    let read = file.read(&mut byte)?;
+    *bytes_read += read;
+    Ok((read == 1).then_some(byte[0]))
+}
+
+fn trim_ascii(bytes: &[u8]) -> &[u8] {
+    let start = bytes
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .rposition(|byte| !byte.is_ascii_whitespace())
+        .map(|index| index + 1)
+        .unwrap_or(start);
+    &bytes[start..end]
+}
+
+fn skill_md_locator(slug: &str) -> String {
+    let digest = Sha256::digest(format!("hsm-skill-md-v1\0{slug}").as_bytes());
+    let token = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("hsm-skill-md-v1:{token}")
+}
+
 fn summarize_skill_file(root: &Path, skill_md: &Path) -> Result<SkillMdSummary> {
     let slug = slug_for_skill_path(root, skill_md)
         .ok_or_else(|| anyhow!("could not derive slug for {}", skill_md.display()))?;
@@ -420,11 +604,8 @@ fn summarize_skill_file(root: &Path, skill_md: &Path) -> Result<SkillMdSummary> 
         .map(|p| p.to_path_buf())
         .ok_or_else(|| anyhow!("SKILL.md has no parent directory"))?;
     let leaf = leaf_dir_of_skill_md(skill_md);
-    let raw = read_text_capped(skill_md, MAX_SKILL_MD_BYTES)?;
-    let (fm_opt, body) = parse_frontmatter_block(&raw)?;
+    let fm_opt = read_frontmatter_capped(skill_md, MAX_SKILL_FRONTMATTER_BYTES)?;
     let strict = agentskills_strict();
-    let missing_sections = skill_contract_missing_sections(&body);
-    let contract_complete = missing_sections.is_empty();
 
     let (
         display_name,
@@ -567,6 +748,7 @@ fn summarize_skill_file(root: &Path, skill_md: &Path) -> Result<SkillMdSummary> 
     } else {
         display_name
     };
+    let locator = skill_md_locator(&slug);
 
     Ok(SkillMdSummary {
         slug,
@@ -586,8 +768,9 @@ fn summarize_skill_file(root: &Path, skill_md: &Path) -> Result<SkillMdSummary> 
         requires_toolsets,
         fallback_for_tools,
         requires_tools,
-        contract_complete,
-        missing_sections,
+        contract_complete: None,
+        missing_sections: None,
+        locator,
     })
 }
 
@@ -844,11 +1027,16 @@ mod tests {
             "---\nname: dup\ndescription: Second\n---\n",
         )
         .unwrap();
-        let cat = SkillMdCatalog::from_roots(&[r1, r2]);
+        let cat = SkillMdCatalog::from_roots(&[r1.clone(), r2.clone()]);
         assert_eq!(
             cat.get("dup").map(|e| e.description.as_str()),
             Some("First")
         );
+        let descriptor = cat.lazy_catalog().get("dup").unwrap();
+        assert_eq!(descriptor.description, "First");
+        assert!(!descriptor.locator.contains(r1.to_string_lossy().as_ref()));
+        assert!(!descriptor.locator.contains(r2.to_string_lossy().as_ref()));
+        assert!(!descriptor.locator.contains('/'));
     }
 
     #[test]
@@ -945,8 +1133,51 @@ Y
         assert_eq!(s.tags, vec!["python".to_string(), "automation".to_string()]);
         assert_eq!(s.category.as_deref(), Some("devops"));
         assert_eq!(s.requires_tools, vec!["bash".to_string()]);
-        assert!(!s.contract_complete);
-        assert!(s.missing_sections.contains(&"Pitfalls".to_string()));
-        assert!(s.missing_sections.contains(&"Verification".to_string()));
+        assert_eq!(s.contract_complete, None);
+        assert_eq!(s.missing_sections, None);
+
+        let loaded = cat.load_selected_skill("my-skill", 1024).unwrap();
+        let (complete, missing) = SkillMdCatalog::evaluate_loaded_contract(&loaded.prompt);
+        assert!(!complete);
+        assert!(missing.contains(&"Pitfalls".to_string()));
+        assert!(missing.contains(&"Verification".to_string()));
+    }
+
+    #[test]
+    fn discovery_reads_only_bounded_frontmatter_and_selected_load_reads_one_body() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let selected = root.join("selected");
+        let oversized = root.join("oversized");
+        fs::create_dir_all(&selected).unwrap();
+        fs::create_dir_all(&oversized).unwrap();
+        fs::write(
+            selected.join("SKILL.md"),
+            "---\nname: selected\ndescription: selected descriptor\n---\nSELECTED BODY\n",
+        )
+        .unwrap();
+        let mut oversized_contents =
+            b"---\nname: oversized\ndescription: discover without body\n---\n".to_vec();
+        oversized_contents.resize(MAX_SKILL_MD_BYTES as usize + 1, b'x');
+        fs::write(oversized.join("SKILL.md"), oversized_contents).unwrap();
+
+        let cat = SkillMdCatalog::from_roots(&[root.to_path_buf()]);
+        assert_eq!(
+            cat.len(),
+            2,
+            "oversized bodies must not be read at discovery"
+        );
+        let list = cat.to_json_list(None).to_string();
+        assert!(!list.contains(root.to_string_lossy().as_ref()));
+        assert!(!list.contains("\"path\""));
+        assert!(list.contains("deferred_until_selected_load"));
+
+        let loaded = cat.load_selected_skill("selected", 1024).unwrap();
+        assert_eq!(loaded.prompt.trim(), "SELECTED BODY");
+        assert_eq!(loaded.descriptor.name, "selected");
+        assert!(matches!(
+            cat.load_selected_skill("oversized", 1024),
+            Err(SkillLoadError::Loader(_))
+        ));
     }
 }

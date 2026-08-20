@@ -102,18 +102,21 @@ impl Policy<ProviderAttempt, ChatResponse, TransportError> for ProviderRetryPoli
             .unwrap_or_else(|| retry_delay(request.attempt));
         // Emission failure is a payload-serialization bug, not a transport
         // failure; it must not convert a retryable error into a terminal one.
-        drop(request.events.emit(
-            AgentEventKind::ModelAttemptRetrying,
-            serde_json::json!({
-                "attempt": request.attempt,
-                "next_attempt": request.attempt + 1,
-                "max_attempts": request.max_attempts,
-                "delay_ms": u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
-                "server_requested_delay": failure.server_delay.is_some(),
-                "idempotency_key_reused": true,
-                "error": failure.message,
-            }),
-        ));
+        drop(
+            request
+                .events
+                .emit_lazy(AgentEventKind::ModelAttemptRetrying, || {
+                    serde_json::json!({
+                        "attempt": request.attempt,
+                        "next_attempt": request.attempt + 1,
+                        "max_attempts": request.max_attempts,
+                        "delay_ms": u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                        "server_requested_delay": failure.server_delay.is_some(),
+                        "idempotency_key_reused": true,
+                        "error": failure.message,
+                    })
+                }),
+        );
         if !request.prepare_retry() {
             return None;
         }

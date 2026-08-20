@@ -12,12 +12,15 @@ path = "src/lib.rs"
 async-trait = "0.1"
 hsm-agent-core = { path = "../hsm-agent-core" }
 hsm-agent-context = { path = "../hsm-agent-context" }
-hsm-agent-tools = { path = "../hsm-agent-tools" }
+hsm-agent-tools = { path = "../hsm-agent-tools", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
 thiserror = "1.0"
 tokio = { version = "1.36", features = ["sync", "rt", "time", "macros"] }
 tower = { version = "0.5", features = ["retry", "util"] }
 
 [dev-dependencies]
+hsm-agent-runtime = { path = "../hsm-agent-runtime" }
+hsm-agent-tools = { path = "../hsm-agent-tools", features = ["schema"] }
 tokio = { version = "1.36", features = ["full", "test-util"] }

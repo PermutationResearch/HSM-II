@@ -44,7 +44,7 @@ impl Tool for SkillsListTool {
     }
 
     fn description(&self) -> &str {
-        "List on-disk Agent Skills (SKILL.md under <HSMII_HOME>/skills and HSM_SKILL_EXTERNAL_DIRS). JSON includes slug, skill_id, description, skill_dir, optional license/compatibility/metadata. Use skill_md_read / skill_resource_read for content."
+        "List descriptor-only on-disk Agent Skills. Filesystem paths and full bodies stay host-private; use skill_md_read for one selected body."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -107,17 +107,24 @@ impl Tool for SkillMdReadTool {
             Err(e) => return ToolOutput::error(format!("skills catalog lock: {e}")),
         };
         const MAX_BODY: usize = 96 * 1024;
-        match cat.read_body(slug, MAX_BODY) {
-            Ok(body) => {
+        match cat.load_selected_skill(slug, MAX_BODY) {
+            Ok(loaded) => {
                 let meta = cat.get(slug);
+                let (contract_complete, missing_sections) =
+                    SkillMdCatalog::evaluate_loaded_contract(&loaded.prompt);
                 ToolOutput::success(
                     serde_json::to_string_pretty(&json!({
                         "slug": slug,
                         "name": meta.map(|m| &m.name),
-                        "path": meta.map(|m| m.path.to_string_lossy()),
-                        "body": body,
+                        "locator": loaded.descriptor.locator,
+                        "body": loaded.prompt,
+                        "contract_complete": contract_complete,
+                        "missing_sections": missing_sections,
+                        "contract_evaluation": "evaluated_from_selected_body",
                     }))
-                    .unwrap_or(body),
+                    .unwrap_or_else(|_| {
+                        "selected skill loaded but response encoding failed".into()
+                    }),
                 )
             }
             Err(e) => ToolOutput::error(e.to_string()),
@@ -174,5 +181,51 @@ impl Tool for SkillResourceReadTool {
             ),
             Err(e) => ToolOutput::error(e.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[tokio::test]
+    async fn list_is_descriptor_only_and_read_returns_one_selected_body_without_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (slug, body) in [("one", "ONE BODY"), ("two", "TWO BODY")] {
+            let dir = root.join(slug);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("SKILL.md"),
+                format!(
+                    "---\nname: {slug}\ndescription: {slug} descriptor\n---\n## When to Use\nX\n\n## Procedure\n{body}\n"
+                ),
+            )
+            .unwrap();
+        }
+        let catalog = Arc::new(RwLock::new(SkillMdCatalog::from_roots(&[
+            root.to_path_buf()
+        ])));
+
+        let listed = SkillsListTool {
+            catalog: catalog.clone(),
+        }
+        .execute(json!({}))
+        .await;
+        assert!(listed.success, "{:?}", listed.error);
+        assert!(!listed.result.contains(root.to_string_lossy().as_ref()));
+        assert!(!listed.result.contains("ONE BODY"));
+        assert!(!listed.result.contains("TWO BODY"));
+        assert!(listed.result.contains("deferred_until_selected_load"));
+
+        let read = SkillMdReadTool { catalog }
+            .execute(json!({"slug": "one"}))
+            .await;
+        assert!(read.success, "{:?}", read.error);
+        assert!(read.result.contains("ONE BODY"));
+        assert!(!read.result.contains("TWO BODY"));
+        assert!(!read.result.contains(root.to_string_lossy().as_ref()));
+        assert!(read.result.contains("evaluated_from_selected_body"));
     }
 }

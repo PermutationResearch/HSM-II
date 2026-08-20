@@ -8,10 +8,12 @@ use std::{
     task::{Context, Poll},
 };
 
-use hsm_agent_core::{Agent, AgentError, AgentEventKind};
+use hsm_agent_core::{AgentError, AgentEventKind};
+use hsm_agent_runtime::spawn_agent;
 use hsm_agent_tools::{tool, ToolExecution, Tools};
+use hsm_agent_transport::MemorySpillStore;
 use hsm_agent_transport::{
-    ChatResponse, ChatRole, DurableTurnCursor, ProviderAttempt, ProviderToolCall,
+    ChatResponse, ChatRole, DurableTurnCursor, EventDetail, ProviderAttempt, ProviderToolCall,
     ProviderTurnExecutor, RecoveryCapability, ToolAdmission, ToolExecutionJournal, TransportError,
 };
 use tower::Service;
@@ -149,7 +151,7 @@ async fn pre_dispatch_failures_retry_even_for_reconcile_only() {
         ok("recovered"),
     ]);
     let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly);
-    let (agent, _events) = Agent::new(executor).unwrap();
+    let (agent, _events) = spawn_agent(executor).unwrap();
     let result = agent.prompt("hi").await.unwrap().result().await.unwrap();
     assert_eq!(result.final_message, "recovered");
     let seen = provider.seen();
@@ -165,7 +167,7 @@ async fn ambiguous_failure_fails_closed_for_reconcile_only() {
         "stream ended without finish marker",
     ))]);
     let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly);
-    let (agent, _events) = Agent::new(executor).unwrap();
+    let (agent, _events) = spawn_agent(executor).unwrap();
     let outcome = agent.prompt("hi").await.unwrap().result().await;
     // Typed fail-closed error — NOT a retryable Turn error.
     assert!(matches!(
@@ -186,7 +188,7 @@ async fn ambiguous_failure_retries_with_same_key_for_idempotency_capable() {
         provider.clone(),
         RecoveryCapability::IdempotencyAndRetrieval,
     );
-    let (agent, _events) = Agent::new(executor).unwrap();
+    let (agent, _events) = spawn_agent(executor).unwrap();
     let result = agent.prompt("hi").await.unwrap().result().await.unwrap();
     assert_eq!(result.final_message, "deduplicated");
     let seen = provider.seen();
@@ -205,7 +207,7 @@ async fn permanent_rejection_is_never_retried() {
         provider.clone(),
         RecoveryCapability::IdempotencyAndRetrieval,
     );
-    let (agent, _events) = Agent::new(executor).unwrap();
+    let (agent, _events) = spawn_agent(executor).unwrap();
     let outcome = agent.prompt("hi").await.unwrap().result().await;
     assert!(matches!(outcome, Err(AgentError::Turn(_))));
     assert_eq!(provider.seen().len(), 1);
@@ -254,7 +256,7 @@ async fn attempt_budget_is_exhausted_then_surfaced() {
         Err(TransportError::provider_rejected("500", false)),
     ]);
     let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly).max_attempts(3);
-    let (agent, _events) = Agent::new(executor).unwrap();
+    let (agent, _events) = spawn_agent(executor).unwrap();
     let outcome = agent.prompt("hi").await.unwrap().result().await;
     assert!(matches!(outcome, Err(AgentError::Turn(_))));
     assert_eq!(provider.seen().len(), 3);
@@ -269,7 +271,7 @@ async fn history_accumulates_across_turns_and_skips_failed_turns() {
     ]);
     let executor =
         executor(provider.clone(), RecoveryCapability::ReconcileOnly).system_prompt("be brief");
-    let (agent, _events) = Agent::new(executor).unwrap();
+    let (agent, _events) = spawn_agent(executor).unwrap();
 
     let first = agent.prompt("one").await.unwrap().result().await.unwrap();
     assert_eq!(first.final_message, "first answer");
@@ -302,7 +304,7 @@ async fn retry_and_call_lifecycle_events_are_emitted_in_order() {
         ok("done"),
     ]);
     let executor = executor(provider, RecoveryCapability::ReconcileOnly);
-    let (agent, mut events) = Agent::new(executor).unwrap();
+    let (agent, mut events) = spawn_agent(executor).unwrap();
     agent.prompt("hi").await.unwrap().result().await.unwrap();
     let mut kinds = Vec::new();
     while let Some(event) = events.recv().await {
@@ -322,6 +324,59 @@ async fn retry_and_call_lifecycle_events_are_emitted_in_order() {
             AgentEventKind::RunCompleted,
         ]
     );
+}
+
+#[tokio::test]
+async fn compact_event_detail_omits_duplicate_model_payloads() {
+    let provider = ScriptedProvider::new(vec![ok("done")]);
+    let executor =
+        executor(provider, RecoveryCapability::ReconcileOnly).event_detail(EventDetail::Compact);
+    let (agent, mut events) = spawn_agent(executor).unwrap();
+    agent
+        .prompt("a prompt that should not be copied into the event")
+        .await
+        .unwrap();
+
+    let mut started = None;
+    let mut completed = None;
+    while let Some(event) = events.recv().await {
+        match event.kind {
+            AgentEventKind::ModelCallStarted => {
+                started = Some(event.decode_payload::<serde_json::Value>().unwrap())
+            }
+            AgentEventKind::ModelCallCompleted => {
+                completed = Some(event.decode_payload::<serde_json::Value>().unwrap())
+            }
+            kind if kind.is_terminal() => break,
+            _ => {}
+        }
+    }
+
+    let started = started.expect("model start event");
+    assert_eq!(started["event_detail"], "compact");
+    assert_eq!(started["message_count"], 1);
+    assert!(started.get("input").is_none());
+    let completed = completed.expect("model completion event");
+    assert_eq!(completed["event_detail"], "compact");
+    assert_eq!(completed["message_bytes"], 4);
+    assert!(completed.get("response").is_none());
+}
+
+#[tokio::test]
+async fn minimal_limits_reject_an_oversized_prompt_before_dispatch() {
+    let provider = ScriptedProvider::new(vec![ok("must not dispatch")]);
+    let seen = provider.clone();
+    let executor = executor(provider, RecoveryCapability::ReconcileOnly).minimal_limits();
+    let (agent, _events) = spawn_agent(executor).unwrap();
+    let outcome = agent
+        .prompt("x".repeat(256 * 1024 + 1))
+        .await
+        .unwrap()
+        .result()
+        .await;
+
+    assert!(matches!(outcome, Err(AgentError::Turn(message)) if message.contains("262144")));
+    assert!(seen.seen().is_empty());
 }
 
 #[tokio::test]
@@ -375,7 +430,7 @@ async fn registered_tool_result_is_correlated_into_the_continuation_request() {
     let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly)
         .tools(tools)
         .tool_journal(journal.clone());
-    let (agent, mut events) = Agent::new(executor).unwrap();
+    let (agent, mut events) = spawn_agent(executor).unwrap();
 
     let result = agent
         .prompt("double 21")
@@ -426,11 +481,45 @@ async fn registered_tool_result_is_correlated_into_the_continuation_request() {
 }
 
 #[tokio::test]
+async fn oversized_tool_result_is_journaled_and_continuation_receives_spill_locator() {
+    let provider = ScriptedProvider::new(vec![
+        tool_call("call-spill", "double", r#"{"value":21}"#),
+        ok("used bounded result"),
+    ]);
+    let tools = Tools::builder().tool(double).build().unwrap();
+    let journal = Arc::new(RecordingToolJournal::default());
+    let spill = Arc::new(MemorySpillStore::default());
+    let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly)
+        .tools(tools)
+        .tool_journal(journal)
+        .spill_store(spill.clone(), 1);
+    let (agent, _events) = spawn_agent(executor).unwrap();
+    agent
+        .prompt("double")
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
+    let seen = provider.seen();
+    assert!(seen[1].2[2].content.starts_with("4"));
+    assert!(seen[1].2[2].content.contains("hsm-spill://"));
+    assert_eq!(spill.len(), 1);
+    let locator = seen[1].2[2]
+        .content
+        .split("\n\n[complete result available at ")
+        .nth(1)
+        .and_then(|tail| tail.split(';').next())
+        .expect("locator in continuation");
+    assert_eq!(spill.get(locator).as_deref(), Some("42"));
+}
+
+#[tokio::test]
 async fn registered_tools_fail_before_provider_dispatch_without_durable_journal() {
     let provider = ScriptedProvider::new(vec![ok("must remain unused")]);
     let tools = Tools::builder().tool(double).build().unwrap();
     let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly).tools(tools);
-    let (agent, _events) = Agent::new(executor).unwrap();
+    let (agent, _events) = spawn_agent(executor).unwrap();
 
     let outcome = agent.prompt("double 21").await.unwrap().result().await;
     assert!(
@@ -453,7 +542,7 @@ async fn durable_tool_result_replays_without_reexecuting_or_recompleting() {
     let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly)
         .tools(tools)
         .tool_journal(journal.clone());
-    let (agent, _events) = Agent::new(executor).unwrap();
+    let (agent, _events) = spawn_agent(executor).unwrap();
 
     let result = agent
         .prompt("double")
@@ -482,7 +571,7 @@ async fn tool_effect_with_unjournaled_result_requires_reconciliation() {
     let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly)
         .tools(tools)
         .tool_journal(journal);
-    let (agent, _events) = Agent::new(executor).unwrap();
+    let (agent, _events) = spawn_agent(executor).unwrap();
 
     let outcome = agent.prompt("double").await.unwrap().result().await;
     assert!(
@@ -502,7 +591,7 @@ async fn unsupported_tool_becomes_a_failed_result_and_the_turn_can_continue() {
         ok("continued after refusal"),
     ]);
     let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly);
-    let (agent, _events) = Agent::new(executor).unwrap();
+    let (agent, _events) = spawn_agent(executor).unwrap();
 
     let result = agent
         .prompt("try it")
@@ -525,7 +614,7 @@ async fn server_requested_delay_precedes_retry_and_clone_is_value_identical() {
         ok("after delay"),
     ]);
     let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly);
-    let (agent, _events) = Agent::new(executor).unwrap();
+    let (agent, _events) = spawn_agent(executor).unwrap();
     let started = tokio::time::Instant::now();
 
     let result = agent.prompt("wait").await.unwrap().result().await.unwrap();

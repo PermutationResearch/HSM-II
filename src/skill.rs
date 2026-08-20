@@ -12,7 +12,9 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use hsm_agent_tools::skills::{LazySkillCatalog, LoadedSkill, SkillDescriptor, SkillLoadError};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::agent::Role;
 use crate::consensus::{BayesianConfidence, SkillStatus};
@@ -1723,6 +1725,42 @@ impl SkillBank {
             .or_else(|| self.task_skills.values().flatten().find(|s| s.id == id))
     }
 
+    /// Build the minimal-runtime descriptor view of this host-owned bank.
+    ///
+    /// Principles remain behind the explicit loader below. Enumerating this
+    /// catalog therefore cannot accidentally inject every learned prompt into
+    /// model context.
+    pub fn lazy_catalog(&self) -> LazySkillCatalog {
+        LazySkillCatalog::new(self.all_skills().into_iter().map(|skill| {
+            SkillDescriptor::new(
+                skill.id.clone(),
+                skill.title.clone(),
+                skill_bank_locator(&skill.id),
+            )
+            .with_capabilities([skill_level_capability(&skill.level)])
+        }))
+    }
+
+    /// Load one selected principle through the shared lazy-skill ABI.
+    ///
+    /// The locator is deliberately opaque and is validated by this host. A
+    /// descriptor from another bank or from a stale reload cannot select a
+    /// different skill by smuggling an ID through the locator.
+    pub fn load_selected_skill(
+        &self,
+        catalog: &LazySkillCatalog,
+        skill_id: &str,
+    ) -> Result<LoadedSkill, SkillLoadError> {
+        catalog.load(skill_id, |locator| {
+            if locator != skill_bank_locator(skill_id) {
+                return Err("skill locator is not owned by this SkillBank".to_string());
+            }
+            self.get_skill(skill_id)
+                .map(|skill| skill.principle.clone())
+                .ok_or_else(|| format!("skill `{skill_id}` is no longer present in this SkillBank"))
+        })
+    }
+
     /// Get a mutable skill by ID (for consensus verdict application)
     pub fn get_skill_mut(&mut self, id: &str) -> Option<&mut Skill> {
         // Check general skills first
@@ -2052,6 +2090,25 @@ fn finite_f64(value: f64) -> f64 {
     }
 }
 
+fn skill_bank_locator(skill_id: &str) -> String {
+    let digest = Sha256::digest(format!("hsm-skill-bank-v1\0{skill_id}").as_bytes());
+    let token = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("hsm-skill-bank-v1:{token}")
+}
+
+fn skill_level_capability(level: &SkillLevel) -> String {
+    match level {
+        SkillLevel::General => "scope:general".to_string(),
+        SkillLevel::RoleSpecific(role) => {
+            format!("scope:role:{}", format!("{role:?}").to_lowercase())
+        }
+        SkillLevel::TaskSpecific(task) => format!("scope:task:{task}"),
+    }
+}
+
 fn truncate(s: &str, max_len: usize) -> &str {
     if s.len() <= max_len {
         s
@@ -2121,5 +2178,30 @@ mod tests {
         assert_eq!(finite_f64(f64::NAN), 0.0);
         assert_eq!(finite_f64(f64::INFINITY), 0.0);
         assert_eq!(finite_f64(0.42), 0.42);
+    }
+
+    #[test]
+    fn lazy_catalog_enumerates_descriptors_and_loads_one_selected_principle() {
+        let bank = SkillBank::new_with_seeds();
+        let selected = &bank.general_skills[0];
+        let other = &bank.general_skills[1];
+
+        let catalog = bank.lazy_catalog();
+        let descriptor = catalog.get(&selected.id).unwrap();
+        assert_eq!(descriptor.description, selected.title);
+        assert!(!descriptor.description.contains(&selected.principle));
+        assert!(!descriptor.locator.contains(&selected.id));
+        assert!(!descriptor.locator.contains('/'));
+
+        let loaded = bank
+            .load_selected_skill(&catalog, &selected.id)
+            .expect("selected skill should load");
+        assert_eq!(loaded.prompt, selected.principle);
+        assert!(!loaded.prompt.contains(&other.principle));
+        assert_eq!(loaded.descriptor.name, selected.id);
+        assert_eq!(
+            bank.load_selected_skill(&catalog, "missing"),
+            Err(SkillLoadError::Unknown("missing".to_string()))
+        );
     }
 }

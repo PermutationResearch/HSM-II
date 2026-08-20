@@ -26,9 +26,10 @@ use std::sync::{
     Arc,
 };
 
+use futures_channel::mpsc;
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::value::{to_raw_value, RawValue};
-use tokio::sync::mpsc;
 
 /// Version stamped on every event so persisted streams stay decodable.
 const PROTOCOL_VERSION: u32 = 1;
@@ -118,13 +119,16 @@ impl AgentEventKind {
 
 /// The receiving half of an agent's typed event stream.
 pub struct AgentEvents {
-    receiver: mpsc::UnboundedReceiver<AgentEvent>,
+    receiver: Option<mpsc::UnboundedReceiver<AgentEvent>>,
 }
 
 impl AgentEvents {
     /// Receives the next event, or `None` after all emitters are dropped.
     pub async fn recv(&mut self) -> Option<AgentEvent> {
-        self.receiver.recv().await
+        match self.receiver.as_mut() {
+            Some(receiver) => receiver.next().await,
+            None => None,
+        }
     }
 }
 
@@ -135,22 +139,41 @@ impl AgentEvents {
 #[derive(Clone)]
 pub struct EventSink {
     session_id: Arc<str>,
-    next_seq: Arc<AtomicU64>,
-    sender: mpsc::UnboundedSender<AgentEvent>,
+    next_seq: Option<Arc<AtomicU64>>,
+    sender: Option<mpsc::UnboundedSender<AgentEvent>>,
 }
 
 impl EventSink {
     /// Creates a connected sink/stream pair for one agent session.
     #[must_use]
     pub fn channel(session_id: String) -> (Self, AgentEvents) {
-        let (sender, receiver) = mpsc::unbounded_channel();
+        let (sender, receiver) = mpsc::unbounded();
         (
             Self {
                 session_id: session_id.into(),
-                next_seq: Arc::new(AtomicU64::new(1)),
-                sender,
+                next_seq: Some(Arc::new(AtomicU64::new(1))),
+                sender: Some(sender),
             },
-            AgentEvents { receiver },
+            AgentEvents {
+                receiver: Some(receiver),
+            },
+        )
+    }
+
+    /// Creates a zero-observation sink and an already-closed stream.
+    ///
+    /// This is the kernel default: result-only embedders allocate no event
+    /// payloads or live channel. Runtime surfaces that expose events must opt
+    /// into [`Self::channel`] through `AgentBuilder::with_events`.
+    #[must_use]
+    pub fn noop(session_id: String) -> (Self, AgentEvents) {
+        (
+            Self {
+                session_id: session_id.into(),
+                next_seq: None,
+                sender: None,
+            },
+            AgentEvents { receiver: None },
         )
     }
 
@@ -167,26 +190,64 @@ impl EventSink {
     /// # Errors
     ///
     /// Returns an error when the payload cannot be converted to JSON.
+    /// Emits an already-constructed payload. Observed product surfaces may use
+    /// this compatibility form; result-only/minimal paths should use
+    /// [`Self::emit_lazy`] so disabled observation avoids payload work.
     pub fn emit<P: Serialize>(&self, kind: AgentEventKind, payload: P) -> Result<(), EventError> {
         if kind.is_lifecycle() {
             return Err(EventError::ReservedLifecycle(kind));
         }
-        self.emit_inner(kind, payload)
+        self.emit_inner_with(kind, || payload)
     }
 
-    pub(crate) fn emit_lifecycle<P: Serialize>(
+    /// Emits an event whose payload is constructed only when observation is
+    /// active. The factory is synchronous and unboxed, so disabled observation
+    /// adds no payload allocation, cloning, or formatting work.
+    pub fn emit_lazy<P, F>(&self, kind: AgentEventKind, payload: F) -> Result<(), EventError>
+    where
+        P: Serialize,
+        F: FnOnce() -> P,
+    {
+        if kind.is_lifecycle() {
+            return Err(EventError::ReservedLifecycle(kind));
+        }
+        self.emit_inner_with(kind, payload)
+    }
+
+    pub(crate) fn emit_lifecycle<P, F>(
         &self,
         kind: AgentEventKind,
-        payload: P,
-    ) -> Result<(), EventError> {
+        payload: F,
+    ) -> Result<(), EventError>
+    where
+        P: Serialize,
+        F: FnOnce() -> P,
+    {
         debug_assert!(kind.is_lifecycle());
-        self.emit_inner(kind, payload)
+        self.emit_inner_with(kind, payload)
     }
 
-    fn emit_inner<P: Serialize>(&self, kind: AgentEventKind, payload: P) -> Result<(), EventError> {
-        let payload = to_raw_value(&payload).map_err(EventError::Encode)?;
-        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-        drop(self.sender.send(AgentEvent {
+    fn emit_inner_with<P, F>(&self, kind: AgentEventKind, payload: F) -> Result<(), EventError>
+    where
+        P: Serialize,
+        F: FnOnce() -> P,
+    {
+        // Dropping the receiver is the explicit opt-out from observability.
+        // Check before serialization so a result-only embedder does not pay
+        // for RawValue allocation, sequence allocation, or channel work.
+        let Some(sender) = &self.sender else {
+            return Ok(());
+        };
+        if sender.is_closed() {
+            return Ok(());
+        }
+        let payload = to_raw_value(&payload()).map_err(EventError::Encode)?;
+        let seq = self
+            .next_seq
+            .as_ref()
+            .expect("connected event sink has a sequence counter")
+            .fetch_add(1, Ordering::Relaxed);
+        drop(sender.unbounded_send(AgentEvent {
             protocol_version: PROTOCOL_VERSION,
             session_id: Arc::clone(&self.session_id),
             seq,
@@ -199,16 +260,30 @@ impl EventSink {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use serde::ser::{Serialize, Serializer};
     use serde_json::json;
 
     use super::{AgentEventKind, EventSink};
 
+    struct FailsSerialization;
+
+    impl Serialize for FailsSerialization {
+        fn serialize<S>(&self, _: S) -> Result<S::Ok, S::Error>
+        where
+            S: Serializer,
+        {
+            Err(serde::ser::Error::custom("serialization should be skipped"))
+        }
+    }
+
     #[tokio::test]
     async fn events_are_ordered_and_receiver_drop_is_not_an_error() {
         let (sink, mut events) = EventSink::channel("session-1".to_owned());
-        sink.emit_lifecycle(AgentEventKind::RunStarted, json!({ "n": 1 }))
+        sink.emit_lifecycle(AgentEventKind::RunStarted, || json!({ "n": 1 }))
             .unwrap();
-        sink.emit_lifecycle(AgentEventKind::RunCompleted, json!({ "n": 2 }))
+        sink.emit_lifecycle(AgentEventKind::RunCompleted, || json!({ "n": 2 }))
             .unwrap();
         let first = events.recv().await.unwrap();
         let second = events.recv().await.unwrap();
@@ -219,17 +294,118 @@ mod tests {
             2
         );
         drop(events);
-        sink.emit_lifecycle(AgentEventKind::RunFailed, json!({}))
+        sink.emit_lifecycle(AgentEventKind::RunFailed, || json!({}))
             .unwrap();
+    }
+
+    #[test]
+    fn dropped_receiver_skips_payload_serialization() {
+        let (sink, events) = EventSink::channel("session-no-events".to_owned());
+        drop(events);
+        sink.emit_lazy(AgentEventKind::ToolCall, || FailsSerialization)
+            .expect("a disabled event sink is a no-op");
+    }
+
+    #[tokio::test]
+    async fn noop_sink_is_closed_and_skips_payload_serialization() {
+        let (sink, mut events) = EventSink::noop("session-noop".to_owned());
+        sink.emit_lazy(AgentEventKind::ToolCall, || FailsSerialization)
+            .expect("the default no-op sink must not serialize payloads");
+        assert!(events.recv().await.is_none());
+    }
+
+    #[test]
+    fn noop_sink_does_not_construct_lazy_payloads() {
+        let (sink, _events) = EventSink::noop("session-noop-lazy".to_owned());
+        let constructed = AtomicBool::new(false);
+        sink.emit_lazy(AgentEventKind::ToolCall, || {
+            constructed.store(true, Ordering::Relaxed);
+            json!({"unnecessary": "allocation"})
+        })
+        .expect("the default no-op sink must skip payload construction");
+        assert!(!constructed.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn dropped_receiver_does_not_construct_lazy_payloads() {
+        let (sink, events) = EventSink::channel("session-dropped-lazy".to_owned());
+        drop(events);
+        let constructed = AtomicBool::new(false);
+        sink.emit_lazy(AgentEventKind::ToolCall, || {
+            constructed.store(true, Ordering::Relaxed);
+            json!({"unnecessary": "allocation"})
+        })
+        .expect("a dropped observer must skip payload construction");
+        assert!(!constructed.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn connected_sink_constructs_one_payload_and_preserves_sequence() {
+        let (sink, mut events) = EventSink::channel("session-connected-lazy".to_owned());
+        let constructed = AtomicUsize::new(0);
+        sink.emit_lazy(AgentEventKind::ToolCall, || {
+            constructed.fetch_add(1, Ordering::Relaxed);
+            json!({"call_id": "c1"})
+        })
+        .unwrap();
+        let event = events.recv().await.unwrap();
+        assert_eq!(constructed.load(Ordering::Relaxed), 1);
+        assert_eq!(event.seq, 1);
+        assert_eq!(
+            event.decode_payload::<serde_json::Value>().unwrap()["call_id"],
+            "c1"
+        );
+    }
+
+    #[tokio::test]
+    async fn serialization_failure_does_not_consume_a_sequence() {
+        let (sink, mut events) = EventSink::channel("session-encode-failure".to_owned());
+        assert!(sink
+            .emit_lazy(AgentEventKind::ToolCall, || FailsSerialization)
+            .is_err());
+        sink.emit_lazy(AgentEventKind::ToolResult, || json!({"ok": true}))
+            .unwrap();
+        assert_eq!(events.recv().await.unwrap().seq, 1);
+    }
+
+    #[test]
+    fn reserved_lifecycle_rejection_does_not_construct_a_payload() {
+        let (sink, _events) = EventSink::channel("session-reserved-lazy".to_owned());
+        let constructed = AtomicBool::new(false);
+        assert!(matches!(
+            sink.emit_lazy(AgentEventKind::RunStarted, || {
+                constructed.store(true, Ordering::Relaxed);
+                json!({})
+            }),
+            Err(super::EventError::ReservedLifecycle(
+                AgentEventKind::RunStarted
+            ))
+        ));
+        assert!(!constructed.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn noop_lifecycle_does_not_construct_a_payload() {
+        let (sink, _events) = EventSink::noop("session-noop-lifecycle".to_owned());
+        let constructed = AtomicBool::new(false);
+        sink.emit_lifecycle(AgentEventKind::RunStarted, || {
+            constructed.store(true, Ordering::Relaxed);
+            json!({})
+        })
+        .unwrap();
+        assert!(!constructed.load(Ordering::Relaxed));
     }
 
     #[tokio::test]
     async fn cloned_sinks_share_one_ordered_sequence() {
         let (sink, mut events) = EventSink::channel("session-2".to_owned());
         let clone = sink.clone();
-        sink.emit(AgentEventKind::ToolCall, json!({})).unwrap();
-        clone.emit(AgentEventKind::ToolResult, json!({})).unwrap();
-        sink.emit(AgentEventKind::AssistantMessage, json!({}))
+        sink.emit_lazy(AgentEventKind::ToolCall, || json!({}))
+            .unwrap();
+        clone
+            .emit_lazy(AgentEventKind::ToolResult, || json!({}))
+            .unwrap();
+        sink.emit_lazy(AgentEventKind::AssistantMessage, || json!({}))
             .unwrap();
         let seqs: Vec<u64> = [
             events.recv().await.unwrap(),
@@ -305,7 +481,7 @@ mod tests {
             AgentEventKind::RunError,
         ] {
             assert!(matches!(
-                sink.emit(kind, json!({})),
+                sink.emit_lazy(kind, || json!({})),
                 Err(super::EventError::ReservedLifecycle(rejected)) if rejected == kind
             ));
         }

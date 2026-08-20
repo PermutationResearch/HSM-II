@@ -32,7 +32,10 @@
 
 pub mod attempt;
 pub mod executor;
+pub mod model;
+pub mod replay;
 pub mod retry;
+pub mod spill;
 
 /// Re-exported so base-service implementors compile against the exact tower
 /// version this crate's `Retry` stack uses; the monolith pins tower 0.4 for
@@ -44,5 +47,15 @@ pub use attempt::{
     BoundaryOutcome, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
     TransportError,
 };
-pub use executor::{DurableTurnCursor, ProviderTurnExecutor, ToolAdmission, ToolExecutionJournal};
+pub use executor::{
+    DurableTurnCursor, EventDetail, ProviderTurnExecutor, ToolAdmission, ToolExecutionJournal,
+};
+pub use model::Model;
+pub use replay::{
+    ReplayChatResponse, ReplayError, ReplayFault, ReplayFrame, ReplayOverride, ReplayOverrides,
+    ReplayProvider, ReplayRecording, ReplayResponse,
+};
 pub use retry::{ProviderRetryPolicy, RecoveryCapability};
+pub use spill::{
+    spill_tool_result, MemorySpillStore, SpillError, SpillScope, SpillStore, SpilledToolResult,
+};

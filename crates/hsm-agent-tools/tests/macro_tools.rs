@@ -1,3 +1,5 @@
+#![cfg(feature = "schema")]
+
 //! Behavioral tests: #[tool] expansion (schema derivation, decode, execute,
 //! error paths) and registry build-time validation.
 

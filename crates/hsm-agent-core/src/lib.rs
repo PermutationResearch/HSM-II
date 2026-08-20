@@ -4,7 +4,7 @@
 //!
 //! The shape (adopted from nanocodex — see per-module provenance headers):
 //!
-//! ```rust
+//! ```ignore
 //! # use hsm_agent_core::{Agent, AgentError, Prompt, TurnCancellation, TurnExecutor};
 //! # use hsm_agent_core::events::EventSink;
 //! # struct MyExecutor;
@@ -13,9 +13,10 @@
 //! #         Ok(p.instruction)
 //! #     }
 //! # }
-//! # #[tokio::main(flavor = "current_thread")]
-//! # async fn main() -> Result<(), AgentError> {
-//! let (agent, mut events) = Agent::new(MyExecutor)?;
+//! # async fn run(runtime: impl hsm_agent_core::AgentRuntime) -> Result<(), AgentError> {
+//! let (agent, mut events) = Agent::builder(MyExecutor)
+//!     .with_events()
+//!     .build_on(runtime)?;
 //! let turn = agent.prompt("do the thing").await?;   // returns immediately
 //! // ... drive `events.recv()` elsewhere, or drop `events` entirely ...
 //! let result = turn.result().await?;                 // typed final result
@@ -30,14 +31,18 @@
 //!   `TurnExecutor` implementation; this crate compiles and tests without it.
 //! - **No tool registry.** Executors dispatch tools; the lifecycle only
 //!   carries their events.
-//! - **Cancellation is kernel-owned.** [`Turn::cancel`] stops the active
-//!   executor future and the [`TurnCancellation`] capability lets adapters
-//!   cooperatively terminate owned child work.
+//! - **Cancellation is kernel-owned.** [`Turn::cancel`] resolves the turn as
+//!   cancelled; process-owning executors may declare a bounded drain window
+//!   and use [`TurnCancellation`] to terminate owned child work before their
+//!   future is dropped.
+//! - **Observation is opt-in.** A direct agent uses a no-op sink; runtimes that
+//!   expose ordered events call [`AgentBuilder::with_events`].
 
 pub mod agent;
 pub mod events;
 
 pub use agent::{
-    Agent, AgentBuilder, AgentError, Prompt, Turn, TurnCancellation, TurnExecutor, TurnResult,
+    Agent, AgentBuilder, AgentError, AgentRuntime, DriverFuture, Prompt, Turn, TurnCancellation,
+    TurnExecutor, TurnResult,
 };
 pub use events::{AgentEvent, AgentEventKind, AgentEvents, EventError, EventSink};

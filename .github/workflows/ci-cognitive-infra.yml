@@ -70,6 +70,39 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test --lib
 
+  minimal-native-agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install syscall tracer
+        run: sudo apt-get update && sudo apt-get install -y strace
+      - name: Core runtime-neutral and provider adapter tests
+        run: >-
+          cargo test --locked
+          -p hsm-agent-core
+          -p hsm-agent-runtime
+          -p hsm-agent-transport
+          -p hsm-agent-provider-http
+          -p hsm-agent-cli
+      - name: Minimal and full tool profiles
+        run: |
+          cargo check --locked -p hsm-agent-tools --no-default-features
+          cargo test --locked -p hsm-agent-tools --all-features
+      - name: Minimal measurement enforcement self-proof
+        run: node --test scripts/hsm-agent-minimal-measure.test.mjs
+      - name: Build canonical native binary
+        run: cargo build --locked --release -p hsm-agent-cli --bin hsm_agent
+      - name: Minimal dependency and behavior gate
+        run: bash scripts/hsm-agent-minimal-gate.sh target/release/hsm_agent
+      - name: Stdin launch-to-acceptance and syscall regression
+        env:
+          HSM_AGENT_STARTUP_SAMPLES: "9"
+          HSM_AGENT_STARTUP_BUDGET_MS: "20"
+          HSM_AGENT_REQUIRE_SYSCALL_TRACE: "1"
+        run: bash scripts/hsm-agent-minimal-regression.sh target/release/hsm_agent
+
   smoke-offline:
     runs-on: ubuntu-latest
     steps:

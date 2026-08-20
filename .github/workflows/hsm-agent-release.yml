@@ -1,0 +1,146 @@
+name: hsm_agent canonical-minimal release
+
+on:
+  push:
+    tags:
+      - "hsm-agent-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing hsm-agent-vX.Y.Z tag to publish"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ env.RELEASE_TAG }}
+      - name: Validate release identity
+        id: release
+        shell: bash
+        run: |
+          [[ "$RELEASE_TAG" =~ ^hsm-agent-v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]
+          VERSION="${RELEASE_TAG#hsm-agent-v}"
+          CRATE_VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/hsm-agent-cli/Cargo.toml | head -1)"
+          test "$VERSION" = "$CRATE_VERSION"
+          git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Prove release and installer contracts
+        run: node --test scripts/hsm-agent-release-contract.test.mjs
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            platform: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            platform: linux-arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            platform: darwin-x86_64
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            platform: darwin-arm64
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: hsm-agent-${{ matrix.target }}
+      - name: Build canonical-minimal binary
+        run: cargo build --locked --release -p hsm-agent-cli --bin hsm_agent --target ${{ matrix.target }}
+      - name: Package versioned platform archive
+        shell: bash
+        run: |
+          BINARY="target/${{ matrix.target }}/release/hsm_agent"
+          strip "$BINARY"
+          mkdir -p dist stage
+          install -m 0755 "$BINARY" stage/hsm_agent
+          ARCHIVE="hsm_agent-${VERSION}-${PLATFORM}.tar.gz"
+          tar -czf "dist/$ARCHIVE" -C stage hsm_agent
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hsm-agent-${{ matrix.platform }}
+          path: dist/hsm_agent-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PLATFORM: linux-x86_64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hsm-agent-*
+          path: dist
+          merge-multiple: true
+      - name: Create checksum manifest
+        shell: bash
+        run: |
+          cd dist
+          sha256sum hsm_agent-*.tar.gz > SHA256SUMS
+      - name: Smoke the explicit-prefix offline install
+        shell: bash
+        run: |
+          ARCHIVE="dist/hsm_agent-${VERSION}-${PLATFORM}.tar.gz"
+          PREFIX="$RUNNER_TEMP/hsm-agent-prefix"
+          bash scripts/install-hsm-agent.sh \
+            --version "$VERSION" \
+            --prefix "$PREFIX" \
+            --archive "$ARCHIVE" \
+            --checksums "dist/SHA256SUMS"
+          "$PREFIX/bin/hsm_agent" --help
+      - name: Attest archive checksums
+        id: provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: Include provenance bundle with release assets
+        run: cp "${{ steps.provenance.outputs.bundle-path }}" dist/SHA256SUMS.intoto.jsonl
+      - name: Publish immutable release assets
+        shell: bash
+        run: |
+          gh release create "$RELEASE_TAG" \
+            dist/hsm_agent-*.tar.gz \
+            dist/SHA256SUMS \
+            dist/SHA256SUMS.intoto.jsonl \
+            --verify-tag \
+            --title "hsm_agent $VERSION" \
+            --generate-notes

@@ -40,37 +40,52 @@ use serde_json::Value;
 pub const MAX_MODEL_VISIBLE_TOOLS: usize = 40;
 
 /// Re-exported so `#[tool]` output resolves through this crate.
+#[cfg(feature = "schema")]
 pub use hsm_agent_tools_macros::tool;
+
+pub mod skills;
 
 /// Governed code-mode protocol core (nanocodex adoption Phase 5). Sans-I/O:
 /// framing, wire types, pragma/wait parsing, cell session state machine, and
 /// the nested-call authorization seam. The sandboxed host lands separately.
+#[cfg(feature = "code-mode")]
 pub mod code_mode;
 
 /// Deferred-tool discovery with BM25 `tool_search` (nanocodex adoption
 /// Phase 6). Sans-transport: catalog, activation-on-search, and a
 /// dependency-free Okapi BM25. MCP transports land separately.
+#[cfg(feature = "tool-search")]
 pub mod tool_search;
 
 /// MCP server configuration + build-time validation (nanocodex adoption
 /// Phase 6). Sans-transport: a validated [`mcp_config::McpServerSet`] the
 /// embedder discovers over its own governed transport; secrets resolve only
 /// by an explicit embedder step.
+#[cfg(feature = "mcp")]
 pub mod mcp_config;
 
 /// Sans-IO MCP client protocol core (nanocodex adoption Phase 6): JSON-RPC
 /// handshake, paginated discovery, and tool-call shapes with fail-closed
 /// envelope/ordering checks. The embedder supplies the governed byte
 /// transport.
+#[cfg(feature = "mcp")]
 pub mod mcp_protocol;
+
+/// Lazy MCP host state machine. It creates protocol sessions only after an
+/// explicit discovery or tool-search demand; it never starts a process or
+/// opens a socket itself.
+#[cfg(feature = "mcp")]
+pub mod mcp_host;
 
 /// Batched multi-vertical web-search wire core (nanocodex web.run adoption,
 /// bead aua). Sans-transport and sans-history: typed commands, batch policy,
 /// sports fan-out, token budgeting, and citation-count anti-omission
 /// verification; the governed HTTP transport and any consent-gated
 /// conversation context land in later, policy-bound slices.
+#[cfg(feature = "web-search")]
 pub mod web_search_wire;
 
+#[cfg(feature = "schema")]
 #[doc(hidden)]
 pub mod __private {
     pub use async_trait::async_trait;

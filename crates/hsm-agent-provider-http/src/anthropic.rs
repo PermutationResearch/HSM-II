@@ -1,0 +1,312 @@
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
+
+use hsm_agent_transport::{
+    tower::Service, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall, TransportError,
+};
+use serde_json::{json, Value};
+
+use crate::generic::{
+    GenericHttpConfig, GenericHttpModel, HttpCodec, HttpResponseMode, ProviderDispatchJournal,
+    ProviderStreamEvent,
+};
+
+#[derive(Clone)]
+pub struct AnthropicConfig {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub request_timeout: Duration,
+    pub max_output_tokens: u32,
+    pub api_version: String,
+}
+
+impl AnthropicConfig {
+    #[must_use]
+    pub fn new(
+        base_url: impl Into<String>,
+        api_key: impl Into<String>,
+        model: impl Into<String>,
+        request_timeout: Duration,
+    ) -> Self {
+        Self {
+            base_url: base_url.into(),
+            api_key: api_key.into(),
+            model: model.into(),
+            request_timeout,
+            max_output_tokens: 4096,
+            api_version: "2023-06-01".into(),
+        }
+    }
+
+    fn transport(&self) -> Result<GenericHttpConfig, TransportError> {
+        GenericHttpConfig::new(
+            format!("{}/messages", self.base_url.trim_end_matches('/')),
+            self.request_timeout,
+        )
+        .with_header("x-api-key", &self.api_key)?
+        .with_header("anthropic-version", &self.api_version)
+    }
+}
+
+impl std::fmt::Debug for AnthropicConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AnthropicConfig")
+            .field("base_url", &self.base_url)
+            .field("api_key", &"[redacted]")
+            .field("model", &self.model)
+            .field("request_timeout", &self.request_timeout)
+            .field("max_output_tokens", &self.max_output_tokens)
+            .field("api_version", &self.api_version)
+            .finish()
+    }
+}
+
+#[derive(Clone)]
+struct AnthropicCodec {
+    model: String,
+    max_output_tokens: u32,
+}
+
+impl HttpCodec for AnthropicCodec {
+    fn encode(&self, attempt: &ProviderAttempt) -> Result<Vec<u8>, String> {
+        let system = attempt
+            .messages
+            .iter()
+            .filter(|message| message.role == ChatRole::System)
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let messages = attempt
+            .messages
+            .iter()
+            .filter(|message| message.role != ChatRole::System)
+            .map(|message| match message.role {
+                ChatRole::User => json!({"role": "user", "content": message.content}),
+                ChatRole::Assistant if message.tool_calls.is_empty() => {
+                    json!({"role": "assistant", "content": message.content})
+                }
+                ChatRole::Assistant => {
+                    let mut content = Vec::new();
+                    if !message.content.is_empty() {
+                        content.push(json!({"type": "text", "text": message.content}));
+                    }
+                    for call in &message.tool_calls {
+                        let input: Value = serde_json::from_str(&call.arguments)
+                            .unwrap_or_else(|_| Value::String(call.arguments.clone()));
+                        content.push(json!({
+                            "type": "tool_use",
+                            "id": call.id,
+                            "name": call.name,
+                            "input": input,
+                        }));
+                    }
+                    json!({"role": "assistant", "content": content})
+                }
+                ChatRole::Tool => json!({
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": message.tool_call_id,
+                        "content": message.content,
+                    }]
+                }),
+                ChatRole::System => unreachable!("system filtered above"),
+            })
+            .collect::<Vec<_>>();
+        serde_json::to_vec(&json!({
+            "model": self.model,
+            "max_tokens": self.max_output_tokens,
+            "system": system,
+            "messages": messages,
+            "tools": attempt.tools.iter().map(|tool| json!({
+                "name": tool.name,
+                "description": tool.description,
+                "input_schema": tool.parameters,
+            })).collect::<Vec<_>>(),
+            "stream": true,
+        }))
+        .map_err(|error| error.to_string())
+    }
+
+    fn decode(&self, response: &[u8]) -> Result<ChatResponse, String> {
+        let parsed: Value = serde_json::from_slice(response).map_err(|error| error.to_string())?;
+        let content = parsed["content"]
+            .as_array()
+            .ok_or_else(|| "Anthropic response lacks content array".to_owned())?;
+        let mut texts = Vec::new();
+        let mut tool_calls = Vec::new();
+        for block in content {
+            match block["type"].as_str() {
+                Some("text") => {
+                    if let Some(text) = block["text"].as_str() {
+                        texts.push(text);
+                    }
+                }
+                Some("tool_use") => {
+                    let id = block["id"]
+                        .as_str()
+                        .filter(|value| !value.is_empty())
+                        .ok_or_else(|| "Anthropic tool_use lacks id".to_owned())?;
+                    let name = block["name"]
+                        .as_str()
+                        .filter(|value| !value.is_empty())
+                        .ok_or_else(|| "Anthropic tool_use lacks name".to_owned())?;
+                    tool_calls.push(ProviderToolCall {
+                        id: id.into(),
+                        name: name.into(),
+                        arguments: serde_json::to_string(&block["input"])
+                            .map_err(|error| error.to_string())?,
+                    });
+                }
+                _ => {}
+            }
+        }
+        let total_tokens = match (
+            parsed["usage"]["input_tokens"].as_u64(),
+            parsed["usage"]["output_tokens"].as_u64(),
+        ) {
+            (Some(input), Some(output)) => input.checked_add(output),
+            _ => None,
+        };
+        Ok(ChatResponse {
+            message: texts.join(""),
+            tool_calls,
+            total_tokens,
+        })
+    }
+
+    fn response_mode(&self) -> HttpResponseMode {
+        HttpResponseMode::ServerSentEvents
+    }
+
+    fn decode_sse(
+        &self,
+        event: Option<&str>,
+        data: &str,
+    ) -> Result<Vec<ProviderStreamEvent>, String> {
+        let parsed: Value = serde_json::from_str(data).map_err(|error| error.to_string())?;
+        let kind = event
+            .or_else(|| parsed["type"].as_str())
+            .unwrap_or_default();
+        match kind {
+            "message_start" => Ok(vec![ProviderStreamEvent::Usage {
+                input_tokens: parsed["message"]["usage"]["input_tokens"].as_u64(),
+                output_tokens: None,
+                total_tokens: None,
+            }]),
+            "content_block_start" => {
+                let index = parsed["index"]
+                    .as_u64()
+                    .ok_or_else(|| "content block start lacks index".to_owned())?
+                    as usize;
+                match parsed["content_block"]["type"].as_str() {
+                    Some("text") => Ok(parsed["content_block"]["text"]
+                        .as_str()
+                        .filter(|text| !text.is_empty())
+                        .map(|text| vec![ProviderStreamEvent::TextDelta(text.to_owned())])
+                        .unwrap_or_default()),
+                    Some("tool_use") => Ok(vec![ProviderStreamEvent::ToolCallDelta {
+                        index,
+                        id: parsed["content_block"]["id"].as_str().map(str::to_owned),
+                        name: parsed["content_block"]["name"].as_str().map(str::to_owned),
+                        arguments: {
+                            let input = &parsed["content_block"]["input"];
+                            if input.is_null()
+                                || input.as_object().is_some_and(serde_json::Map::is_empty)
+                            {
+                                String::new()
+                            } else {
+                                serde_json::to_string(input).map_err(|error| error.to_string())?
+                            }
+                        },
+                    }]),
+                    _ => Ok(Vec::new()),
+                }
+            }
+            "content_block_delta" => {
+                let index = parsed["index"]
+                    .as_u64()
+                    .ok_or_else(|| "content block delta lacks index".to_owned())?
+                    as usize;
+                match parsed["delta"]["type"].as_str() {
+                    Some("text_delta") => Ok(vec![ProviderStreamEvent::TextDelta(
+                        parsed["delta"]["text"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    )]),
+                    Some("input_json_delta") => Ok(vec![ProviderStreamEvent::ToolCallDelta {
+                        index,
+                        id: None,
+                        name: None,
+                        arguments: parsed["delta"]["partial_json"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    }]),
+                    _ => Ok(Vec::new()),
+                }
+            }
+            "message_delta" => Ok(vec![ProviderStreamEvent::Usage {
+                input_tokens: parsed["usage"]["input_tokens"].as_u64(),
+                output_tokens: parsed["usage"]["output_tokens"].as_u64(),
+                total_tokens: None,
+            }]),
+            "message_stop" => Ok(vec![ProviderStreamEvent::Done]),
+            "error" => Err(format!("provider stream error: {}", parsed["error"])),
+            _ => Ok(Vec::new()),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AnthropicModel(GenericHttpModel<AnthropicCodec>);
+
+impl AnthropicModel {
+    pub fn new(config: AnthropicConfig) -> Result<Self, TransportError> {
+        let transport = config.transport()?;
+        Ok(Self(GenericHttpModel::new(
+            transport,
+            AnthropicCodec {
+                model: config.model,
+                max_output_tokens: config.max_output_tokens,
+            },
+        )?))
+    }
+
+    pub fn with_journal(
+        config: AnthropicConfig,
+        journal: Arc<dyn ProviderDispatchJournal>,
+    ) -> Result<Self, TransportError> {
+        let transport = config.transport()?;
+        Ok(Self(GenericHttpModel::with_journal(
+            transport,
+            AnthropicCodec {
+                model: config.model,
+                max_output_tokens: config.max_output_tokens,
+            },
+            journal,
+        )?))
+    }
+}
+
+impl Service<ProviderAttempt> for AnthropicModel {
+    type Response = ChatResponse;
+    type Error = TransportError;
+    type Future = Pin<Box<dyn Future<Output = Result<ChatResponse, TransportError>> + Send>>;
+
+    fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.0.poll_ready(context)
+    }
+
+    fn call(&mut self, attempt: ProviderAttempt) -> Self::Future {
+        self.0.call(attempt)
+    }
+}

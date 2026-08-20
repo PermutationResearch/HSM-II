@@ -12,7 +12,7 @@ path = "src/lib.rs"
 async-trait = "0.1"
 hsm-agent-context = { path = "../hsm-agent-context" }
 hsm-agent-core = { path = "../hsm-agent-core" }
-hsm-agent-tools = { path = "../hsm-agent-tools" }
+hsm-agent-tools = { path = "../hsm-agent-tools", default-features = false }
 hsm-agent-transport = { path = "../hsm-agent-transport" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

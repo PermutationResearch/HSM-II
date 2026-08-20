@@ -101,7 +101,7 @@ pub struct ProviderToolCall {
 }
 
 /// Final provider response for one model call.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatResponse {
     pub message: String,
     /// Empty for a terminal assistant response. Non-empty requests one or more

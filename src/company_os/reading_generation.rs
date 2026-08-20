@@ -5,7 +5,8 @@ use std::{
     time::Duration,
 };
 
-use hsm_agent_core::{Agent, AgentError, EventSink, Prompt, TurnCancellation, TurnExecutor};
+use hsm_agent_core::{AgentError, EventSink, Prompt, TurnCancellation, TurnExecutor};
+use hsm_agent_runtime::{RuntimeSession, RuntimeSurface, RuntimeTerminal};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -206,17 +207,20 @@ pub async fn generate_reading_with_executor<E: TurnExecutor>(
     executor: E,
 ) -> Result<ReadingGenerationResult, String> {
     let (system, user) = context.prompt()?;
-    let (agent, events) = Agent::new(executor).map_err(|error| error.to_string())?;
-    drop(events);
-    let turn = agent
-        .prompt(format!("{system}\n\n{user}"))
+    let mut runtime = RuntimeSession::new(
+        RuntimeSurface::MetaHarness,
+        format!("reading-generation:{}", context.artifact.id),
+        executor,
+    )
+    .map_err(|error| error.to_string())?;
+    let terminal = runtime
+        .run_turn(format!("{system}\n\n{user}"), |_| Ok(()))
         .await
         .map_err(|error| error.to_string())?;
-    let output = turn
-        .result()
-        .await
-        .map_err(|error| error.to_string())?
-        .final_message;
+    let output = match terminal {
+        RuntimeTerminal::Completed(result) => result.final_message,
+        RuntimeTerminal::Failed(error) => return Err(error.to_string()),
+    };
     let proposal = match serde_json::from_str::<ReadingPlanProposal>(output.trim()) {
         Ok(proposal) => proposal,
         Err(error) => {

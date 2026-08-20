@@ -2403,6 +2403,7 @@ name = "hsm-agent-bindings"
 version = "0.1.0"
 dependencies = [
  "hsm-agent-core",
+ "hsm-agent-runtime",
  "napi",
  "napi-build",
  "napi-derive",
@@ -2419,11 +2420,10 @@ dependencies = [
  "axum",
  "clap",
  "hsm-agent-core",
+ "hsm-agent-provider-http",
  "hsm-agent-runtime",
  "hsm-agent-transport",
- "reqwest 0.12.28",
  "serde_json",
- "sha2 0.10.9",
  "tokio",
 ]
 
@@ -2440,9 +2440,27 @@ dependencies = [
 name = "hsm-agent-core"
 version = "0.1.0"
 dependencies = [
+ "event-listener",
+ "futures-channel",
+ "futures-executor",
+ "futures-util",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
+ "tokio",
+]
+
+[[package]]
+name = "hsm-agent-provider-http"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "axum",
+ "hsm-agent-core",
+ "hsm-agent-transport",
+ "reqwest 0.12.28",
+ "serde_json",
+ "sha2 0.10.9",
  "tokio",
 ]
 
@@ -2488,9 +2506,11 @@ dependencies = [
  "async-trait",
  "hsm-agent-context",
  "hsm-agent-core",
+ "hsm-agent-runtime",
  "hsm-agent-tools",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 1.0.69",
  "tokio",
  "tower 0.5.3",
@@ -2755,6 +2775,7 @@ dependencies = [
  "hsm-api-contract",
  "hsm-asupersync-runtime-adapter",
  "hsm-core",
+ "hsm-extension-sdk",
  "hsm-extension-wasi-runtime",
  "hsm-hashline",
  "hsm-session-mux",

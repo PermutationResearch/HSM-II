@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use hsm_agent_core::{Agent, AgentError, EventSink, Prompt, TurnCancellation, TurnExecutor};
+use hsm_agent_core::{AgentError, EventSink, Prompt, TurnCancellation, TurnExecutor};
+use hsm_agent_runtime::{RuntimeSession, RuntimeSurface, RuntimeTerminal};
 
 use crate::{
     company_os::model_gateway,
@@ -83,17 +84,20 @@ pub async fn generate_review_map_with_executor<E: TurnExecutor>(
     executor: E,
 ) -> Result<ValidatedReviewMap, String> {
     let (system, user) = context.prompt()?;
-    let (agent, events) = Agent::new(executor).map_err(|error| error.to_string())?;
-    drop(events);
-    let turn = agent
-        .prompt(format!("{system}\n\n{user}"))
+    let mut runtime = RuntimeSession::new(
+        RuntimeSurface::MetaHarness,
+        format!("review-map:{}", context.artifact.id),
+        executor,
+    )
+    .map_err(|error| error.to_string())?;
+    let terminal = runtime
+        .run_turn(format!("{system}\n\n{user}"), |_| Ok(()))
         .await
         .map_err(|error| error.to_string())?;
-    let output = turn
-        .result()
-        .await
-        .map_err(|error| error.to_string())?
-        .final_message;
+    let output = match terminal {
+        RuntimeTerminal::Completed(result) => result.final_message,
+        RuntimeTerminal::Failed(error) => return Err(error.to_string()),
+    };
     let proposal: ReviewMapProposal = serde_json::from_str(output.trim())
         .map_err(|error| format!("review map model output is not exact JSON: {error}"))?;
     validate_review_map(context, proposal)

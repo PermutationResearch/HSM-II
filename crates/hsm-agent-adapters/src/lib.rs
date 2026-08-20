@@ -21,7 +21,7 @@ pub mod testing;
 pub mod provider {
     pub use hsm_agent_transport::tower::Service;
     pub use hsm_agent_transport::{
-        BoundaryOutcome, ChatResponse, ProviderAttempt, RecoveryCapability, TransportError,
+        BoundaryOutcome, ChatResponse, Model, ProviderAttempt, RecoveryCapability, TransportError,
     };
 }
 

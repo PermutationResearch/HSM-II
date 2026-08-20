@@ -1,0 +1,693 @@
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
+
+use hsm_agent_core::AgentEventKind;
+use hsm_agent_transport::{
+    tower::Service, ChatResponse, ProviderAttempt, ProviderToolCall, TransportError,
+};
+use reqwest::header::{HeaderName, HeaderValue};
+use sha2::{Digest, Sha256};
+
+pub const DEFAULT_MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
+pub const DEFAULT_MAX_RESPONSE_BODY_BYTES: usize = 4 * 1024 * 1024;
+pub const DEFAULT_MAX_ERROR_PREVIEW_BYTES: usize = 2 * 1024;
+
+/// Response framing selected by a provider wire codec.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum HttpResponseMode {
+    #[default]
+    Buffered,
+    ServerSentEvents,
+}
+
+/// Provider-neutral item decoded from one server-sent event.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProviderStreamEvent {
+    TextDelta(String),
+    ToolCallDelta {
+        index: usize,
+        id: Option<String>,
+        name: Option<String>,
+        arguments: String,
+    },
+    Usage {
+        input_tokens: Option<u64>,
+        output_tokens: Option<u64>,
+        total_tokens: Option<u64>,
+    },
+    Done,
+}
+
+/// Provider wire-format codec used by the generic native HTTP adapter.
+///
+/// Encoding happens before dispatch, so an encoding error is `NotDispatched`.
+/// Decoding happens after a successful response, so the host module always
+/// classifies a decoding error as `Ambiguous`.
+pub trait HttpCodec: Send + Sync + 'static {
+    fn encode(&self, attempt: &ProviderAttempt) -> Result<Vec<u8>, String>;
+    fn decode(&self, response: &[u8]) -> Result<ChatResponse, String>;
+
+    /// Built-in streaming codecs opt in; custom codecs remain buffered.
+    fn response_mode(&self) -> HttpResponseMode {
+        HttpResponseMode::Buffered
+    }
+
+    /// Decodes one complete SSE record. Empty vectors represent keepalives or
+    /// provider records that do not change the neutral response.
+    fn decode_sse(
+        &self,
+        _event: Option<&str>,
+        _data: &str,
+    ) -> Result<Vec<ProviderStreamEvent>, String> {
+        Err("codec does not support server-sent events".into())
+    }
+}
+
+/// Native HTTP transport configuration for a caller-selected codec.
+#[derive(Clone)]
+pub struct GenericHttpConfig {
+    pub endpoint: String,
+    pub request_timeout: Duration,
+    pub max_request_body_bytes: usize,
+    pub max_response_body_bytes: usize,
+    pub max_error_preview_bytes: usize,
+    headers: Vec<(HeaderName, HeaderValue)>,
+}
+
+impl GenericHttpConfig {
+    #[must_use]
+    pub fn new(endpoint: impl Into<String>, request_timeout: Duration) -> Self {
+        Self {
+            endpoint: endpoint.into(),
+            request_timeout,
+            max_request_body_bytes: DEFAULT_MAX_REQUEST_BODY_BYTES,
+            max_response_body_bytes: DEFAULT_MAX_RESPONSE_BODY_BYTES,
+            max_error_preview_bytes: DEFAULT_MAX_ERROR_PREVIEW_BYTES,
+            headers: Vec::new(),
+        }
+    }
+
+    /// Adds a provider header. Idempotency and content type are host-owned.
+    pub fn with_header(
+        mut self,
+        name: impl AsRef<str>,
+        value: impl AsRef<str>,
+    ) -> Result<Self, TransportError> {
+        let name = HeaderName::from_bytes(name.as_ref().as_bytes()).map_err(|error| {
+            TransportError::not_dispatched(format!("invalid provider header name: {error}"))
+        })?;
+        if name == reqwest::header::CONTENT_TYPE || name.as_str() == "idempotency-key" {
+            return Err(TransportError::not_dispatched(format!(
+                "provider header {} is reserved",
+                name.as_str()
+            )));
+        }
+        let value = HeaderValue::from_str(value.as_ref()).map_err(|error| {
+            TransportError::not_dispatched(format!("invalid provider header value: {error}"))
+        })?;
+        self.headers.push((name, value));
+        Ok(self)
+    }
+
+    pub fn with_bearer_token(self, token: impl AsRef<str>) -> Result<Self, TransportError> {
+        self.with_header("authorization", format!("Bearer {}", token.as_ref()))
+    }
+}
+
+impl std::fmt::Debug for GenericHttpConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GenericHttpConfig")
+            .field("endpoint", &self.endpoint)
+            .field("request_timeout", &self.request_timeout)
+            .field("max_request_body_bytes", &self.max_request_body_bytes)
+            .field("max_response_body_bytes", &self.max_response_body_bytes)
+            .field("max_error_preview_bytes", &self.max_error_preview_bytes)
+            .field(
+                "headers",
+                &self
+                    .headers
+                    .iter()
+                    .map(|(name, _)| (name.as_str(), "[redacted]"))
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+pub struct ProviderIntentEvidence<'a> {
+    pub session_id: &'a str,
+    pub turn: u64,
+    pub idempotency_key: &'a str,
+    pub attempt: u32,
+    pub request_sha256: &'a str,
+}
+
+pub struct ProviderAcceptedEvidence<'a> {
+    pub session_id: &'a str,
+    pub turn: u64,
+    pub idempotency_key: &'a str,
+    pub attempt: u32,
+    pub response_sha256: &'a str,
+}
+
+pub struct ProviderFinishEvidence<'a> {
+    pub session_id: &'a str,
+    pub turn: u64,
+    pub idempotency_key: &'a str,
+    pub attempt: u32,
+}
+
+/// Optional durable evidence adapter.
+///
+/// Intent failure is provably pre-dispatch. Accepted/finish failure is
+/// ambiguous because the provider has already accepted the request.
+pub trait ProviderDispatchJournal: Send + Sync {
+    fn record_intent(&self, evidence: ProviderIntentEvidence<'_>) -> Result<(), String>;
+    fn record_accepted(&self, evidence: ProviderAcceptedEvidence<'_>) -> Result<(), String>;
+    fn record_finish(&self, evidence: ProviderFinishEvidence<'_>) -> Result<(), String>;
+}
+
+struct Inner<C> {
+    http: reqwest::Client,
+    config: GenericHttpConfig,
+    codec: C,
+    journal: Option<Arc<dyn ProviderDispatchJournal>>,
+}
+
+/// Generic native HTTP model adapter parameterized only by a wire codec.
+#[derive(Clone)]
+pub struct GenericHttpModel<C> {
+    inner: Arc<Inner<C>>,
+}
+
+impl<C: HttpCodec> GenericHttpModel<C> {
+    pub fn new(config: GenericHttpConfig, codec: C) -> Result<Self, TransportError> {
+        Self::build(config, codec, None)
+    }
+
+    pub fn with_journal(
+        config: GenericHttpConfig,
+        codec: C,
+        journal: Arc<dyn ProviderDispatchJournal>,
+    ) -> Result<Self, TransportError> {
+        Self::build(config, codec, Some(journal))
+    }
+
+    fn build(
+        config: GenericHttpConfig,
+        codec: C,
+        journal: Option<Arc<dyn ProviderDispatchJournal>>,
+    ) -> Result<Self, TransportError> {
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| {
+                TransportError::not_dispatched(format!(
+                    "provider HTTP client could not be constructed: {error}"
+                ))
+            })?;
+        Ok(Self {
+            inner: Arc::new(Inner {
+                http,
+                config,
+                codec,
+                journal,
+            }),
+        })
+    }
+}
+
+impl<C: HttpCodec> Service<ProviderAttempt> for GenericHttpModel<C> {
+    type Response = ChatResponse;
+    type Error = TransportError;
+    type Future =
+        Pin<Box<dyn Future<Output = Result<ChatResponse, TransportError>> + Send + 'static>>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, attempt: ProviderAttempt) -> Self::Future {
+        Box::pin(dispatch(Arc::clone(&self.inner), attempt))
+    }
+}
+
+async fn dispatch<C: HttpCodec>(
+    inner: Arc<Inner<C>>,
+    attempt: ProviderAttempt,
+) -> Result<ChatResponse, TransportError> {
+    let payload = inner.codec.encode(&attempt).map_err(|error| {
+        TransportError::not_dispatched(format!("provider request could not be encoded: {error}"))
+    })?;
+    if payload.len() > inner.config.max_request_body_bytes {
+        return Err(TransportError::not_dispatched(format!(
+            "provider request body exceeds {} bytes",
+            inner.config.max_request_body_bytes
+        )));
+    }
+    let (session_id, turn) = split_cycle_key(&attempt.idempotency_key)?;
+    let session_id = session_id.to_owned();
+    let request_sha256 = digest_bytes(&payload);
+    if let Some(journal) = &inner.journal {
+        journal
+            .record_intent(ProviderIntentEvidence {
+                session_id: &session_id,
+                turn,
+                idempotency_key: &attempt.idempotency_key,
+                attempt: attempt.attempt,
+                request_sha256: &request_sha256,
+            })
+            .map_err(|error| {
+                TransportError::not_dispatched(format!(
+                    "provider intent could not be durably journaled: {error}"
+                ))
+            })?;
+    }
+    let mut request = inner
+        .http
+        .post(&inner.config.endpoint)
+        .timeout(inner.config.request_timeout)
+        .header("Idempotency-Key", &attempt.idempotency_key)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(payload);
+    if inner.codec.response_mode() == HttpResponseMode::ServerSentEvents {
+        request = request.header(reqwest::header::ACCEPT, "text/event-stream");
+    }
+    for (name, value) in &inner.config.headers {
+        request = request.header(name, value);
+    }
+    let response = request.send().await.map_err(|error| {
+        if error.is_connect() {
+            TransportError::not_dispatched(format!("connect failed: {error}"))
+        } else {
+            TransportError::ambiguous(format!("request outcome unknown: {error}"))
+        }
+    })?;
+    let status = response.status();
+    if status.is_success() {
+        let is_sse = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
+        if inner.codec.response_mode() == HttpResponseMode::ServerSentEvents && is_sse {
+            return read_streaming_response(inner, attempt, response, session_id, turn).await;
+        }
+        let bytes = read_response_limited(response, inner.config.max_response_body_bytes)
+            .await
+            .map_err(|error| {
+                TransportError::ambiguous(format!(
+                    "provider accepted the request but the response was unreadable: {error}"
+                ))
+            })?;
+        let response = inner.codec.decode(&bytes).map_err(|error| {
+            TransportError::ambiguous(format!(
+                "provider accepted the request but the response was unreadable: {error}"
+            ))
+        })?;
+        if response.message.is_empty() && response.tool_calls.is_empty() {
+            return Err(TransportError::ambiguous(
+                "provider accepted the request but returned neither message content nor tool calls",
+            ));
+        }
+        if let Some(journal) = &inner.journal {
+            let response_sha256 = digest_bytes(&bytes);
+            journal
+                .record_accepted(ProviderAcceptedEvidence {
+                    session_id: &session_id,
+                    turn,
+                    idempotency_key: &attempt.idempotency_key,
+                    attempt: attempt.attempt,
+                    response_sha256: &response_sha256,
+                })
+                .and_then(|_| {
+                    journal.record_finish(ProviderFinishEvidence {
+                        session_id: &session_id,
+                        turn,
+                        idempotency_key: &attempt.idempotency_key,
+                        attempt: attempt.attempt,
+                    })
+                })
+                .map_err(|error| {
+                    TransportError::ambiguous(format!(
+                        "provider response was accepted but durable completion evidence failed: {error}"
+                    ))
+                })?;
+        }
+        return Ok(response);
+    }
+
+    let retry_after = response
+        .headers()
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(Duration::from_secs);
+    let preview = read_response_preview(response, inner.config.max_error_preview_bytes).await;
+    let message = format!("provider rejected request: {status}: {preview}");
+    let mut error = if status.as_u16() == 429 {
+        TransportError::provider_rejected(message, false)
+    } else if status.is_client_error() && status.as_u16() != 408 {
+        TransportError::provider_rejected(message, true)
+    } else {
+        TransportError::ambiguous(message)
+    };
+    if let Some(delay) = retry_after {
+        error = error.with_server_delay(delay);
+    }
+    Err(error)
+}
+
+#[derive(Default)]
+struct ToolCallAccumulator {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+#[derive(Default)]
+struct StreamAccumulator {
+    message: String,
+    tool_calls: BTreeMap<usize, ToolCallAccumulator>,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+    done: bool,
+}
+
+impl StreamAccumulator {
+    fn apply(&mut self, event: ProviderStreamEvent) -> Result<Option<String>, String> {
+        match event {
+            ProviderStreamEvent::TextDelta(text) => {
+                self.message.push_str(&text);
+                Ok(Some(text))
+            }
+            ProviderStreamEvent::ToolCallDelta {
+                index,
+                id,
+                name,
+                arguments,
+            } => {
+                let call = self.tool_calls.entry(index).or_default();
+                if let Some(id) = id {
+                    if !call.id.is_empty() && call.id != id {
+                        return Err(format!("tool call {index} changed id during stream"));
+                    }
+                    call.id = id;
+                }
+                if let Some(name) = name {
+                    if !call.name.is_empty() && call.name != name {
+                        return Err(format!("tool call {index} changed name during stream"));
+                    }
+                    call.name = name;
+                }
+                call.arguments.push_str(&arguments);
+                Ok(None)
+            }
+            ProviderStreamEvent::Usage {
+                input_tokens,
+                output_tokens,
+                total_tokens,
+            } => {
+                if input_tokens.is_some() {
+                    self.input_tokens = input_tokens;
+                }
+                if output_tokens.is_some() {
+                    self.output_tokens = output_tokens;
+                }
+                if total_tokens.is_some() {
+                    self.total_tokens = total_tokens;
+                }
+                Ok(None)
+            }
+            ProviderStreamEvent::Done => {
+                self.done = true;
+                Ok(None)
+            }
+        }
+    }
+
+    fn finish(self) -> Result<ChatResponse, String> {
+        if !self.done {
+            return Err("stream ended without a provider finish marker".into());
+        }
+        let tool_calls = self
+            .tool_calls
+            .into_values()
+            .map(|call| {
+                if call.id.is_empty() || call.name.is_empty() {
+                    return Err("provider returned an incomplete streamed tool call".into());
+                }
+                Ok(ProviderToolCall {
+                    id: call.id,
+                    name: call.name,
+                    arguments: call.arguments,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let total_tokens = self.total_tokens.or_else(|| {
+            self.input_tokens
+                .zip(self.output_tokens)
+                .and_then(|(input, output)| input.checked_add(output))
+        });
+        Ok(ChatResponse {
+            message: self.message,
+            tool_calls,
+            total_tokens,
+        })
+    }
+}
+
+async fn read_streaming_response<C: HttpCodec>(
+    inner: Arc<Inner<C>>,
+    attempt: ProviderAttempt,
+    mut response: reqwest::Response,
+    session_id: String,
+    turn: u64,
+) -> Result<ChatResponse, TransportError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > inner.config.max_response_body_bytes as u64)
+    {
+        return Err(TransportError::ambiguous(format!(
+            "provider accepted the request but response exceeds {} bytes",
+            inner.config.max_response_body_bytes
+        )));
+    }
+
+    let mut raw_bytes = 0usize;
+    let mut digest = Sha256::new();
+    let mut decoder = SseDecoder::default();
+    let mut accumulator = StreamAccumulator::default();
+    'chunks: while let Some(chunk) = response.chunk().await.map_err(|error| {
+        TransportError::ambiguous(format!(
+            "provider accepted the request but the response stream failed: {error}"
+        ))
+    })? {
+        raw_bytes = raw_bytes.saturating_add(chunk.len());
+        if raw_bytes > inner.config.max_response_body_bytes {
+            return Err(TransportError::ambiguous(format!(
+                "provider accepted the request but response exceeds {} bytes",
+                inner.config.max_response_body_bytes
+            )));
+        }
+        digest.update(&chunk);
+        for frame in decoder.push(&chunk).map_err(stream_decode_error)? {
+            for event in inner
+                .codec
+                .decode_sse(frame.event.as_deref(), &frame.data)
+                .map_err(stream_decode_error)?
+            {
+                if let Some(text) = accumulator.apply(event).map_err(stream_decode_error)? {
+                    attempt
+                        .events
+                        .emit_lazy(
+                            AgentEventKind::AssistantDelta,
+                            || serde_json::json!({ "content": text }),
+                        )
+                        .map_err(|error| {
+                            TransportError::ambiguous(format!(
+                                "provider delta could not be emitted: {error}"
+                            ))
+                        })?;
+                }
+                if accumulator.done {
+                    break 'chunks;
+                }
+            }
+        }
+    }
+    if !accumulator.done {
+        decoder.finish().map_err(stream_decode_error)?;
+    }
+    let response = accumulator.finish().map_err(stream_decode_error)?;
+    if response.message.is_empty() && response.tool_calls.is_empty() {
+        return Err(TransportError::ambiguous(
+            "provider accepted the request but returned neither message content nor tool calls",
+        ));
+    }
+    if let Some(journal) = &inner.journal {
+        let response_sha256 = format!("{:x}", digest.finalize());
+        journal
+            .record_accepted(ProviderAcceptedEvidence {
+                session_id: &session_id,
+                turn,
+                idempotency_key: &attempt.idempotency_key,
+                attempt: attempt.attempt,
+                response_sha256: &response_sha256,
+            })
+            .and_then(|_| {
+                journal.record_finish(ProviderFinishEvidence {
+                    session_id: &session_id,
+                    turn,
+                    idempotency_key: &attempt.idempotency_key,
+                    attempt: attempt.attempt,
+                })
+            })
+            .map_err(|error| {
+                TransportError::ambiguous(format!(
+                    "provider response was accepted but durable completion evidence failed: {error}"
+                ))
+            })?;
+    }
+    Ok(response)
+}
+
+fn stream_decode_error(error: impl std::fmt::Display) -> TransportError {
+    TransportError::ambiguous(format!(
+        "provider accepted the request but the response stream was invalid: {error}"
+    ))
+}
+
+#[derive(Default)]
+struct SseDecoder {
+    pending: Vec<u8>,
+}
+
+struct SseFrame {
+    event: Option<String>,
+    data: String,
+}
+
+impl SseDecoder {
+    fn push(&mut self, chunk: &[u8]) -> Result<Vec<SseFrame>, String> {
+        self.pending.extend_from_slice(chunk);
+        let mut frames = Vec::new();
+        while let Some((end, delimiter_len)) = find_sse_delimiter(&self.pending) {
+            let record = self.pending[..end].to_vec();
+            self.pending.drain(..end + delimiter_len);
+            if let Some(frame) = parse_sse_frame(&record)? {
+                frames.push(frame);
+            }
+        }
+        Ok(frames)
+    }
+
+    fn finish(&self) -> Result<(), String> {
+        if self.pending.iter().all(u8::is_ascii_whitespace) {
+            Ok(())
+        } else {
+            Err("stream ended in a partial SSE record".into())
+        }
+    }
+}
+
+fn find_sse_delimiter(bytes: &[u8]) -> Option<(usize, usize)> {
+    for index in 0..bytes.len() {
+        if bytes.get(index..index + 2) == Some(b"\n\n") {
+            return Some((index, 2));
+        }
+        if bytes.get(index..index + 4) == Some(b"\r\n\r\n") {
+            return Some((index, 4));
+        }
+    }
+    None
+}
+
+fn parse_sse_frame(record: &[u8]) -> Result<Option<SseFrame>, String> {
+    let record = std::str::from_utf8(record).map_err(|error| error.to_string())?;
+    let mut event = None;
+    let mut data = Vec::new();
+    for line in record.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.starts_with(':') || line.is_empty() {
+            continue;
+        }
+        let (field, value) = line.split_once(':').unwrap_or((line, ""));
+        let value = value.strip_prefix(' ').unwrap_or(value);
+        match field {
+            "event" => event = Some(value.to_owned()),
+            "data" => data.push(value),
+            _ => {}
+        }
+    }
+    if data.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(SseFrame {
+        event,
+        data: data.join("\n"),
+    }))
+}
+
+fn digest_bytes(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn split_cycle_key(key: &str) -> Result<(&str, u64), TransportError> {
+    let (session_id, turn) = key.rsplit_once(':').ok_or_else(|| {
+        TransportError::not_dispatched("provider key is not in session:turn format")
+    })?;
+    if session_id.is_empty() {
+        return Err(TransportError::not_dispatched(
+            "provider key has an empty session id",
+        ));
+    }
+    let turn = turn
+        .parse::<u64>()
+        .map_err(|_| TransportError::not_dispatched("provider key turn is not numeric"))?;
+    Ok((session_id, turn))
+}
+
+async fn read_response_limited(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(format!("response exceeds {max_bytes} bytes"));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("response exceeds {max_bytes} bytes"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+async fn read_response_preview(mut response: reqwest::Response, max_bytes: usize) -> String {
+    let mut bytes = Vec::new();
+    while bytes.len() < max_bytes {
+        let Ok(Some(chunk)) = response.chunk().await else {
+            break;
+        };
+        let remaining = max_bytes - bytes.len();
+        bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        if chunk.len() > remaining {
+            bytes.extend_from_slice(b"\n[truncated]");
+            break;
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}

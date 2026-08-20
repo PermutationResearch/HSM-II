@@ -10,6 +10,7 @@ publish = false
 # Deliberately narrow: the binding chain must not drag CLI/provider machinery
 # (clap, reqwest) into a Python extension module or a WASM artifact.
 hsm-agent-core = { path = "../hsm-agent-core" }
+hsm-agent-runtime = { path = "../hsm-agent-runtime" }
 serde_json = "1.0"
 tokio = { version = "1.36", features = ["rt", "rt-multi-thread", "time"] }
 

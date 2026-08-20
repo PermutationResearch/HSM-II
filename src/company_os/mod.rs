@@ -97,6 +97,7 @@ pub mod extension_registry;
 pub mod extension_rollout;
 pub mod extension_state;
 pub mod extension_trust;
+#[cfg(feature = "wasi-plugins")]
 pub mod extension_wasi_broker;
 pub mod external_adapter;
 mod flat_intake;

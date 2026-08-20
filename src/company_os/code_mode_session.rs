@@ -15,10 +15,10 @@
 //! - [`GovernanceDispatchReceipts`] — durable per-dispatch evidence; the
 //!   driver refuses admission when a receipt cannot persist.
 //! - [`load_mcp_servers_from_env`] + [`spawn_discovery`] — configured MCP
-//!   servers handshake in the background while the model's prompt carries
-//!   only the compact trio (`exec`, `wait`, `tool_search`): the Phase 6
-//!   prompt-size win. No configuration means an empty discovery that
-//!   refuses every `mcp__` call, never a silent fallback.
+//!   servers remain dormant until the first valid, admitted `tool_search`
+//!   while the model's prompt carries only the compact trio (`exec`, `wait`,
+//!   `tool_search`): the Phase 6 prompt-size win. No configuration means an
+//!   empty discovery that refuses every `mcp__` call, never a silent fallback.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -76,8 +76,9 @@ pub struct GovernedCodeModeSession {
 }
 
 impl GovernedCodeModeSession {
-    /// Opens the sandboxed executor session, starts background MCP discovery
-    /// from `HSM_MCP_SERVERS` (if configured), and composes the driver.
+    /// Opens the sandboxed executor session, stores dormant MCP discovery
+    /// configuration from `HSM_MCP_SERVERS` (if configured), and composes the
+    /// driver. MCP transports are not started by construction.
     ///
     /// # Errors
     ///

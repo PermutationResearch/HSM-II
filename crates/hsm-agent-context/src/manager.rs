@@ -69,26 +69,45 @@ impl Default for ContextConfig {
             tool_output_token_limit: 12_000,
             retained_message_token_budget: 64_000,
             min_preserved_recent_turns: 2,
-            contextual_markers: vec![
-                (
-                    "# AGENTS.md instructions".to_owned(),
-                    "</INSTRUCTIONS>".to_owned(),
-                ),
-                (
-                    "<environment_context>".to_owned(),
-                    "</environment_context>".to_owned(),
-                ),
-            ],
+            contextual_markers: contextual_markers(),
         }
     }
 }
 
 impl ContextConfig {
+    /// Conservative limits for a constrained embeddable process. Product
+    /// runtimes keep [`Default`] for compatibility; the native headless
+    /// adapter opts into this profile explicitly.
+    #[must_use]
+    pub fn minimal() -> Self {
+        Self {
+            context_window_tokens: 32_000,
+            compact_at_percent: 85,
+            tool_output_token_limit: 4_096,
+            retained_message_token_budget: 8_192,
+            min_preserved_recent_turns: 2,
+            contextual_markers: contextual_markers(),
+        }
+    }
+
     pub fn auto_compact_token_limit(&self) -> u64 {
         self.context_window_tokens
             .saturating_mul(self.compact_at_percent)
             / 100
     }
+}
+
+fn contextual_markers() -> Vec<(String, String)> {
+    vec![
+        (
+            "# AGENTS.md instructions".to_owned(),
+            "</INSTRUCTIONS>".to_owned(),
+        ),
+        (
+            "<environment_context>".to_owned(),
+            "</environment_context>".to_owned(),
+        ),
+    ]
 }
 
 /// Marker inventoried from the window a compaction would summarize. Kinds

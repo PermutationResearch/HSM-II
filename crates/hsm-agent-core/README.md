@@ -11,6 +11,7 @@ governance, HTTP, Console behavior, or Company OS state.
 | Type | Contract |
 |---|---|
 | `Agent`, `AgentBuilder` | Cheap cloneable command handle and driver construction |
+| `AgentRuntime` | Two-operation runtime seam: spawn the driver and create a lazy cancellation deadline |
 | `Prompt`, `Turn`, `TurnResult` | Accepted input, completion handle, and typed terminal result |
 | `TurnCancellation` | Per-turn capability observed by the driver and executor adapter |
 | `TurnExecutor` | The only seam implemented by transport/product adapters |
@@ -19,12 +20,17 @@ governance, HTTP, Console behavior, or Company OS state.
 | `EventSink`, `EventError` | Executor-facing typed event emission |
 
 The machine contract in `scripts/runtime-inventory-contract.mjs` freezes these
-thirteen public types and the four allowed direct dependencies (`serde`,
-`serde_json`, `thiserror`, and Tokio lifecycle primitives).
+fourteen public types and the six allowed direct dependencies (`serde`,
+`serde_json`, `thiserror`, `event-listener`, `futures-channel`, and
+`futures-util`). Tokio is a dev-only test executor here; the production Tokio
+adapter lives in `hsm-agent-runtime`.
 
 ## Lifecycle
 
-- `Agent::new(executor)` returns `(Agent, AgentEvents)` inside a Tokio runtime.
+- `Agent::new(executor, runtime)` returns a result-only agent with a true no-op
+  event sink. `AgentBuilder::with_events` opts an observing surface into the
+  ordered stream. `hsm-agent-runtime::TokioRuntime` is the canonical Tokio
+  adapter.
 - `Agent::prompt` validates and queues one turn, returning immediately after
   admission. Turns execute strictly in submission order.
 - Dropping a `Turn` abandons result interest without cancelling work.

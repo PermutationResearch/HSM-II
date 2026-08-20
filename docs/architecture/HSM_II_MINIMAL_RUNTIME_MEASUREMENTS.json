@@ -1,0 +1,109 @@
+{
+  "schema": "hsm.minimal-runtime.measurements.v3",
+  "measured_at": "2026-08-20",
+  "profile": "stripped hsm_agent release, arm64 macOS",
+  "measurement_command": "HSM_AGENT_STARTUP_TRACE=1 bash scripts/hsm-agent-minimal-measure.sh target/release/hsm_agent",
+  "source": {
+    "git_revision": "fe32f94e41066079b46ab974cdb7bfc3d8808028",
+    "git_dirty": true,
+    "release_graph_fingerprint": "23e3d64ed9930a0cb875f89a8ecc3d7153ef1044db3e22bd1f66808fcfe2eeae",
+    "binary_source_binding": "unverified",
+    "interpretation": "The command and direct-source fingerprint make measurements repeatable and changes detectable. Because the working tree is dirty, no build attestation cryptographically binds the source fingerprint to the binary digest."
+  },
+  "dependency": {
+    "command": "RUSTC_WRAPPER= cargo tree -p hsm-agent-cli --edges no-dev",
+    "workspace_packages": [
+      "hsm-agent-cli",
+      "hsm-agent-context",
+      "hsm-agent-core",
+      "hsm-agent-provider-http",
+      "hsm-agent-runtime",
+      "hsm-agent-tools with default-features=false",
+      "hsm-agent-transport"
+    ],
+    "transitive_external_provider_package": "reqwest 0.12.28 via hsm-agent-provider-http",
+    "forbidden_company_or_root_packages_observed": []
+  },
+  "line_counts": {
+    "tool": "pygount 3.1.0",
+    "release_source": {
+      "scope": "Rust source compiled by the release workspace graph, including context and the no-default tool ABI; cfg(test) modules embedded in src files remain counted",
+      "rust_files": 27,
+      "rust_code": 5767,
+      "rust_comment": 93
+    },
+    "optional_tool_features": {
+      "scope": "code mode, MCP configuration/protocol/host, deferred tool search, and web-search wire modules",
+      "rust_files": 6,
+      "rust_code": 2400,
+      "rust_comment": 81
+    }
+  },
+  "binary": {
+    "path": "target/release/hsm_agent",
+    "format": "Mach-O 64-bit executable arm64",
+    "sha256": "886a274ece214d324bd9e3b7b130739e6e520fddb20917948473e1c36ef7d69e",
+    "stripped": true,
+    "stripped_method": "Rust symbol scan after Cargo profile strip=symbols",
+    "bytes": 3836560,
+    "target_bytes": 12582912,
+    "status": "within default binary ceiling"
+  },
+  "cold_launch": {
+    "input_kind": "stdin",
+    "metric": "process-launch-to-input-acceptance",
+    "cache_state": "uncontrolled",
+    "samples": 5,
+    "launch_to_acceptance_ms": [
+      3.829,
+      3.704,
+      3.861,
+      3.681,
+      3.857
+    ],
+    "first_ms": 3.829,
+    "p95_ms": 3.861,
+    "target_p95_ms": 20,
+    "status": "met_for_this_run",
+    "interpretation": "Every sample launches a fresh process, but the loader/filesystem cache is not cleared."
+  },
+  "pre_input": {
+    "pid": 51888,
+    "ready_pid": 51888,
+    "pid_verified": true,
+    "command": "target/release/hsm_agent --provider-base-url http://127.0.0.1:1/v1 --model minimal-measure",
+    "rss_kib": 6448,
+    "threads": 1,
+    "rss_target_kib": 9216,
+    "status": "actual hsm_agent process is within baseline memory and single-thread targets"
+  },
+  "post_input_pre_provider": {
+    "pid": 51971,
+    "ready_pid": 51971,
+    "pid_verified": true,
+    "command": "target/release/hsm_agent --provider-base-url http://127.0.0.1:1/v1 --model minimal-measure",
+    "accepted_at": 1787213650.200830,
+    "ready_at": 1787213650.200839,
+    "marker_latency_ms": 0.009,
+    "rss_kib": 6480,
+    "threads": 1,
+    "rss_target_kib": 9216,
+    "status": "accepted stdin without provider, TLS, journal, tool, MCP, telemetry, or workspace initialization and remained within memory/thread targets"
+  },
+  "syscalls": {
+    "probe": "dtruss",
+    "status": "unavailable",
+    "reason": "macOS dtruss does not provide an unprivileged marker-bounded stdin startup proof",
+    "network_calls_before_input_acceptance": null,
+    "filesystem_mutation_calls_before_input_acceptance": null,
+    "unexpected_application_file_calls_before_input_acceptance": null,
+    "status_is_evidence": "No zero-syscall claim is made on macOS. Linux CI requires successful marker-bounded strace evidence before accepting the release gate."
+  },
+  "historical_context": {
+    "invalidated_rss_kib": 1488,
+    "invalidation_reason": "The older FIFO harness sampled a shell blocked before exec rather than hsm_agent.",
+    "older_generated_company_os_map": "not authoritative for this profile",
+    "unverified_counts": "historical only",
+    "current_truth_rule": "Rebuild and regenerate with scripts/hsm-agent-minimal-measure.sh before changing a release budget."
+  }
+}

@@ -16,6 +16,7 @@ members = [
     "crates/hsm-agent-cli",
     "crates/hsm-agent-context",
     "crates/hsm-agent-core",
+    "crates/hsm-agent-provider-http",
     "crates/hsm-agent-runtime",
     "crates/hsm-agent-tools",
     "crates/hsm-agent-tools-macros",
@@ -51,10 +52,11 @@ hsm-api-contract = { path = "crates/hsm-api-contract" }
 hsm-agent-context = { path = "crates/hsm-agent-context" }
 hsm-agent-core = { path = "crates/hsm-agent-core" }
 hsm-agent-runtime = { path = "crates/hsm-agent-runtime" }
-hsm-agent-tools = { path = "crates/hsm-agent-tools" }
+hsm-agent-tools = { path = "crates/hsm-agent-tools", features = ["full"] }
 hsm-agent-transport = { path = "crates/hsm-agent-transport" }
 hsm-core = { path = "crates/hsm-core" }
-hsm-extension-wasi-runtime = { path = "crates/hsm-extension-wasi-runtime" }
+hsm-extension-sdk = { path = "crates/hsm-extension-sdk" }
+hsm-extension-wasi-runtime = { path = "crates/hsm-extension-wasi-runtime", optional = true }
 hsm-hashline = { path = "crates/hsm-hashline" }
 
 # Async Runtime
@@ -182,6 +184,9 @@ otlp-telemetry = [
     "dep:tracing-opentelemetry",
 ]
 wasm-tools = ["dep:wasmtime"]
+# Governed in-process Component execution is an explicit Company OS feature.
+# The canonical minimal agent and default root composition do not link Wasmtime.
+wasi-plugins = ["dep:hsm-extension-wasi-runtime"]
 discord-gateway = ["dep:serenity"]
 telegram-gateway = ["dep:teloxide"]
 email-imap = ["dep:imap", "dep:mailparse"]
@@ -365,6 +370,12 @@ path = "src/bin/kb_builder.rs"
 # .dSYM instead of retaining objects. To step through variables in lldb for a
 # specific crate, override locally with:
 #   [profile.dev.package.<name>] debug = 2
+[profile.release]
+# Release artifacts are installation payloads, not linker/debug archives. Keep
+# symbols in separate debug builds and make every shipped native binary report
+# its real stripped size without a post-build mutation step.
+strip = "symbols"
+
 [profile.dev]
 debug = "line-tables-only"
 split-debuginfo = "packed"

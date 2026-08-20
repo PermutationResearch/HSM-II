@@ -214,11 +214,8 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
     /// embedder via [`CodeModeDriver::activated_definitions`].
     #[must_use]
     pub fn initial_definitions(&self, sources: &[(String, Option<String>)]) -> Vec<ToolDefinition> {
-        vec![
-            exec_definition(),
-            wait_definition(),
-            hsm_agent_tools::tool_search::tool_search_definition(sources),
-        ]
+        let tool_search = hsm_agent_tools::tool_search::tool_search_definition(sources);
+        vec![exec_definition(), wait_definition(), tool_search]
     }
 
     /// Definitions of deferred tools a search has activated.
@@ -518,6 +515,27 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                     );
                 }
             };
+            let invalid = if search.query.trim().is_empty() {
+                Some("query must not be empty")
+            } else if search.limit == Some(0) {
+                Some("limit must be greater than zero")
+            } else {
+                None
+            };
+            if let Some(message) = invalid {
+                if let Err(receipt_error) = self
+                    .receipt(cell_id, call_id, name, DispatchDecision::InvalidArguments)
+                    .await
+                {
+                    return evidence_failure(cell_id, call_id, &receipt_error);
+                }
+                return ToolResultMessage::new(
+                    cell_id,
+                    call_id,
+                    Value::String(format!("invalid tool_search arguments: {message}")),
+                    false,
+                );
+            }
             if let Err(error) = self
                 .receipt(cell_id, call_id, name, DispatchDecision::Admitted)
                 .await
@@ -1005,6 +1023,24 @@ mod tests {
         discovery
     }
 
+    struct CountingDiscoveryStarter(Arc<AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl super::super::mcp_discovery::McpDiscoveryStarter for CountingDiscoveryStarter {
+        async fn start(&self, discovery: &McpDiscovery) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            discovery.complete_server_metadata_only("drive", vec![drive_entry()]);
+        }
+    }
+
+    fn dormant_catalog_with_drive(starts: &Arc<AtomicUsize>) -> Arc<McpDiscovery> {
+        McpDiscovery::new_dormant(
+            1,
+            Duration::from_secs(5),
+            Arc::new(CountingDiscoveryStarter(Arc::clone(starts))),
+        )
+    }
+
     /// Discovery with the drive server connected through a scripted caller.
     fn catalog_with_connected_drive(is_error: bool) -> Arc<McpDiscovery> {
         connected_drive(ScriptedOutcome::Result { is_error })
@@ -1177,6 +1213,7 @@ mod tests {
     #[tokio::test]
     async fn tool_search_activates_and_the_activation_gate_holds() {
         let counter = Arc::new(AtomicUsize::new(0));
+        let starts = Arc::new(AtomicUsize::new(0));
         let mut host = FakeHost::scripted(&[
             // Before any search: the deferred tool is refused.
             json!({"type": "tool_call", "cell_id": 1, "id": 1,
@@ -1193,12 +1230,14 @@ mod tests {
             &mut host,
             allow_all,
             tools(&counter),
-            catalog_with_drive(),
+            dormant_catalog_with_drive(&starts),
             "session-1",
         );
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
         let outcome = driver.exec("search()").await;
         assert!(outcome.success);
         assert_eq!(outcome.nested_calls, 3);
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
         // The activation is visible to the embedder for prompt updates.
         assert_eq!(driver.activated_definitions().len(), 1);
         drop(driver);
@@ -1223,6 +1262,66 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("has no governed transport"));
+    }
+
+    #[tokio::test]
+    async fn prompt_inspection_direct_mcp_and_malformed_search_do_not_start_mcp() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let starts = Arc::new(AtomicUsize::new(0));
+        let mut host = FakeHost::scripted(&[
+            json!({"type": "tool_call", "cell_id": 1, "id": 1,
+                   "name": "mcp__drive__files_search", "input": {}}),
+            json!({"type": "tool_call", "cell_id": 1, "id": 2,
+                   "name": "tool_search", "input": {"unexpected": true}}),
+            json!({"type": "tool_call", "cell_id": 1, "id": 3,
+                   "name": "tool_search", "input": {"query": "  "}}),
+            json!({"type": "done", "cell_id": 1}),
+        ]);
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            dormant_catalog_with_drive(&starts),
+            "session-1",
+        );
+
+        let definitions = driver.initial_definitions(&[("drive".to_owned(), None)]);
+        assert_eq!(definitions.len(), 3);
+        assert!(definitions[2]
+            .description
+            .contains("start only on the first valid, explicitly admitted search"));
+        assert!(driver.activated_definitions().is_empty());
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
+
+        let outcome = driver.exec("inspect_only()").await;
+        assert!(outcome.success, "{}", outcome.output);
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn unreceipted_search_does_not_start_mcp() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let starts = Arc::new(AtomicUsize::new(0));
+        let mut host = FakeHost::scripted(&[
+            json!({"type": "tool_call", "cell_id": 1, "id": 1,
+                   "name": "tool_search", "input": {"query": "drive files"}}),
+            json!({"type": "done", "cell_id": 1}),
+        ]);
+        let mut driver = CodeModeDriver::new(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            dormant_catalog_with_drive(&starts),
+            "session-1",
+            Arc::new(RecordingReceipts {
+                fail: true,
+                ..RecordingReceipts::default()
+            }),
+        );
+
+        let outcome = driver.exec("search_without_evidence()").await;
+        assert!(outcome.success, "the host handles the refused tool result");
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -1347,6 +1446,7 @@ mod tests {
     #[tokio::test]
     async fn policy_denial_precedes_tool_search_and_deferred_mcp_branches() {
         let counter = Arc::new(AtomicUsize::new(0));
+        let starts = Arc::new(AtomicUsize::new(0));
         let receipts = Arc::new(RecordingReceipts::default());
         let mut host = FakeHost::scripted(&[
             json!({"type": "tool_call", "cell_id": 1, "id": 1,
@@ -1362,12 +1462,13 @@ mod tests {
             &mut host,
             deny,
             tools(&counter),
-            catalog_with_drive(),
+            dormant_catalog_with_drive(&starts),
             "session-1",
             receipts.clone(),
         );
         let outcome = driver.exec("audit()").await;
         assert!(outcome.success, "{}", outcome.output);
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
         assert!(driver.activated_definitions().is_empty());
         let seen = receipts.seen.lock().expect("receipts mutex");
         assert_eq!(seen.len(), 2);

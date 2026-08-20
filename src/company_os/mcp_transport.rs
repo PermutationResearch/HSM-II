@@ -55,7 +55,7 @@ use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 
-use super::mcp_discovery::{McpDiscovery, McpToolCaller};
+use super::mcp_discovery::{McpDiscovery, McpDiscoveryStarter, McpToolCaller};
 
 const CLIENT_NAME: &str = "hsm-company-os";
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -664,41 +664,69 @@ pub fn load_mcp_servers_from_env() -> Result<Option<McpRuntimeConfig>, String> {
     }
 }
 
-/// Builds the shared discovery state for a configuration and spawns one
-/// background connect task per server — upstream `Mcp::start`, under the
-/// governed transports. Failures surface through the discovery state.
+struct ConfiguredMcpStarter {
+    protocol_version: String,
+    servers: Vec<(String, McpServer)>,
+}
+
+#[async_trait]
+impl McpDiscoveryStarter for ConfiguredMcpStarter {
+    async fn start(&self, discovery: &McpDiscovery) {
+        let attempts = self.servers.iter().map(|(name, server_config)| {
+            let name = name.clone();
+            let server_config = server_config.clone();
+            let protocol_version = self.protocol_version.clone();
+            async move {
+                let connected = match server_config.transport() {
+                    McpTransport::Stdio { .. } => {
+                        connect_stdio(&name, &server_config, &protocol_version)
+                            .await
+                            .map(|(entries, connection)| {
+                                (entries, connection as Arc<dyn McpToolCaller>)
+                            })
+                    }
+                    McpTransport::StreamableHttp { .. } => {
+                        connect_http(&name, &server_config, &protocol_version)
+                            .await
+                            .map(|(entries, connection)| {
+                                (entries, connection as Arc<dyn McpToolCaller>)
+                            })
+                    }
+                };
+                (name, connected)
+            }
+        });
+        for (name, connected) in futures::future::join_all(attempts).await {
+            match connected {
+                Ok((entries, caller)) => {
+                    discovery.complete_server_connected(&name, entries, caller);
+                }
+                Err(error) => discovery.complete_server_failed(&name, error),
+            }
+        }
+    }
+}
+
+/// Builds dormant shared discovery state for a configuration. The first
+/// valid, admitted `tool_search` synchronously starts all configured servers
+/// through the governed transports; concurrent first searches share that
+/// single startup flight. Failures surface through the discovery state.
 #[must_use]
 pub fn spawn_discovery(config: &McpRuntimeConfig) -> Arc<McpDiscovery> {
-    let discovery = McpDiscovery::new(config.set.servers().len(), config.set.discovery_timeout());
-    for server in config.set.servers() {
-        let name = server.name.clone();
-        let server_config = server.config.clone();
-        let protocol_version = config.protocol_version.clone();
-        let shared = Arc::clone(&discovery);
-        drop(tokio::spawn(async move {
-            let connected = match server_config.transport() {
-                McpTransport::Stdio { .. } => {
-                    connect_stdio(&name, &server_config, &protocol_version)
-                        .await
-                        .map(|(entries, connection)| {
-                            (entries, connection as Arc<dyn McpToolCaller>)
-                        })
-                }
-                McpTransport::StreamableHttp { .. } => {
-                    connect_http(&name, &server_config, &protocol_version)
-                        .await
-                        .map(|(entries, connection)| {
-                            (entries, connection as Arc<dyn McpToolCaller>)
-                        })
-                }
-            };
-            match connected {
-                Ok((entries, caller)) => shared.complete_server_connected(&name, entries, caller),
-                Err(error) => shared.complete_server_failed(&name, error),
-            }
-        }));
-    }
-    discovery
+    let starter = ConfiguredMcpStarter {
+        protocol_version: config.protocol_version.clone(),
+        servers: config
+            .set
+            .servers()
+            .iter()
+            .map(|server| (server.name.clone(), server.config.clone()))
+            .collect(),
+    };
+    McpDiscovery::new_dormant(
+        config.set.servers().len(),
+        config.set.discovery_timeout(),
+        Arc::new(starter),
+    )
 }
 
 fn stringify(error: impl std::fmt::Display) -> String {
@@ -806,6 +834,7 @@ mod tests {
 
     #[derive(Default)]
     struct HttpFixtureState {
+        methods: Vec<String>,
         authorizations: Vec<String>,
         tenants: Vec<String>,
         session_ids: Vec<Option<String>>,
@@ -826,8 +855,10 @@ mod tests {
             body: String,
         ) -> axum::response::Response {
             let request: Value = serde_json::from_str(&body).unwrap();
+            let method = request["method"].as_str().unwrap_or_default().to_owned();
             {
                 let mut state = state.lock().unwrap();
+                state.methods.push(method.clone());
                 state.authorizations.push(
                     headers
                         .get("authorization")
@@ -856,12 +887,11 @@ mod tests {
                 )
                     .into_response();
             }
-            let method = request["method"].as_str().unwrap_or_default();
             if method == "notifications/initialized" {
                 return axum::http::StatusCode::ACCEPTED.into_response();
             }
             let id = request["id"].clone();
-            let result = match method {
+            let result = match method.as_str() {
                 "initialize" => json!({
                     "protocolVersion": request["params"]["protocolVersion"],
                     "capabilities": { "tools": {} },
@@ -905,6 +935,54 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         (address, server)
+    }
+
+    #[tokio::test]
+    async fn configured_discovery_stays_dormant_then_concurrent_search_starts_once() {
+        let state = Arc::new(Mutex::new(HttpFixtureState::default()));
+        let (address, _server) = http_fixture(Arc::clone(&state), false).await;
+        let set = McpBuilder::default()
+            .server(
+                "httpfix",
+                McpServer::http(format!("http://{address}/mcp"))
+                    .startup_timeout(Duration::from_secs(1)),
+            )
+            .build()
+            .expect("configuration");
+        let config = McpRuntimeConfig {
+            protocol_version: VERSION.to_owned(),
+            set,
+        };
+
+        let discovery = spawn_discovery(&config);
+        assert!(discovery.available_definitions().is_empty());
+        assert_eq!(discovery.pending_servers(), 1);
+
+        let observed_start = tokio::time::timeout(Duration::from_millis(100), async {
+            loop {
+                if !state.lock().unwrap().methods.is_empty() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(
+            observed_start.is_err(),
+            "construction and catalog inspection must not touch the MCP server"
+        );
+
+        let (first, second) = tokio::join!(
+            discovery.search("echo", None),
+            discovery.search("echo", None)
+        );
+        assert_eq!(first.unwrap().pending_servers, 0);
+        assert_eq!(second.unwrap().pending_servers, 0);
+        assert_eq!(
+            state.lock().unwrap().methods,
+            ["initialize", "notifications/initialized", "tools/list"],
+            "concurrent first searches must share one governed HTTP startup"
+        );
     }
 
     #[tokio::test]

@@ -33,6 +33,7 @@ use crate::{
         TransportError,
     },
     retry::{ProviderRetryPolicy, RecoveryCapability},
+    spill::{spill_tool_result, SpillStore},
 };
 
 /// Default attempt budget per model call, matching upstream's max attempts.
@@ -40,6 +41,22 @@ const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 const DEFAULT_MAX_MODEL_CALLS: u32 = 32;
 const MAX_TOOL_CALLS_PER_RESPONSE: usize = 64;
 const MAX_PROMPT_BYTES: usize = 1024 * 1024;
+const MINIMAL_MAX_MODEL_CALLS: u32 = 8;
+const MINIMAL_MAX_TOOL_CALLS_PER_RESPONSE: usize = 8;
+const MINIMAL_MAX_PROMPT_BYTES: usize = 256 * 1024;
+
+/// Controls whether model/tool payloads are copied into lifecycle events.
+///
+/// Compact events are the default for the minimal headless path: the provider
+/// still receives the complete request, but the event stream carries counts
+/// and sizes instead of a second copy of the prompt, tool schemas, and tool
+/// results. Full events remain available to ACP and diagnostic/replay hosts.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum EventDetail {
+    Compact,
+    #[default]
+    Full,
+}
 
 /// Durable high-water mark for provider model-call ids in one session.
 ///
@@ -120,10 +137,15 @@ where
     context: ContextManager,
     tools: Tools,
     tool_journal: Option<Arc<dyn ToolExecutionJournal>>,
+    spill_store: Option<Arc<dyn SpillStore>>,
+    spill_preview_bytes: usize,
     turn: u64,
     max_attempts: u32,
     max_model_calls: u32,
+    max_tool_calls_per_response: usize,
+    max_prompt_bytes: usize,
     recovery_capability: RecoveryCapability,
+    event_detail: EventDetail,
 }
 
 impl<S> ProviderTurnExecutor<S>
@@ -153,11 +175,35 @@ where
                 .build()
                 .expect("an empty tool registry is valid"),
             tool_journal: None,
+            spill_store: None,
+            spill_preview_bytes: 12 * 1024,
             turn: durable_cursor.last_allocated,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
             max_model_calls: DEFAULT_MAX_MODEL_CALLS,
+            max_tool_calls_per_response: MAX_TOOL_CALLS_PER_RESPONSE,
+            max_prompt_bytes: MAX_PROMPT_BYTES,
             recovery_capability: capability,
+            event_detail: EventDetail::default(),
         }
+    }
+
+    /// Selects the payload detail copied into lifecycle events.
+    #[must_use]
+    pub fn event_detail(mut self, detail: EventDetail) -> Self {
+        self.event_detail = detail;
+        self
+    }
+
+    /// Applies bounded defaults intended for the single-binary constrained
+    /// harness. The broader product path keeps [`Self::new`] compatibility
+    /// defaults and can opt into its own policy explicitly.
+    #[must_use]
+    pub fn minimal_limits(mut self) -> Self {
+        self.context = ContextManager::new(ContextConfig::minimal());
+        self.max_model_calls = MINIMAL_MAX_MODEL_CALLS;
+        self.max_tool_calls_per_response = MINIMAL_MAX_TOOL_CALLS_PER_RESPONSE;
+        self.max_prompt_bytes = MINIMAL_MAX_PROMPT_BYTES;
+        self
     }
 
     /// Replaces the context-management configuration (window size, caps).
@@ -197,6 +243,16 @@ where
         self
     }
 
+    /// Installs governed storage for oversized tool-result previews. The
+    /// complete result is journaled first, then persisted to this store before
+    /// the model receives a locator-bearing preview.
+    #[must_use]
+    pub fn spill_store(mut self, store: Arc<dyn SpillStore>, preview_bytes: usize) -> Self {
+        self.spill_store = Some(store);
+        self.spill_preview_bytes = preview_bytes;
+        self
+    }
+
     /// Overrides the per-call attempt budget.
     #[must_use]
     pub fn max_attempts(mut self, max_attempts: u32) -> Self {
@@ -209,6 +265,20 @@ where
     #[must_use]
     pub fn max_model_calls(mut self, max_model_calls: u32) -> Self {
         self.max_model_calls = max_model_calls.max(1);
+        self
+    }
+
+    /// Overrides the per-response model tool-call budget.
+    #[must_use]
+    pub fn max_tool_calls_per_response(mut self, maximum: usize) -> Self {
+        self.max_tool_calls_per_response = maximum.max(1);
+        self
+    }
+
+    /// Overrides the accepted prompt byte budget.
+    #[must_use]
+    pub fn max_prompt_bytes(mut self, maximum: usize) -> Self {
+        self.max_prompt_bytes = maximum.max(1);
         self
     }
 
@@ -296,9 +366,10 @@ where
                 "registered provider tools require a durable execution journal".to_owned(),
             ));
         }
-        if prompt.instruction.len() > MAX_PROMPT_BYTES {
+        if prompt.instruction.len() > self.max_prompt_bytes {
             return Err(AgentError::Turn(format!(
-                "prompt exceeds {MAX_PROMPT_BYTES} bytes"
+                "prompt exceeds {} bytes",
+                self.max_prompt_bytes
             )));
         }
         let mut pending_messages = vec![ChatMessage::text(ChatRole::User, &prompt.instruction)];
@@ -314,14 +385,13 @@ where
             // provider has consumed them.
             let trimmed = self.context.trim_tool_outputs_to_fit_window();
             if trimmed > 0 {
-                drop(events.emit(
-                    AgentEventKind::ModelCallStarted,
+                drop(events.emit_lazy(AgentEventKind::ModelCallStarted, || {
                     serde_json::json!({
                         "turn": self.turn,
                         "note": "context trim",
                         "tool_outputs_rewritten": trimmed,
-                    }),
-                ));
+                    })
+                }));
             }
             let attempt = ProviderAttempt {
                 messages: self.messages_for(&pending_messages),
@@ -332,14 +402,26 @@ where
                 max_attempts: self.max_attempts,
                 events: events.clone(),
             };
-            drop(events.emit(
-                AgentEventKind::ModelCallStarted,
-                serde_json::json!({
+            drop(events.emit_lazy(AgentEventKind::ModelCallStarted, || {
+                let mut model_started = serde_json::json!({
                     "turn": self.turn,
                     "model_call": model_call,
-                    "max_attempts": self.max_attempts
-                }),
-            ));
+                    "max_attempts": self.max_attempts,
+                    "event_detail": match self.event_detail {
+                        EventDetail::Compact => "compact",
+                        EventDetail::Full => "full",
+                    },
+                    "message_count": attempt.messages.len(),
+                    "tool_count": attempt.tools.len(),
+                });
+                if self.event_detail == EventDetail::Full {
+                    model_started["input"] = serde_json::json!({
+                        "messages": attempt.messages.clone(),
+                        "tools": attempt.tools.clone(),
+                    });
+                }
+                model_started
+            }));
             let outcome = self
                 .service
                 .ready()
@@ -350,23 +432,35 @@ where
             let response = match outcome {
                 Ok(response) => response,
                 Err(error) => {
-                    drop(events.emit(
-                        AgentEventKind::ModelCallFailed,
+                    drop(events.emit_lazy(AgentEventKind::ModelCallFailed, || {
                         serde_json::json!({
                             "turn": self.turn,
                             "model_call": model_call,
                             "error": error.message,
                             "reconciliation_required":
                                 matches!(error.boundary, BoundaryOutcome::Ambiguous),
-                        }),
-                    ));
+                        })
+                    }));
                     return Err(map_transport_error(error));
                 }
             };
-            drop(events.emit(
-                AgentEventKind::ModelCallCompleted,
-                serde_json::json!({ "turn": self.turn, "model_call": model_call }),
-            ));
+            drop(events.emit_lazy(AgentEventKind::ModelCallCompleted, || {
+                let mut model_completed = serde_json::json!({
+                    "turn": self.turn,
+                    "model_call": model_call,
+                    "event_detail": match self.event_detail {
+                        EventDetail::Compact => "compact",
+                        EventDetail::Full => "full",
+                    },
+                    "message_bytes": response.message.len(),
+                    "tool_call_count": response.tool_calls.len(),
+                    "total_tokens": response.total_tokens,
+                });
+                if self.event_detail == EventDetail::Full {
+                    model_completed["response"] = serde_json::json!(response.clone());
+                }
+                model_completed
+            }));
             self.context.update_reported_tokens(response.total_tokens);
 
             if response.tool_calls.is_empty() {
@@ -381,10 +475,11 @@ where
                 self.context.record_items(pending_transcript);
                 return Ok(response.message);
             }
-            if response.tool_calls.len() > MAX_TOOL_CALLS_PER_RESPONSE {
+            if response.tool_calls.len() > self.max_tool_calls_per_response {
                 return Err(AgentError::Turn(format!(
-                    "provider requested {} tools in one response; limit is {MAX_TOOL_CALLS_PER_RESPONSE}",
-                    response.tool_calls.len()
+                    "provider requested {} tools in one response; limit is {}",
+                    response.tool_calls.len(),
+                    self.max_tool_calls_per_response
                 )));
             }
 
@@ -400,14 +495,21 @@ where
                 if cancellation.is_cancelled() {
                     return Err(AgentError::Cancelled);
                 }
-                drop(events.emit(
-                    AgentEventKind::ToolCall,
-                    serde_json::json!({
+                drop(events.emit_lazy(AgentEventKind::ToolCall, || {
+                    let mut tool_call = serde_json::json!({
                         "call_id": call.id,
                         "name": call.name,
-                        "arguments": call.arguments,
-                    }),
-                ));
+                        "event_detail": match self.event_detail {
+                            EventDetail::Compact => "compact",
+                            EventDetail::Full => "full",
+                        },
+                        "argument_bytes": call.arguments.len(),
+                    });
+                    if self.event_detail == EventDetail::Full {
+                        tool_call["arguments"] = serde_json::json!(call.arguments.clone());
+                    }
+                    tool_call
+                }));
                 pending_transcript.push(TranscriptItem::ToolCall {
                     call_id: call.id.clone(),
                     name: call.name.clone(),
@@ -448,7 +550,28 @@ where
                                                 "tool result could not be journaled after execution: {error}"
                                             ))
                                         })?;
-                                    result
+                                    if let Some(store) = self.spill_store.as_ref() {
+                                        let spilled = spill_tool_result(
+                                            Arc::clone(store),
+                                            events.session_id(),
+                                            self.turn,
+                                            &call.id,
+                                            &result.output,
+                                            self.spill_preview_bytes,
+                                        )
+                                        .await
+                                        .map_err(|error| {
+                                            AgentError::ReconciliationRequired(format!(
+                                                "tool result spill could not be persisted: {error}"
+                                            ))
+                                        })?;
+                                        ToolExecution {
+                                            output: spilled.model_text(),
+                                            success: result.success,
+                                        }
+                                    } else {
+                                        result
+                                    }
                                 }
                                 ToolAdmission::Replay(result) => result,
                                 ToolAdmission::ReconciliationRequired(reason) => {
@@ -474,15 +597,22 @@ where
                 } else {
                     "failed"
                 };
-                drop(events.emit(
-                    AgentEventKind::ToolResult,
-                    serde_json::json!({
+                drop(events.emit_lazy(AgentEventKind::ToolResult, || {
+                    let mut tool_result = serde_json::json!({
                         "call_id": call.id,
                         "name": call.name,
                         "status": status,
-                        "result": execution.output,
-                    }),
-                ));
+                        "event_detail": match self.event_detail {
+                            EventDetail::Compact => "compact",
+                            EventDetail::Full => "full",
+                        },
+                        "result_bytes": execution.output.len(),
+                    });
+                    if self.event_detail == EventDetail::Full {
+                        tool_result["result"] = serde_json::json!(execution.output.clone());
+                    }
+                    tool_result
+                }));
                 pending_transcript.push(TranscriptItem::tool_output_text(
                     call.id.clone(),
                     execution.output.clone(),

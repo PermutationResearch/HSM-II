@@ -326,7 +326,7 @@ pub fn tool_search_definition(sources: &[(String, Option<String>)]) -> ToolDefin
         .collect::<Vec<_>>()
         .join("\n");
     let description = format!(
-        "# MCP tool discovery\n\nSearches deferred MCP tool metadata with BM25 and activates matching tools for Code Mode. MCP handshakes and tools/list run in the background when the agent starts. Search before using an MCP tool; returned names can be called as `tools[name](arguments)` in the same or a later exec cell.\n\nConfigured sources:\n{listed}"
+        "# MCP tool discovery\n\nSearches deferred MCP tool metadata with BM25 and activates matching tools for Code Mode. MCP handshakes and tools/list start only on the first valid, explicitly admitted search. Search before using an MCP tool; returned names can be called as `tools[name](arguments)` in the same or a later exec cell.\n\nConfigured sources:\n{listed}"
     );
     ToolDefinition::function(
         TOOL_SEARCH_NAME,
@@ -397,7 +397,10 @@ impl Bm25Index {
         let average_length = if document_lengths.is_empty() {
             0.0
         } else {
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "BM25 requires f64 ratios; an in-memory corpus cannot approach f64's exact integer limit"
+            )]
             {
                 document_lengths.iter().sum::<usize>() as f64 / document_lengths.len() as f64
             }
@@ -411,7 +414,10 @@ impl Bm25Index {
         }
     }
 
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "BM25 is defined over f64 values; in-memory document counts remain exactly representable"
+    )]
     fn score(&self, document: usize, query_terms: &[String]) -> f64 {
         let document_count = self.entries.len() as f64;
         let length = self.document_lengths[document] as f64;

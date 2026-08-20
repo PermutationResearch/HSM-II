@@ -125,23 +125,18 @@ pub struct ExtensionSessionDispatch {
     pub truncated: bool,
 }
 
-/// Token-aware admission used by every transport adapter before it delegates
-/// to one of the legacy typed dispatch functions below. The existing durable
-/// quota/trust checks remain in those functions; this check adds the
-/// server-minted universal-token binding at the outer host boundary.
-pub async fn authorize_token_for_host(
+/// Recheck the immutable host authority shared by lifecycle and effect
+/// dispatch. This remains scoped to Company OS adapters so callers cannot use
+/// successful identity verification as a substitute for a capability/resource
+/// check.
+pub(super) async fn authorize_token_identity_for_host(
     pool: &PgPool,
     context: super::extension_trust::CapabilityTokenContext,
     extension_row_id: Uuid,
     generation_epoch: i64,
     run_id: Uuid,
     token: &CapabilityToken,
-    required_capability: &str,
-    resource: &ExtensionResourceScope,
 ) -> Result<(), ExtensionDispatchError> {
-    resource
-        .validate()
-        .map_err(|error| ExtensionDispatchError::Refused(error.to_string()))?;
     if token.generation_epoch != generation_epoch
         || token.run_id != context.run_id
         || context.run_id != Some(run_id)
@@ -149,11 +144,6 @@ pub async fn authorize_token_for_host(
         return Err(ExtensionDispatchError::Refused(
             "capability token does not match the host generation/run context".into(),
         ));
-    }
-    if !token.grants_resource(required_capability, resource) {
-        return Err(ExtensionDispatchError::Refused(format!(
-            "capability token does not grant `{required_capability}` for the requested resource"
-        )));
     }
     let row_matches: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM company_extensions WHERE id=$1 AND company_id=$2 AND extension_id=$3 AND version=$4)",
@@ -172,6 +162,40 @@ pub async fn authorize_token_for_host(
     super::extension_trust::verify_capability_token(pool, context, token, Utc::now())
         .await
         .map_err(|error| ExtensionDispatchError::Refused(error.to_string()))
+}
+
+/// Token-aware admission used by every transport adapter before it delegates
+/// to one of the private typed dispatch helpers below. The existing durable
+/// quota/trust checks remain in those helpers; this check adds the
+/// server-minted universal-token and exact-resource binding at the outer host
+/// boundary.
+async fn authorize_token_for_host(
+    pool: &PgPool,
+    context: super::extension_trust::CapabilityTokenContext,
+    extension_row_id: Uuid,
+    generation_epoch: i64,
+    run_id: Uuid,
+    token: &CapabilityToken,
+    required_capability: &str,
+    resource: &ExtensionResourceScope,
+) -> Result<(), ExtensionDispatchError> {
+    resource
+        .validate()
+        .map_err(|error| ExtensionDispatchError::Refused(error.to_string()))?;
+    if !token.grants_resource(required_capability, resource) {
+        return Err(ExtensionDispatchError::Refused(format!(
+            "capability token does not grant `{required_capability}` for the requested resource"
+        )));
+    }
+    authorize_token_identity_for_host(
+        pool,
+        context,
+        extension_row_id,
+        generation_epoch,
+        run_id,
+        token,
+    )
+    .await
 }
 
 async fn wait_for_invocation_revocation(
@@ -217,7 +241,7 @@ async fn wait_for_invocation_revocation(
 /// Configure the durable invocation budget for one trusted extension run.
 /// Reconfiguration is explicit and replaces the remaining budget; callers
 /// must therefore keep this function behind the operator policy boundary.
-pub async fn configure_run_capability_quota(
+pub(super) async fn configure_run_capability_quota(
     pool: &PgPool,
     company_id: Uuid,
     extension_row_id: Uuid,
@@ -281,7 +305,7 @@ pub async fn configure_run_capability_quota(
     Ok(())
 }
 
-pub async fn configure_run_tool_quota(
+pub(super) async fn configure_run_tool_quota(
     pool: &PgPool,
     company_id: Uuid,
     extension_row_id: Uuid,
@@ -301,7 +325,7 @@ pub async fn configure_run_tool_quota(
     .await
 }
 
-pub async fn configure_run_exec_quota(
+pub(super) async fn configure_run_exec_quota(
     pool: &PgPool,
     company_id: Uuid,
     extension_row_id: Uuid,
@@ -322,7 +346,7 @@ pub async fn configure_run_exec_quota(
 }
 
 /// Dispatch one typed extension Tool request through the canonical registry.
-pub async fn dispatch_tool_request(
+async fn dispatch_tool_request(
     pool: &PgPool,
     registry: &mut ToolRegistry,
     company_id: Uuid,
@@ -569,7 +593,7 @@ pub async fn dispatch_tool_request_with_token(
 /// Dispatch one typed extension Exec request through the canonical sandbox
 /// ToolRegistry provider. The host owns the image, environment, network,
 /// filesystem mode, timeout, and output bound; extensions supply argv only.
-pub async fn dispatch_exec_request(
+async fn dispatch_exec_request(
     pool: &PgPool,
     registry: &mut ToolRegistry,
     company_id: Uuid,
@@ -776,7 +800,7 @@ pub async fn dispatch_exec_request(
 
 /// Read the active dialogue branch for the host-owned session. Extensions may
 /// choose only the bounded window size; they cannot name or traverse sessions.
-pub async fn dispatch_session_request(
+async fn dispatch_session_request(
     pool: &PgPool,
     company_id: Uuid,
     extension_row_id: Uuid,
@@ -946,7 +970,7 @@ pub async fn dispatch_session_request(
 /// Surface a typed UI prompt or event on the existing company governance
 /// workflow feed. Admission, the surfaced event, and completion commit in one
 /// transaction, so notifications cannot escape without durable authority.
-pub async fn dispatch_governance_request(
+async fn dispatch_governance_request(
     pool: &PgPool,
     company_id: Uuid,
     extension_row_id: Uuid,
@@ -1117,7 +1141,7 @@ pub async fn dispatch_governance_request(
 /// Dispatch guarded outbound HTTP with no ambient headers, credentials, or
 /// redirect following. The shared outbound client validates and pins DNS
 /// before durable quota admission, so SSRF refusal consumes no authority.
-pub async fn dispatch_http_request(
+async fn dispatch_http_request(
     pool: &PgPool,
     company_id: Uuid,
     extension_row_id: Uuid,

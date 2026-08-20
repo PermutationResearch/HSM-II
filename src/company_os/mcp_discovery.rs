@@ -37,7 +37,7 @@ use hsm_agent_tools::mcp_protocol::McpToolCallResult;
 use hsm_agent_tools::tool_search::{DeferredCatalog, DeferredToolEntry, SearchResponse};
 use hsm_agent_tools::ToolDefinition;
 use serde_json::{Map, Value};
-use tokio::sync::watch;
+use tokio::sync::{watch, OnceCell};
 
 /// A governed transport able to call one server's remote MCP tools.
 #[async_trait]
@@ -55,12 +55,22 @@ pub trait McpToolCaller: Send + Sync {
     ) -> Result<McpToolCallResult, String>;
 }
 
+/// One demand-started discovery operation. Implementations own the governed
+/// process/network transports and must report one completion per configured
+/// server into `discovery` before returning.
+#[async_trait]
+pub(crate) trait McpDiscoveryStarter: Send + Sync {
+    async fn start(&self, discovery: &McpDiscovery);
+}
+
 /// Shared async discovery state over the deferred catalog.
 pub struct McpDiscovery {
     catalog: Mutex<DeferredCatalog>,
     callers: Mutex<HashMap<String, Arc<dyn McpToolCaller>>>,
     remaining: watch::Sender<usize>,
     discovery_timeout: Duration,
+    starter: Option<Arc<dyn McpDiscoveryStarter>>,
+    started: OnceCell<()>,
 }
 
 impl McpDiscovery {
@@ -74,6 +84,28 @@ impl McpDiscovery {
             callers: Mutex::new(HashMap::new()),
             remaining,
             discovery_timeout,
+            starter: None,
+            started: OnceCell::new(),
+        })
+    }
+
+    /// Discovery state whose governed transports stay dormant until the
+    /// first valid search demand. [`OnceCell`] makes concurrent first searches
+    /// a synchronous single flight: one starts discovery and all await it.
+    #[must_use]
+    pub(crate) fn new_dormant(
+        server_count: usize,
+        discovery_timeout: Duration,
+        starter: Arc<dyn McpDiscoveryStarter>,
+    ) -> Arc<Self> {
+        let (remaining, _) = watch::channel(server_count);
+        Arc::new(Self {
+            catalog: Mutex::new(DeferredCatalog::new(server_count)),
+            callers: Mutex::new(HashMap::new()),
+            remaining,
+            discovery_timeout,
+            starter: Some(starter),
+            started: OnceCell::new(),
         })
     }
 
@@ -124,6 +156,15 @@ impl McpDiscovery {
         query: &str,
         limit: Option<usize>,
     ) -> Result<SearchResponse, String> {
+        // Validate before crossing the demand boundary. Invalid searches are
+        // refusals, not authority to launch processes or touch the network.
+        if query.trim().is_empty() {
+            return Err("query must not be empty".to_owned());
+        }
+        if limit == Some(0) {
+            return Err("limit must be greater than zero".to_owned());
+        }
+        self.ensure_started().await;
         self.wait_for_discovery().await;
         self.catalog().search(query, limit)
     }
@@ -173,6 +214,15 @@ impl McpDiscovery {
         drop(tokio::time::timeout(self.discovery_timeout, wait).await);
     }
 
+    async fn ensure_started(&self) {
+        let Some(starter) = &self.starter else {
+            return;
+        };
+        self.started
+            .get_or_init(|| async { starter.start(self).await })
+            .await;
+    }
+
     fn decrement(&self) {
         self.remaining.send_modify(|remaining| {
             *remaining = remaining.saturating_sub(1);
@@ -193,8 +243,10 @@ mod tests {
     use hsm_agent_tools::mcp_protocol::McpToolCallResult;
     use hsm_agent_tools::tool_search::{canonical_tool_name, DeferredToolEntry};
     use serde_json::{Map, Value};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
+    use tokio::sync::{Barrier, Notify};
 
     fn entry(server: &str, tool: &str) -> DeferredToolEntry {
         DeferredToolEntry::new(
@@ -223,6 +275,81 @@ mod tests {
                 text: format!("called:{remote_name}"),
             })
         }
+    }
+
+    struct ControlledStarter {
+        starts: Arc<AtomicUsize>,
+        entered: Arc<Barrier>,
+        release: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl McpDiscoveryStarter for ControlledStarter {
+        async fn start(&self, discovery: &McpDiscovery) {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            self.entered.wait().await;
+            self.release.notified().await;
+            discovery.complete_server_metadata_only("fixture", vec![entry("fixture", "echo")]);
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_first_searches_share_one_synchronous_startup() {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Notify::new());
+        let discovery = McpDiscovery::new_dormant(
+            1,
+            Duration::from_secs(5),
+            Arc::new(ControlledStarter {
+                starts: Arc::clone(&starts),
+                entered: Arc::clone(&entered),
+                release: Arc::clone(&release),
+            }),
+        );
+
+        let first_discovery = Arc::clone(&discovery);
+        let first = tokio::spawn(async move { first_discovery.search("echo", None).await });
+        entered.wait().await;
+        let second_discovery = Arc::clone(&discovery);
+        let second = tokio::spawn(async move { second_discovery.search("echo", None).await });
+        tokio::task::yield_now().await;
+
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        assert!(!first.is_finished(), "the initiating search awaits startup");
+        assert!(
+            !second.is_finished(),
+            "the concurrent search joins the flight"
+        );
+        release.notify_one();
+
+        assert_eq!(first.await.unwrap().unwrap().pending_servers, 0);
+        assert_eq!(second.await.unwrap().unwrap().pending_servers, 0);
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn invalid_search_does_not_start_dormant_discovery() {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let discovery = McpDiscovery::new_dormant(
+            1,
+            Duration::from_secs(5),
+            Arc::new(ControlledStarter {
+                starts: Arc::clone(&starts),
+                entered: Arc::new(Barrier::new(2)),
+                release: Arc::new(Notify::new()),
+            }),
+        );
+
+        assert_eq!(
+            discovery.search("  ", None).await.unwrap_err(),
+            "query must not be empty"
+        );
+        assert_eq!(
+            discovery.search("echo", Some(0)).await.unwrap_err(),
+            "limit must be greater than zero"
+        );
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

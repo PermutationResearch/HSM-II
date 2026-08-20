@@ -24,13 +24,22 @@
 //! oneshot, driver shutdown when every handle is dropped, and drop-safe result
 //! delivery (`drop(result.send(..))`).
 
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
 };
-use std::time::Duration;
 
-use tokio::sync::{mpsc, oneshot, Notify};
+use event_listener::Event;
+use futures_channel::{mpsc, oneshot};
+use futures_util::{
+    future::{select, Either},
+    pin_mut, SinkExt, StreamExt,
+};
 
 use crate::events::{AgentEvents, EventSink};
 
@@ -47,8 +56,8 @@ pub enum AgentError {
     TurnStopped,
     #[error("turn was cancelled")]
     Cancelled,
-    #[error("no Tokio runtime is active; the agent driver needs one to run")]
-    TokioRuntimeUnavailable,
+    #[error("agent runtime is unavailable: {0}")]
+    RuntimeUnavailable(String),
     #[error("turn failed: {0}")]
     Turn(String),
     /// The provider outcome of this turn is externally ambiguous and the
@@ -79,6 +88,16 @@ impl<T: Into<String>> From<T> for Prompt {
 #[non_exhaustive]
 pub struct TurnResult {
     pub final_message: String,
+}
+
+impl TurnResult {
+    /// Constructs a completed turn result for an executor implementation.
+    #[must_use]
+    pub fn new(final_message: impl Into<String>) -> Self {
+        Self {
+            final_message: final_message.into(),
+        }
+    }
 }
 
 /// Completion handle for an accepted turn.
@@ -117,6 +136,18 @@ impl Turn {
     pub async fn result(self) -> Result<TurnResult, AgentError> {
         self.result.await.map_err(|_| AgentError::TurnStopped)?
     }
+
+    /// Waits for the final result without consuming the completion handle.
+    ///
+    /// Runtime owners that keep a turn in an execution record use this form
+    /// so a cancelled caller can be dropped without abandoning the record
+    /// itself. The receiver is single-use; a second call after this method has
+    /// completed is not meaningful.
+    pub async fn wait(&mut self) -> Result<TurnResult, AgentError> {
+        (&mut self.result)
+            .await
+            .map_err(|_| AgentError::TurnStopped)?
+    }
 }
 
 /// Cloneable cancellation capability for one accepted turn.
@@ -127,7 +158,7 @@ impl Turn {
 #[derive(Clone)]
 pub struct TurnCancellation {
     cancelled: Arc<AtomicBool>,
-    notify: Arc<Notify>,
+    notify: Arc<Event>,
 }
 
 impl TurnCancellation {
@@ -140,14 +171,14 @@ impl TurnCancellation {
     pub fn new() -> Self {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
-            notify: Arc::new(Notify::new()),
+            notify: Arc::new(Event::new()),
         }
     }
 
     fn cancel(&self) -> bool {
         let first = !self.cancelled.swap(true, Ordering::AcqRel);
         if first {
-            self.notify.notify_waiters();
+            self.notify.notify(usize::MAX);
         }
         first
     }
@@ -160,7 +191,7 @@ impl TurnCancellation {
 
     /// Waits until cancellation is requested.
     pub async fn cancelled(&self) {
-        let notified = self.notify.notified();
+        let notified = self.notify.listen();
         if self.is_cancelled() {
             return;
         }
@@ -205,6 +236,25 @@ pub trait TurnExecutor: Send + 'static {
     ) -> impl std::future::Future<Output = Result<String, AgentError>> + Send;
 }
 
+/// Runtime operations required by the lifecycle driver.
+///
+/// The kernel owns ordering, cancellation, and terminal semantics. A concrete
+/// adapter owns task spawning and clocks. Keeping this two-method seam here
+/// lets the same lifecycle run on Tokio, another async executor, or an
+/// embedder-provided scheduler without linking any one runtime into the core.
+pub trait AgentRuntime: Clone + Send + 'static {
+    type Delay: Future<Output = ()> + Send + 'static;
+
+    /// Starts one owned driver future.
+    fn spawn(&self, future: DriverFuture) -> Result<(), AgentError>;
+
+    /// Creates a lazy delay used only for bounded cancellation cleanup.
+    fn delay(&self, duration: Duration) -> Self::Delay;
+}
+
+/// Type-erased driver future accepted by a runtime adapter.
+pub type DriverFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+
 enum Command {
     Prompt {
         prompt: Prompt,
@@ -220,13 +270,12 @@ pub struct Agent {
 }
 
 impl Agent {
-    /// Builds a running agent, returning its handle and ordered event stream.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AgentError::TokioRuntimeUnavailable`] outside a Tokio runtime.
-    pub fn new<E: TurnExecutor>(executor: E) -> Result<(Self, AgentEvents), AgentError> {
-        AgentBuilder::new(executor).build()
+    /// Builds a running agent on an explicit runtime adapter.
+    pub fn new<E: TurnExecutor, R: AgentRuntime>(
+        executor: E,
+        runtime: R,
+    ) -> Result<(Self, AgentEvents), AgentError> {
+        AgentBuilder::new(executor).build_on(runtime)
     }
 
     /// Starts configuring an agent.
@@ -248,8 +297,8 @@ impl Agent {
         }
         let (result, receiver) = oneshot::channel();
         let cancellation = TurnCancellation::new();
-        if self
-            .commands
+        let mut commands = self.commands.clone();
+        if commands
             .send(Command::Prompt {
                 prompt,
                 result,
@@ -271,6 +320,7 @@ impl Agent {
 pub struct AgentBuilder<E> {
     executor: E,
     session_id: Option<String>,
+    events_enabled: bool,
 }
 
 impl<E: TurnExecutor> AgentBuilder<E> {
@@ -279,6 +329,7 @@ impl<E: TurnExecutor> AgentBuilder<E> {
         Self {
             executor,
             session_id: None,
+            events_enabled: false,
         }
     }
 
@@ -289,41 +340,53 @@ impl<E: TurnExecutor> AgentBuilder<E> {
         self
     }
 
-    /// Spawns the driver and returns the prompt handle and event stream.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AgentError::TokioRuntimeUnavailable`] outside a Tokio runtime.
-    pub fn build(self) -> Result<(Agent, AgentEvents), AgentError> {
-        let runtime = tokio::runtime::Handle::try_current()
-            .map_err(|_| AgentError::TokioRuntimeUnavailable)?;
+    /// Enables the ordered event stream for an observing runtime surface.
+    /// Result-only agents keep the default no-op sink.
+    #[must_use]
+    pub fn with_events(mut self) -> Self {
+        self.events_enabled = true;
+        self
+    }
+
+    /// Spawns the driver through an explicit runtime adapter.
+    pub fn build_on<R: AgentRuntime>(self, runtime: R) -> Result<(Agent, AgentEvents), AgentError> {
         let session_id = self.session_id.unwrap_or_else(new_session_id);
-        let (events, event_stream) = EventSink::channel(session_id);
+        let (events, event_stream) = if self.events_enabled {
+            EventSink::channel(session_id)
+        } else {
+            EventSink::noop(session_id)
+        };
         let (commands, receiver) = mpsc::channel(COMMAND_CAPACITY);
-        drop(runtime.spawn(drive(receiver, events, self.executor)));
+        runtime.spawn(Box::pin(drive(
+            receiver,
+            events,
+            self.executor,
+            runtime.clone(),
+        )))?;
         Ok((Agent { commands }, event_stream))
     }
 }
 
 /// Drives queued turns strictly in order until every handle is dropped.
-async fn drive<E: TurnExecutor>(
+async fn drive<E: TurnExecutor, R: AgentRuntime>(
     mut commands: mpsc::Receiver<Command>,
     events: EventSink,
     mut executor: E,
+    runtime: R,
 ) {
     let mut turn_index = 0_u64;
     while let Some(Command::Prompt {
         prompt,
         result,
         cancellation,
-    }) = commands.recv().await
+    }) = commands.next().await
     {
         turn_index += 1;
         // Event emission failures are serialization bugs in payloads we build
         // ourselves; they must not take down the driver.
         drop(events.emit_lifecycle(
             crate::events::AgentEventKind::RunStarted,
-            serde_json::json!({ "turn": turn_index }),
+            || serde_json::json!({ "turn": turn_index }),
         ));
         let outcome = if cancellation.is_cancelled() {
             // A queued turn may be cancelled before the driver reaches it. Do
@@ -334,25 +397,23 @@ async fn drive<E: TurnExecutor>(
             let cancellation_drain_timeout = executor.cancellation_drain_timeout();
             let executor_cancellation = cancellation.clone();
             let execution = executor.execute(prompt, &events, executor_cancellation);
-            tokio::pin!(execution);
-            tokio::select! {
-                biased;
-                () = cancellation.cancelled() => {
+            let cancelled = cancellation.cancelled();
+            pin_mut!(execution, cancelled);
+            match select(cancelled, execution).await {
+                Either::Left(((), execution)) => {
                     // Preserve cancellation as the typed outcome, but give an
                     // executor that observes its capability a bounded chance
                     // to terminate/reap owned children before its future is
                     // dropped. Non-cooperative executors still stop at the
                     // deadline.
                     if !cancellation_drain_timeout.is_zero() {
-                        let _ = tokio::time::timeout(
-                            cancellation_drain_timeout,
-                            &mut execution,
-                        )
-                        .await;
+                        let delay = runtime.delay(cancellation_drain_timeout);
+                        pin_mut!(delay);
+                        let _ = select(execution, delay).await;
                     }
                     Err(AgentError::Cancelled)
-                },
-                result = &mut execution => {
+                }
+                Either::Right((result, _cancelled)) => {
                     result.map(|final_message| TurnResult { final_message })
                 }
             }
@@ -360,16 +421,16 @@ async fn drive<E: TurnExecutor>(
         match &outcome {
             Ok(turn) => drop(events.emit_lifecycle(
                 crate::events::AgentEventKind::RunCompleted,
-                serde_json::json!({ "turn": turn_index, "final_message": turn.final_message }),
+                || serde_json::json!({ "turn": turn_index, "final_message": turn.final_message }),
             )),
             Err(error) => {
                 drop(events.emit_lifecycle(
                     crate::events::AgentEventKind::RunError,
-                    serde_json::json!({ "turn": turn_index, "error": error.to_string() }),
+                    || serde_json::json!({ "turn": turn_index, "error": error.to_string() }),
                 ));
                 drop(events.emit_lifecycle(
                     crate::events::AgentEventKind::RunFailed,
-                    serde_json::json!({ "turn": turn_index, "error": error.to_string() }),
+                    || serde_json::json!({ "turn": turn_index, "error": error.to_string() }),
                 ));
             }
         }
@@ -391,14 +452,71 @@ fn new_session_id() -> String {
 mod tests {
     use std::sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc,
+        Arc, Mutex,
     };
     use std::time::Duration;
 
     use tokio::sync::Notify;
 
-    use super::{Agent, AgentError, Prompt, TurnCancellation, TurnExecutor};
+    use super::{
+        Agent, AgentError, AgentRuntime, DriverFuture, Prompt, TurnCancellation, TurnExecutor,
+    };
     use crate::events::{AgentEventKind, EventSink};
+
+    #[derive(Clone)]
+    struct TokioTestRuntime(tokio::runtime::Handle);
+
+    impl AgentRuntime for TokioTestRuntime {
+        type Delay = tokio::time::Sleep;
+
+        fn spawn(&self, future: DriverFuture) -> Result<(), AgentError> {
+            drop(self.0.spawn(future));
+            Ok(())
+        }
+
+        fn delay(&self, duration: Duration) -> Self::Delay {
+            tokio::time::sleep(duration)
+        }
+    }
+
+    fn test_runtime() -> TokioTestRuntime {
+        TokioTestRuntime(tokio::runtime::Handle::current())
+    }
+
+    fn test_agent<E: TurnExecutor>(executor: E) -> (Agent, crate::events::AgentEvents) {
+        Agent::new(executor, test_runtime()).unwrap()
+    }
+
+    fn test_observed_agent<E: TurnExecutor>(executor: E) -> (Agent, crate::events::AgentEvents) {
+        Agent::builder(executor)
+            .with_events()
+            .build_on(test_runtime())
+            .unwrap()
+    }
+
+    #[derive(Clone, Default)]
+    struct ManualRuntime(Arc<Mutex<Option<DriverFuture>>>);
+
+    impl ManualRuntime {
+        fn run(&self) {
+            let driver = self.0.lock().unwrap().take().expect("stored driver");
+            futures_executor::block_on(driver);
+        }
+    }
+
+    impl AgentRuntime for ManualRuntime {
+        type Delay = std::future::Ready<()>;
+
+        fn spawn(&self, future: DriverFuture) -> Result<(), AgentError> {
+            let previous = self.0.lock().unwrap().replace(future);
+            assert!(previous.is_none(), "one driver per manual runtime");
+            Ok(())
+        }
+
+        fn delay(&self, _: Duration) -> Self::Delay {
+            std::future::ready(())
+        }
+    }
 
     struct Echo;
 
@@ -410,9 +528,9 @@ mod tests {
             _: TurnCancellation,
         ) -> Result<String, AgentError> {
             events
-                .emit(
+                .emit_lazy(
                     AgentEventKind::AssistantMessage,
-                    serde_json::json!({ "text": prompt.instruction }),
+                    || serde_json::json!({ "text": prompt.instruction }),
                 )
                 .unwrap();
             Ok(format!("echo: {}", prompt.instruction))
@@ -449,14 +567,29 @@ mod tests {
 
     #[tokio::test]
     async fn prompt_returns_immediately_and_result_resolves() {
-        let (agent, _events) = Agent::new(Echo).unwrap();
+        let (agent, _events) = test_agent(Echo);
         let turn = agent.prompt("hello").await.unwrap();
         assert_eq!(turn.result().await.unwrap().final_message, "echo: hello");
     }
 
+    #[test]
+    fn core_driver_runs_without_a_tokio_runtime() {
+        let runtime = ManualRuntime::default();
+        let (agent, _events) = Agent::new(Echo, runtime.clone()).unwrap();
+        let turn = futures_executor::block_on(agent.prompt("portable")).unwrap();
+        drop(agent);
+        runtime.run();
+        assert_eq!(
+            futures_executor::block_on(turn.result())
+                .unwrap()
+                .final_message,
+            "echo: portable"
+        );
+    }
+
     #[tokio::test]
     async fn empty_prompt_is_rejected_before_enqueue() {
-        let (agent, _events) = Agent::new(Echo).unwrap();
+        let (agent, _events) = test_agent(Echo);
         assert!(matches!(
             agent.prompt("").await,
             Err(AgentError::EmptyPrompt)
@@ -466,7 +599,7 @@ mod tests {
     #[tokio::test]
     async fn turns_execute_strictly_in_submission_order() {
         let counter = Arc::new(AtomicU64::new(0));
-        let (agent, _events) = Agent::new(Sequencer(Arc::clone(&counter))).unwrap();
+        let (agent, _events) = test_agent(Sequencer(Arc::clone(&counter)));
         let first = agent.prompt("a").await.unwrap();
         let second = agent.prompt("b").await.unwrap();
         let third = agent.prompt("c").await.unwrap();
@@ -477,7 +610,7 @@ mod tests {
 
     #[tokio::test]
     async fn executor_failure_resolves_the_turn_and_keeps_the_driver_alive() {
-        let (agent, _events) = Agent::new(Failing).unwrap();
+        let (agent, _events) = test_agent(Failing);
         let turn = agent.prompt("x").await.unwrap();
         assert!(matches!(turn.result().await, Err(AgentError::Turn(_))));
         // Driver must still accept the next prompt after a failed turn.
@@ -487,7 +620,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_turn_emits_run_error_before_the_failed_terminal() {
-        let (agent, mut events) = Agent::new(Failing).unwrap();
+        let (agent, mut events) = test_observed_agent(Failing);
         assert!(agent.prompt("fail").await.unwrap().result().await.is_err());
         let kinds = [
             events.recv().await.unwrap().kind,
@@ -506,7 +639,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_all_handles_stops_the_driver() {
-        let (agent, mut events) = Agent::new(Echo).unwrap();
+        let (agent, mut events) = test_observed_agent(Echo);
         let clone = agent.clone();
         drop(agent);
         drop(clone);
@@ -517,7 +650,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_the_event_stream_does_not_break_turns() {
-        let (agent, events) = Agent::new(Echo).unwrap();
+        let (agent, events) = test_observed_agent(Echo);
         drop(events);
         let turn = agent.prompt("still works").await.unwrap();
         assert_eq!(
@@ -528,7 +661,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_the_turn_handle_does_not_stop_the_driver() {
-        let (agent, _events) = Agent::new(Echo).unwrap();
+        let (agent, _events) = test_agent(Echo);
         drop(agent.prompt("abandoned").await.unwrap());
         let turn = agent.prompt("next").await.unwrap();
         assert_eq!(turn.result().await.unwrap().final_message, "echo: next");
@@ -557,6 +690,35 @@ mod tests {
         cleaned: Arc<AtomicBool>,
     }
 
+    struct SimultaneouslyReady {
+        started: Arc<Notify>,
+        ready: Arc<AtomicBool>,
+        completed: Arc<AtomicBool>,
+    }
+
+    impl TurnExecutor for SimultaneouslyReady {
+        async fn execute(
+            &mut self,
+            _: Prompt,
+            _: &EventSink,
+            _: TurnCancellation,
+        ) -> Result<String, AgentError> {
+            let started = Arc::clone(&self.started);
+            let ready = Arc::clone(&self.ready);
+            let completed = Arc::clone(&self.completed);
+            std::future::poll_fn(move |_| {
+                started.notify_one();
+                if ready.load(Ordering::SeqCst) {
+                    completed.store(true, Ordering::SeqCst);
+                    std::task::Poll::Ready(Ok("completed".to_owned()))
+                } else {
+                    std::task::Poll::Pending
+                }
+            })
+            .await
+        }
+    }
+
     impl TurnExecutor for CleanupAware {
         fn cancellation_drain_timeout(&self) -> Duration {
             Duration::from_millis(100)
@@ -580,11 +742,10 @@ mod tests {
     async fn cancellation_gives_aware_executor_bounded_cleanup_grace() {
         let started = Arc::new(Notify::new());
         let cleaned = Arc::new(AtomicBool::new(false));
-        let (agent, _events) = Agent::new(CleanupAware {
+        let (agent, _events) = test_agent(CleanupAware {
             started: Arc::clone(&started),
             cleaned: Arc::clone(&cleaned),
-        })
-        .unwrap();
+        });
         let turn = agent.prompt("cleanup").await.unwrap();
         started.notified().await;
 
@@ -594,9 +755,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancellation_wins_when_execution_is_simultaneously_ready() {
+        let started = Arc::new(Notify::new());
+        let ready = Arc::new(AtomicBool::new(false));
+        let completed = Arc::new(AtomicBool::new(false));
+        let (agent, _events) = test_agent(SimultaneouslyReady {
+            started: Arc::clone(&started),
+            ready: Arc::clone(&ready),
+            completed: Arc::clone(&completed),
+        });
+        let turn = agent.prompt("race").await.unwrap();
+        started.notified().await;
+        ready.store(true, Ordering::SeqCst);
+        assert!(turn.cancel());
+        assert!(matches!(turn.result().await, Err(AgentError::Cancelled)));
+        assert!(
+            !completed.load(Ordering::SeqCst),
+            "execution must not win a poll where cancellation was already ready"
+        );
+    }
+
+    #[tokio::test]
     async fn cancellation_stops_active_and_queued_turns_without_polling_queued_work() {
         let calls = Arc::new(AtomicU64::new(0));
-        let (agent, _events) = Agent::new(FirstTurnBlocks(Arc::clone(&calls))).unwrap();
+        let (agent, _events) = test_agent(FirstTurnBlocks(Arc::clone(&calls)));
         let active = agent.prompt("block").await.unwrap();
         while calls.load(Ordering::SeqCst) == 0 {
             tokio::task::yield_now().await;
@@ -620,7 +802,8 @@ mod tests {
     async fn driver_emits_lifecycle_events_around_executor_events() {
         let (agent, mut events) = Agent::builder(Echo)
             .session_id("pinned-session")
-            .build()
+            .with_events()
+            .build_on(test_runtime())
             .unwrap();
         let turn = agent.prompt("hi").await.unwrap();
         turn.result().await.unwrap();
@@ -645,11 +828,28 @@ mod tests {
         );
     }
 
+    #[derive(Clone)]
+    struct RejectRuntime;
+
+    impl AgentRuntime for RejectRuntime {
+        type Delay = std::future::Ready<()>;
+
+        fn spawn(&self, _: DriverFuture) -> Result<(), AgentError> {
+            Err(AgentError::RuntimeUnavailable(
+                "test adapter refused".into(),
+            ))
+        }
+
+        fn delay(&self, _: Duration) -> Self::Delay {
+            std::future::ready(())
+        }
+    }
+
     #[test]
-    fn build_outside_a_runtime_fails_cleanly() {
+    fn runtime_adapter_startup_failure_is_propagated() {
         assert!(matches!(
-            Agent::new(Echo),
-            Err(AgentError::TokioRuntimeUnavailable)
+            Agent::new(Echo, RejectRuntime),
+            Err(AgentError::RuntimeUnavailable(_))
         ));
     }
 }

@@ -23,15 +23,103 @@
 //! [`AcpAgent::agent_message_chunk`] updates along the way).
 //!
 //! Capabilities are advertised honestly: text-only prompts (no
-//! image/audio/embedded-context), no session loading, no auth methods —
-//! each flips on only when the corresponding runtime surface exists.
+//! image/audio/embedded-context), no session loading, and explicit
+//! company-principal authentication metadata. Each capability flips on only
+//! when the corresponding runtime surface exists.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use serde_json::{json, Value};
 
 /// The one protocol version this agent supports.
 pub const ACP_PROTOCOL_VERSION: u64 = 1;
+
+/// Company OS capability scopes understood by the ACP adapter.
+///
+/// The host constructs [`AcpAuthorization`] only after it has authenticated a
+/// company-bound principal through the normal Company OS admission path. The
+/// protocol layer merely carries the resulting decision; it never treats a
+/// client-supplied scope as authority.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum AcpScope {
+    Tasks,
+    Tools,
+    WorkspaceFiles,
+}
+
+impl AcpScope {
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Tasks => "company_os:tasks",
+            Self::Tools => "company_os:tools",
+            Self::WorkspaceFiles => "company_os:workspace_files",
+        }
+    }
+}
+
+/// Authority already verified by the embedding host.
+///
+/// This object deliberately has no token field. Secrets stay in the host's
+/// authenticated transport and never enter ACP state, receipts, or process
+/// arguments. An empty authorization is the default, so an accidentally
+/// unconfigured adapter cannot open an agent session.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AcpAuthorization {
+    company_id: String,
+    principal: String,
+    scopes: BTreeSet<AcpScope>,
+}
+
+impl AcpAuthorization {
+    /// Creates an authorization result for a host that has already verified
+    /// the principal and its company-scoped delegations.
+    pub fn verified(
+        company_id: impl Into<String>,
+        principal: impl Into<String>,
+        scopes: impl IntoIterator<Item = AcpScope>,
+    ) -> Result<Self, String> {
+        let company_id = company_id.into();
+        let principal = principal.into();
+        if company_id.trim().is_empty() || principal.trim().is_empty() {
+            return Err("verified ACP authorization requires company and principal".into());
+        }
+        Ok(Self {
+            company_id,
+            principal,
+            scopes: scopes.into_iter().collect(),
+        })
+    }
+
+    /// A safe default for an adapter that has not completed host admission.
+    #[must_use]
+    pub fn deny_all() -> Self {
+        Self {
+            company_id: String::new(),
+            principal: String::new(),
+            scopes: BTreeSet::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn company_id(&self) -> &str {
+        &self.company_id
+    }
+
+    #[must_use]
+    pub fn principal(&self) -> &str {
+        &self.principal
+    }
+
+    pub fn scopes(&self) -> impl Iterator<Item = AcpScope> + '_ {
+        self.scopes.iter().copied()
+    }
+
+    #[must_use]
+    pub fn allows(&self, scope: AcpScope) -> bool {
+        self.scopes.contains(&scope)
+    }
+}
 
 /// Terminal outcome of one prompt turn (spec `stopReason`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +153,7 @@ pub enum AcpAction {
     StartPrompt {
         request_id: Value,
         session_id: String,
+        governance_scope: AcpScope,
         /// Concatenated text of the prompt's text blocks, in order.
         prompt_text: String,
         /// The session's working directory from `session/new`.
@@ -81,6 +170,7 @@ pub enum AcpAction {
 
 struct SessionState {
     cwd: String,
+    governance_scope: AcpScope,
     prompt_in_flight: bool,
 }
 
@@ -89,18 +179,35 @@ pub struct AcpAgent {
     agent_name: String,
     agent_version: String,
     initialized: bool,
+    authorization: AcpAuthorization,
     sessions: HashMap<String, SessionState>,
 }
 
 impl AcpAgent {
     #[must_use]
     pub fn new(agent_name: impl Into<String>, agent_version: impl Into<String>) -> Self {
+        Self::with_authorization(agent_name, agent_version, AcpAuthorization::deny_all())
+    }
+
+    /// Builds an ACP agent with host-verified, company-scoped authority.
+    #[must_use]
+    pub fn with_authorization(
+        agent_name: impl Into<String>,
+        agent_version: impl Into<String>,
+        authorization: AcpAuthorization,
+    ) -> Self {
         Self {
             agent_name: agent_name.into(),
             agent_version: agent_version.into(),
             initialized: false,
+            authorization,
             sessions: HashMap::new(),
         }
+    }
+
+    #[must_use]
+    pub fn authorization(&self) -> &AcpAuthorization {
+        &self.authorization
     }
 
     /// Handles one client JSON-RPC message. Every malformed or out-of-order
@@ -181,7 +288,12 @@ impl AcpAgent {
                     "name": self.agent_name,
                     "version": self.agent_version,
                 },
-                "authMethods": [],
+                "authMethods": ["company_principal_token"],
+                "_hsm": {
+                    "companyId": self.authorization.company_id,
+                    "principal": self.authorization.principal,
+                    "scopes": self.authorization.scopes().map(AcpScope::slug).collect::<Vec<_>>(),
+                },
             },
         }))
     }
@@ -194,6 +306,9 @@ impl AcpAgent {
     ) -> AcpAction {
         if !self.initialized {
             return AcpAction::Respond(error_response(id, -32002, "session/new before initialize"));
+        }
+        if !self.authorization.allows(AcpScope::Tasks) {
+            return AcpAction::Respond(authorization_error(id, AcpScope::Tasks));
         }
         let Some(cwd) = params
             .get("cwd")
@@ -211,6 +326,7 @@ impl AcpAgent {
             session_id.clone(),
             SessionState {
                 cwd: cwd.to_owned(),
+                governance_scope: AcpScope::Tasks,
                 prompt_in_flight: false,
             },
         );
@@ -228,6 +344,9 @@ impl AcpAgent {
                 -32002,
                 "session/prompt before initialize",
             ));
+        }
+        if !self.authorization.allows(AcpScope::Tasks) {
+            return AcpAction::Respond(authorization_error(id, AcpScope::Tasks));
         }
         let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
             return AcpAction::Respond(error_response(
@@ -274,12 +393,18 @@ impl AcpAgent {
         AcpAction::StartPrompt {
             request_id: id,
             session_id: session_id.to_owned(),
+            governance_scope: session.governance_scope,
             prompt_text,
             cwd: session.cwd.clone(),
         }
     }
 
     fn session_cancel(&mut self, params: &Value) -> AcpAction {
+        if !self.authorization.allows(AcpScope::Tasks) {
+            // `session/cancel` is a notification. Refusing it without a
+            // response is the JSON-RPC-safe fail-closed behaviour.
+            return AcpAction::None;
+        }
         let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
             return AcpAction::None;
         };
@@ -303,6 +428,25 @@ impl AcpAgent {
                 "update": {
                     "sessionUpdate": "agent_message_chunk",
                     "content": { "type": "text", "text": text },
+                },
+            },
+        })
+    }
+
+    /// Additive Company OS viewport event carried over ACP. The event has
+    /// already been sanitized by the authenticated host/runtime boundary;
+    /// clients that do not understand the extension safely ignore it.
+    #[must_use]
+    pub fn company_os_event(&self, session_id: &str, event: Value) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": session_id,
+                "update": {
+                    "sessionUpdate": "company_os_event",
+                    "event": event,
+                    "_meta": { "schema": "company_os.viewport_event.v1" },
                 },
             },
         })
@@ -335,12 +479,36 @@ fn error_response(id: Value, code: i64, message: &str) -> Value {
     })
 }
 
+fn authorization_error(id: Value, scope: AcpScope) -> Value {
+    error_response(
+        id,
+        -32003,
+        &format!(
+            "authorization required: verified principal lacks required scope {}",
+            scope.slug()
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn authorized_agent() -> AcpAgent {
+        AcpAgent::with_authorization(
+            "hsm-agent",
+            "0.1.0",
+            AcpAuthorization::verified(
+                "company-test",
+                "agent-test",
+                [AcpScope::Tasks, AcpScope::Tools, AcpScope::WorkspaceFiles],
+            )
+            .unwrap(),
+        )
+    }
+
     fn initialized() -> AcpAgent {
-        let mut agent = AcpAgent::new("hsm-agent", "0.1.0");
+        let mut agent = authorized_agent();
         agent.handle(
             &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
                     "params": {"protocolVersion": ACP_PROTOCOL_VERSION,
@@ -366,7 +534,7 @@ mod tests {
 
     #[test]
     fn initialize_echoes_a_supported_version_and_advertises_honest_capabilities() {
-        let mut agent = AcpAgent::new("hsm-agent", "0.1.0");
+        let mut agent = authorized_agent();
         let AcpAction::Respond(response) = agent.handle(
             &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
                     "params": {"protocolVersion": 1}}),
@@ -378,12 +546,16 @@ mod tests {
         let capabilities = &response["result"]["agentCapabilities"];
         assert_eq!(capabilities["loadSession"], false);
         assert_eq!(capabilities["promptCapabilities"]["image"], false);
-        assert_eq!(response["result"]["authMethods"], json!([]));
+        assert_eq!(
+            response["result"]["authMethods"],
+            json!(["company_principal_token"])
+        );
+        assert_eq!(response["result"]["_hsm"]["companyId"], "company-test");
     }
 
     #[test]
     fn an_unsupported_version_gets_the_latest_supported_not_an_error() {
-        let mut agent = AcpAgent::new("hsm-agent", "0.1.0");
+        let mut agent = authorized_agent();
         let AcpAction::Respond(response) = agent.handle(
             &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
                     "params": {"protocolVersion": 99}}),
@@ -410,6 +582,7 @@ mod tests {
         let AcpAction::StartPrompt {
             request_id,
             session_id,
+            governance_scope: _,
             prompt_text,
             cwd,
         } = action
@@ -424,6 +597,19 @@ mod tests {
         assert_eq!(
             chunk["params"]["update"]["sessionUpdate"],
             "agent_message_chunk"
+        );
+
+        let trace = agent.company_os_event(
+            &session_id,
+            json!({"type":"trace","label":"Checking evidence"}),
+        );
+        assert_eq!(
+            trace["params"]["update"]["sessionUpdate"],
+            "company_os_event"
+        );
+        assert_eq!(
+            trace["params"]["update"]["_meta"]["schema"],
+            "company_os.viewport_event.v1"
         );
         assert_eq!(chunk["params"]["update"]["content"]["type"], "text");
 
@@ -504,7 +690,7 @@ mod tests {
 
     #[test]
     fn ordering_unknown_methods_and_malformed_messages_yield_jsonrpc_errors() {
-        let mut agent = AcpAgent::new("hsm-agent", "0.1.0");
+        let mut agent = authorized_agent();
         // session/new before initialize.
         let AcpAction::Respond(early) = agent.handle(
             &json!({"jsonrpc": "2.0", "id": 1, "method": "session/new",
@@ -538,5 +724,44 @@ mod tests {
             ),
             AcpAction::None
         );
+    }
+
+    #[test]
+    fn an_unconfigured_adapter_denies_session_authority() {
+        let mut agent = AcpAgent::new("hsm-agent", "0.1.0");
+        let _ = agent.handle(
+            &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                    "params": {"protocolVersion": ACP_PROTOCOL_VERSION}}),
+            || unreachable!(),
+        );
+        let AcpAction::Respond(response) = agent.handle(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "session/new",
+                    "params": {"cwd": "/workspace"}}),
+            || unreachable!(),
+        ) else {
+            panic!("unauthorized session must produce a response");
+        };
+        assert_eq!(response["error"]["code"], -32003);
+        assert!(response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("company_os:tasks"));
+    }
+
+    #[test]
+    fn a_prompt_action_carries_the_verified_session_scope() {
+        let (mut agent, session_id) = with_session();
+        let AcpAction::StartPrompt {
+            governance_scope, ..
+        } = agent.handle(
+            &json!({"jsonrpc": "2.0", "id": 2, "method": "session/prompt",
+                    "params": {"sessionId": session_id,
+                               "prompt": [{"type": "text", "text": "go"}]}}),
+            || unreachable!(),
+        )
+        else {
+            panic!("prompt must be admitted");
+        };
+        assert_eq!(governance_scope, AcpScope::Tasks);
     }
 }

@@ -40,7 +40,7 @@ impl BlockingAgent {
             .map_err(|error| format!("blocking agent runtime failed: {error}"))?;
         let (agent, events) = {
             let _guard = runtime.enter();
-            Agent::new(executor).map_err(|error| error.to_string())?
+            hsm_agent_runtime::spawn_agent(executor).map_err(|error| error.to_string())?
         };
         Ok(Self {
             runtime,

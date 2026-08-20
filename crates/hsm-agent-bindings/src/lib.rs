@@ -113,7 +113,7 @@ impl BindingError {
                 AgentError::DriverStopped => "driver_stopped",
                 AgentError::TurnStopped => "turn_stopped",
                 AgentError::Cancelled => "cancelled",
-                AgentError::TokioRuntimeUnavailable => "runtime_unavailable",
+                AgentError::RuntimeUnavailable(_) => "runtime_unavailable",
                 AgentError::Turn(_) => "turn_failed",
                 AgentError::ReconciliationRequired(_) => "reconciliation_required",
             },

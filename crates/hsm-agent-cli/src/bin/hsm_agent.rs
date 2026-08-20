@@ -1,7 +1,16 @@
-use std::{io, path::PathBuf, process::ExitCode, time::Duration};
+use std::{
+    fs,
+    io::{self, BufRead},
+    path::PathBuf,
+    process::ExitCode,
+    time::Duration,
+};
 
 use clap::{error::ErrorKind, Parser, ValueEnum};
-use hsm_agent_cli::{run_streaming_json, write_synthetic_failure, HeadlessConfig};
+use hsm_agent_cli::{
+    run_replay_streaming_json_with_overrides_and_timeout, run_streaming_json,
+    write_synthetic_failure, HeadlessConfig, ProviderProtocol,
+};
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum OutputFormat {
@@ -11,12 +20,19 @@ enum OutputFormat {
 #[derive(Debug, Parser)]
 #[command(name = "hsm-agent", about = "Headless HSM agent runtime adapter")]
 struct Args {
+    /// One-shot prompt. When omitted, the first newline-delimited stdin frame
+    /// is accepted before any async runtime, provider, journal, or replay
+    /// initialization occurs.
     #[arg(long)]
-    prompt: String,
+    prompt: Option<String>,
     #[arg(long)]
-    provider_base_url: String,
+    provider_base_url: Option<String>,
+    /// Provider wire protocol. Local HTTP uses the OpenAI-compatible wire
+    /// format without credentials; custom codecs are available to embedders.
+    #[arg(long, value_enum, default_value_t = ProviderProtocol::OpenAiCompatible)]
+    provider_protocol: ProviderProtocol,
     #[arg(long)]
-    model: String,
+    model: Option<String>,
     /// Environment variable containing the bearer token. Tokens are never
     /// accepted as command-line values.
     #[arg(long)]
@@ -25,7 +41,13 @@ struct Args {
     session_id: Option<String>,
     /// Append-only durable provider evidence journal for this session.
     #[arg(long)]
-    journal_path: PathBuf,
+    journal_path: Option<PathBuf>,
+    /// Read an AgentEvent JSONL recording and run keyless replay instead of a provider.
+    #[arg(long, conflicts_with_all = ["provider_base_url", "model", "api_key_env", "journal_path"])]
+    replay_jsonl: Option<PathBuf>,
+    /// Optional versioned JSON sidecar selecting deterministic replay faults.
+    #[arg(long, requires = "replay_jsonl")]
+    replay_overrides: Option<PathBuf>,
     #[arg(long)]
     system_prompt: Option<String>,
     #[arg(long, default_value_t = 120)]
@@ -36,8 +58,7 @@ struct Args {
     output_format: OutputFormat,
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let args = match Args::try_parse() {
         Ok(args) => args,
         Err(error)
@@ -57,33 +78,74 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let session_id = args.session_id.unwrap_or_else(default_session_id);
-    let mut stdout = io::stdout().lock();
-    let result = async {
-        let api_key =
-            match args.api_key_env {
-                Some(name) => Some(std::env::var(&name).map_err(|_| {
-                    anyhow::anyhow!("API key environment variable {name:?} is unset")
-                })?),
-                None => None,
-            };
-        run_streaming_json(
-            HeadlessConfig {
-                provider_base_url: args.provider_base_url,
-                api_key,
-                model: args.model,
-                request_timeout: Duration::from_secs(args.timeout_seconds.max(1)),
-                max_attempts: args.max_attempts,
-                system_prompt: args.system_prompt,
-                journal_path: args.journal_path,
-            },
-            args.prompt,
-            session_id.clone(),
-            &mut stdout,
-        )
-        .await
+
+    // This is the cold-start seam. The process accepts the first request from
+    // argv or stdin before constructing Tokio, opening files, reading replay
+    // recordings, resolving credentials, or validating provider-only config.
+    // Keep this synchronous and deliberately boring: it is the only work the
+    // minimal CLI must do before it has useful input.
+    let prompt = match args.prompt.as_deref() {
+        Some(prompt) => prompt.to_owned(),
+        None => {
+            report_pre_input_ready();
+            match read_stdin_prompt() {
+                Ok(prompt) => prompt,
+                Err(error) => {
+                    eprintln!("hsm-agent: {error}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+    };
+    report_input_accepted();
+    if std::env::var_os("HSM_AGENT_STARTUP_ONLY").is_some() {
+        return ExitCode::SUCCESS;
     }
-    .await;
+    let session_id = args.session_id.clone().unwrap_or_else(default_session_id);
+    let mut stdout = io::stdout().lock();
+
+    // Configuration errors are still usage errors, but they are intentionally
+    // checked only after the first prompt has been accepted. This preserves
+    // the CLI's exit-code contract without moving provider-only validation back
+    // into the cold-start path.
+    if let Err(message) = validate_after_input(&args) {
+        let _ = write_synthetic_failure(&mut stdout, &session_id, &message);
+        eprintln!("hsm-agent: {message}");
+        return ExitCode::from(2);
+    }
+
+    // Measurement-only barrier at the last synchronous seam before Tokio,
+    // credentials, journal files, replay files, TLS, or provider clients can
+    // be initialized. The marker is emitted only when explicitly requested;
+    // ordinary invocations perform no extra I/O or environment lookup here.
+    if std::env::var_os("HSM_AGENT_PRE_PROVIDER_PROBE").is_some() {
+        report_pre_provider_ready();
+        if let Err(error) = wait_for_probe_release() {
+            eprintln!("hsm-agent: pre-provider probe release failed: {error}");
+            return ExitCode::from(2);
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    // Build the async runtime only after input acceptance. This keeps Tokio's
+    // timers, reactor, task slabs, and scheduler out of the pre-input path.
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let _ = write_synthetic_failure(&mut stdout, &session_id, &error.to_string());
+            eprintln!("hsm-agent: could not initialize runtime: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let result = runtime.block_on(run_after_input(
+        args,
+        prompt,
+        session_id.clone(),
+        &mut stdout,
+    ));
     match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
@@ -95,9 +157,153 @@ async fn main() -> ExitCode {
     }
 }
 
+fn read_stdin_prompt() -> anyhow::Result<String> {
+    let stdin = io::stdin();
+    let mut stdin = stdin.lock();
+    let mut prompt = String::new();
+    let bytes = stdin.read_line(&mut prompt)?;
+    if bytes == 0 {
+        anyhow::bail!("stdin ended before a prompt was accepted");
+    }
+    normalize_prompt_line(&mut prompt)
+}
+
+fn validate_after_input(args: &Args) -> Result<(), String> {
+    if args.replay_jsonl.is_none() && (args.provider_base_url.is_none() || args.model.is_none()) {
+        return Err(
+            "--provider-base-url and --model are required unless --replay-jsonl is used".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+fn normalize_prompt_line(prompt: &mut String) -> anyhow::Result<String> {
+    while matches!(prompt.as_bytes().last(), Some(b'\n' | b'\r')) {
+        prompt.pop();
+    }
+    if prompt.is_empty() {
+        anyhow::bail!("stdin prompt must not be empty");
+    }
+    Ok(std::mem::take(prompt))
+}
+
+fn report_input_accepted() {
+    if std::env::var_os("HSM_AGENT_STARTUP_TRACE").is_some() {
+        eprintln!("hsm-agent: input-accepted-at={}", startup_timestamp());
+    }
+}
+
+fn report_pre_input_ready() {
+    if std::env::var_os("HSM_AGENT_STARTUP_TRACE").is_some() {
+        eprintln!(
+            "hsm-agent: pre-input-ready-at={} pid={}",
+            startup_timestamp(),
+            std::process::id()
+        );
+    }
+}
+
+fn report_pre_provider_ready() {
+    if std::env::var_os("HSM_AGENT_STARTUP_TRACE").is_some() {
+        eprintln!(
+            "hsm-agent: pre-provider-ready-at={} pid={}",
+            startup_timestamp(),
+            std::process::id()
+        );
+    }
+}
+
+fn wait_for_probe_release() -> io::Result<()> {
+    let stdin = io::stdin();
+    let mut stdin = stdin.lock();
+    let mut release = String::new();
+    stdin.read_line(&mut release).map(|_| ())
+}
+
+fn startup_timestamp() -> String {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or_else(
+            |_| "0.000000000".to_owned(),
+            |now| format!("{}.{:09}", now.as_secs(), now.subsec_nanos()),
+        )
+}
+
+async fn run_after_input(
+    args: Args,
+    prompt: String,
+    session_id: String,
+    stdout: &mut impl io::Write,
+) -> anyhow::Result<bool> {
+    if let Some(path) = args.replay_jsonl {
+        let recording = fs::read_to_string(&path)
+            .map_err(|error| anyhow::anyhow!("read replay JSONL {}: {error}", path.display()))?;
+        let overrides = args
+            .replay_overrides
+            .as_ref()
+            .map(|path| {
+                fs::read_to_string(path).map_err(|error| {
+                    anyhow::anyhow!("read replay override sidecar {}: {error}", path.display())
+                })
+            })
+            .transpose()?;
+        return run_replay_streaming_json_with_overrides_and_timeout(
+            &recording,
+            overrides.as_deref(),
+            prompt,
+            stdout,
+            Some(Duration::from_secs(args.timeout_seconds.max(1))),
+        )
+        .await;
+    }
+
+    let provider_base_url = args.provider_base_url.ok_or_else(|| {
+        anyhow::anyhow!("--provider-base-url is required unless --replay-jsonl is used")
+    })?;
+    let model = args
+        .model
+        .ok_or_else(|| anyhow::anyhow!("--model is required unless --replay-jsonl is used"))?;
+    let api_key = match args.api_key_env {
+        Some(name) => Some(
+            std::env::var(&name)
+                .map_err(|_| anyhow::anyhow!("API key environment variable {name:?} is unset"))?,
+        ),
+        None => None,
+    };
+    run_streaming_json(
+        HeadlessConfig {
+            provider_protocol: args.provider_protocol,
+            provider_base_url,
+            api_key,
+            model,
+            request_timeout: Duration::from_secs(args.timeout_seconds.max(1)),
+            max_attempts: args.max_attempts,
+            system_prompt: args.system_prompt,
+            journal_path: args.journal_path,
+        },
+        prompt,
+        session_id,
+        stdout,
+    )
+    .await
+}
+
 fn default_session_id() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_nanos());
     format!("headless-{nanos:x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_prompt_line;
+
+    #[test]
+    fn prompt_contract_is_one_non_empty_line() {
+        let mut prompt = "hello\r\n".to_owned();
+        assert_eq!(normalize_prompt_line(&mut prompt).unwrap(), "hello");
+        let mut empty = "\n".to_owned();
+        assert!(normalize_prompt_line(&mut empty).is_err());
+    }
 }
