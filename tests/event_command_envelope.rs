@@ -190,6 +190,93 @@ async fn one_command_binds_multiple_ledgers_and_fences_cross_ledger_retry(pool: 
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn one_command_can_append_multiple_run_lifecycle_rows_but_a_retry_is_fenced(pool: PgPool) {
+    let company_id = seed_company(&pool, "multi-run-lifecycle").await;
+    let causation_id = Uuid::new_v4();
+    let correlation_id = Uuid::new_v4();
+
+    let mut command = pool.begin().await.expect("begin command");
+    set_company_context(&mut command, company_id).await;
+    set_complete_event_context(
+        &mut command,
+        causation_id,
+        correlation_id,
+        "run-admission-command-1",
+    )
+    .await;
+    let run_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_runs(company_id,status,external_system)
+         VALUES($1,'running','command-envelope-test') RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(&mut *command)
+    .await
+    .expect("append run baseline");
+    sqlx::query("UPDATE agent_runs SET summary='admitted' WHERE company_id=$1 AND id=$2")
+        .bind(company_id)
+        .bind(run_id)
+        .execute(&mut *command)
+        .await
+        .expect("append admission lifecycle transition in the same command");
+    command.commit().await.expect("commit command");
+
+    let lifecycle_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM company_run_lifecycle_events
+          WHERE company_id=$1 AND run_id=$2
+            AND idempotency_key='run-admission-command-1'",
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .expect("read lifecycle rows");
+    assert_eq!(lifecycle_count, 2, "one command owns both lifecycle rows");
+
+    let (envelope_count, binding_count): (i64, i64) = sqlx::query_as(
+        "SELECT
+             (SELECT count(*) FROM company_event_command_envelopes
+               WHERE company_id=$1 AND idempotency_key='run-admission-command-1'),
+             (SELECT count(*) FROM company_event_command_bindings
+               WHERE company_id=$1 AND event_table='company_run_lifecycle_events'
+                 AND idempotency_key='run-admission-command-1')",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("read command binding");
+    assert_eq!(envelope_count, 1, "the command is reserved once");
+    assert_eq!(binding_count, 2, "both lifecycle rows bind to that command");
+
+    let mut retry = pool.begin().await.expect("begin retry");
+    set_company_context(&mut retry, company_id).await;
+    set_complete_event_context(
+        &mut retry,
+        causation_id,
+        correlation_id,
+        "run-admission-command-1",
+    )
+    .await;
+    let error =
+        sqlx::query("UPDATE agent_runs SET summary='replayed' WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(run_id)
+            .execute(&mut *retry)
+            .await
+            .expect_err("a later transaction cannot reuse the command key");
+    assert_eq!(database_code(&error).as_deref(), Some("23505"));
+    retry.rollback().await.expect("rollback retry");
+
+    let summary: Option<String> =
+        sqlx::query_scalar("SELECT summary FROM agent_runs WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read run after rejected retry");
+    assert_eq!(summary.as_deref(), Some("admitted"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn command_context_cannot_change_identity_mid_transaction(pool: PgPool) {
     let company_id = seed_company(&pool, "identity-fence").await;
     let mut command = pool.begin().await.expect("begin command");
