@@ -1151,7 +1151,13 @@ async fn apply_proposal_core(
         ));
     }
 
-    let mut tx = pool.begin().await?;
+    // Tenant-bound transaction, not a bare begin(): persist_apply_artifacts_tx
+    // writes through the memory arbitrator, whose admission-receipt tables are
+    // RLS-bound and resolve the tenant from the signed context
+    // (company_set_tenant_context). A bare transaction fails their inserts
+    // with an RLS violation and the whole apply rolls back.
+    let mut tx =
+        company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     if http_headers.is_some() {
         super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_SELF_IMPROVEMENT)
             .await
@@ -2489,11 +2495,15 @@ async fn run_self_improvement_cycle_with_config(
         for proposal_id in proposed {
             match replay_proposal_core(pool, company_id, proposal_id).await {
                 Ok(_) => stats.replayed += 1,
-                Err(e) if e.is_benign_skip() => {}
                 Err(SiError::Db(e)) => {
                     tracing::warn!(target: "hsm.self_improvement", %company_id, %proposal_id, error = %e, "auto-cycle replay db error");
                 }
-                Err(_) => {}
+                // A refusal on a proposal the selection query considered
+                // eligible is diagnostic signal, never routine — swallowing
+                // it leaves the loop reporting replayed=0 with no trace of why.
+                Err(SiError::Http(code, body)) => {
+                    tracing::warn!(target: "hsm.self_improvement", %company_id, %proposal_id, code = %code, body = %body, "auto-cycle replay refused");
+                }
             }
         }
 
@@ -2524,11 +2534,15 @@ async fn run_self_improvement_cycle_with_config(
                 .await
                 {
                     Ok(_) => stats.applied += 1,
-                    Err(e) if e.is_benign_skip() => {}
                     Err(SiError::Db(e)) => {
                         tracing::warn!(target: "hsm.self_improvement", %company_id, %proposal_id, error = %e, "auto-cycle apply db error");
                     }
-                    Err(_) => {}
+                    // Same rationale as the replay arm: the selection query
+                    // already filtered to ready proposals, so a refusal here
+                    // is the exact fact an operator needs to see.
+                    Err(SiError::Http(code, body)) => {
+                        tracing::warn!(target: "hsm.self_improvement", %company_id, %proposal_id, code = %code, body = %body, "auto-cycle apply refused");
+                    }
                 }
             }
         }
