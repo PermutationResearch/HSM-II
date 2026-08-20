@@ -13,9 +13,10 @@
 // a LIVE database rather than scanning migration text, and fails closed.
 //
 // Contract, per table in `public`:
-//   * runtime holds privileges            -> ok (and must cover `requires`)
-//   * runtime holds none, classified      -> ok, reason is on record
-//   * runtime holds none, NOT classified  -> FAIL (the hsm-hmd defect)
+//   * reviewed-snapshot grant             -> exact baseline row must match
+//   * explicitly classified consumer      -> live grants must cover `requires`
+//   * explicitly classified consumer:none -> ok, reason is on record
+//   * post-snapshot table, unclassified   -> FAIL even when it holds a grant
 //   * classified must_never_grant, held   -> FAIL (privilege escalation)
 //
 // Usage:
@@ -24,14 +25,105 @@
 //
 // Exit 0 pass, 1 violations found, 2 could not run (missing psql/db/config).
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import assert from 'node:assert/strict'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const CONFIG = join(REPO, 'config', 'company-os-runtime-grant-classifications.json')
 const ROLE = 'hsm_company_runtime'
+
+function legacyGrantBaseline(rows) {
+  const normalized = rows
+    .map(([table, privileges, columnPrivileges = {}]) => {
+      const columns = Object.entries(columnPrivileges)
+        .map(([privilege, names]) => `${privilege}:${[...names].sort().join(',')}`)
+        .sort()
+        .join(';')
+      return `${table}|table:${[...privileges].sort().join(',')}|columns:${columns}`
+    })
+    .sort()
+  return {
+    table_count: normalized.length,
+    sha256: createHash('sha256').update(normalized.join('\n')).digest('hex'),
+  }
+}
+
+function tableIntroductionsFromEntries(entries, throughMigration) {
+  const introduced = new Set()
+  const createTable = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?([a-zA-Z_][a-zA-Z0-9_]*)/gi
+  for (const [file, sql] of entries.sort(([left], [right]) => left.localeCompare(right))) {
+    const migration = file.slice(0, 14)
+    if (!/^\d{14}$/.test(migration) || migration > throughMigration) continue
+    for (const match of sql.matchAll(createTable)) introduced.add(match[1])
+  }
+  return introduced
+}
+
+function migrationTableIntroductions(migrationsDir, throughMigration) {
+  return tableIntroductionsFromEntries(
+    readdirSync(migrationsDir)
+      .filter((name) => name.endsWith('.sql'))
+      .map((file) => [file, readFileSync(join(migrationsDir, file), 'utf8')]),
+    throughMigration
+  )
+}
+
+if (process.argv.includes('--self-test')) {
+  const baseline = legacyGrantBaseline([
+    ['b', ['UPDATE', 'SELECT']],
+    ['a', ['INSERT', 'SELECT']],
+  ])
+  assert.deepEqual(
+    baseline,
+    legacyGrantBaseline([
+      ['a', ['SELECT', 'INSERT']],
+      ['b', ['SELECT', 'UPDATE']],
+    ]),
+    'baseline must be independent of table and privilege ordering'
+  )
+  assert.notEqual(
+    baseline.sha256,
+    legacyGrantBaseline([
+      ['a', ['INSERT', 'SELECT']],
+      ['b', ['SELECT']],
+    ]).sha256,
+    'partial privilege revocation must change the baseline'
+  )
+  assert.notEqual(
+    baseline.sha256,
+    legacyGrantBaseline([
+      ['a', ['INSERT', 'SELECT']],
+      ['b', ['SELECT', 'UPDATE']],
+      ['c', ['SELECT']],
+    ]).sha256,
+    'an undeclared new table must change the baseline'
+  )
+  assert.notEqual(
+    legacyGrantBaseline([['a', ['SELECT'], { INSERT: ['id', 'company_id'] }]]).sha256,
+    legacyGrantBaseline([['a', ['SELECT'], { INSERT: ['id'] }]]).sha256,
+    'partial column-privilege revocation must change the baseline'
+  )
+  assert.deepEqual(
+    [
+      ...tableIntroductionsFromEntries(
+        [
+          ['20260101000000__alpha.sql', 'CREATE TABLE alpha(id integer);'],
+          ['20260102000000__beta.sql', 'CREATE TABLE IF NOT EXISTS public.beta(id integer);'],
+          ['20260103000000__gamma.sql', 'CREATE TABLE gamma(id integer);'],
+        ],
+        '20260102000000'
+      ),
+    ].sort(),
+    ['alpha', 'beta'],
+    'baseline snapshot discovery must stop at the configured migration'
+  )
+  console.log('runtime grant baseline self-test: ok')
+  process.exit(0)
+}
 
 const DB =
   process.env.DATABASE_URL ||
@@ -73,6 +165,17 @@ try {
   die(2, `FAIL(setup): ${CONFIG} is not valid JSON — ${e.message}`)
 }
 const classified = config.tables || {}
+const configuredLegacyBaseline = config.legacy_grant_baseline
+if (!configuredLegacyBaseline?.snapshot_through_migration) {
+  die(2, 'FAIL(setup): legacy_grant_baseline.snapshot_through_migration is required.')
+}
+const snapshotTables = migrationTableIntroductions(
+  join(REPO, 'migrations'),
+  configuredLegacyBaseline.snapshot_through_migration
+)
+for (const table of configuredLegacyBaseline.external_legacy_tables || []) {
+  snapshotTables.add(table)
+}
 
 // One round trip: every public base table with the runtime privileges it holds.
 const SQL = `
@@ -87,9 +190,23 @@ select t.table_name || '|' || coalesce(
  group by t.table_name
  order by t.table_name;`
 
+const COLUMN_SQL = `
+select table_name || '|' || privilege_type || '|' ||
+       string_agg(column_name, ',' order by column_name)
+  from information_schema.role_column_grants
+ where table_schema = 'public'
+   and grantee = '${ROLE}'
+ group by table_name, privilege_type
+ order by table_name, privilege_type;`
+
 let raw
+let rawColumns
 try {
   raw = execFileSync(psql, [DB, '-At', '-v', 'ON_ERROR_STOP=1', '-c', SQL], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  rawColumns = execFileSync(psql, [DB, '-At', '-v', 'ON_ERROR_STOP=1', '-c', COLUMN_SQL], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -106,16 +223,33 @@ for (const line of raw.split('\n').map((l) => l.trim()).filter(Boolean)) {
   live.set(name, privs ? privs.split(',').filter(Boolean) : [])
 }
 
+const liveColumns = new Map()
+for (const line of rawColumns.split('\n').map((l) => l.trim()).filter(Boolean)) {
+  const [table, privilege, names = ''] = line.split('|')
+  if (!table || !privilege) continue
+  if (!liveColumns.has(table)) liveColumns.set(table, {})
+  liveColumns.get(table)[privilege] = names ? names.split(',').filter(Boolean) : []
+}
+
 if (live.size === 0) die(2, 'FAIL(setup): no public tables returned — is this the Company OS database?')
 
 const unclassified = []
 const undeclaredButGranted = []
+const postSnapshotUnclassified = []
 const missingPrivs = []
+const missingColumnPrivs = []
 const escalated = []
 const staleEntries = []
 
 for (const [table, privs] of live) {
   const entry = classified[table]
+
+  if (!entry && !snapshotTables.has(table)) {
+    postSnapshotUnclassified.push(
+      `${table} holds ${privs.length ? privs.join(',') : 'no privileges'}.`
+    )
+    continue
+  }
 
   if (entry?.must_never_grant) {
     if (privs.length > 0) {
@@ -143,12 +277,23 @@ for (const [table, privs] of live) {
   // revocation (dropping UPDATE while leaving SELECT) is invisible for an
   // undeclared table, because the only other net is the zero-privilege case
   // above. Counted so the exposure is a number rather than an implication.
-  if (!entry) undeclaredButGranted.push(table)
+  if (!entry && snapshotTables.has(table)) undeclaredButGranted.push(table)
   const need = entry?.requires || []
   const held = new Set(privs)
   const absent = need.filter((p) => !held.has(p))
   if (absent.length) {
     missingPrivs.push(`${table} is missing ${absent.join(',')} (holds ${privs.join(',')}).`)
+  }
+
+  for (const [privilege, columns] of Object.entries(entry?.requires_columns || {})) {
+    if (held.has(privilege)) continue
+    const grantedColumns = new Set(liveColumns.get(table)?.[privilege] || [])
+    const absentColumns = columns.filter((column) => !grantedColumns.has(column))
+    if (absentColumns.length) {
+      missingColumnPrivs.push(
+        `${table} is missing column ${privilege} on ${absentColumns.join(',')}.`
+      )
+    }
   }
 }
 
@@ -156,6 +301,14 @@ for (const [table, privs] of live) {
 for (const table of Object.keys(classified)) {
   if (!live.has(table)) staleEntries.push(table)
 }
+
+const observedLegacyBaseline = legacyGrantBaseline(
+  undeclaredButGranted.map((table) => [
+    table,
+    live.get(table) || [],
+    liveColumns.get(table) || {},
+  ])
+)
 
 const problems = []
 if (unclassified.length) {
@@ -167,10 +320,22 @@ if (unclassified.length) {
       unclassified.map((t) => `    - ${t}`).join('\n')
   )
 }
+if (postSnapshotUnclassified.length) {
+  problems.push(
+    `${postSnapshotUnclassified.length} post-snapshot table(s) have no explicit classification:\n` +
+      postSnapshotUnclassified.map((m) => `    - ${m}`).join('\n')
+  )
+}
 if (missingPrivs.length) {
   problems.push(
     `${missingPrivs.length} table(s) do not hold the privileges they declare:\n` +
       missingPrivs.map((m) => `    - ${m}`).join('\n')
+  )
+}
+if (missingColumnPrivs.length) {
+  problems.push(
+    `${missingColumnPrivs.length} table(s) do not hold the column privileges they declare:\n` +
+      missingColumnPrivs.map((m) => `    - ${m}`).join('\n')
   )
 }
 if (escalated.length) {
@@ -183,6 +348,21 @@ if (staleEntries.length) {
   problems.push(
     `${staleEntries.length} classification entr(ies) name a table that no longer exists:\n` +
       staleEntries.map((t) => `    - ${t}`).join('\n')
+  )
+}
+if (
+  !configuredLegacyBaseline ||
+  configuredLegacyBaseline.table_count !== observedLegacyBaseline.table_count ||
+  configuredLegacyBaseline.sha256 !== observedLegacyBaseline.sha256
+) {
+  problems.push(
+    `legacy granted-table baseline drifted: expected ` +
+      `${configuredLegacyBaseline?.table_count ?? 'missing'} table(s) / ` +
+      `${configuredLegacyBaseline?.sha256 ?? 'missing digest'}, observed ` +
+      `${observedLegacyBaseline.table_count} / ${observedLegacyBaseline.sha256}.\n` +
+      `  A partial privilege change or removed table in the reviewed snapshot changes this\n` +
+      `  digest; later unclassified tables are rejected separately. Add an explicit table classification or\n` +
+      `  deliberately review and update legacy_grant_baseline.`
   )
 }
 
@@ -204,11 +384,7 @@ console.log(
     `${declaredConsumers} declared runtime consumers hold their required privileges; ` +
     `${declaredNone} are recorded as needing none.`
 )
-// Not a failure: these tables hold grants, so the runtime works today. But
-// nothing declares which verbs they need, so only a TOTAL loss of privileges
-// would be caught — a partial revocation would not. Reported so the number can
-// be driven down deliberately rather than discovered by an outage.
 console.log(
-  `      ${undeclaredButGranted.length} table(s) hold ${ROLE} grants without a classification ` +
-    `entry, so their required verbs are unverified (partial revocation would pass).`
+  `      ${observedLegacyBaseline.table_count} snapshot granted table(s) match the reviewed ` +
+    `legacy privilege baseline ${observedLegacyBaseline.sha256}.`
 )

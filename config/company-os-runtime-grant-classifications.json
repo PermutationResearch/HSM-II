@@ -1,52 +1,283 @@
 {
-  "schema": "hsm.runtime_grant_classifications.v1",
+  "schema": "hsm.runtime_grant_classifications.v2",
   "bead": "hsm-hmd",
   "consumer_role": "hsm_company_runtime",
-  "description": "Every public table that hsm_company_runtime cannot touch must appear here with a stated intended consumer and either the privileges it requires or a recorded reason it needs none. scripts/company-os-runtime-grants-check.mjs asserts this LIVE against information_schema.role_table_grants, because the defect this guards lives in database state rather than in migration text. A newly created table with no runtime grant and no entry here fails the check.",
+  "description": "Every table introduced after the reviewed legacy snapshot must declare its intended runtime consumer and exact table/column privileges, or record why it needs none. The snapshot population is bound by legacy_grant_baseline, so additions, removals, and partial privilege changes fail. scripts/company-os-runtime-grants-check.mjs asserts this LIVE against information_schema because the guarded defect lives in database state rather than migration text.",
+  "legacy_grant_baseline": {
+    "cutoff_migration": "20260728010000",
+    "snapshot_through_migration": "20260819010000",
+    "reviewed_at": "2026-08-20",
+    "table_count": 329,
+    "sha256": "b19050b50f9234a47c776ef73a5b5906be85744cb26e47563ff34eb3a4440248",
+    "external_legacy_tables": [
+      "_sqlx_migrations",
+      "agent_channel_messages_stored",
+      "agent_runs_stored",
+      "chunk_adjacency",
+      "chunk_relationships",
+      "company_artifact_manifests",
+      "company_memory_entries_stored",
+      "company_native_sidecar_records",
+      "governance_events_stored",
+      "knowledge_source_chunks",
+      "reembedding_queue"
+    ],
+    "policy": "Exact table and column privilege rows for the reviewed snapshot through migration 20260819010000, plus explicitly enumerated legacy/renamed tables. Later tables require explicit classifications; baseline changes require deliberate review."
+  },
   "tables": {
+    "company_connector_session_events": {
+      "consumer": "none",
+      "reason": "Immutable connector-session event ledger. Projection mutations call SECURITY DEFINER company_connector_session_append_baseline()/company_connector_session_append_transition() and repair is confined to company_rebuild_connector_session_projection() (migration 20260810150000); no non-test Rust SQL names the table directly."
+    },
+    "company_extension_effect_human_approvals": {
+      "consumer": "none",
+      "reason": "The runtime role does not own this approval ledger. The executor lane in src/company_os/extension_policy.rs reads/appends approvals, and migration 20260812040000 grants only hsm_company_executor SELECT,INSERT. No hsm_company_runtime call site requires direct access."
+    },
+    "company_extension_effect_policy_challenges": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT"
+      ],
+      "evidence": "src/company_os/webauthn_api.rs reads the challenge identity from runtime_pool before starting the executor-side WebAuthn approval flow. Challenge mutation remains with the separately granted executor lane.",
+      "granted_by": "20260820030000"
+    },
+    "company_gateway_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/gateway.rs reads idempotency and delivery history and appends inbound, queued, delivered, and failed events. The ledger is append-only; no UPDATE or DELETE path exists.",
+      "granted_by": "20260820030000"
+    },
+    "company_gateway_outbox": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "evidence": "src/company_os/gateway.rs queues outbound work, lists/claims it, and settles delivery or retry state. No production DELETE path exists.",
+      "granted_by": "20260820030000"
+    },
+    "company_gateway_threads": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/gateway.rs resolves existing platform threads and inserts the immutable task binding on first inbound message. No production UPDATE or DELETE path exists.",
+      "granted_by": "20260820030000"
+    },
+    "company_os_run_fork_gate_transition_authorizations": {
+      "consumer": "none",
+      "reason": "Single-use authorization ledger written by SECURITY DEFINER company_authorize_run_fork_gate_transition() and consumed by the run-fork transition guard in migration 20260812060000. No non-test Rust SQL names this table; callers invoke the governed transition surface instead."
+    },
+    "company_os_run_fork_workspace_promotions": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "evidence": "src/company_os/run_fork.rs reads and prepares immutable promotion intent, then performs the trigger-constrained prepared-to-applied UPDATE. No production DELETE path exists.",
+      "granted_by": "20260820030000"
+    },
+    "company_principal_tokens": {
+      "consumer": "none",
+      "must_never_grant": true,
+      "reason": "SECURITY CRITICAL. Contains bearer token hashes and the raw authority projection. Migration 20260810178000 explicitly revokes runtime SELECT and exposes only constrained SECURITY DEFINER functions such as company_authenticate_principal_token(), company_find_active_principal_token(), and the issue/rotate/revoke surfaces. Direct runtime table grants would disclose credential material or bypass lifecycle guards."
+    },
+    "company_reputation_outbox": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "UPDATE"
+      ],
+      "evidence": "src/company_os/reputation_outbox.rs reads ready deliveries and records success receipts or retry state. INSERT is performed only by SECURITY DEFINER terminal-receipt/feedback triggers; no runtime DELETE path exists.",
+      "granted_by": "20260820030000"
+    },
+    "company_routine_events": {
+      "consumer": "none",
+      "reason": "Immutable routine-definition event ledger maintained by the SECURITY DEFINER projection/event functions in migration 20260810160000. No non-test Rust SQL names the table directly; replay-export observation belongs to hsm_company_replay_export."
+    },
+    "company_routine_run_events": {
+      "consumer": "none",
+      "reason": "Immutable routine-run event ledger maintained by the SECURITY DEFINER projection/event functions in migration 20260810160000. No non-test Rust SQL names the table directly; replay-export observation belongs to hsm_company_replay_export."
+    },
+    "company_tool_catalog_events": {
+      "consumer": "none",
+      "reason": "Immutable tool-catalog event ledger. Projection mutations use SECURITY DEFINER company_tool_catalog_append_baseline()/company_tool_catalog_append_transition() and repair uses company_rebuild_tool_catalog_projection() (migration 20260810500000); no non-test Rust SQL names the table directly."
+    },
+    "company_tool_cycle_journal_head_repair_receipts": {
+      "consumer": "none",
+      "reason": "Admin-only append-only repair receipts written inside SECURITY DEFINER company_rebuild_tool_cycle_journal_head() in migration 20260809177000. hsm_admin holds SELECT for audit; no production runtime call site names the table."
+    },
+    "company_signing_keys": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "evidence": "src/company_os/event_signatures.rs registers, revokes, and verifies keys. The revocation-only trigger constrains UPDATE; DELETE is deliberately withheld.",
+      "granted_by": "20260805130000"
+    },
+    "company_webauthn_credentials": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "evidence": "src/company_os/webauthn_api.rs enrolls and reads public passkey state, then advances only counter and backup projections under the credential guard. DELETE is deliberately withheld; revocation uses company_signing_keys.",
+      "granted_by": "20260811000000"
+    },
+    "company_webauthn_ceremonies": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "evidence": "src/company_os/webauthn_api.rs appends expiring server-owned ceremony state and performs the single permitted UPDATE from unconsumed to consumed. DELETE is deliberately withheld.",
+      "granted_by": "20260811000000"
+    },
+    "company_pilot_manual_baselines": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT"
+      ],
+      "requires_columns": {
+        "INSERT": [
+          "id",
+          "company_id",
+          "stratum",
+          "manual_baseline_minutes",
+          "measurement_note",
+          "supplied_by",
+          "occurred_at",
+          "superseded_at"
+        ],
+        "UPDATE": [
+          "superseded_at"
+        ]
+      },
+      "evidence": "src/company_os/workflow_economics/pilot_metrics.rs reads operator-supplied baselines. The migration grants column-restricted INSERT and UPDATE(superseded_at) for their lifecycle.",
+      "granted_by": "20260805140000"
+    },
+    "company_pilot_metric_snapshots": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT"
+      ],
+      "requires_columns": {
+        "INSERT": [
+          "id",
+          "company_id",
+          "contract_version",
+          "window_starts_at",
+          "window_ends_at",
+          "as_of",
+          "report",
+          "report_digest",
+          "completeness_grade",
+          "effect_estimated",
+          "built_by",
+          "occurred_at"
+        ]
+      },
+      "evidence": "src/company_os/workflow_economics/pilot_metrics.rs persists digest-bound metric snapshots and reads them for evidence reports. No UPDATE or DELETE path exists.",
+      "granted_by": "20260805140000"
+    },
+    "company_ledger_checkpoints": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/ledger_checkpoints.rs reads and appends signed checkpoints. Database triggers refuse UPDATE and DELETE.",
+      "granted_by": "20260806120000"
+    },
+    "company_quality_ratchet": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/quality_ratchet.rs reads standing bounds and appends establish, raise, and release evidence. Database triggers refuse UPDATE and DELETE.",
+      "granted_by": "20260806150000"
+    },
+    "company_eval_instrument_log": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/quality_ratchet.rs reads instrument-change history; the migration's trigger appends change evidence and explicitly grants the runtime read/append access.",
+      "granted_by": "20260806150000"
+    },
     "company_control_action_offers": {
       "consumer": "hsm_company_runtime",
-      "requires": ["SELECT", "INSERT"],
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
       "evidence": "src/company_os/control_plane.rs, control_plane/offers.rs, control_plane/settlement_offers.rs write; control_plane/command_storage.rs reads.",
       "granted_by": "20260731190000"
     },
     "company_control_commands": {
       "consumer": "hsm_company_runtime",
-      "requires": ["SELECT", "INSERT"],
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
       "evidence": "src/company_os/control_plane/command_storage.rs writes; control_plane.rs and control_plane/status.rs read.",
       "granted_by": "20260731190000"
     },
     "company_os_region_events": {
       "consumer": "hsm_company_runtime",
-      "requires": ["SELECT", "INSERT"],
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
       "evidence": "src/company_os/region_runtime.rs appends and replays. No production UPDATE or DELETE path.",
       "granted_by": "20260731190000"
     },
     "runtime_daemon_credentials": {
       "consumer": "hsm_company_runtime",
-      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "requires": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
       "evidence": "src/company_os/daemon_auth.rs authenticate_daemon reads, mint_daemon_credential inserts, revoke_daemon_credential updates. Revocation is an UPDATE, so DELETE is withheld.",
       "granted_by": "20260731190000"
     },
     "company_vcs_rewind_points": {
       "consumer": "hsm_company_runtime",
-      "requires": ["SELECT"],
+      "requires": [
+        "SELECT"
+      ],
       "evidence": "src/company_os/vcs_rewind.rs reads on the runtime pool. Mutation stays with hsm_vcs_ledger_owner via SECURITY DEFINER functions. Follows the 20260730140000 precedent.",
       "granted_by": "20260731190000"
     },
     "company_vcs_workspace_capabilities": {
       "consumer": "hsm_company_runtime",
-      "requires": ["SELECT"],
+      "requires": [
+        "SELECT"
+      ],
       "evidence": "src/company_os/vcs_rewind.rs reads on the runtime pool. Mutation stays broker/ledger-owner only.",
       "granted_by": "20260731190000"
     },
     "company_vcs_workspace_intents": {
       "consumer": "hsm_company_runtime",
-      "requires": ["SELECT"],
+      "requires": [
+        "SELECT"
+      ],
       "evidence": "src/company_os/vcs_rewind.rs reads on the runtime pool. Mutation stays broker/ledger-owner only.",
       "granted_by": "20260731190000"
     },
-
     "company_tenant_context_guard": {
       "consumer": "none",
       "must_never_grant": true,
@@ -55,22 +286,30 @@
     "company_agent_run_lifecycle_classification_receipts": {
       "consumer": "none",
       "reason": "Append-only receipt table. Written by the company_agent_run_lifecycle_receipts_append_only() trigger and the SECURITY DEFINER reconciler company_reconcile_worker_dispatch_lifecycle_authority(), whose EXECUTE is granted to hsm_admin only (20260729235940). hsm_company_readonly holds SELECT for observation. No production Rust path touches it.",
-      "observers": ["hsm_company_readonly"]
+      "observers": [
+        "hsm_company_readonly"
+      ]
     },
     "company_agent_run_terminal_reconciliation_receipts": {
       "consumer": "none",
       "reason": "Append-only receipt table. Written by company_agent_run_terminal_reconciliation_append_only() and the SECURITY DEFINER company_reconcile_stale_canonical_running_agent_runs(), EXECUTE granted to hsm_admin only (20260729235950). No production Rust path touches it.",
-      "observers": ["hsm_company_readonly"]
+      "observers": [
+        "hsm_company_readonly"
+      ]
     },
     "company_flywheel_exploration_kill_receipts": {
       "consumer": "none",
       "reason": "Written only from inside SECURITY DEFINER functions in 20260729230000, which run as the function owner and need no caller table privilege. hsm_admin holds SELECT for audit. No production Rust path touches it.",
-      "observers": ["hsm_admin"]
+      "observers": [
+        "hsm_admin"
+      ]
     },
     "company_flywheel_global_exploration_kills": {
       "consumer": "none",
       "reason": "Written only from inside SECURITY DEFINER functions in 20260729230000. hsm_admin holds SELECT for audit. No production Rust path touches it.",
-      "observers": ["hsm_admin"]
+      "observers": [
+        "hsm_admin"
+      ]
     },
     "company_flywheel_canary_admin_authorities": {
       "consumer": "none",
@@ -102,7 +341,12 @@
     },
     "run_wait_conditions": {
       "consumer": "hsm_company_runtime",
-      "requires": ["SELECT", "INSERT", "UPDATE", "DELETE"],
+      "requires": [
+        "SELECT",
+        "INSERT",
+        "UPDATE",
+        "DELETE"
+      ],
       "evidence": "src/company_os/wait_poller.rs owns the park record's whole lifecycle: INSERT on park (park_run_tx), SELECT on each poller tick (due_conditions_tx), UPDATE on reschedule (apply_verdict_tx), DELETE on resume, deadline expiry and abandonment (delete_condition_tx). All four are in non-test code.",
       "granted_by": "20260731180000"
     },
