@@ -17,8 +17,10 @@ Company OS / Console / research / evals
             hsm-agent-cli
               /     \
  hsm-agent-runtime   hsm-agent-provider-http
-          |                    |
- hsm-agent-core      hsm-agent-transport
+          |              /            \
+ hsm-agent-core   native HTTP/TLS   hosted JS fetch
+                              \       /
+                       hsm-agent-transport
                               / | \
                 core / context / minimal tool ABI
 ```
@@ -35,7 +37,7 @@ The current reusable seam is distributed across:
 - `crates/hsm-agent-transport`: provider-neutral attempts, recovery, and tool
   loop;
 - `crates/hsm-agent-provider-http`: generic, OpenAI-compatible, Anthropic, and
-  keyless local HTTP model adapters;
+  keyless local HTTP codecs above native Reqwest and hosted-JS Fetch adapters;
 - `crates/hsm-agent-cli`: the native stdin/stdout adapter;
 - `crates/hsm-agent-adapters`: product-side implementations.
 
@@ -99,7 +101,10 @@ lifecycle rather than the kernel.
 | `hsm-agent-core` lifecycle and typed events | baseline | after input acceptance; runtime-neutral channels, cancellation, and an injected two-operation runtime seam | `crates/hsm-agent-core`; normal dependency graph contains no Tokio |
 | `hsm-agent-runtime` session projection | baseline | after input, for the accepted turn | `crates/hsm-agent-runtime` |
 | bounded context and provider-neutral attempt types | baseline | after input, when executing a turn | `crates/hsm-agent-context`, `crates/hsm-agent-transport` |
-| HTTP/provider adapter and TLS | lazy | selected adapter is constructed after input; socket I/O starts only on model demand | `crates/hsm-agent-provider-http`; CLI has no direct Reqwest dependency |
+| provider codecs and neutral streaming HTTP seam | lazy | selected adapter is constructed after input; provider JSON and SSE stay host-neutral | `crates/hsm-agent-provider-http`; `StreamingHttpTransport` accepts only owned Rust request/status/header/chunk values |
+| native HTTP/TLS adapter | lazy | canonical native artifact selects `native-http`; socket I/O starts only on model demand | target-specific `ReqwestTransport`; CLI has no direct Reqwest dependency |
+| hosted JavaScript Fetch adapter | optional | `wasm32-unknown-unknown` plus explicit `js-fetch`; delegates DNS, sockets, pooling, TLS, timeout, and streaming to `globalThis.fetch()` | `JsFetchTransport`; WASM graph gate rejects Reqwest, Hyper, native-tls, Rustls, OpenSSL, and socket2 |
+| JavaScript runtime for hosted WASM | external | supplied by a browser or modern Node embedder | not installed or started by the harness; this profile is not the standalone native release |
 | provider credentials | lazy | after input and only for a provider call | `hsm_agent` resolves `--api-key-env` after input |
 | replay recording and override sidecar | lazy | only when `--replay-jsonl` is selected | `hsm-agent-cli` replay path |
 | journal persistence | optional | constructed after input only when `--journal-path` is explicitly supplied | `hsm-agent-cli`; no journal is opened by default |
@@ -131,7 +136,7 @@ probe into evidence. The qualifications below remain release-visible.
 | P0 map and budgets | complete | The minimal map is separate from Company OS and classifies every component. Reproducible commands record dependency, binary, source fingerprint, pygount LOC, stdin launch, and both pre-input and post-input/pre-provider RSS/thread evidence. Older generated counts are historical only. The dirty-tree artifact is not cryptographically build-attested, loader cache is uncontrolled, and Linux is the authoritative syscall-proof platform. |
 | P1 tiny kernel path | complete | Native stdin/stdout binary, first-request acceptance without `--prompt`, post-input single-thread runtime, no Company OS/root dependency, provider-neutral core, and a Tokio-free normal core graph are proven. Lifecycle task/clock ownership sits behind `AgentRuntime`; transport retry timing still uses Tokio and is not claimed runtime-neutral. |
 | P2 lazy startup | complete | Provider, TLS, journal, replay, tools, MCP, telemetry, and workspace work are deferred past input acceptance. Journaling is opt-in; the default event sink is channel-free and payload-lazy. Cold-start/RSS/thread regression gates pass locally. Strict marker-bounded filesystem/network syscall enforcement runs under Linux `strace`; macOS reports the probe unavailable and makes no syscall-pass claim. |
-| P3 provider adapters | complete | Stable `Model`, replay, generic codec HTTP, OpenAI-compatible, Anthropic, and keyless local HTTP adapters share one bounded HTTP module. Provider-neutral SSE events stream text, fragmented tool calls, usage, and completion before socket EOF. Ambiguous delivery remains fail-closed under `ReconcileOnly` and is never blindly retried. |
+| P3 provider adapters | complete | Stable `Model`, replay, generic codec HTTP, OpenAI-compatible, Anthropic, and keyless local HTTP adapters share one bounded HTTP module. A neutral streaming seam has native Reqwest and hosted-JS Fetch adapters; the WASM graph contains no native socket/TLS stack. Provider-neutral SSE events stream text, fragmented tool calls, usage, and completion before host EOF. Ambiguous delivery remains fail-closed under `ReconcileOnly` and is never blindly retried. |
 | P4 tools and skills | complete | The crate defaults to the minimal tool ABI; code/search/web/MCP/schema are explicit features. `LazySkillCatalog` loads bounded descriptors and only the selected body, while learned SkillBank IDs resolve to selected principles. The full SkillBank remains in Company OS/research. |
 | P5 lazy MCP | complete | Protocol logic is sans-I/O, catalogs are deferred, configured discovery is dormant at session construction, and one shared MCP startup flight occurs only after an explicitly admitted valid search. Selected tools must be activated before calls; the Node server remains outside the default installation. The focused tools suite passes; the monolithic root test binary could not be linked locally because the shared volume exhausted disk. |
 | P6 plugins | complete | The SDK and host dispatch are capability-scoped; public dispatch requires exact-scope tokens. WASI is an optional feature absent from the default graph. Governed effects retain input digests, receipts, policy authorization, verification, and reconciliation, and lifecycle/host operations revalidate authority. |
@@ -145,6 +150,7 @@ every capability is statically linked into it:
 | Profile | Baseline contents | Startup behavior |
 | --- | --- | --- |
 | Minimal | kernel, session, stdin/stdout, replay or one provider adapter | no I/O before input |
+| Hosted browser/Node WASM | provider codecs plus `js-fetch`; HTTP/TLS owned by the existing JS host | no native socket/TLS stack; requires an external JS runtime and is not a standalone install |
 | Governed Company OS | minimal path plus host policy, journals, tools, and receipts | host-controlled lazy adapters |
 | Extended | MCP, skills, WASI/plugins, search, code mode | opt-in or external process |
 | Embedded local model | native model backend and model weights | separate memory budget |
@@ -206,15 +212,16 @@ historical and cannot satisfy a release gate.
 
 ## Current proof snapshot
 
-On 2026-08-20, the stripped arm64 macOS `hsm_agent` measured 3,836,560 bytes
-with SHA-256 `886a274ece214d324bd9e3b7b130739e6e520fddb20917948473e1c36ef7d69e`.
+On 2026-08-20, the stripped arm64 macOS `hsm_agent` measured 3,853,664 bytes
+with SHA-256 `7b6358cc03048787066e3b03f428eec2df85e644fb5db086bcbc61b695f0dd26`.
 The binary's own readiness markers verified the exact sampled process at both
-barriers: 6,448 KiB RSS and one thread before input, then 6,480 KiB and one
+barriers: 6,384 KiB RSS and one thread before input, then 6,416 KiB and one
 thread after input acceptance but before provider/runtime setup. Five fresh
-processes measured 3.861 ms p95 from launch to accepted stdin input with an
+processes measured 4.268 ms p95 from launch to accepted stdin input with an
 uncontrolled loader cache. The older 1,488 KiB record is invalid historical
 evidence because it sampled the shell blocked before `exec`. The release-source
-profile is 5,767 Rust code lines; optional tool feature modules add 2,400. The
+profile is 5,956 Rust code lines; the optional hosted Fetch adapter adds 257,
+and optional tool feature modules add 2,400. The
 minimal gate passed stdin ordering, dependency isolation, lazy event payloads,
 compact output, and opt-in journaling. Provider, TLS, tool, MCP, plugin, and
 model peaks remain separate budgets, and no syscall pass is claimed on this

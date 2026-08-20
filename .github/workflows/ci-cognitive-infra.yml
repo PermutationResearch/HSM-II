@@ -75,6 +75,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Install syscall tracer
         run: sudo apt-get update && sudo apt-get install -y strace
@@ -86,6 +88,8 @@ jobs:
           -p hsm-agent-transport
           -p hsm-agent-provider-http
           -p hsm-agent-cli
+      - name: Hosted-WASM Fetch adapter isolation
+        run: bash scripts/hsm-agent-wasm-fetch-gate.sh
       - name: Minimal and full tool profiles
         run: |
           cargo check --locked -p hsm-agent-tools --no-default-features

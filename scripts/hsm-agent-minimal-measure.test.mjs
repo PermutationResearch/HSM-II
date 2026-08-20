@@ -256,7 +256,9 @@ test("cold launch, RSS, provenance, and LOC are separate measurements", () => {
   assert.match(measure, /binary\.sha256=/);
   assert.match(measure, /source\.release_graph_fingerprint=/);
   assert.match(measure, /profile=release-source/);
+  assert.match(measure, /profile=optional-hosted-wasm-fetch/);
   assert.match(measure, /profile=optional-tool-features/);
+  assert.match(measure, /rg -v '\/js_fetch\\\.rs\$'/);
 });
 
 test("syscall probes cover filesystem and network without misusing dtruss output flags", () => {

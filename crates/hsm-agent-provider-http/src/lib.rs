@@ -1,4 +1,4 @@
-//! Native HTTP adapters behind the provider-neutral `Model` seam.
+//! Host-selectable HTTP adapters behind the provider-neutral `Model` seam.
 //!
 //! One deep HTTP module owns limits, redirects, credentials, journaling, and
 //! boundary-outcome classification. Small codecs own provider wire formats.
@@ -7,8 +7,13 @@
 
 mod anthropic;
 mod generic;
+#[cfg(all(feature = "js-fetch", target_arch = "wasm32", target_os = "unknown"))]
+mod js_fetch;
 mod local;
+#[cfg(all(feature = "native-http", not(target_arch = "wasm32")))]
+mod native;
 mod openai;
+mod transport;
 
 pub use anthropic::{AnthropicConfig, AnthropicModel};
 pub use generic::{
@@ -17,8 +22,16 @@ pub use generic::{
     DEFAULT_MAX_ERROR_PREVIEW_BYTES, DEFAULT_MAX_REQUEST_BODY_BYTES,
     DEFAULT_MAX_RESPONSE_BODY_BYTES,
 };
+#[cfg(all(feature = "js-fetch", target_arch = "wasm32", target_os = "unknown"))]
+pub use js_fetch::JsFetchTransport;
 pub use local::{LocalHttpConfig, LocalHttpModel};
+#[cfg(all(feature = "native-http", not(target_arch = "wasm32")))]
+pub use native::ReqwestTransport;
 pub use openai::{OpenAiCompatibleConfig, OpenAiCompatibleModel};
+pub use transport::{
+    HttpChunkFuture, HttpDispatchBoundary, HttpDispatchError, HttpDispatchFuture, HttpRequest,
+    HttpResponse, StreamingHttpBody, StreamingHttpTransport,
+};
 
 use std::{
     future::Future,

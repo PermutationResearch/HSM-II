@@ -11,8 +11,9 @@ use hsm_agent_core::AgentEventKind;
 use hsm_agent_transport::{
     tower::Service, ChatResponse, ProviderAttempt, ProviderToolCall, TransportError,
 };
-use reqwest::header::{HeaderName, HeaderValue};
 use sha2::{Digest, Sha256};
+
+use crate::{HttpDispatchBoundary, HttpRequest, HttpResponse, StreamingHttpTransport};
 
 pub const DEFAULT_MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_MAX_RESPONSE_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -44,7 +45,7 @@ pub enum ProviderStreamEvent {
     Done,
 }
 
-/// Provider wire-format codec used by the generic native HTTP adapter.
+/// Provider wire-format codec used by the generic host HTTP adapter.
 ///
 /// Encoding happens before dispatch, so an encoding error is `NotDispatched`.
 /// Decoding happens after a successful response, so the host module always
@@ -69,7 +70,7 @@ pub trait HttpCodec: Send + Sync + 'static {
     }
 }
 
-/// Native HTTP transport configuration for a caller-selected codec.
+/// HTTP transport configuration for a caller-selected codec.
 #[derive(Clone)]
 pub struct GenericHttpConfig {
     pub endpoint: String,
@@ -77,7 +78,7 @@ pub struct GenericHttpConfig {
     pub max_request_body_bytes: usize,
     pub max_response_body_bytes: usize,
     pub max_error_preview_bytes: usize,
-    headers: Vec<(HeaderName, HeaderValue)>,
+    headers: Vec<(String, String)>,
 }
 
 impl GenericHttpConfig {
@@ -99,18 +100,14 @@ impl GenericHttpConfig {
         name: impl AsRef<str>,
         value: impl AsRef<str>,
     ) -> Result<Self, TransportError> {
-        let name = HeaderName::from_bytes(name.as_ref().as_bytes()).map_err(|error| {
-            TransportError::not_dispatched(format!("invalid provider header name: {error}"))
-        })?;
-        if name == reqwest::header::CONTENT_TYPE || name.as_str() == "idempotency-key" {
+        let name = validate_header_name(name.as_ref())?;
+        if name == "content-type" || name == "idempotency-key" {
             return Err(TransportError::not_dispatched(format!(
                 "provider header {} is reserved",
-                name.as_str()
+                name
             )));
         }
-        let value = HeaderValue::from_str(value.as_ref()).map_err(|error| {
-            TransportError::not_dispatched(format!("invalid provider header value: {error}"))
-        })?;
+        let value = validate_header_value(value.as_ref())?;
         self.headers.push((name, value));
         Ok(self)
     }
@@ -175,13 +172,13 @@ pub trait ProviderDispatchJournal: Send + Sync {
 }
 
 struct Inner<C> {
-    http: reqwest::Client,
+    transport: Arc<dyn StreamingHttpTransport>,
     config: GenericHttpConfig,
     codec: C,
     journal: Option<Arc<dyn ProviderDispatchJournal>>,
 }
 
-/// Generic native HTTP model adapter parameterized only by a wire codec.
+/// Generic HTTP model adapter parameterized only by a wire codec.
 #[derive(Clone)]
 pub struct GenericHttpModel<C> {
     inner: Arc<Inner<C>>,
@@ -189,7 +186,7 @@ pub struct GenericHttpModel<C> {
 
 impl<C: HttpCodec> GenericHttpModel<C> {
     pub fn new(config: GenericHttpConfig, codec: C) -> Result<Self, TransportError> {
-        Self::build(config, codec, None)
+        Self::build(config, codec, None, default_transport()?)
     }
 
     pub fn with_journal(
@@ -197,25 +194,35 @@ impl<C: HttpCodec> GenericHttpModel<C> {
         codec: C,
         journal: Arc<dyn ProviderDispatchJournal>,
     ) -> Result<Self, TransportError> {
-        Self::build(config, codec, Some(journal))
+        Self::build(config, codec, Some(journal), default_transport()?)
+    }
+
+    pub fn with_transport(
+        config: GenericHttpConfig,
+        codec: C,
+        transport: Arc<dyn StreamingHttpTransport>,
+    ) -> Result<Self, TransportError> {
+        Self::build(config, codec, None, transport)
+    }
+
+    pub fn with_transport_and_journal(
+        config: GenericHttpConfig,
+        codec: C,
+        transport: Arc<dyn StreamingHttpTransport>,
+        journal: Arc<dyn ProviderDispatchJournal>,
+    ) -> Result<Self, TransportError> {
+        Self::build(config, codec, Some(journal), transport)
     }
 
     fn build(
         config: GenericHttpConfig,
         codec: C,
         journal: Option<Arc<dyn ProviderDispatchJournal>>,
+        transport: Arc<dyn StreamingHttpTransport>,
     ) -> Result<Self, TransportError> {
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| {
-                TransportError::not_dispatched(format!(
-                    "provider HTTP client could not be constructed: {error}"
-                ))
-            })?;
         Ok(Self {
             inner: Arc::new(Inner {
-                http,
+                transport,
                 config,
                 codec,
                 journal,
@@ -270,32 +277,33 @@ async fn dispatch<C: HttpCodec>(
                 ))
             })?;
     }
-    let mut request = inner
-        .http
-        .post(&inner.config.endpoint)
-        .timeout(inner.config.request_timeout)
-        .header("Idempotency-Key", &attempt.idempotency_key)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(payload);
+    let mut headers = vec![
+        ("idempotency-key".into(), attempt.idempotency_key.clone()),
+        ("content-type".into(), "application/json".into()),
+    ];
     if inner.codec.response_mode() == HttpResponseMode::ServerSentEvents {
-        request = request.header(reqwest::header::ACCEPT, "text/event-stream");
+        headers.push(("accept".into(), "text/event-stream".into()));
     }
     for (name, value) in &inner.config.headers {
-        request = request.header(name, value);
+        headers.push((name.clone(), value.clone()));
     }
-    let response = request.send().await.map_err(|error| {
-        if error.is_connect() {
-            TransportError::not_dispatched(format!("connect failed: {error}"))
-        } else {
-            TransportError::ambiguous(format!("request outcome unknown: {error}"))
-        }
-    })?;
-    let status = response.status();
-    if status.is_success() {
+    let response = inner
+        .transport
+        .dispatch(HttpRequest {
+            endpoint: inner.config.endpoint.clone(),
+            timeout: inner.config.request_timeout,
+            headers,
+            body: payload,
+        })
+        .await
+        .map_err(|error| match error.boundary {
+            HttpDispatchBoundary::NotDispatched => TransportError::not_dispatched(error.message),
+            HttpDispatchBoundary::Ambiguous => TransportError::ambiguous(error.message),
+        })?;
+    let status = response.status;
+    if (200..300).contains(&status) {
         let is_sse = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
+            .header("content-type")
             .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
         if inner.codec.response_mode() == HttpResponseMode::ServerSentEvents && is_sse {
             return read_streaming_response(inner, attempt, response, session_id, turn).await;
@@ -345,16 +353,14 @@ async fn dispatch<C: HttpCodec>(
     }
 
     let retry_after = response
-        .headers()
-        .get("retry-after")
-        .and_then(|value| value.to_str().ok())
+        .header("retry-after")
         .and_then(|value| value.parse::<u64>().ok())
         .map(Duration::from_secs);
     let preview = read_response_preview(response, inner.config.max_error_preview_bytes).await;
     let message = format!("provider rejected request: {status}: {preview}");
-    let mut error = if status.as_u16() == 429 {
+    let mut error = if status == 429 {
         TransportError::provider_rejected(message, false)
-    } else if status.is_client_error() && status.as_u16() != 408 {
+    } else if (400..500).contains(&status) && status != 408 {
         TransportError::provider_rejected(message, true)
     } else {
         TransportError::ambiguous(message)
@@ -468,12 +474,12 @@ impl StreamAccumulator {
 async fn read_streaming_response<C: HttpCodec>(
     inner: Arc<Inner<C>>,
     attempt: ProviderAttempt,
-    mut response: reqwest::Response,
+    mut response: HttpResponse,
     session_id: String,
     turn: u64,
 ) -> Result<ChatResponse, TransportError> {
     if response
-        .content_length()
+        .content_length
         .is_some_and(|length| length > inner.config.max_response_body_bytes as u64)
     {
         return Err(TransportError::ambiguous(format!(
@@ -486,7 +492,7 @@ async fn read_streaming_response<C: HttpCodec>(
     let mut digest = Sha256::new();
     let mut decoder = SseDecoder::default();
     let mut accumulator = StreamAccumulator::default();
-    'chunks: while let Some(chunk) = response.chunk().await.map_err(|error| {
+    'chunks: while let Some(chunk) = response.next_chunk().await.map_err(|error| {
         TransportError::ambiguous(format!(
             "provider accepted the request but the response stream failed: {error}"
         ))
@@ -657,17 +663,17 @@ fn split_cycle_key(key: &str) -> Result<(&str, u64), TransportError> {
 }
 
 async fn read_response_limited(
-    mut response: reqwest::Response,
+    mut response: HttpResponse,
     max_bytes: usize,
 ) -> Result<Vec<u8>, String> {
     if response
-        .content_length()
+        .content_length
         .is_some_and(|length| length > max_bytes as u64)
     {
         return Err(format!("response exceeds {max_bytes} bytes"));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+    while let Some(chunk) = response.next_chunk().await? {
         if bytes.len().saturating_add(chunk.len()) > max_bytes {
             return Err(format!("response exceeds {max_bytes} bytes"));
         }
@@ -676,10 +682,10 @@ async fn read_response_limited(
     Ok(bytes)
 }
 
-async fn read_response_preview(mut response: reqwest::Response, max_bytes: usize) -> String {
+async fn read_response_preview(mut response: HttpResponse, max_bytes: usize) -> String {
     let mut bytes = Vec::new();
     while bytes.len() < max_bytes {
-        let Ok(Some(chunk)) = response.chunk().await else {
+        let Ok(Some(chunk)) = response.next_chunk().await else {
             break;
         };
         let remaining = max_bytes - bytes.len();
@@ -690,4 +696,67 @@ async fn read_response_preview(mut response: reqwest::Response, max_bytes: usize
         }
     }
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn validate_header_name(name: &str) -> Result<String, TransportError> {
+    let valid = !name.is_empty()
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        });
+    if !valid {
+        return Err(TransportError::not_dispatched(
+            "invalid provider header name",
+        ));
+    }
+    Ok(name.to_ascii_lowercase())
+}
+
+fn validate_header_value(value: &str) -> Result<String, TransportError> {
+    if value
+        .bytes()
+        .all(|byte| byte == b'\t' || (b' '..=b'~').contains(&byte))
+    {
+        Ok(value.to_owned())
+    } else {
+        Err(TransportError::not_dispatched(
+            "invalid provider header value",
+        ))
+    }
+}
+
+#[cfg(all(feature = "native-http", not(target_arch = "wasm32")))]
+fn default_transport() -> Result<Arc<dyn StreamingHttpTransport>, TransportError> {
+    crate::ReqwestTransport::shared().map_err(|error| TransportError::not_dispatched(error.message))
+}
+
+#[cfg(all(feature = "js-fetch", target_arch = "wasm32", target_os = "unknown"))]
+fn default_transport() -> Result<Arc<dyn StreamingHttpTransport>, TransportError> {
+    Ok(Arc::new(crate::JsFetchTransport))
+}
+
+#[cfg(not(any(
+    all(feature = "native-http", not(target_arch = "wasm32")),
+    all(feature = "js-fetch", target_arch = "wasm32", target_os = "unknown")
+)))]
+fn default_transport() -> Result<Arc<dyn StreamingHttpTransport>, TransportError> {
+    Err(TransportError::not_dispatched(
+        "no HTTP host adapter compiled; enable native-http or js-fetch for the selected target",
+    ))
 }

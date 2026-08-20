@@ -53,7 +53,8 @@ source_fingerprint="$(
       printf '%s\n' Cargo.toml Cargo.lock
       rg --files crates/hsm-agent-core/src crates/hsm-agent-context/src \
         crates/hsm-agent-transport/src crates/hsm-agent-provider-http/src \
-        crates/hsm-agent-runtime/src crates/hsm-agent-cli/src
+        crates/hsm-agent-runtime/src crates/hsm-agent-cli/src \
+        | rg -v '/js_fetch\.rs$'
       printf '%s\n' crates/hsm-agent-core/Cargo.toml \
         crates/hsm-agent-context/Cargo.toml crates/hsm-agent-transport/Cargo.toml \
         crates/hsm-agent-provider-http/Cargo.toml crates/hsm-agent-runtime/Cargo.toml \
@@ -103,12 +104,17 @@ printf '\n[dependencies]\n'
 printf '\n[pygount]\n'
 if command -v pygount >/dev/null 2>&1; then
   printf 'profile=release-source\n'
+  provider_native_sources="$(cd "$repo_dir" && rg --files \
+    crates/hsm-agent-provider-http/src | rg -v '/js_fetch\.rs$')"
   (cd "$repo_dir" && pygount --format=summary --suffix=rs \
     --folders-to-skip='.git,node_modules,target,venv,.venv,__pycache__,.cache,dist,build' \
     crates/hsm-agent-core/src crates/hsm-agent-context/src \
     crates/hsm-agent-tools/src/lib.rs crates/hsm-agent-tools/src/skills.rs \
-    crates/hsm-agent-transport/src crates/hsm-agent-provider-http/src \
+    crates/hsm-agent-transport/src $provider_native_sources \
     crates/hsm-agent-runtime/src crates/hsm-agent-cli/src)
+  printf 'profile=optional-hosted-wasm-fetch\n'
+  (cd "$repo_dir" && pygount --format=summary --suffix=rs \
+    crates/hsm-agent-provider-http/src/js_fetch.rs)
   printf 'profile=optional-tool-features\n'
   (cd "$repo_dir" && pygount --format=summary --suffix=rs \
     --folders-to-skip='.git,node_modules,target,venv,.venv,__pycache__,.cache,dist,build' \

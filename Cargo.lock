@@ -2456,12 +2456,17 @@ version = "0.1.0"
 dependencies = [
  "async-stream",
  "axum",
+ "futures-channel",
+ "futures-util",
  "hsm-agent-core",
  "hsm-agent-transport",
+ "js-sys",
  "reqwest 0.12.28",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]

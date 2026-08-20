@@ -1,12 +1,12 @@
 {
-  "schema": "hsm.minimal-runtime.measurements.v3",
+  "schema": "hsm.minimal-runtime.measurements.v4",
   "measured_at": "2026-08-20",
   "profile": "stripped hsm_agent release, arm64 macOS",
   "measurement_command": "HSM_AGENT_STARTUP_TRACE=1 bash scripts/hsm-agent-minimal-measure.sh target/release/hsm_agent",
   "source": {
-    "git_revision": "fe32f94e41066079b46ab974cdb7bfc3d8808028",
+    "git_revision": "79d2c4947e1857636c199c9d1c521b411fb2752e",
     "git_dirty": true,
-    "release_graph_fingerprint": "23e3d64ed9930a0cb875f89a8ecc3d7153ef1044db3e22bd1f66808fcfe2eeae",
+    "release_graph_fingerprint": "da8c4494e26eff9b4fec6266c91380ebaddec1ead708143560eb2b4aec63ab2a",
     "binary_source_binding": "unverified",
     "interpretation": "The command and direct-source fingerprint make measurements repeatable and changes detectable. Because the working tree is dirty, no build attestation cryptographically binds the source fingerprint to the binary digest."
   },
@@ -22,15 +22,46 @@
       "hsm-agent-transport"
     ],
     "transitive_external_provider_package": "reqwest 0.12.28 via hsm-agent-provider-http",
-    "forbidden_company_or_root_packages_observed": []
+    "forbidden_company_or_root_packages_observed": [],
+    "hosted_wasm_fetch": {
+      "target": "wasm32-unknown-unknown",
+      "command": "bash scripts/hsm-agent-wasm-fetch-gate.sh",
+      "features": [
+        "js-fetch"
+      ],
+      "required_host_packages_observed": [
+        "js-sys 0.3.85",
+        "wasm-bindgen 0.2.108",
+        "wasm-bindgen-futures 0.4.58"
+      ],
+      "forbidden_native_http_tls_packages_observed": [],
+      "forbidden_set": [
+        "reqwest",
+        "hyper",
+        "hyper-tls",
+        "native-tls",
+        "rustls",
+        "openssl",
+        "socket2"
+      ],
+      "status": "target compile and normal dependency isolation passed",
+      "module_bytes": null,
+      "module_size_interpretation": "The provider crate is an rlib, not a standalone browser agent artifact. Reporting a synthetic cdylib size would not measure a usable product; a full browser shell remains gated by browser-local kernel runtime support."
+    }
   },
   "line_counts": {
     "tool": "pygount 3.1.0",
     "release_source": {
       "scope": "Rust source compiled by the release workspace graph, including context and the no-default tool ABI; cfg(test) modules embedded in src files remain counted",
-      "rust_files": 27,
-      "rust_code": 5767,
+      "rust_files": 29,
+      "rust_code": 5956,
       "rust_comment": 93
+    },
+    "optional_hosted_wasm_fetch": {
+      "scope": "globalThis.fetch adapter only; provider codecs and neutral transport policy are counted in release_source",
+      "rust_files": 1,
+      "rust_code": 257,
+      "rust_comment": 2
     },
     "optional_tool_features": {
       "scope": "code mode, MCP configuration/protocol/host, deferred tool search, and web-search wire modules",
@@ -42,10 +73,10 @@
   "binary": {
     "path": "target/release/hsm_agent",
     "format": "Mach-O 64-bit executable arm64",
-    "sha256": "886a274ece214d324bd9e3b7b130739e6e520fddb20917948473e1c36ef7d69e",
+    "sha256": "7b6358cc03048787066e3b03f428eec2df85e644fb5db086bcbc61b695f0dd26",
     "stripped": true,
     "stripped_method": "Rust symbol scan after Cargo profile strip=symbols",
-    "bytes": 3836560,
+    "bytes": 3853664,
     "target_bytes": 12582912,
     "status": "within default binary ceiling"
   },
@@ -55,37 +86,37 @@
     "cache_state": "uncontrolled",
     "samples": 5,
     "launch_to_acceptance_ms": [
-      3.829,
-      3.704,
-      3.861,
-      3.681,
-      3.857
+      4.152,
+      3.933,
+      3.777,
+      4.268,
+      3.994
     ],
-    "first_ms": 3.829,
-    "p95_ms": 3.861,
+    "first_ms": 4.152,
+    "p95_ms": 4.268,
     "target_p95_ms": 20,
     "status": "met_for_this_run",
     "interpretation": "Every sample launches a fresh process, but the loader/filesystem cache is not cleared."
   },
   "pre_input": {
-    "pid": 51888,
-    "ready_pid": 51888,
+    "pid": 16776,
+    "ready_pid": 16776,
     "pid_verified": true,
     "command": "target/release/hsm_agent --provider-base-url http://127.0.0.1:1/v1 --model minimal-measure",
-    "rss_kib": 6448,
+    "rss_kib": 6384,
     "threads": 1,
     "rss_target_kib": 9216,
     "status": "actual hsm_agent process is within baseline memory and single-thread targets"
   },
   "post_input_pre_provider": {
-    "pid": 51971,
-    "ready_pid": 51971,
+    "pid": 16859,
+    "ready_pid": 16859,
     "pid_verified": true,
     "command": "target/release/hsm_agent --provider-base-url http://127.0.0.1:1/v1 --model minimal-measure",
-    "accepted_at": 1787213650.200830,
-    "ready_at": 1787213650.200839,
-    "marker_latency_ms": 0.009,
-    "rss_kib": 6480,
+    "accepted_at": 1787239315.412368,
+    "ready_at": 1787239315.412394,
+    "marker_latency_ms": 0.026,
+    "rss_kib": 6416,
     "threads": 1,
     "rss_target_kib": 9216,
     "status": "accepted stdin without provider, TLS, journal, tool, MCP, telemetry, or workspace initialization and remained within memory/thread targets"
