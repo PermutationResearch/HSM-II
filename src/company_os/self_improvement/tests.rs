@@ -1058,6 +1058,56 @@ fn learned_behavior_requires_an_explicit_affirmative_opt_in() {
 }
 
 #[test]
+fn auto_cycle_refusal_classification_keeps_expected_preconditions_below_warn() {
+    for code in [
+        StatusCode::CONFLICT,
+        StatusCode::BAD_REQUEST,
+        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
+    ] {
+        let error = SiError::http(code, json!({"error": "expected precondition"}));
+        assert_eq!(
+            auto_cycle_refusal_kind(&error),
+            Some(AutoCycleRefusalKind::Expected),
+            "status {code} should remain a low-noise diagnostic"
+        );
+    }
+
+    for code in [StatusCode::UNAUTHORIZED, StatusCode::INTERNAL_SERVER_ERROR] {
+        let error = SiError::http(code, json!({"error": "unexpected refusal"}));
+        assert_eq!(
+            auto_cycle_refusal_kind(&error),
+            Some(AutoCycleRefusalKind::Unexpected),
+            "status {code} should remain warning-level"
+        );
+    }
+
+    let database_error = SiError::Db(sqlx::Error::Protocol("database failure".to_string()));
+    assert_eq!(auto_cycle_refusal_kind(&database_error), None);
+}
+
+#[test]
+fn auto_cycle_refusal_counter_counts_http_refusals_only() {
+    let company_id = Uuid::nil();
+    let proposal_id = Uuid::nil();
+    let expected = SiError::http(StatusCode::FORBIDDEN, json!({"error": "expected"}));
+    let database_error = SiError::Db(sqlx::Error::Protocol("database failure".to_string()));
+    let mut count = 0;
+
+    record_auto_cycle_http_refusal(&mut count, "replay", company_id, proposal_id, &expected);
+    assert_eq!(count, 1);
+
+    record_auto_cycle_http_refusal(
+        &mut count,
+        "replay",
+        company_id,
+        proposal_id,
+        &database_error,
+    );
+    assert_eq!(count, 1, "database errors are not HTTP refusal counts");
+}
+
+#[test]
 fn learned_material_renders_as_bounded_single_line_json_evidence() {
     let row = LearnedSkillRow {
         id: Uuid::parse_str("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa").unwrap(),

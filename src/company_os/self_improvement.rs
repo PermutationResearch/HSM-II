@@ -551,8 +551,8 @@ impl SiError {
             SiError::Db(e) => si_db_err(e),
         }
     }
-    /// Expected precondition/conflict outcomes the auto-cycle skips quietly
-    /// rather than logging as failures (e.g. "not yet replay-passed").
+    /// Expected precondition/conflict outcomes the auto-cycle records as
+    /// low-noise diagnostics rather than warning-level failures.
     fn is_benign_skip(&self) -> bool {
         matches!(
             self,
@@ -562,6 +562,55 @@ impl SiError {
                     || *c == StatusCode::FORBIDDEN
                     || *c == StatusCode::NOT_FOUND
         )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AutoCycleRefusalKind {
+    Expected,
+    Unexpected,
+}
+
+fn auto_cycle_refusal_kind(error: &SiError) -> Option<AutoCycleRefusalKind> {
+    match error {
+        SiError::Http(..) if error.is_benign_skip() => Some(AutoCycleRefusalKind::Expected),
+        SiError::Http(..) => Some(AutoCycleRefusalKind::Unexpected),
+        SiError::Db(..) => None,
+    }
+}
+
+fn record_auto_cycle_http_refusal(
+    refusal_count: &mut u32,
+    operation: &'static str,
+    company_id: Uuid,
+    proposal_id: Uuid,
+    error: &SiError,
+) {
+    let Some(kind) = auto_cycle_refusal_kind(error) else {
+        return;
+    };
+    let SiError::Http(code, body) = error else {
+        return;
+    };
+    *refusal_count += 1;
+    match kind {
+        // Expected preconditions (kill switches, stale state, and missing
+        // proposals) are represented by the cycle counter and summary below.
+        // Do not emit one event per proposal, even at DEBUG: a disabled lane
+        // can otherwise produce the same refusal on every cycle.
+        AutoCycleRefusalKind::Expected => {}
+        AutoCycleRefusalKind::Unexpected => {
+            tracing::warn!(
+                target: "hsm.self_improvement",
+                %company_id,
+                %proposal_id,
+                operation,
+                refusal_kind = "unexpected",
+                code = %code,
+                body = %body,
+                "auto-cycle refusal"
+            );
+        }
     }
 }
 
@@ -2260,13 +2309,15 @@ async fn append_learned_skills_section_with_config(
     injection
 }
 
-/// Outcome counters for one auto-cycle pass, surfaced in logs.
+/// Outcome and refusal counters for one auto-cycle pass, surfaced in logs.
 #[derive(Default, Debug)]
 pub struct CycleStats {
     pub companies: u32,
     pub generated: i64,
     pub replayed: u32,
+    pub replay_refused: u32,
     pub applied: u32,
+    pub apply_refused: u32,
     pub rolled_back: u32,
 }
 
@@ -2498,11 +2549,16 @@ async fn run_self_improvement_cycle_with_config(
                 Err(SiError::Db(e)) => {
                     tracing::warn!(target: "hsm.self_improvement", %company_id, %proposal_id, error = %e, "auto-cycle replay db error");
                 }
-                // A refusal on a proposal the selection query considered
-                // eligible is diagnostic signal, never routine — swallowing
-                // it leaves the loop reporting replayed=0 with no trace of why.
-                Err(SiError::Http(code, body)) => {
-                    tracing::warn!(target: "hsm.self_improvement", %company_id, %proposal_id, code = %code, body = %body, "auto-cycle replay refused");
+                // Keep expected preconditions as cycle-level diagnostics;
+                // unexpected refusals retain warning-level context.
+                Err(error @ SiError::Http(..)) => {
+                    record_auto_cycle_http_refusal(
+                        &mut stats.replay_refused,
+                        "replay",
+                        company_id,
+                        proposal_id,
+                        &error,
+                    );
                 }
             }
         }
@@ -2537,11 +2593,16 @@ async fn run_self_improvement_cycle_with_config(
                     Err(SiError::Db(e)) => {
                         tracing::warn!(target: "hsm.self_improvement", %company_id, %proposal_id, error = %e, "auto-cycle apply db error");
                     }
-                    // Same rationale as the replay arm: the selection query
-                    // already filtered to ready proposals, so a refusal here
-                    // is the exact fact an operator needs to see.
-                    Err(SiError::Http(code, body)) => {
-                        tracing::warn!(target: "hsm.self_improvement", %company_id, %proposal_id, code = %code, body = %body, "auto-cycle apply refused");
+                    // Same low-noise/counter treatment as replay: the ready
+                    // query is authoritative for what was considered eligible.
+                    Err(error @ SiError::Http(..)) => {
+                        record_auto_cycle_http_refusal(
+                            &mut stats.apply_refused,
+                            "apply",
+                            company_id,
+                            proposal_id,
+                            &error,
+                        );
                     }
                 }
             }
@@ -2563,7 +2624,9 @@ async fn run_self_improvement_cycle_with_config(
             companies = stats.companies,
             generated = stats.generated,
             replayed = stats.replayed,
+            replay_refused = stats.replay_refused,
             applied = stats.applied,
+            apply_refused = stats.apply_refused,
             rolled_back = stats.rolled_back,
             autonomous_apply = config.autonomous_apply,
             "self-improvement auto-cycle complete"
