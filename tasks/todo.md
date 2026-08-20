@@ -16958,3 +16958,7 @@ PREFLIGHT: goal=fix SI seed provisioning at the root and prove it in production;
 - [x] Fixed stale forged-verifier test for handler-owned admission (direct handler call, no principal token -> 401). 47/47 company_os::self_improvement tests vs live Postgres.
 - [x] LIVE: restarted hsm_console from the fixed binary; automation tick seeded 6 qualifying tenants 0->2 checks / 0->1 usable pack in production (psql readback).
 - [ ] Remaining: control-plane re-qualifies on next failure event; full observed cycle needs separate-verifier promotion (HITL) + outcome measurement + immutable artifact. Bead stays in_progress.
+
+## 2026-08-19 — Subagent runtime restart and landing
+
+PREFLIGHT: Goal: restart the live Company Console on `:3847` with the freshly built binary, verify the new subagent surface against the live service, then land only this slice's files without disturbing other agents' staged work. Risk 1: the old process does not stop cleanly -> if this happens: identify the exact listener/PID and stop only that process. Risk 2: startup or migration fails against shared Postgres -> if this happens: preserve logs, restore the prior service state if possible, and report the failing output. Risk 3: the shared index contains unrelated staged changes -> if this happens: use a deliberate partial-index workflow and verify the staged diff before committing. Abort if: the files belonging to this slice cannot be distinguished confidently from another agent's concurrent work.

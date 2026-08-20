@@ -54,6 +54,9 @@ pub mod run_fork;
 // (bead `hsm-run-lifecycle-terminality-authority-u2q.1`).
 pub mod run_status;
 pub mod run_steer;
+// The parent->child run primitive for governed subagent delegation
+// (bead `hsm-governed-subagent-delegation-5pp6`).
+pub mod subagent_delegation;
 // Crate-internal so the retrieval benchmark (`src/eval`) can measure the REAL
 // `reciprocal_rank_fusion_weighted` rather than reimplementing it
 // (bead `hsm-memory-retrieval-benchmark-1lq`).

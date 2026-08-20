@@ -105,6 +105,16 @@
       "requires": ["SELECT", "INSERT", "UPDATE", "DELETE"],
       "evidence": "src/company_os/wait_poller.rs owns the park record's whole lifecycle: INSERT on park (park_run_tx), SELECT on each poller tick (due_conditions_tx), UPDATE on reschedule (apply_verdict_tx), DELETE on resume, deadline expiry and abandonment (delete_condition_tx). All four are in non-test code.",
       "granted_by": "20260731180000"
+    },
+    "company_os_subagent_spawns": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "evidence": "src/company_os/subagent_delegation.rs prepares, claims, binds, fails, and settles subagent spawns; rows are append-only history, so DELETE is deliberately withheld.",
+      "granted_by": "20260819010000"
     }
   }
 }
