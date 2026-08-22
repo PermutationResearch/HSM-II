@@ -36,7 +36,8 @@ function mockFetch(responseBody: unknown, status = 200) {
 test("resolveConfig normalizes API base, token, default company, actor, and approval mode", () => {
   const config = resolveConfig({
     HSM_COMPANY_API_BASE: "http://127.0.0.1:3847/",
-    HSM_COMPANY_API_BEARER: "secret-token",
+    HSM_COMPANY_API_BEARER_TOKEN: "secret-token",
+    HSM_COMPANY_PRINCIPAL_TOKEN: "principal-secret",
     HSM_COMPANY_ID: "company-1",
     HSM_COMPANY_TASK_ACTOR: "operator-a",
     HSM_COMPANY_MCP_APPROVAL_MODE: "strict",
@@ -44,9 +45,74 @@ test("resolveConfig normalizes API base, token, default company, actor, and appr
 
   assert.equal(config.apiBase, "http://127.0.0.1:3847");
   assert.equal(config.bearerToken, "secret-token");
+  assert.equal(config.principalToken, "principal-secret");
+  assert.equal(config.principalCompanyId, "company-1");
   assert.equal(config.defaultCompanyId, "company-1");
   assert.equal(config.actor, "operator-a");
   assert.equal(config.approvalMode, "strict");
+});
+
+test("client sends principal identity only to the configured origin and exact company scope", async () => {
+  const { fetchImpl, requests } = mockFetch({ company: { id: "company-1" } });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+
+  await tools.company_os_health();
+  await tools.company_os_list_companies();
+  await tools.company_os_get_company({ company_id: "company-2" });
+  await tools.company_os_get_company({ company_id: "company-1" });
+  await tools.company_os_record_task_decision({
+    task_id: "task-1",
+    decision_mode: "blocked",
+    confirm: true,
+  });
+
+  assert.equal(requests[0].headers["x-hsm-principal-token"], undefined);
+  assert.equal(requests[1].headers["x-hsm-principal-token"], undefined);
+  assert.equal(requests[2].headers["x-hsm-principal-token"], undefined);
+  assert.equal(requests[3].headers["x-hsm-principal-token"], "principal-secret");
+  assert.equal(requests[4].headers["x-hsm-principal-token"], "principal-secret");
+  assert.equal(requests.every((request) => new URL(request.url).origin === "http://company.test"), true);
+});
+
+test("client strips injected principal headers and refuses redirect forwarding", async () => {
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    requests.push({ url: input.toString(), init });
+    return new Response(JSON.stringify({ ok: true }), {
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    fetchImpl,
+  });
+
+  await client.get("/api/company/companies/company-2", {
+    headers: { "x-hsm-principal-token": "caller-injected" },
+    principalCompanyId: "company-2",
+  });
+  await client.get("/api/company/companies/company-2", {
+    principalCompanyId: "company-1",
+  });
+  await client.get("https://other.test/api/company/companies/company-1", {
+    principalCompanyId: "company-1",
+  });
+
+  const headers = new Headers(requests[0].init?.headers);
+  assert.equal(headers.get("x-hsm-principal-token"), null);
+  assert.equal(requests[0].init?.redirect, "error");
+  assert.equal(new Headers(requests[1].init?.headers).get("x-hsm-principal-token"), null);
+  assert.equal(new URL(requests[2].url).origin, "http://company.test");
+  assert.equal(new Headers(requests[2].init?.headers).get("x-hsm-principal-token"), null);
 });
 
 test("client sends bearer auth, query params, and parses JSON", async () => {

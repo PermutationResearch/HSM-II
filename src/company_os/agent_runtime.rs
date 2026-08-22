@@ -23,6 +23,21 @@ const ALL_PROVIDERS: &[&str] = &[
 
 /// JSON blob merged into `GET /api/company/health` as `agent_runtime`.
 pub fn agent_runtime_status_json() -> Value {
+    if companion_mode_enabled() {
+        return json!({
+            "worker": {
+                "llm_providers": [],
+                "primary_provider": "host-managed",
+                "provider_order_source": "companion",
+                "default_llm_model": "host-managed",
+                "execute_worker": false,
+            },
+            "harness": {
+                "meta_harness_smoke": "bash scripts/company-os-agent-chat-meta-harness-smoke.sh",
+                "force_worker_env": "HSM_META_HARNESS_FORCE_WORKER=1",
+            },
+        });
+    }
     let ollama_model = crate::model_config::resolve_model_from_env("llama3.2");
     let ollama_host = std::env::var("OLLAMA_HOST")
         .or_else(|_| std::env::var("OLLAMA_URL"))
@@ -46,6 +61,23 @@ pub fn agent_runtime_status_json() -> Value {
             "force_worker_env": "HSM_META_HARNESS_FORCE_WORKER=1",
         },
     })
+}
+
+pub(crate) fn companion_mode_enabled() -> bool {
+    let explicit = std::env::var("HSM_COMPANY_OS_COMPANION")
+        .ok()
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false);
+    explicit
+        || std::env::var("COMPANY_OS_PROFILE")
+            .ok()
+            .map(|value| value.trim().eq_ignore_ascii_case("companion"))
+            .unwrap_or(false)
 }
 
 struct ResolvedChain {
@@ -195,6 +227,8 @@ mod tests {
             "XAI_API_KEY",
             "GEMINI_API_KEY",
             "GOOGLE_API_KEY",
+            "HSM_COMPANY_OS_COMPANION",
+            "COMPANY_OS_PROFILE",
         ] {
             std::env::remove_var(k);
         }
@@ -252,6 +286,16 @@ mod tests {
         assert_eq!(r.chain, vec!["sglang"]);
         assert_eq!(r.primary, "sglang");
         assert_eq!(r.source, "env_override");
+
+        // Companion mode never advertises or selects a native model lane,
+        // even when the parent shell contains provider credentials.
+        clear_provider_env();
+        std::env::set_var("OPENROUTER_API_KEY", "x");
+        std::env::set_var("HSM_COMPANY_OS_COMPANION", "1");
+        let status = agent_runtime_status_json();
+        assert_eq!(status["worker"]["execute_worker"], false);
+        assert_eq!(status["worker"]["llm_providers"], json!([]));
+        assert_eq!(status["worker"]["primary_provider"], "host-managed");
 
         clear_provider_env();
     }

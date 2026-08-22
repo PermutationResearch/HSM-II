@@ -1,0 +1,14 @@
+# Developer override: build the runtime image locally instead of pulling it.
+#
+#   COMPANY_OS_IMAGE=company-os:local \
+#     docker compose -f docker-compose.company-os.yml -f docker-compose.build.yml build
+#
+# The published stack deliberately has no build section — an operator install
+# must fail on a bad pull rather than silently starting a source build.
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile
+    image: ${COMPANY_OS_IMAGE:-company-os:local}

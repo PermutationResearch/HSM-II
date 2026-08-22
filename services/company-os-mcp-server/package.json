@@ -4,17 +4,27 @@
   "description": "Dedicated stdio MCP server for Company OS API tools, approvals, memory, and tool catalog workflows",
   "type": "module",
   "main": "dist/mcp-server.js",
+  "files": [
+    "dist",
+    "scripts",
+    "README.md",
+    "!dist/**/*.test.js",
+    "!dist/**/*.test.d.ts"
+  ],
   "bin": {
-    "company-os-mcp-server": "dist/mcp-server.js"
+    "company-os-mcp-server": "dist/entrypoint.js",
+    "company-os": "dist/company-os-cli.js",
+    "companyos": "dist/company-os-cli.js"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node scripts/copy-runtime-assets.mjs",
     "proof:five-loop": "node scripts/five-loop-proof.mjs",
+    "smoke:companion-passport": "node scripts/companion-passport-smoke.mjs",
     "start": "node dist/mcp-server.js",
     "dev": "node --import tsx/esm src/mcp-server.ts",
     "mcp": "node --import tsx/esm src/mcp-server.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsc -p tsconfig.json && node --test \"dist/**/*.test.js\""
+    "test": "npm run build && node --test \"dist/**/*.test.js\""
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.10.2",
@@ -27,5 +37,8 @@
   },
   "engines": {
     "node": ">=20.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

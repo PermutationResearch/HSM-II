@@ -15,6 +15,8 @@ export type ApprovalMode = "strict" | "permissive";
 export type CompanyOsMcpConfig = {
   apiBase: string;
   bearerToken?: string;
+  principalToken?: string;
+  principalCompanyId?: string;
   defaultCompanyId?: string;
   actor: string;
   approvalMode: ApprovalMode;
@@ -29,6 +31,7 @@ export type RequestOptions = {
   query?: Record<string, unknown>;
   body?: unknown;
   headers?: Record<string, string>;
+  principalCompanyId?: string;
 };
 
 const MAX_RESPONSE_BODY_BYTES = Math.max(
@@ -95,6 +98,7 @@ function parseJsonResponse(text: string): unknown {
 
 export function resolveConfig(env: Env = process.env): CompanyOsMcpConfig {
   const approvalMode = firstEnv(env, ["HSM_COMPANY_MCP_APPROVAL_MODE", "COMPANY_OS_MCP_APPROVAL_MODE"]);
+  const defaultCompanyId = firstEnv(env, ["HSM_COMPANY_ID", "COMPANY_OS_COMPANY_ID"]);
   return {
     apiBase: (
       firstEnv(env, [
@@ -104,8 +108,16 @@ export function resolveConfig(env: Env = process.env): CompanyOsMcpConfig {
         "HSM_HYPERGRAPH_URL",
       ]) ?? "http://127.0.0.1:3847"
     ).replace(/\/+$/, ""),
-    bearerToken: firstEnv(env, ["HSM_COMPANY_API_BEARER", "HSM_COMPANY_API_TOKEN", "COMPANY_OS_API_TOKEN"]),
-    defaultCompanyId: firstEnv(env, ["HSM_COMPANY_ID", "COMPANY_OS_COMPANY_ID"]),
+    bearerToken: firstEnv(env, [
+      "HSM_COMPANY_API_BEARER_TOKEN",
+      "HSM_COMPANY_API_BEARER",
+      "HSM_COMPANY_API_TOKEN",
+      "COMPANY_OS_API_TOKEN",
+    ]),
+    principalToken: firstEnv(env, ["HSM_COMPANY_PRINCIPAL_TOKEN", "HSM_PRINCIPAL_TOKEN"]),
+    principalCompanyId:
+      firstEnv(env, ["HSM_COMPANY_PRINCIPAL_COMPANY_ID", "COMPANY_OS_PRINCIPAL_COMPANY_ID"]) ?? defaultCompanyId,
+    defaultCompanyId,
     actor: firstEnv(env, ["OUROBOROS_ACTOR_ID", "HSM_COMPANY_TASK_ACTOR", "COMPANY_OS_ACTOR"]) ?? "mcp",
     approvalMode: approvalMode === "permissive" ? "permissive" : "strict",
   };
@@ -113,23 +125,41 @@ export function resolveConfig(env: Env = process.env): CompanyOsMcpConfig {
 
 export class CompanyOsMcpClient {
   readonly apiBase: string;
-  readonly bearerToken?: string;
-  readonly defaultCompanyId?: string;
-  readonly actor: string;
+  bearerToken?: string;
+  principalToken?: string;
+  principalCompanyId?: string;
+  defaultCompanyId?: string;
+  actor: string;
   readonly approvalMode: ApprovalMode;
 
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly apiOrigin: string;
 
   constructor(options: ClientOptions = {}) {
     const envConfig = resolveConfig();
     this.apiBase = (options.apiBase ?? envConfig.apiBase).replace(/\/+$/, "");
     this.bearerToken = options.bearerToken ?? envConfig.bearerToken;
+    this.principalToken = options.principalToken ?? envConfig.principalToken;
+    this.principalCompanyId = options.principalCompanyId ?? envConfig.principalCompanyId;
     this.defaultCompanyId = options.defaultCompanyId ?? envConfig.defaultCompanyId;
     this.actor = options.actor ?? envConfig.actor;
     this.approvalMode = options.approvalMode ?? envConfig.approvalMode;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = options.timeoutMs ?? 120_000;
+    this.apiOrigin = new URL(this.apiBase).origin;
+  }
+
+  reloadAuthFromEnv(env: Env = process.env): void {
+    const config = resolveConfig(env);
+    if (config.apiBase !== this.apiBase) {
+      throw new Error("refusing to change Company OS API origin during credential reload");
+    }
+    this.bearerToken = config.bearerToken;
+    this.principalToken = config.principalToken;
+    this.principalCompanyId = config.principalCompanyId;
+    this.defaultCompanyId = config.defaultCompanyId;
+    this.actor = config.actor;
   }
 
   requireCompanyId(companyId?: string): string {
@@ -154,15 +184,29 @@ export class CompanyOsMcpClient {
 
   async request<T = unknown>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
     const url = this.url(path, options.query);
-    const headers: Record<string, string> = { Accept: "application/json", ...(options.headers ?? {}) };
-    if (this.bearerToken) headers.Authorization = `Bearer ${this.bearerToken}`;
+    const headers = new Headers({ Accept: "application/json", ...(options.headers ?? {}) });
+    headers.delete("x-hsm-principal-token");
+    headers.delete("x-hsm-principal-company-id");
+    if (this.bearerToken) headers.set("Authorization", `Bearer ${this.bearerToken}`);
+    const requestCompanyId = this.requestCompanyId(url, options);
+    if (
+      this.principalToken &&
+      this.principalCompanyId &&
+      url.origin === this.apiOrigin &&
+      url.pathname.startsWith("/api/company/") &&
+      requestCompanyId === this.normalizeCompanyId(this.principalCompanyId)
+    ) {
+      headers.set("x-hsm-principal-token", this.principalToken);
+      headers.set("x-hsm-principal-company-id", this.principalCompanyId);
+    }
     const init: RequestInit = {
       method,
       headers,
       signal: AbortSignal.timeout(this.timeoutMs),
+      redirect: "error",
     };
     if (options.body !== undefined) {
-      headers["Content-Type"] = "application/json";
+      headers.set("Content-Type", "application/json");
       init.body = JSON.stringify(options.body);
     }
 
@@ -180,13 +224,34 @@ export class CompanyOsMcpClient {
     return parsed as T;
   }
 
-  private url(path: string, query?: Record<string, unknown>): string {
+  private url(path: string, query?: Record<string, unknown>): URL {
     const url = new URL(path.startsWith("/") ? `${this.apiBase}${path}` : `${this.apiBase}/${path}`);
     for (const [key, value] of Object.entries(query ?? {})) {
       if (value === undefined || value === null || value === "") continue;
       url.searchParams.set(key, String(value));
     }
-    return url.toString();
+    return url;
+  }
+
+  private requestCompanyId(url: URL, options: RequestOptions): string | undefined {
+    const pathMatch = url.pathname.match(/^\/api\/company\/companies\/([^/]+)(?:\/|$)/);
+    if (pathMatch?.[1]) return this.normalizeCompanyId(decodeURIComponent(pathMatch[1]));
+    const queryCompanyId = options.query?.company_id;
+    if (typeof queryCompanyId === "string" && queryCompanyId.trim()) {
+      return this.normalizeCompanyId(queryCompanyId);
+    }
+    if (options.body && typeof options.body === "object" && "company_id" in options.body) {
+      const bodyCompanyId = (options.body as { company_id?: unknown }).company_id;
+      if (typeof bodyCompanyId === "string" && bodyCompanyId.trim()) {
+        return this.normalizeCompanyId(bodyCompanyId);
+      }
+    }
+    if (options.principalCompanyId?.trim()) return this.normalizeCompanyId(options.principalCompanyId);
+    return undefined;
+  }
+
+  private normalizeCompanyId(companyId: string): string {
+    return companyId.trim().toLowerCase();
   }
 }
 
@@ -489,7 +554,7 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
           actor: params.actor?.trim() || client.actor,
           reason: params.reason ?? "",
         },
-        { headers },
+        { headers, principalCompanyId: client.defaultCompanyId },
       );
     },
 
@@ -497,11 +562,15 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       params: WithConfirm & { task_id: string; requires_human: boolean; reason?: string; actor?: string },
     ) => {
       requireConfirmation(client, "changing the task human-review queue", params);
-      return client.post(`/api/company/tasks/${encode(params.task_id)}/requires-human`, {
-        requires_human: params.requires_human,
-        actor: params.actor?.trim() || client.actor,
-        reason: params.reason ?? "",
-      });
+      return client.post(
+        `/api/company/tasks/${encode(params.task_id)}/requires-human`,
+        {
+          requires_human: params.requires_human,
+          actor: params.actor?.trim() || client.actor,
+          reason: params.reason ?? "",
+        },
+        { principalCompanyId: client.defaultCompanyId },
+      );
     },
 
     company_os_search_memory: (

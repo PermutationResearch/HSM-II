@@ -53,15 +53,28 @@ COPY src ./src
 # compile time, so the running image carries its own schema history.
 COPY migrations ./migrations
 
-# `include_str!` reaches outside src/ for the review eval pack and two console
-# TypeScript modules the agent-chat contract tests assert against.
+# `include_str!` reaches outside src/ for the architecture blueprint, review
+# eval pack, and two console TypeScript modules the agent-chat contract tests
+# assert against.
 COPY config ./config
 COPY web/company-console/app ./web/company-console/app
+COPY architecture ./architecture
 
+# Keep the release build within the memory envelope of the local/CI builder.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
-    cargo build --release --bin hsm_console \
+    CARGO_BUILD_JOBS=1 cargo build --release --bin hsm_console \
     && cp target/release/hsm_console /usr/local/bin/hsm_console
+
+# A published image has no Git checkout, so the runtime provenance guard cannot
+# compare its embedded migrations with origin/main. The versions are generated
+# from this exact build input and copied into the runtime image as an auditable,
+# explicit allowlist rather than disabling the guard wholesale.
+RUN set -eu; \
+    for migration in migrations/*.sql; do \
+      basename "$migration" | awk -F__ '{print $1}'; \
+    done | sort -n | paste -sd, - > /tmp/company-os-migration-allowlist; \
+    test -s /tmp/company-os-migration-allowlist
 
 # ---------------------------------------------------------------------------
 # Runtime
@@ -84,8 +97,10 @@ RUN groupadd -r hsm && useradd -r -g hsm -m -d /home/hsm hsm
 WORKDIR /app
 
 COPY --from=rust-builder /usr/local/bin/hsm_console /usr/local/bin/hsm_console
+COPY --from=rust-builder /tmp/company-os-migration-allowlist /etc/company-os-migration-allowlist
 COPY --from=console-builder /console/.next/standalone /app/console
 COPY --from=console-builder /console/public /app/console/public
+COPY infrastructure/docker/company-os-entrypoint.sh /usr/local/bin/company-os-entrypoint
 
 # Read-only runtime data. `repo_root_guess()` resolves to the working directory,
 # so these have to sit under /app rather than anywhere else.
@@ -99,6 +114,7 @@ COPY migrations ./migrations
 COPY infrastructure/docker/postgres-init ./infrastructure/docker/postgres-init
 
 RUN mkdir -p /app/data /app/logs && chown -R hsm:hsm /app
+RUN chmod 0555 /usr/local/bin/company-os-entrypoint
 
 USER hsm
 
@@ -113,5 +129,5 @@ ENV RUST_LOG=info \
 
 # tini reaps children and forwards SIGINT — hsm_console settles in-flight work on
 # signal, and losing that would strand runs.
-ENTRYPOINT ["/usr/bin/tini", "--"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/company-os-entrypoint"]
 CMD ["hsm_console", "--host", "0.0.0.0", "--port", "3847"]

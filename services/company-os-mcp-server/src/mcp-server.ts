@@ -11,11 +11,26 @@ import {
   createCompanyOsToolHandlers,
   type JsonObject,
 } from "./client.js";
+import { COMPANY_OS_MCP_OPERATING_CONTRACT } from "./operating-contract.js";
+import { loadCompanyOsAuthFiles } from "./auth-files.js";
+import {
+  answerPassport,
+  commissionPreparedPassportForHost,
+  getPassport,
+  listPassportIndustryPacks,
+  preparePassportDraft,
+  startPassport,
+} from "./passport.js";
 
-const server = new McpServer({
-  name: "company-os",
-  version: "0.1.0",
-});
+loadCompanyOsAuthFiles();
+
+const server = new McpServer(
+  {
+    name: "company-os",
+    version: "0.1.0",
+  },
+  { instructions: COMPANY_OS_MCP_OPERATING_CONTRACT },
+);
 
 const client = new CompanyOsMcpClient();
 const tools = createCompanyOsToolHandlers(client);
@@ -70,6 +85,76 @@ const confirm = z
   .describe("Set true only after explicit operator approval for mutating or approval-sensitive calls.");
 
 tool("company_os_health", "Check Company OS API and database health.", {}, () => tools.company_os_health());
+
+tool(
+  "company_passport_start",
+  "Start a durable Company Passport session before a company exists. Conduct the interview conversationally, then save each reviewed answer with company_passport_answer.",
+  { session: z.record(z.unknown()).optional() },
+  (input) => startPassport(client, (input.session ?? {}) as JsonObject),
+);
+
+tool(
+  "company_passport_get",
+  "Re-read a durable Passport session, including its exact version and stored draft, before asking the next question or requesting commissioning approval.",
+  { session_id: z.string().uuid() },
+  (input) => getPassport(client, input.session_id),
+);
+
+tool(
+  "company_passport_industry_packs",
+  "List the server-authored industry packs available for a Company Passport interview.",
+  {},
+  () => listPassportIndustryPacks(client),
+);
+
+tool(
+  "company_passport_answer",
+  "Save the complete reviewed Passport session using optimistic versioning. Authority and change-set confirmations must reflect explicit human answers, never model inference.",
+  {
+    session_id: z.string().uuid(),
+    version: z.number().int().min(1),
+    session: z.record(z.unknown()),
+  },
+  (input) =>
+    answerPassport(client, {
+      session_id: input.session_id,
+      version: input.version,
+      session: input.session as JsonObject,
+    }),
+);
+
+tool(
+  "company_passport_prepare",
+  "Generate and store the server-normalized Passport change set for human review. This does not commission a company or mint authority.",
+  {
+    session_id: z.string().uuid(),
+    session_version: z.number().int().min(1),
+    transcript: z.string().min(1).max(200_000),
+    vertical_template: z.string().max(160).optional(),
+    pack_contract_id: z.string().max(240).optional(),
+    company_name: z.string().max(500).optional(),
+  },
+  (input) => preparePassportDraft(client, input),
+);
+
+tool(
+  "company_passport_commission",
+  "Commission only the exact stored and human-reviewed Passport draft/version into a scoped Claude Code or Codex host identity. Requires explicit human confirmation. Credentials are written to private local binding files and are never returned through MCP.",
+  {
+    host: z.enum(["claude", "codex"]),
+    session_id: z.string().uuid(),
+    session_version: z.number().int().min(1),
+    slug: z.string().max(160).optional(),
+    display_name: z.string().max(500).optional(),
+    confirm,
+  },
+  async (input) => {
+    const commissioned = await commissionPreparedPassportForHost(client, input);
+    loadCompanyOsAuthFiles(process.env, { refreshHostBinding: true });
+    client.reloadAuthFromEnv();
+    return commissioned;
+  },
+);
 
 tool("company_os_list_companies", "List Company OS companies visible to this API token.", {}, () =>
   tools.company_os_list_companies(),

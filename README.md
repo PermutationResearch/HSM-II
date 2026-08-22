@@ -19,7 +19,17 @@ HSM-II is different. It's a **multi-agent operating system** built in Rust where
 curl -fsSL https://raw.githubusercontent.com/PermutationResearch/HSM-II/main/install.sh | bash
 ```
 
-That clones or updates HSM-II, normalizes the local Company OS `.env`, starts Postgres, builds `hsm_console`, and opens the local console stack. Use `bash install.sh --help` from a checkout for options such as `--dir`, `--no-start`, or `--ollama <model>`.
+**Docker is the only prerequisite.** Nothing compiles on your machine: this pulls the published image, generates one set of credentials for this install, provisions the five database authority lanes, applies the schema, and verifies the stack answers before it claims to be done. Then the console opens at http://127.0.0.1:3050.
+
+Run `bash install.sh --help` for `--dir`, `--image`, `--no-start`, and `--uninstall`. To check a running install at any time:
+
+```bash
+bash scripts/company-os-first-run-check.sh
+```
+
+The default `companion` profile is host-managed: a connected Claude Code or Codex session supplies its own model, so Company OS does not request a provider key or choose a model. A provider is needed only when enabling native Company OS workers with the `full` or `dev` profile.
+
+**Building from source** is a separate path, for developing HSM-II rather than running it — `bash scripts/company-os-up.sh` from a checkout, which needs Rust and Node as well. See the [operator guide](docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md).
 
 ---
 

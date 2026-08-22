@@ -20,6 +20,7 @@
 # Compile-time includes that reach outside `src/` (`include_str!`).
 !config
 !web/company-console
+!architecture
 
 # Runtime data the binary reads from its working directory.
 !schemas

@@ -1,228 +1,352 @@
 #!/usr/bin/env bash
 # HSM-II Company OS installer.
 #
-# Remote:
 #   curl -fsSL https://raw.githubusercontent.com/PermutationResearch/HSM-II/main/install.sh | bash
 #
-# Local:
-#   bash install.sh
+# Docker is the only prerequisite. Nothing is compiled here: this pulls a
+# published image, generates one set of credentials for this install, starts
+# Postgres + the API + the console, and verifies the stack answers before it
+# claims to be done.
 #
 # Options:
-#   --dir PATH          install/checkout directory (default: $HSMII_INSTALL_DIR or ~/.hsm-ii)
-#   --repo URL          git repo URL (default: $HSMII_REPO_URL or PermutationResearch/HSM-II)
-#   --branch NAME       branch to checkout (default: $HSMII_BRANCH or main)
-#   --no-start          install/check only; do not start Company OS
-#   --allow-degraded    start UI/API even without OPENROUTER_API_KEY
-#   --ollama MODEL      use an installed local Ollama model instead of OpenRouter
+#   --dir PATH        install directory (default: $HSMII_INSTALL_DIR or ~/.hsm-ii)
+#   --image REF       runtime image (default: $COMPANY_OS_IMAGE or the published latest)
+#   --profile NAME    companion (default), full, or dev
+#   --no-start        write configuration only
+#   --no-open         do not open a browser
+#   --uninstall       stop the stack and remove its containers (keeps data volumes)
 set -euo pipefail
+umask 077
 
-DEFAULT_REPO_URL="https://github.com/PermutationResearch/HSM-II.git"
+DEFAULT_IMAGE="ghcr.io/permutationresearch/company-os:latest"
 DEFAULT_INSTALL_DIR="${HOME}/.hsm-ii"
-DOCKER_DB_URL="postgres://hsm:hsm@127.0.0.1:55432/hsm_company_os"
-STALE_LOCAL_DB_URL="postgres://hsm:hsm@127.0.0.1:5432/hsm_company_os"
+RAW_BASE="${HSMII_RAW_BASE:-https://raw.githubusercontent.com/PermutationResearch/HSM-II/main}"
 
-REPO_URL="${HSMII_REPO_URL:-$DEFAULT_REPO_URL}"
 INSTALL_DIR="${HSMII_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
-BRANCH="${HSMII_BRANCH:-main}"
+IMAGE="${COMPANY_OS_IMAGE:-$DEFAULT_IMAGE}"
+PROFILE="companion"
+PROFILE_EXPLICIT=0
 START_STACK=1
-ALLOW_DEGRADED="${HSM_COMPANY_OS_ALLOW_DEGRADED:-0}"
-OLLAMA_MODEL_ARG=""
+OPEN_BROWSER=1
+UNINSTALL=0
 
-log() {
-  printf '==> %s\n' "$*"
-}
+API_PORT="${COMPANY_OS_API_PORT:-3847}"
+CONSOLE_PORT="${COMPANY_OS_CONSOLE_PORT:-3050}"
 
-die() {
-  printf 'error: %s\n' "$*" >&2
-  exit 1
-}
+log() { printf '==> %s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+# Not derived from the file: piped through `curl | bash` there is no file to read.
 usage() {
   cat <<'EOF'
-HSM-II Company OS installer.
+HSM-II Company OS installer. Docker is the only prerequisite.
 
-Remote:
   curl -fsSL https://raw.githubusercontent.com/PermutationResearch/HSM-II/main/install.sh | bash
 
-Local:
-  bash install.sh
-
-Options:
-  --dir PATH          install/checkout directory (default: $HSMII_INSTALL_DIR or ~/.hsm-ii)
-  --repo URL          git repo URL (default: $HSMII_REPO_URL or PermutationResearch/HSM-II)
-  --branch NAME       branch to checkout (default: $HSMII_BRANCH or main)
-  --no-start          install/check only; do not start Company OS
-  --allow-degraded    start UI/API even without OPENROUTER_API_KEY
-  --ollama MODEL      use an installed local Ollama model instead of OpenRouter
+  --dir PATH     install directory (default: ~/.hsm-ii)
+  --image REF    runtime image to pull
+  --profile NAME companion (default), full, or dev
+  --no-start     write configuration only
+  --no-open      do not open a browser
+  --uninstall    stop the stack, keeping data volumes
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --dir)
-      INSTALL_DIR="${2:?missing value for --dir}"
-      shift 2
-      ;;
-    --repo)
-      REPO_URL="${2:?missing value for --repo}"
-      shift 2
-      ;;
-    --branch)
-      BRANCH="${2:?missing value for --branch}"
-      shift 2
-      ;;
-    --no-start)
-      START_STACK=0
-      shift
-      ;;
-    --allow-degraded)
-      ALLOW_DEGRADED=1
-      shift
-      ;;
-    --ollama)
-      OLLAMA_MODEL_ARG="${2:?missing value for --ollama}"
-      shift 2
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    *)
-      die "unknown option: $1"
-      ;;
+    --dir) INSTALL_DIR="${2:?missing value for --dir}"; shift 2 ;;
+    --image) IMAGE="${2:?missing value for --image}"; shift 2 ;;
+    --profile) PROFILE="${2:?missing value for --profile}"; PROFILE_EXPLICIT=1; shift 2 ;;
+    --no-start) START_STACK=0; shift ;;
+    --no-open) OPEN_BROWSER=0; shift ;;
+    --uninstall) UNINSTALL=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown option: $1" ;;
   esac
 done
 
-need_commands() {
-  local missing=()
-  local cmd
-  for cmd in "$@"; do
-    if ! command -v "$cmd" >/dev/null 2>&1; then
-      missing+=("$cmd")
-    fi
-  done
-  if [[ "${#missing[@]}" -gt 0 ]]; then
-    printf 'Missing prerequisites: %s\n' "${missing[*]}" >&2
-    printf '\nInstall them, then rerun the same install command.\n' >&2
-    printf 'Required for local Company OS: git, Docker, Rust/cargo, Node.js/npm, curl.\n' >&2
-    exit 1
+case "$PROFILE" in
+  companion|full|dev) ;;
+  *) die "invalid profile '$PROFILE' (expected companion, full, or dev)" ;;
+esac
+
+# ── Prerequisites ────────────────────────────────────────────────────────────
+require_docker() {
+  command -v docker >/dev/null 2>&1 || die "Docker is required: https://docs.docker.com/get-docker/"
+  if ! docker version >/dev/null 2>&1; then
+    die "Docker is installed but the daemon is not responding — start Docker Desktop (or \`colima start\`) and rerun."
+  fi
+  docker compose version >/dev/null 2>&1 \
+    || die "Docker Compose v2 is required (\`docker compose version\` failed)."
+}
+
+compose() {
+  docker compose --project-directory "$INSTALL_DIR" -f "$INSTALL_DIR/docker-compose.company-os.yml" "$@"
+}
+
+# ── Configuration ────────────────────────────────────────────────────────────
+secret() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 24
+  else
+    # `head` closing the pipe SIGPIPEs `tr`, which `pipefail` would turn into a
+    # failed install. Read a fixed number of bytes instead of racing the reader.
+    dd if=/dev/urandom bs=1 count=24 2>/dev/null | od -An -tx1 | tr -d ' \n'
   fi
 }
 
-repo_root_from_cwd() {
-  if [[ -f "scripts/company-os-up.sh" && -d ".git" ]]; then
-    pwd
+fetch_stack_files() {
+  mkdir -p "$INSTALL_DIR"
+  local script_dir local_compose
+  # Piped through `curl | bash` there is no BASH_SOURCE, and `set -u` would abort
+  # on the bare reference.
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" 2>/dev/null && pwd || echo .)"
+  local_compose="$script_dir/docker-compose.company-os.yml"
+
+  if [[ -f "$local_compose" ]]; then
+    log "Using the checkout's compose file"
+    cp "$local_compose" "$INSTALL_DIR/docker-compose.company-os.yml"
+  else
+    log "Fetching the Company OS stack definition"
+    curl -fsSL "$RAW_BASE/docker-compose.company-os.yml" \
+      -o "$INSTALL_DIR/docker-compose.company-os.yml" \
+      || die "could not download the compose file from $RAW_BASE"
+  fi
+}
+
+# Credentials are generated once. Regenerating them on a second run would leave
+# the database holding the old passwords and every lane failing to authenticate,
+# so an existing .env is preserved as-is.
+write_env() {
+  local env_file="$INSTALL_DIR/.env"
+  local credential mode owner key env_tmp existing_profile
+  if [[ -e "$env_file" || -L "$env_file" ]]; then
+    [[ ! -L "$env_file" && -f "$env_file" ]] \
+      || die "existing credential path must be a regular non-symlink file: $env_file"
+    if stat -f '%Lp' "$env_file" >/dev/null 2>&1; then
+      mode="$(stat -f '%Lp' "$env_file")"
+      owner="$(stat -f '%u' "$env_file")"
+    else
+      mode="$(stat -c '%a' "$env_file")"
+      owner="$(stat -c '%u' "$env_file")"
+    fi
+    [[ "$owner" == "$(id -u)" ]] || die "existing credential file is not owned by the current user: $env_file"
+    [[ "$mode" == "600" ]] || die "existing credential file must have mode 0600 (got $mode): $env_file"
+    for key in \
+      COMPANY_OS_SUPERUSER_PASSWORD COMPANY_OS_MIGRATION_PASSWORD \
+      COMPANY_OS_RUNTIME_PASSWORD COMPANY_OS_EXECUTOR_PASSWORD \
+      COMPANY_OS_RECONCILER_PASSWORD COMPANY_OS_READONLY_PASSWORD \
+      COMPANY_OS_VCS_BROKER_PASSWORD COMPANY_OS_API_TOKEN; do
+      credential="$(grep -E "^${key}=.+$" "$env_file" || true)"
+      [[ -n "$credential" ]] || die "existing credential file is missing non-empty $key: $env_file"
+    done
+    existing_profile="$(grep -E '^COMPANY_OS_PROFILE=(companion|full|dev)$' "$env_file" | tail -n 1 | cut -d= -f2- || true)"
+    # Installs created before profiles existed ran the full stack. Preserve that
+    # behavior rather than silently turning off their workers on upgrade.
+    existing_profile="${existing_profile:-full}"
+    if [[ "$PROFILE_EXPLICIT" == "1" && "$PROFILE" != "$existing_profile" ]]; then
+      die "existing install uses profile '$existing_profile'; refusing to change it silently"
+    fi
+    PROFILE="$existing_profile"
+    log "Keeping existing credentials and $PROFILE profile in $env_file"
     return 0
   fi
-  return 1
-}
 
-checkout_repo() {
-  need_commands git
-  if [[ -d "$INSTALL_DIR/.git" ]]; then
-    log "Updating HSM-II in $INSTALL_DIR"
-    git -C "$INSTALL_DIR" fetch --quiet origin "$BRANCH"
-    git -C "$INSTALL_DIR" checkout --quiet "$BRANCH"
-    git -C "$INSTALL_DIR" pull --ff-only --quiet origin "$BRANCH"
+  log "Generating credentials for this install"
+  env_tmp="$(mktemp "$INSTALL_DIR/.env.tmp.XXXXXX")"
+  trap '[[ -z "${env_tmp:-}" ]] || rm -f "$env_tmp"' EXIT
+  chmod 600 "$env_tmp"
+  cat >"$env_tmp" <<EOF
+# Generated by install.sh. These credentials exist only on this machine.
+# Deleting this file orphans the database volume — back it up before you do.
+COMPANY_OS_IMAGE=$IMAGE
+COMPANY_OS_PROFILE=$PROFILE
+
+COMPANY_OS_SUPERUSER=hsm
+COMPANY_OS_DATABASE=hsm_company_os
+COMPANY_OS_SUPERUSER_PASSWORD=$(secret)
+
+# One NOINHERIT LOGIN per authority lane; startup refuses shared credentials.
+COMPANY_OS_MIGRATION_PASSWORD=$(secret)
+COMPANY_OS_RUNTIME_PASSWORD=$(secret)
+COMPANY_OS_EXECUTOR_PASSWORD=$(secret)
+COMPANY_OS_RECONCILER_PASSWORD=$(secret)
+COMPANY_OS_READONLY_PASSWORD=$(secret)
+COMPANY_OS_VCS_BROKER_PASSWORD=$(secret)
+
+# Bearer for the Company OS HTTP API.
+COMPANY_OS_API_TOKEN=$(secret)
+
+COMPANY_OS_API_PORT=$API_PORT
+COMPANY_OS_CONSOLE_PORT=$CONSOLE_PORT
+COMPANY_OS_POSTGRES_PORT=${COMPANY_OS_POSTGRES_PORT:-55432}
+EOF
+  if [[ "$PROFILE" == "companion" ]]; then
+    cat >>"$env_tmp" <<'EOF'
+
+# The connected host supplies its own model. Company OS remains the governed
+# ledger, memory, policy, and tool substrate and requires no provider key.
+HSM_COMPANY_OS_COMPANION=1
+HSM_OPTIONAL_BACKGROUND_WORKERS=0
+HSM_MEMORY_EMBED_ENABLED=0
+HSM_COMPANY_OS_ALLOW_DEGRADED=1
+EOF
   else
-    log "Cloning HSM-II into $INSTALL_DIR"
-    mkdir -p "$(dirname "$INSTALL_DIR")"
-    git clone --quiet --branch "$BRANCH" "$REPO_URL" "$INSTALL_DIR"
+    cat >>"$env_tmp" <<EOF
+
+# Full/dev profiles may run native workers and therefore accept a model provider.
+HSM_COMPANY_OS_COMPANION=0
+HSM_OPTIONAL_BACKGROUND_WORKERS=1
+HSM_MEMORY_EMBED_ENABLED=1
+HSM_COMPANY_OS_ALLOW_DEGRADED=$([[ -n "${OPENROUTER_API_KEY:-}" ]] && echo 0 || echo 1)
+EOF
+    [[ -z "${OPENROUTER_API_KEY:-}" ]] || printf 'OPENROUTER_API_KEY=%s\n' "$OPENROUTER_API_KEY" >>"$env_tmp"
+    [[ -z "${DEFAULT_LLM_MODEL:-}" ]] || printf 'DEFAULT_LLM_MODEL=%s\n' "$DEFAULT_LLM_MODEL" >>"$env_tmp"
+    [[ -z "${HSM_AGENT_CHAT_MODEL:-}" ]] || printf 'HSM_AGENT_CHAT_MODEL=%s\n' "$HSM_AGENT_CHAT_MODEL" >>"$env_tmp"
   fi
+  mv "$env_tmp" "$env_file"
+  env_tmp=""
 }
 
-upsert_env() {
-  local env_file="$1"
-  local key="$2"
-  local value="$3"
-  touch "$env_file"
-  if grep -q "^${key}=" "$env_file" 2>/dev/null; then
-    local escaped
-    escaped="$(printf '%s' "$value" | sed 's/[\/&]/\\&/g')"
-    if [[ "$(uname)" == "Darwin" ]]; then
-      sed -i '' "s/^${key}=.*/${key}=${escaped}/" "$env_file"
-    else
-      sed -i "s/^${key}=.*/${key}=${escaped}/" "$env_file"
+# ── Lifecycle ────────────────────────────────────────────────────────────────
+wait_for_health() {
+  local url="http://127.0.0.1:${API_PORT}/api/company/health"
+  local deadline=$((SECONDS + 300))
+  log "Waiting for the API (first boot applies the schema)"
+  while (( SECONDS < deadline )); do
+    # The health endpoint answers 200 with postgres_configured=false when the
+    # ledger is absent, so a bare 200 is not readiness.
+    if curl -fsS "$url" 2>/dev/null | grep -q '"postgres_ok":true'; then
+      return 0
     fi
+    if [[ "$(compose ps -q api)" == "" ]]; then
+      die "the api container is gone — see: docker compose -f $INSTALL_DIR/docker-compose.company-os.yml logs api"
+    fi
+    sleep 2
+  done
+  compose logs --tail 40 api >&2 || true
+  die "the API did not become healthy within 5 minutes"
+}
+
+verify_stack() {
+  local api="http://127.0.0.1:${API_PORT}"
+  local health
+  health="$(curl -fsS "$api/api/company/health")" || die "health endpoint did not answer"
+  printf '    health   %s\n' "$health"
+
+  # An unauthenticated read proves the port is live; the governed surface is
+  # proven by an authenticated call, which is the one that matters.
+  local token
+  token="$(grep '^COMPANY_OS_API_TOKEN=' "$INSTALL_DIR/.env" | cut -d= -f2-)"
+  if curl -fsS -H "Authorization: Bearer $token" "$api/api/company/companies" >/dev/null 2>&1; then
+    printf '    auth     bearer token accepted on /api/company/companies\n'
   else
-    printf '%s=%s\n' "$key" "$value" >>"$env_file"
+    printf '    auth     WARNING: authenticated read failed — check `docker compose logs api`\n'
+  fi
+
+  if curl -fsS -o /dev/null "http://127.0.0.1:${CONSOLE_PORT}/" 2>/dev/null; then
+    printf '    console  serving on %s\n' "$CONSOLE_PORT"
+  else
+    printf '    console  WARNING: not answering yet on %s\n' "$CONSOLE_PORT"
   fi
 }
 
-normalize_local_env() {
-  local root="$1"
-  local env_file="$root/.env"
-  [[ -f "$env_file" ]] || touch "$env_file"
-
-  if grep -q "^HSM_COMPANY_OS_DATABASE_URL=${STALE_LOCAL_DB_URL}$" "$env_file" 2>/dev/null; then
-    local backup="${env_file}.bak.$(date +%Y%m%d%H%M%S)"
-    cp "$env_file" "$backup"
-    upsert_env "$env_file" HSM_COMPANY_OS_DATABASE_URL "$DOCKER_DB_URL"
-    log "Updated stale local DB URL 5432 -> 55432 (backup: $backup)"
-  elif ! grep -q "^HSM_COMPANY_OS_DATABASE_URL=" "$env_file" 2>/dev/null; then
-    upsert_env "$env_file" HSM_COMPANY_OS_DATABASE_URL "$DOCKER_DB_URL"
-  fi
-
-  if [[ -n "$OLLAMA_MODEL_ARG" ]]; then
-    upsert_env "$env_file" HSM_AGENT_CHAT_PROVIDER "ollama"
-    upsert_env "$env_file" OLLAMA_MODEL "$OLLAMA_MODEL_ARG"
-    upsert_env "$env_file" HSM_AGENT_CHAT_MODEL "$OLLAMA_MODEL_ARG"
-    upsert_env "$env_file" DEFAULT_LLM_MODEL "$OLLAMA_MODEL_ARG"
-  elif [[ -z "${OPENROUTER_API_KEY:-}" && -z "${HSM_OPENROUTER_API_KEY:-}" ]]; then
-    ALLOW_DEGRADED=1
-    upsert_env "$env_file" HSM_COMPANY_OS_ALLOW_DEGRADED "1"
+open_browser() {
+  local url="http://127.0.0.1:${CONSOLE_PORT}"
+  if [[ "$OPEN_BROWSER" != "1" ]]; then return 0; fi
+  if command -v open >/dev/null 2>&1; then open "$url" >/dev/null 2>&1 || true
+  elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$url" >/dev/null 2>&1 || true
   fi
 }
 
 print_summary() {
-  local root="$1"
+  local degraded profile
+  degraded="$(grep '^HSM_COMPANY_OS_ALLOW_DEGRADED=' "$INSTALL_DIR/.env" | cut -d= -f2-)"
+  profile="$(grep '^COMPANY_OS_PROFILE=' "$INSTALL_DIR/.env" | cut -d= -f2-)"
   cat <<EOF
 
-HSM-II Company OS is ready to start.
+Company OS is running.
 
-  Repo:    $root
-  UI:      http://127.0.0.1:3050
-  API:     http://127.0.0.1:3847/api/company/health
-  DB:      $DOCKER_DB_URL
+  Console  http://127.0.0.1:${CONSOLE_PORT}
+  API      http://127.0.0.1:${API_PORT}/api/company/health
+  Config   $INSTALL_DIR/.env   (credentials — chmod 600, not in any repo)
+
+  Stop     docker compose -f $INSTALL_DIR/docker-compose.company-os.yml down
+  Logs     docker compose -f $INSTALL_DIR/docker-compose.company-os.yml logs -f api
+  Update   docker compose -f $INSTALL_DIR/docker-compose.company-os.yml pull && \\
+           docker compose -f $INSTALL_DIR/docker-compose.company-os.yml up -d
 
 EOF
-  if [[ "$ALLOW_DEGRADED" == "1" && -z "$OLLAMA_MODEL_ARG" ]]; then
+  if [[ "$profile" == "companion" ]]; then
     cat <<EOF
-No OpenRouter key was found, so the installer enabled UI/API-only degraded mode.
-Add OPENROUTER_API_KEY to $root/.env, or rerun with --ollama <installed-model>, for worker chat.
+Companion mode is host-managed: Claude Code or Codex supplies its own model.
+Company OS is ready as the governed ledger, memory, policy, and tool substrate;
+no Company OS model provider or model key is required.
+
+EOF
+  elif [[ "$degraded" == "1" ]]; then
+    cat <<EOF
+Native Company OS workers are enabled but no model provider is configured, so
+those workers cannot execute work. Add a key and restart:
+
+  echo 'OPENROUTER_API_KEY=sk-or-...' >> $INSTALL_DIR/.env
+  docker compose -f $INSTALL_DIR/docker-compose.company-os.yml up -d
 
 EOF
   fi
 }
 
+uninstall() {
+  require_docker
+  [[ -f "$INSTALL_DIR/docker-compose.company-os.yml" ]] || die "no install found at $INSTALL_DIR"
+  log "Stopping Company OS (data volumes are kept)"
+  compose down
+  cat <<EOF
+
+Stopped. Data volumes are still present.
+To delete them too:
+
+  docker compose -f $INSTALL_DIR/docker-compose.company-os.yml down -v
+
+EOF
+}
+
 main() {
-  log "Installing HSM-II Company OS"
-  need_commands curl docker cargo node npm
-
-  local root
-  if root="$(repo_root_from_cwd)"; then
-    log "Using existing checkout at $root"
-  else
-    checkout_repo
-    root="$INSTALL_DIR"
-  fi
-
-  normalize_local_env "$root"
-  print_summary "$root"
-
-  if [[ "$START_STACK" != "1" ]]; then
-    log "Install check complete (--no-start)"
+  if [[ "$UNINSTALL" == "1" ]]; then
+    uninstall
     return 0
   fi
 
-  log "Starting Company OS"
-  cd "$root"
-  export HSM_EXTRACTED_HARNESSES="${HSM_EXTRACTED_HARNESSES:-0}"
-  export HSM_CLAUDE_HARNESS="${HSM_CLAUDE_HARNESS:-0}"
-  export HSM_AGENT_CHAT_HARNESS="${HSM_AGENT_CHAT_HARNESS:-0}"
-  export HSM_EXECUTOR="${HSM_EXECUTOR:-0}"
-  export HSM_COMPANY_OS_ALLOW_DEGRADED="$ALLOW_DEGRADED"
-  exec bash scripts/company-os-up.sh
+  log "Installing HSM-II Company OS"
+  # --no-start writes configuration and nothing else, so it has no reason to
+  # demand a running daemon.
+  if [[ "$START_STACK" == "1" ]]; then
+    require_docker
+  fi
+  fetch_stack_files
+  write_env
+
+  # A second run keeps the existing .env, so the ports to verify are the ones
+  # recorded there, not whatever this invocation defaulted to.
+  API_PORT="$(grep '^COMPANY_OS_API_PORT=' "$INSTALL_DIR/.env" | cut -d= -f2-)"
+  CONSOLE_PORT="$(grep '^COMPANY_OS_CONSOLE_PORT=' "$INSTALL_DIR/.env" | cut -d= -f2-)"
+
+  if [[ "$START_STACK" != "1" ]]; then
+    log "Wrote configuration to $INSTALL_DIR (--no-start)"
+    return 0
+  fi
+
+  log "Pulling images"
+  compose pull --quiet
+
+  log "Starting Postgres, the role-lane bootstrap, the API, and the console"
+  compose up -d --no-build
+
+  wait_for_health
+  log "Verifying"
+  verify_stack
+  print_summary
+  open_browser
 }
 
 main "$@"

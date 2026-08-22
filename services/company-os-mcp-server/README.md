@@ -2,10 +2,51 @@
 
 Dedicated stdio MCP server for the Company OS HTTP API.
 
+## One-command companion connection
+
+After the package is published, connect the current project to a model-free
+Company OS companion stack with one command:
+
+```bash
+npx --yes @hsm/company-os-mcp-server connect codex
+# or
+npx --yes @hsm/company-os-mcp-server connect claude
+```
+
+`companyos connect` runs the installer and Compose definition embedded in that
+exact npm release, pulls the matching versioned Company OS image, starts
+Postgres and `hsm_console` in `companion` mode, verifies ledger health, and
+generates the project-scoped host configuration from
+`companyos.integration.json`. It does not fetch mutable files from the source
+repository. Use `--no-start` when the stack already exists and only host
+configuration should be regenerated. The harness-first command stays in the
+terminal by default; pass `--open` to open the optional Console.
+`COMPANY_OS_IMAGE` remains an explicit
+operator override for prerelease or private-registry testing.
+
+No provider key or model setting is requested. The host supplies its own model.
+On first use, the MCP tools conduct the durable Passport flow:
+
+1. `company_passport_start`
+2. `company_passport_answer`
+3. `company_passport_prepare` for human review
+4. `company_passport_answer` to record the explicit authority/change-set confirmation
+5. `company_passport_commission`
+
+Commissioning creates a distinct `claude-code` or `codex` company agent, grants
+eight bounded 30-day scopes, and writes owner/host credentials to private 0600
+binding files under `HSMII_HOME` (default `~/.hsm-ii`). Credentials are never
+written to `.mcp.json`, `.codex/config.toml`, command arguments, or MCP results.
+
 It exposes Company OS tasks, memory, tool catalog workflows, run events,
 approval/HITL endpoints, and the Gestion Velora customer-intake/email handoff as
 MCP tools. Mutating or approval-sensitive tools require `confirm=true` by
 default.
+
+The MCP initialization response also publishes the mandatory operator contract:
+identify → understand → govern → simulate → authorize → execute → verify →
+record. Read-only work stops after grounded understanding; mutations must close
+the complete loop and leave independently verified task-trail evidence.
 
 ## Run
 
@@ -21,6 +62,8 @@ HSM_COMPANY_API_BASE=http://127.0.0.1:3847 HSM_COMPANY_ID=<company-uuid> npm run
 - `HSM_COMPANY_API_BASE` or `HSM_COMPANY_API_URL`: Company OS API base. Defaults to `http://127.0.0.1:3847`.
 - `HSM_COMPANY_API_BEARER` or `HSM_COMPANY_API_TOKEN`: optional bearer token.
 - `HSM_COMPANY_ID`: default company UUID for tools that accept `company_id`.
+- `HSM_COMPANY_PRINCIPAL_TOKEN` (or `HSM_PRINCIPAL_TOKEN`): optional verified principal credential.
+- `HSM_COMPANY_PRINCIPAL_COMPANY_ID`: optional explicit company binding for the principal credential; defaults to `HSM_COMPANY_ID`.
 - `OUROBOROS_ACTOR_ID` or `HSM_COMPANY_TASK_ACTOR`: actor recorded for approval and HITL calls.
 - `HSM_COMPANY_MCP_APPROVAL_MODE`: `strict` by default. Set `permissive` only for trusted local automation.
 

@@ -2384,6 +2384,15 @@ async fn execute_worker_inner_for_surface_timed(
     body: ExecuteTaskWorkerBody,
     runtime_surface: RuntimeSurface,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if super::agent_runtime::companion_mode_enabled() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "companion_host_managed_execution",
+                "message": "Native Company OS model execution is disabled in companion mode; execute through the connected harness."
+            })),
+        ));
+    }
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
