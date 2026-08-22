@@ -6,6 +6,7 @@ import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
 import { asArray, asObject } from "@/app/lib/runtime-contract";
+import type { JsonObject, JsonValue } from "@/app/lib/json-value";
 
 const PROVIDERS = [
   { key: "openrouter", label: "OpenRouter", envHint: "OPENROUTER_API_KEY" },
@@ -15,13 +16,13 @@ const PROVIDERS = [
   { key: "ollama", label: "Ollama (local)", envHint: "OLLAMA_HOST" },
 ] as const;
 
-async function readJson(res: Response): Promise<unknown> {
+async function readJson(res: Response): Promise<JsonValue> {
   return res.json().catch(() => ({}));
 }
 
 export default function WorkspaceModelsPage() {
   const { apiBase, companyId } = useWorkspace();
-  const [status, setStatus] = useState<Record<string, unknown> | null>(null);
+  const [status, setStatus] = useState<JsonObject | null>(null);
   const [selected, setSelected] = useState("openrouter");
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("");

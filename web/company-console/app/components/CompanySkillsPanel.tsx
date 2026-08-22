@@ -31,7 +31,8 @@ function normalizeSkillRef(raw: string): string {
 }
 
 function formatUtcTimestamp(input: string | number): string {
-  const millis = typeof input === "number" ? input : Date.parse(input);
+  const numeric = Number(input);
+  const millis = Number.isFinite(numeric) ? numeric : Date.parse(String(input));
   if (!Number.isFinite(millis)) return "unknown";
   return new Date(millis).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
 }
@@ -55,6 +56,7 @@ export function CompanySkillsPanel({
       setLoading(true);
       try {
         const r = await fetch(`${api}/api/company/companies/${companyId}/skills`);
+        // SAFETY: the company skills route owns this optional skills/error envelope for the selected company.
         const j = (await r.json()) as { skills?: CompanySkillTemplate[]; error?: string };
         if (!r.ok) {
           throw new Error(j.error ?? r.statusText);

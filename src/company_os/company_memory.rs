@@ -1,17 +1,17 @@
 //! Company-scoped shared memory pool (`company_memory_entries`) and HTTP API.
 
 use axum::{
-    Json, Router,
     body::Body,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{header, HeaderMap, StatusCode},
     response::Response,
     routing::{delete, get, post},
+    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sqlx::{PgPool, types::Json as SqlxJson};
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, PgPool};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -19,8 +19,8 @@ use crate::console::ConsoleState;
 use super::adaptive_retrieval::RetrievalIntent;
 use super::company_memory_hybrid as hybrid;
 use super::memory_retrieval::{
-    RetrievalPath, RetrievalSurface, artifact_type_from_tags, context_key_from_tags,
-    normalize_artifact_type,
+    artifact_type_from_tags, context_key_from_tags, normalize_artifact_type, RetrievalPath,
+    RetrievalSurface,
 };
 use super::memory_summaries::derive_summary_l0_l1;
 use super::no_db;
@@ -119,6 +119,53 @@ pub struct CompanyMemoryRow {
     pub kind: String,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct MemorySupportingEvidence {
+    pub chunk_id: Uuid,
+    pub chunk_index: i32,
+    pub text: String,
+    pub modality: String,
+    pub source_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct MemorySearchEvidence {
+    pub memory_id: Uuid,
+    pub citation_token: String,
+    pub fused_score: f64,
+    pub channel_scores: std::collections::HashMap<String, f64>,
+    pub matched_via: Vec<String>,
+    pub supporting_chunks: Vec<MemorySupportingEvidence>,
+    pub lineage_summary: Option<String>,
+    pub latest_version_only: bool,
+}
+
+fn memory_search_evidence(matches: &[hybrid::HybridMatch]) -> Vec<MemorySearchEvidence> {
+    matches
+        .iter()
+        .map(|matched| MemorySearchEvidence {
+            memory_id: matched.id,
+            citation_token: format!("[memory:{}]", matched.id),
+            fused_score: matched.fused_score,
+            channel_scores: matched.channel_scores.clone(),
+            matched_via: matched.matched_via.clone(),
+            supporting_chunks: matched
+                .supporting_chunks
+                .iter()
+                .map(|chunk| MemorySupportingEvidence {
+                    chunk_id: chunk.chunk_id,
+                    chunk_index: chunk.chunk_index,
+                    text: chunk.text.clone(),
+                    modality: chunk.modality.clone(),
+                    source_label: chunk.source_label.clone(),
+                })
+                .collect(),
+            lineage_summary: matched.lineage_summary.clone(),
+            latest_version_only: matched.latest_version_only,
+        })
+        .collect()
 }
 
 async fn get_memory(
@@ -305,23 +352,25 @@ async fn list_memory(
     };
 
     if !q_search.is_empty() && hybrid_search_env_enabled() {
-        match hybrid::hybrid_search_memory_ids_with_options(
-            pool,
-            company_id,
-            &q_search,
-            &search_options,
-        )
-        .await
+        match hybrid::hybrid_search_memory_debug(pool, company_id, &q_search, &search_options).await
         {
-            Ok((ids, meta)) if !ids.is_empty() => {
+            Ok((matches, meta)) if !matches.is_empty() => {
+                let ids = matches.iter().map(|matched| matched.id).collect::<Vec<_>>();
                 let rows = fetch_memory_rows_ordered(pool, &ids).await.map_err(|e| {
                     (
                         StatusCode::INTERNAL_SERVER_ERROR,
                         Json(json!({ "error": e.to_string() })),
                     )
                 })?;
+                let evidence = memory_search_evidence(&matches);
                 return Ok(Json(json!({
                     "entries": rows,
+                    "evidence": evidence,
+                    "citation_contract": {
+                        "schema": "hsm.company_memory.citations.v1",
+                        "format": "[memory:<memory_id>]",
+                        "require_returned_token": true
+                    },
                     "scope_filter": mode,
                     "search": {
                         "mode": meta.mode,
@@ -543,6 +592,7 @@ async fn memory_mutation_guard_tx(
     headers: &HeaderMap,
     claimed_actor: &str,
 ) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    super::event_provenance::install_from_headers_tx(tx, headers).await?;
     super::http_api::lock_mutation_authority_tx(
         tx,
         company_id,
@@ -1620,12 +1670,15 @@ mod delegation_posture_tests {
             .unwrap()
     }
 
-
     /// Seed a delegated worker identity (owner + worker agents, principal
     /// token, `company_os:memory` delegation) and return the token headers.
     /// Under tbh.1's fail-closed default every mutation fixture needs one —
     /// tokenless `HeaderMap::new()` calls stopped being mutation authority.
-    pub(super) async fn delegated_headers(pool: &PgPool, company_id: Uuid, slug: &str) -> HeaderMap {
+    pub(super) async fn delegated_headers(
+        pool: &PgPool,
+        company_id: Uuid,
+        slug: &str,
+    ) -> HeaderMap {
         let owner_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO company_agents (company_id,name,role) VALUES ($1,'owner','owner') RETURNING id",
         )
@@ -1647,7 +1700,9 @@ mod delegation_posture_tests {
                VALUES ($1,'memory-worker',$2,'owner','company_agent',$3)"#,
         )
         .bind(company_id)
-        .bind(super::super::work_package_governance::hash_principal_token(&token))
+        .bind(super::super::work_package_governance::hash_principal_token(
+            &token,
+        ))
         .bind(worker_id)
         .execute(pool)
         .await
@@ -1721,11 +1776,10 @@ mod delegation_posture_tests {
         .unwrap();
 
         let mut tx = pool.begin().await.unwrap();
-        let setting = crate::company_os::work_package_governance::policy_setting_tx(
-            &mut tx, company_id,
-        )
-        .await
-        .unwrap();
+        let setting =
+            crate::company_os::work_package_governance::policy_setting_tx(&mut tx, company_id)
+                .await
+                .unwrap();
         assert!(!setting.effective);
         assert_eq!(
             setting.source, "company_metadata",
@@ -1784,11 +1838,9 @@ mod delegation_posture_tests {
 
         let mut tx = pool.begin().await.unwrap();
         let scoped = json!({ "delegation": { "mode": "scoped" } });
-        assert!(
-            enforce_memory_delegation_tx(&mut tx, company_id, &scoped)
-                .await
-                .is_ok()
-        );
+        assert!(enforce_memory_delegation_tx(&mut tx, company_id, &scoped)
+            .await
+            .is_ok());
         tx.rollback().await.unwrap();
     }
 }
@@ -1946,8 +1998,8 @@ mod retention_substitution_tests {
 
 #[cfg(test)]
 mod governance_adoption_tests {
-    use super::*;
     use super::delegation_posture_tests::delegated_headers;
+    use super::*;
     use axum::http::HeaderMap;
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2259,6 +2311,46 @@ mod governance_adoption_tests {
 }
 
 #[cfg(test)]
+mod citation_contract_tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    #[test]
+    fn hybrid_matches_become_stable_citation_ready_evidence() {
+        let memory_id = Uuid::new_v4();
+        let chunk_id = Uuid::new_v4();
+        let evidence = memory_search_evidence(&[hybrid::HybridMatch {
+            id: memory_id,
+            fused_score: 0.91,
+            channel_scores: HashMap::from([("lexical".to_string(), 0.87)]),
+            matched_via: vec!["fts".into(), "graph_ppr".into()],
+            supporting_chunks: vec![hybrid::SupportingChunk {
+                chunk_id,
+                chunk_index: 2,
+                text: "The signed release policy requires passing evidence.".into(),
+                modality: "text".into(),
+                source_label: Some("release-policy.md".into()),
+            }],
+            lineage_summary: Some("v3 supersedes v2".into()),
+            latest_version_only: true,
+        }]);
+
+        assert_eq!(evidence[0].citation_token, format!("[memory:{memory_id}]"));
+        assert_eq!(evidence[0].memory_id, memory_id);
+        assert_eq!(evidence[0].supporting_chunks[0].chunk_id, chunk_id);
+        assert_eq!(
+            evidence[0].supporting_chunks[0].source_label.as_deref(),
+            Some("release-policy.md")
+        );
+        assert_eq!(
+            evidence[0].lineage_summary.as_deref(),
+            Some("v3 supersedes v2")
+        );
+    }
+}
+
+#[cfg(test)]
 mod project_scoped_memory_tests {
     //! A project can own knowledge, and a child project inherits its parents'.
     //!
@@ -2395,13 +2487,15 @@ mod project_scoped_memory_tests {
 
         // Deleting the project takes its knowledge with it, rather than stranding a
         // row whose scope points at something that no longer exists.
-        sqlx::query("INSERT INTO company_memory_entries (company_id,scope,project_id,title,body) \
-                     VALUES ($1,'project',$2,'doomed','body')")
-            .bind(company_id)
-            .bind(project_id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO company_memory_entries (company_id,scope,project_id,title,body) \
+                     VALUES ($1,'project',$2,'doomed','body')",
+        )
+        .bind(company_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::query("DELETE FROM projects WHERE id=$1")
             .bind(project_id)
             .execute(&pool)

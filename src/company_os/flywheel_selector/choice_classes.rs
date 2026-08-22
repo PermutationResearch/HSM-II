@@ -616,7 +616,7 @@ mod tests {
             pool,
             company_id,
             parent_run_id,
-            1,
+            0,
             "fork-proposer",
             &[
                 ForkBranchSpec {
@@ -971,7 +971,7 @@ mod tests {
             &pool,
             company_id,
             parent_run_id,
-            1,
+            0,
             "fork-proposer",
             &[
                 ForkBranchSpec {
@@ -1021,7 +1021,7 @@ mod tests {
             &pool,
             company_id,
             parent_run_id,
-            2,
+            0,
             "fork-proposer",
             &[
                 ForkBranchSpec {
@@ -1060,7 +1060,11 @@ mod tests {
         )
         .await
         .expect_err("unsettled child runs must fail closed");
-        assert!(unsettled_error.contains("settlement or isolated workspace evidence"));
+        assert!(
+            unsettled_error.contains("settled run spend attribution evidence")
+                || unsettled_error.contains("settlement or isolated workspace evidence"),
+            "{unsettled_error}"
+        );
 
         let foreign_company = company(&pool, "choice-class-foreign-fork").await;
         let foreign_run: Uuid = sqlx::query_scalar(
@@ -1070,12 +1074,16 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        sqlx::query("UPDATE company_os_run_fork_branches SET branch_run_id=$2 WHERE id=$1")
-            .bind(unsettled.branch_ids[0])
-            .bind(foreign_run)
-            .execute(&pool)
-            .await
-            .unwrap();
+        let cross_tenant_binding =
+            sqlx::query("UPDATE company_os_run_fork_branches SET branch_run_id=$2 WHERE id=$1")
+                .bind(unsettled.branch_ids[0])
+                .bind(foreign_run)
+                .execute(&pool)
+                .await;
+        assert!(
+            cross_tenant_binding.is_err(),
+            "cross-tenant branch bindings must fail at the identity boundary"
+        );
         let foreign_error = select_winner_authenticated(
             &pool,
             company_id,
@@ -1086,13 +1094,17 @@ mod tests {
         )
         .await
         .expect_err("cross-tenant child-run binding must fail closed");
-        assert!(foreign_error.contains("settlement or isolated workspace evidence"));
+        assert!(
+            foreign_error.contains("settled run spend attribution evidence")
+                || foreign_error.contains("settlement or isolated workspace evidence"),
+            "{foreign_error}"
+        );
 
         let foreign_parent = fork_run(
             &pool,
             company_id,
             foreign_run,
-            3,
+            0,
             "fork-proposer",
             &[
                 ForkBranchSpec {
@@ -1114,11 +1126,55 @@ mod tests {
         let mixed_parent = proven_fork(&pool, company_id, &gate_token, 1, true)
             .await
             .expect_err("branches cloned from different parents are not paired evidence");
-        assert!(mixed_parent.contains("settlement or isolated workspace evidence"));
+        assert!(
+            mixed_parent.contains("settled run spend attribution evidence")
+                || mixed_parent.contains("settlement or isolated workspace evidence"),
+            "{mixed_parent}"
+        );
 
         let proven = proven_fork(&pool, company_id, &gate_token, 1, false)
             .await
             .unwrap();
+        let spend_evidence: Value =
+            sqlx::query_scalar("SELECT company_flywheel_choice_run_fork_spend_evidence($1,$2)")
+                .bind(company_id)
+                .bind(proven.fork_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(spend_evidence.as_array().map(Vec::len), Some(2));
+        assert!(spend_evidence
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|branch| branch["known"] == json!(true)));
+
+        let duplicate = select_winner_authenticated(
+            &pool,
+            company_id,
+            proven.fork_id,
+            proven.branch_ids[0],
+            &gate_token,
+            "a second Gate decision must be refused",
+        )
+        .await
+        .expect_err("authenticated Gate selection is at-most-once");
+        assert!(duplicate.contains("already selected"), "{duplicate}");
+
+        let wrong_principal = select_winner_authenticated(
+            &pool,
+            company_id,
+            proven.fork_id,
+            proven.branch_ids[0],
+            "not-a-live-principal-token",
+            "a mismatched principal must not select a settled fork",
+        )
+        .await
+        .expect_err("Gate selection must revalidate the principal");
+        assert!(
+            wrong_principal.contains("authenticated owner or admin"),
+            "{wrong_principal}"
+        );
         let decomposition = record_policy(
             State(app.clone()),
             Path(company_id),

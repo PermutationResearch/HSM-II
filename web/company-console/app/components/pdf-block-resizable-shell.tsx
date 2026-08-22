@@ -41,9 +41,8 @@ function getLayoutSize(
 ) {
   const size = layout?.[panelId]
 
-  return typeof size === "number" && Number.isFinite(size)
-    ? size
-    : fallbackSize
+  const numericSize = Number(size)
+  return Number.isFinite(numericSize) ? numericSize : fallbackSize
 }
 
 const HORIZONTAL_LAYOUT_MIN_WIDTH = 900
@@ -53,7 +52,8 @@ function useElementWidth<T extends HTMLElement>() {
   const [width, setWidth] = React.useState<number>()
 
   React.useEffect(() => {
-    if (!node || typeof ResizeObserver === "undefined") return
+    const Observer = globalThis.ResizeObserver
+    if (!node || !Observer) return
 
     const updateWidth = () => {
       const nextWidth = node.getBoundingClientRect().width
@@ -67,7 +67,7 @@ function useElementWidth<T extends HTMLElement>() {
 
     updateWidth()
 
-    const observer = new ResizeObserver(updateWidth)
+    const observer = new Observer(updateWidth)
     observer.observe(node)
 
     return () => observer.disconnect()
@@ -87,20 +87,22 @@ function useMounted() {
 }
 
 function getSavedLayout(key: string) {
-  if (typeof window === "undefined") return null
+  const storage = globalThis.window?.localStorage
+  if (!storage) return null
 
   try {
-    return window.localStorage.getItem(key)
+    return storage.getItem(key)
   } catch {
     return null
   }
 }
 
 function setSavedLayout(key: string, value: string) {
-  if (typeof window === "undefined") return
+  const storage = globalThis.window?.localStorage
+  if (!storage) return
 
   try {
-    window.localStorage.setItem(key, value)
+    storage.setItem(key, value)
   } catch {
     // Ignore storage failures so previews still render in restricted contexts.
   }

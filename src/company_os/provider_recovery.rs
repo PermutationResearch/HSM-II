@@ -1425,7 +1425,7 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn attested_transport_recovers_once_then_replays_private_response(pool: PgPool) {
-        let _env = credential_env_lock_for_tests();
+        let _env = credential_env_lock_for_tests().await;
         std::env::set_var(
             "HSM_COMPANY_CREDENTIALS_KEY",
             "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -1486,7 +1486,7 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn provider_generated_lookup_identity_is_persisted_before_next_recovery(pool: PgPool) {
-        let _env = credential_env_lock_for_tests();
+        let _env = credential_env_lock_for_tests().await;
         std::env::set_var(
             "HSM_COMPANY_CREDENTIALS_KEY",
             "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -1544,7 +1544,7 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn reconcile_only_or_capability_drift_never_calls_provider(pool: PgPool) {
-        let _env = credential_env_lock_for_tests();
+        let _env = credential_env_lock_for_tests().await;
         std::env::set_var(
             "HSM_COMPANY_CREDENTIALS_KEY",
             "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -1587,7 +1587,7 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn crash_boundary_matrix_replays_only_durable_private_provider_results(pool: PgPool) {
-        let _env = credential_env_lock_for_tests();
+        let _env = credential_env_lock_for_tests().await;
         std::env::set_var(
             "HSM_COMPANY_CREDENTIALS_KEY",
             "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",

@@ -22,6 +22,58 @@ Treat **Postgres Company OS** as the **single source of operational truth** for 
 
 Anything labeled **“intelligence”** in product terms should **read and write through this graph** (or explicitly **sync into** it), not maintain a second ledger the UI pretends is equally real.
 
+### Task-state event-sourcing boundary
+
+`company_task_state_events` is the canonical history for **task state**. Version 1 is an explicit
+baseline (the state observed when the migration lands, or the initial state of a newly created
+task); later versions are state transitions or a deletion tombstone. Database triggers append and
+validate the next immutable event before `tasks.state` changes, in the same transaction, so the
+current state is a projection that can be checked with `company_replay_task_state(...)` and
+`company_task_state_projection_drift(...)`.
+The task-state command boundary also accepts an optional `expected_version` fence and returns the
+committed `aggregate_version`, allowing callers to advance from an observed log snapshot without
+silently overwriting a newer transition.
+
+`company_task_metadata_events` extends the same contract to the task's title, specification,
+ownership, checkout lease, legacy blocker, many-to-many dependency edges, workspace attachments,
+and capability references. Each event carries a complete versioned metadata snapshot, so
+`company_replay_task_metadata(...)` can reconstruct the aggregate and
+`company_task_metadata_projection_drift(...)` can identify a stale row or dependency projection.
+The task row and dependency table remain read-optimized projections; their writes append metadata
+history in the same transaction, and deletion appends a terminal metadata tombstone.
+`GET /api/company/tasks/{id}/metadata` reads the replayed snapshot and committed version directly;
+`PATCH /api/company/tasks/{id}/context` accepts an optional `expected_version` and returns a
+structured conflict instead of overwriting a newer metadata transition.
+
+### Company-wide replay boundary
+
+The task projection is not the only cache. Goal/project rows, company-agent rows (including
+`reports_to`), DRI assignments, squads, squad memberships, memory entries/edges, company
+configuration, run lifecycle, task-run snapshots, wait conditions, workflow frames, run forks and
+execution intents, active-model adoption, tool-cycle heads, tool execution, scheduler/liveness,
+review annotations, connector sessions, routines, routine runs, learned HITL preferences,
+context policies, shared-thread sessions, channel membership, task operational state, task
+relationship/lineage context, and credential-safe connector account/OAuth lifecycle state all have
+complete append-only snapshot streams in the current migration wave. Their current rows are
+read-optimized projections:
+replay functions fold ordered events, drift functions compare the cache to the fold, and admin-only
+repair/checkpoint functions rebuild or cache a verified head without inventing a business event.
+Causation/correlation/idempotency metadata, schema compatibility rows, and external stream-head
+export/anchoring apply to the canonical streams; migration baselines mark the point at which history
+becomes authoritative and do not fabricate earlier history.
+
+The task context stream now covers the remaining non-secret relationship and lineage fields:
+goal/project links, goal ancestry, promotion provenance, fork and parent lineage, spawn-rule links,
+display numbers, and declarative step policy. `company_replay_task_context(...)` is the fold for
+that projection; repair changes only those task columns and cannot rewrite the task state,
+metadata, or operational streams.
+
+This remains intentionally bounded. Principal/delegation authority tables remain ordinary
+operational or runtime projections until their own complete event contracts are approved. Connector
+account/OAuth history is credential-safe by design: secrets stay in the encrypted escrow projection,
+while the ledger stores only safe fields and digest/presence evidence. It must not be interpreted as
+an independent secret-retention boundary.
+
 ---
 
 ## 2. Capabilities — atomic building blocks

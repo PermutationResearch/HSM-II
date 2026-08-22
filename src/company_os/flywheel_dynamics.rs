@@ -34,6 +34,11 @@ struct DynamicsWindowRow {
     decision_slates: i64,
     candidate_exposures: i64,
     eligible_candidate_denominator: i64,
+    truncated_slates: i64,
+    hard_task_backlog: i64,
+    hard_task_exposed: i64,
+    hard_task_selected: i64,
+    hard_task_starved: i64,
     selection_entropy: Option<f64>,
     selection_hhi: Option<f64>,
     top_agent: Option<String>,
@@ -84,6 +89,28 @@ async fn load_window(
                FROM company_flywheel_selection_slate_candidates candidate
                JOIN slates slate ON slate.id=candidate.slate_id
                                  AND slate.company_id=candidate.company_id
+           ), hard_tasks AS (
+               SELECT task.id
+               FROM tasks task
+               WHERE task.company_id=$1
+                 AND task.state IN ('open','in_progress')
+                 AND NOT COALESCE(task.requires_human,false)
+                 AND (
+                     EXISTS(
+                         SELECT 1
+                         FROM jsonb_array_elements(
+                             CASE WHEN jsonb_typeof(task.capability_refs)='array'
+                                  THEN task.capability_refs ELSE '[]'::jsonb END
+                         ) reference
+                         WHERE reference->>'kind'='skill'
+                     )
+                     OR EXISTS(
+                         SELECT 1 FROM agent_runs failed_run
+                         WHERE failed_run.company_id=task.company_id
+                           AND failed_run.task_id=task.id
+                           AND failed_run.status='error'
+                     )
+                 )
            ), selected AS (
                SELECT *,lower(COALESCE(NULLIF(btrim(agent_ref),''),'unassigned')) AS agent_key
                FROM candidates WHERE selected
@@ -118,6 +145,21 @@ async fn load_window(
                   (SELECT count(*)::bigint FROM candidates) AS candidate_exposures,
                   COALESCE((SELECT sum(eligible_candidate_count)::bigint FROM slates),0)
                     AS eligible_candidate_denominator,
+                  (SELECT count(*)::bigint FROM slates WHERE truncated) AS truncated_slates,
+                  (SELECT count(*)::bigint FROM hard_tasks) AS hard_task_backlog,
+                  (SELECT count(DISTINCT candidate.task_id)::bigint
+                     FROM candidates candidate
+                     JOIN hard_tasks hard ON hard.id=candidate.task_id)
+                    AS hard_task_exposed,
+                  (SELECT count(DISTINCT selected.task_id)::bigint
+                     FROM selected
+                     JOIN hard_tasks hard ON hard.id=selected.task_id)
+                    AS hard_task_selected,
+                  (SELECT count(*)::bigint FROM hard_tasks hard
+                    WHERE NOT EXISTS(
+                        SELECT 1 FROM selected
+                        WHERE selected.task_id=hard.id
+                    )) AS hard_task_starved,
                   (SELECT -sum(share*ln(share)) FROM agent_distribution WHERE share > 0)
                     AS selection_entropy,
                   (SELECT sum(share*share) FROM agent_distribution) AS selection_hhi,
@@ -219,12 +261,39 @@ async fn load_frontier(pool: &PgPool, company_id: Uuid) -> Result<FrontierRow, s
 fn window_json(days: i32, rows: (DynamicsWindowRow, OutcomeRow, FlowStockRow)) -> Value {
     let (dynamics, outcomes, stocks) = rows;
     let days_float = f64::from(days);
+    let coverage_rate = ratio(
+        dynamics.candidate_exposures,
+        dynamics.eligible_candidate_denominator,
+    );
+    let hard_task_exposure_rate = ratio(dynamics.hard_task_exposed, dynamics.hard_task_backlog);
+    let hard_task_selection_rate = ratio(dynamics.hard_task_selected, dynamics.hard_task_backlog);
+    let hard_task_starvation_rate = ratio(dynamics.hard_task_starved, dynamics.hard_task_backlog);
     json!({
         "windowDays":days,
         "decisionSlates":dynamics.decision_slates,
         "candidateExposures":dynamics.candidate_exposures,
         "eligibleReturnedDenominator":dynamics.eligible_candidate_denominator,
         "eligibleDenominatorScope":"bounded_returned_slate_max_50",
+        "exposureCoverage":{
+            "candidateExposures":dynamics.candidate_exposures,
+            "eligibleCandidateDenominator":dynamics.eligible_candidate_denominator,
+            "truncatedSlates":dynamics.truncated_slates,
+            "omittedEligibleCandidates":(dynamics.eligible_candidate_denominator-
+                dynamics.candidate_exposures).max(0),
+            "rate":coverage_rate,
+            "scope":"returned_candidates_divided_by_eligible_candidates"
+        },
+        "hardTaskStarvation":{
+            "definition":"current open non-human tasks with a required skill or a prior failed run",
+            "backlog":dynamics.hard_task_backlog,
+            "exposed":dynamics.hard_task_exposed,
+            "selected":dynamics.hard_task_selected,
+            "starved":dynamics.hard_task_starved,
+            "exposureRate":hard_task_exposure_rate,
+            "selectionRate":hard_task_selection_rate,
+            "starvationRate":hard_task_starvation_rate,
+            "scope":"current_task_projection_compared_with_window_slate_evidence"
+        },
         "concentration":{
             "selectionEntropyNats":dynamics.selection_entropy,
             "selectionHhi":dynamics.selection_hhi,
@@ -286,6 +355,14 @@ fn window_json(days: i32, rows: (DynamicsWindowRow, OutcomeRow, FlowStockRow)) -
             "lifetimeSpendUsd":stocks.spend_stock_usd,
         }
     })
+}
+
+fn ratio(numerator: i64, denominator: i64) -> f64 {
+    if denominator <= 0 {
+        0.0
+    } else {
+        numerator as f64 / denominator as f64
+    }
 }
 
 async fn dynamics_report(

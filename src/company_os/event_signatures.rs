@@ -38,9 +38,15 @@
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use openssl::{
+    hash::MessageDigest,
+    nid::Nid,
+    pkey::{Id as PKeyId, PKey},
+    sign::Verifier as OpenSslVerifier,
+};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 /// Domain separation prefixes. A signature produced for one event class must
@@ -70,6 +76,8 @@ pub enum SignatureError {
     Malformed(String),
     /// The signature does not verify over this payload.
     BadSignature,
+    /// The key belongs to a different verification protocol, such as WebAuthn.
+    WrongVerificationScheme(String),
 }
 
 impl std::fmt::Display for SignatureError {
@@ -85,6 +93,9 @@ impl std::fmt::Display for SignatureError {
             }
             Self::Malformed(what) => write!(f, "malformed signature material: {what}"),
             Self::BadSignature => write!(f, "signature does not verify over this payload"),
+            Self::WrongVerificationScheme(scheme) => {
+                write!(f, "signing key requires the {scheme} verification protocol")
+            }
         }
     }
 }
@@ -188,6 +199,34 @@ fn decode_signature(signature_base64: &str) -> Result<Signature, SignatureError>
     Ok(Signature::from_bytes(&bytes))
 }
 
+fn verify_es256_signature(
+    public_key_base64: &str,
+    message: &[u8],
+    signature_base64: &str,
+) -> Result<(), SignatureError> {
+    let public_key = BASE64
+        .decode(public_key_base64.trim())
+        .map_err(|_| SignatureError::Malformed("ES256 public key is not base64".into()))?;
+    let signature = BASE64
+        .decode(signature_base64.trim())
+        .map_err(|_| SignatureError::Malformed("ES256 signature is not base64".into()))?;
+    let key = PKey::public_key_from_der(&public_key)
+        .map_err(|_| SignatureError::Malformed("ES256 public key is not DER".into()))?;
+    let mut verifier = OpenSslVerifier::new(MessageDigest::sha256(), &key)
+        .map_err(|error| SignatureError::Malformed(format!("ES256 verifier: {error}")))?;
+    verifier
+        .update(message)
+        .map_err(|error| SignatureError::Malformed(format!("ES256 verifier update: {error}")))?;
+    let valid = verifier
+        .verify(&signature)
+        .map_err(|error| SignatureError::Malformed(format!("ES256 verification: {error}")))?;
+    if valid {
+        Ok(())
+    } else {
+        Err(SignatureError::BadSignature)
+    }
+}
+
 /// Register a public key for a principal.
 ///
 /// The caller must already be admitted — this performs no authorization.
@@ -205,28 +244,157 @@ pub async fn register_signing_key(
     expires_at: Option<DateTime<Utc>>,
     rotated_from: Option<Uuid>,
 ) -> Result<(Uuid, String), SignatureError> {
+    let mut tx = pool.begin().await.map_err(SignatureError::Db)?;
+    let result = register_signing_key_tx(
+        &mut tx,
+        company_id,
+        principal,
+        principal_kind,
+        principal_id,
+        public_key_base64,
+        created_by,
+        expires_at,
+        rotated_from,
+    )
+    .await;
+    match result {
+        Ok(value) => {
+            tx.commit().await.map_err(SignatureError::Db)?;
+            Ok(value)
+        }
+        Err(error) => {
+            let _ = tx.rollback().await;
+            Err(error)
+        }
+    }
+}
+
+/// Transaction-owned key registration for governed handlers. The caller owns
+/// the transaction so authority, registry mutation, and its receipt can commit
+/// or roll back together.
+#[allow(clippy::too_many_arguments)]
+pub async fn register_signing_key_tx(
+    conn: &mut PgConnection,
+    company_id: Uuid,
+    principal: &str,
+    principal_kind: &str,
+    principal_id: Option<Uuid>,
+    public_key_base64: &str,
+    created_by: &str,
+    expires_at: Option<DateTime<Utc>>,
+    rotated_from: Option<Uuid>,
+) -> Result<(Uuid, String), SignatureError> {
     // Reject material the registry could never verify against, at the door
     // rather than at first use.
     decode_verifying_key(public_key_base64)?;
     let key_id = key_id_for(public_key_base64);
 
+    register_signing_key_with_algorithm_tx(
+        conn,
+        company_id,
+        principal,
+        principal_kind,
+        principal_id,
+        "ed25519",
+        public_key_base64,
+        created_by,
+        expires_at,
+        rotated_from,
+        "detached",
+        key_id,
+    )
+    .await
+}
+
+/// Register an ES256 public key in the shared attribution registry.
+///
+/// WebAuthn credentials keep their serialized authenticator state in a
+/// separate mutable table because counters and backup flags can change after
+/// authentication. The registry stores only the public DER snapshot needed
+/// for WebAuthn attribution and independent historical verification.
+#[allow(clippy::too_many_arguments)]
+pub async fn register_webauthn_signing_key_tx(
+    conn: &mut PgConnection,
+    company_id: Uuid,
+    principal: &str,
+    principal_kind: &str,
+    principal_id: Option<Uuid>,
+    public_key_der_base64: &str,
+    created_by: &str,
+    expires_at: Option<DateTime<Utc>>,
+    rotated_from: Option<Uuid>,
+) -> Result<(Uuid, String), SignatureError> {
+    let der = BASE64
+        .decode(public_key_der_base64.trim())
+        .map_err(|_| SignatureError::Malformed("ES256 public key is not base64".into()))?;
+    let pkey = PKey::public_key_from_der(&der)
+        .map_err(|_| SignatureError::Malformed("ES256 public key is not DER".into()))?;
+    if pkey.id() != PKeyId::EC {
+        return Err(SignatureError::Malformed(
+            "ES256 public key is not an EC key".into(),
+        ));
+    }
+    let ec_key = pkey
+        .ec_key()
+        .map_err(|_| SignatureError::Malformed("ES256 public key is not an EC key".into()))?;
+    if ec_key.group().curve_name() != Some(Nid::X9_62_PRIME256V1) {
+        return Err(SignatureError::Malformed(
+            "ES256 public key is not on the P-256 curve".into(),
+        ));
+    }
+    let key_id = key_id_for(public_key_der_base64.trim());
+    register_signing_key_with_algorithm_tx(
+        conn,
+        company_id,
+        principal,
+        principal_kind,
+        principal_id,
+        "es256",
+        public_key_der_base64.trim(),
+        created_by,
+        expires_at,
+        rotated_from,
+        "webauthn",
+        key_id,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn register_signing_key_with_algorithm_tx(
+    conn: &mut PgConnection,
+    company_id: Uuid,
+    principal: &str,
+    principal_kind: &str,
+    principal_id: Option<Uuid>,
+    algorithm: &str,
+    public_key_base64: &str,
+    created_by: &str,
+    expires_at: Option<DateTime<Utc>>,
+    rotated_from: Option<Uuid>,
+    verification_scheme: &str,
+    key_id: String,
+) -> Result<(Uuid, String), SignatureError> {
     let id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO company_signing_keys
                (company_id, principal, principal_kind, principal_id,
-                public_key_base64, key_id, created_by, expires_at, rotated_from)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+                algorithm, public_key_base64, key_id, created_by, expires_at, rotated_from,
+                verification_scheme)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
            RETURNING id"#,
     )
     .bind(company_id)
     .bind(principal)
     .bind(principal_kind)
     .bind(principal_id)
+    .bind(algorithm)
     .bind(public_key_base64)
     .bind(&key_id)
     .bind(created_by)
     .bind(expires_at)
     .bind(rotated_from)
-    .fetch_one(pool)
+    .bind(verification_scheme)
+    .fetch_one(&mut *conn)
     .await?;
 
     Ok((id, key_id))
@@ -236,6 +404,30 @@ pub async fn register_signing_key(
 /// retiring a key is not evidence that its past use was fraudulent.
 pub async fn revoke_signing_key(
     pool: &PgPool,
+    company_id: Uuid,
+    key_id: &str,
+    revoked_by: &str,
+    reason: &str,
+    compromised: bool,
+) -> Result<bool, SignatureError> {
+    let mut tx = pool.begin().await.map_err(SignatureError::Db)?;
+    let result =
+        revoke_signing_key_tx(&mut tx, company_id, key_id, revoked_by, reason, compromised).await;
+    match result {
+        Ok(value) => {
+            tx.commit().await.map_err(SignatureError::Db)?;
+            Ok(value)
+        }
+        Err(error) => {
+            let _ = tx.rollback().await;
+            Err(error)
+        }
+    }
+}
+
+/// Transaction-owned key revocation for governed handlers.
+pub async fn revoke_signing_key_tx(
+    conn: &mut PgConnection,
     company_id: Uuid,
     key_id: &str,
     revoked_by: &str,
@@ -254,7 +446,7 @@ pub async fn revoke_signing_key(
     .bind(revoked_by)
     .bind(reason)
     .bind(compromised)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?;
     Ok(updated.is_some())
 }
@@ -282,15 +474,17 @@ where
             String,
             String,
             String,
+            String,
             Option<Uuid>,
             DateTime<Utc>,
             Option<DateTime<Utc>>,
             Option<DateTime<Utc>>,
             bool,
+            String,
         ),
     >(
-        r#"SELECT public_key_base64, principal, principal_kind, principal_id,
-                  not_before, expires_at, revoked_at, compromised
+        r#"SELECT algorithm, public_key_base64, principal, principal_kind, principal_id,
+                  not_before, expires_at, revoked_at, compromised, verification_scheme
              FROM company_signing_keys
             WHERE company_id=$1 AND key_id=$2"#,
     )
@@ -300,8 +494,22 @@ where
     .await?
     .ok_or(SignatureError::UnknownKey)?;
 
-    let (public_key_base64, principal, principal_kind, principal_id, not_before, expires_at, revoked_at, compromised) =
-        row;
+    let (
+        algorithm,
+        public_key_base64,
+        principal,
+        principal_kind,
+        principal_id,
+        not_before,
+        expires_at,
+        revoked_at,
+        compromised,
+        verification_scheme,
+    ) = row;
+
+    if verification_scheme != "detached" {
+        return Err(SignatureError::WrongVerificationScheme(verification_scheme));
+    }
 
     if compromised {
         return Err(SignatureError::Repudiated);
@@ -316,12 +524,23 @@ where
         return Err(SignatureError::RevokedBeforeRecord);
     }
 
-    let verifying_key = decode_verifying_key(&public_key_base64)?;
-    let signature = decode_signature(envelope.signature_base64)?;
     let digest = payload_digest(payload);
-    verifying_key
-        .verify(&signing_payload(domain, company_id, &digest), &signature)
-        .map_err(|_| SignatureError::BadSignature)?;
+    let message = signing_payload(domain, company_id, &digest);
+    match algorithm.as_str() {
+        "ed25519" => {
+            let verifying_key = decode_verifying_key(&public_key_base64)?;
+            let signature = decode_signature(envelope.signature_base64)?;
+            verifying_key
+                .verify(&message, &signature)
+                .map_err(|_| SignatureError::BadSignature)?;
+        }
+        "es256" => verify_es256_signature(&public_key_base64, &message, envelope.signature_base64)?,
+        other => {
+            return Err(SignatureError::Malformed(format!(
+                "unsupported signing-key algorithm {other}"
+            )));
+        }
+    }
 
     Ok(VerifiedSigner {
         key_id: envelope.key_id.to_string(),
@@ -412,7 +631,14 @@ mod tests {
         let (signing, public) = keypair(11);
         let principal_id = Uuid::new_v4();
         let (_, key_id) = register_signing_key(
-            &pool, company, "agent-a", "company_agent", Some(principal_id), &public, "test", None,
+            &pool,
+            company,
+            "agent-a",
+            "company_agent",
+            Some(principal_id),
+            &public,
+            "test",
+            None,
             None,
         )
         .await
@@ -444,10 +670,19 @@ mod tests {
     async fn a_tampered_payload_is_refused(pool: PgPool) {
         let company = seed_company(&pool, "sig-tamper").await;
         let (signing, public) = keypair(12);
-        let (_, key_id) =
-            register_signing_key(&pool, company, "agent-a", "company_agent", None, &public, "test", None, None)
-                .await
-                .expect("register");
+        let (_, key_id) = register_signing_key(
+            &pool,
+            company,
+            "agent-a",
+            "company_agent",
+            None,
+            &public,
+            "test",
+            None,
+            None,
+        )
+        .await
+        .expect("register");
 
         let signed = json!({"os_decision": "deny", "human_override": "allow"});
         let signature = sign(&signing, DOMAIN_HITL_OVERRIDE, company, &signed);
@@ -476,10 +711,19 @@ mod tests {
         let company = seed_company(&pool, "sig-tenant-a").await;
         let other = seed_company(&pool, "sig-tenant-b").await;
         let (signing, public) = keypair(13);
-        let (_, key_id) =
-            register_signing_key(&pool, company, "agent-a", "company_agent", None, &public, "test", None, None)
-                .await
-                .expect("register");
+        let (_, key_id) = register_signing_key(
+            &pool,
+            company,
+            "agent-a",
+            "company_agent",
+            None,
+            &public,
+            "test",
+            None,
+            None,
+        )
+        .await
+        .expect("register");
 
         let payload = json!({"decision": "approve"});
         let signature = sign(&signing, DOMAIN_TASK_DECISION, company, &payload);
@@ -506,10 +750,19 @@ mod tests {
     async fn a_signature_for_another_domain_does_not_verify(pool: PgPool) {
         let company = seed_company(&pool, "sig-domain").await;
         let (signing, public) = keypair(14);
-        let (_, key_id) =
-            register_signing_key(&pool, company, "agent-a", "company_agent", None, &public, "test", None, None)
-                .await
-                .expect("register");
+        let (_, key_id) = register_signing_key(
+            &pool,
+            company,
+            "agent-a",
+            "company_agent",
+            None,
+            &public,
+            "test",
+            None,
+            None,
+        )
+        .await
+        .expect("register");
 
         let payload = json!({"decision": "approve"});
         let signature = sign(&signing, DOMAIN_TASK_DECISION, company, &payload);
@@ -534,10 +787,19 @@ mod tests {
     async fn revocation_is_not_retroactive_but_compromise_is(pool: PgPool) {
         let company = seed_company(&pool, "sig-revocation").await;
         let (signing, public) = keypair(15);
-        let (_, key_id) =
-            register_signing_key(&pool, company, "agent-a", "company_agent", None, &public, "test", None, None)
-                .await
-                .expect("register");
+        let (_, key_id) = register_signing_key(
+            &pool,
+            company,
+            "agent-a",
+            "company_agent",
+            None,
+            &public,
+            "test",
+            None,
+            None,
+        )
+        .await
+        .expect("register");
 
         let payload = json!({"decision": "approve"});
         let signature = sign(&signing, DOMAIN_TASK_DECISION, company, &payload);
@@ -593,10 +855,19 @@ mod tests {
     async fn a_compromised_key_repudiates_its_history(pool: PgPool) {
         let company = seed_company(&pool, "sig-compromise").await;
         let (signing, public) = keypair(16);
-        let (_, key_id) =
-            register_signing_key(&pool, company, "agent-a", "company_agent", None, &public, "test", None, None)
-                .await
-                .expect("register");
+        let (_, key_id) = register_signing_key(
+            &pool,
+            company,
+            "agent-a",
+            "company_agent",
+            None,
+            &public,
+            "test",
+            None,
+            None,
+        )
+        .await
+        .expect("register");
         let payload = json!({"decision": "approve"});
         let signature = sign(&signing, DOMAIN_TASK_DECISION, company, &payload);
 
@@ -631,7 +902,15 @@ mod tests {
         let (signing, public) = keypair(17);
         let expires_at = Utc::now() + Duration::minutes(5);
         let (_, key_id) = register_signing_key(
-            &pool, company, "run-key", "service", None, &public, "test", Some(expires_at), None,
+            &pool,
+            company,
+            "run-key",
+            "service",
+            None,
+            &public,
+            "test",
+            Some(expires_at),
+            None,
         )
         .await
         .expect("register");
@@ -667,10 +946,19 @@ mod tests {
     async fn the_key_registry_is_itself_a_ledger(pool: PgPool) {
         let company = seed_company(&pool, "sig-registry-ledger").await;
         let (_, public) = keypair(18);
-        let (id, _) =
-            register_signing_key(&pool, company, "agent-a", "company_agent", None, &public, "test", None, None)
-                .await
-                .expect("register");
+        let (id, _) = register_signing_key(
+            &pool,
+            company,
+            "agent-a",
+            "company_agent",
+            None,
+            &public,
+            "test",
+            None,
+            None,
+        )
+        .await
+        .expect("register");
 
         // Swapping a public key would silently re-attribute every past
         // signature made under this key id.
@@ -686,13 +974,17 @@ mod tests {
             Some("23514")
         );
 
-        let repoint = sqlx::query("UPDATE company_signing_keys SET principal='agent-b' WHERE id=$1")
-            .bind(id)
-            .execute(&pool)
-            .await
-            .expect_err("principal binding must be immutable");
+        let repoint =
+            sqlx::query("UPDATE company_signing_keys SET principal='agent-b' WHERE id=$1")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .expect_err("principal binding must be immutable");
         assert_eq!(
-            repoint.as_database_error().and_then(|e| e.code()).as_deref(),
+            repoint
+                .as_database_error()
+                .and_then(|e| e.code())
+                .as_deref(),
             Some("23514")
         );
 
@@ -712,14 +1004,32 @@ mod tests {
         let company = seed_company(&pool, "sig-dup-a").await;
         let other = seed_company(&pool, "sig-dup-b").await;
         let (_, public) = keypair(20);
-        register_signing_key(&pool, company, "agent-a", "company_agent", None, &public, "test", None, None)
-            .await
-            .expect("first registration");
+        register_signing_key(
+            &pool,
+            company,
+            "agent-a",
+            "company_agent",
+            None,
+            &public,
+            "test",
+            None,
+            None,
+        )
+        .await
+        .expect("first registration");
 
         // Including under a second tenant — two owners for one key would make
         // attribution ambiguous.
         let err = register_signing_key(
-            &pool, other, "agent-b", "company_agent", None, &public, "test", None, None,
+            &pool,
+            other,
+            "agent-b",
+            "company_agent",
+            None,
+            &public,
+            "test",
+            None,
+            None,
         )
         .await
         .expect_err("a key belongs to exactly one principal");
@@ -730,7 +1040,15 @@ mod tests {
     async fn malformed_key_material_is_refused_at_registration(pool: PgPool) {
         let company = seed_company(&pool, "sig-malformed").await;
         let err = register_signing_key(
-            &pool, company, "agent-a", "company_agent", None, "not-base64!!", "test", None, None,
+            &pool,
+            company,
+            "agent-a",
+            "company_agent",
+            None,
+            "not-base64!!",
+            "test",
+            None,
+            None,
         )
         .await
         .expect_err("unusable key material must be refused at the door");

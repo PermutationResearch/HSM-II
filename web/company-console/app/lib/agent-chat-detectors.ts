@@ -37,6 +37,7 @@ export function detectAgentInviteSignal(
   const jsonM = /\{[^}]*"action"\s*:\s*"invite_specialist"[^}]*\}/i.exec(text);
   if (jsonM) {
     try {
+      // SAFETY: the regex first constrains this fragment to the invite_specialist object shape.
       const parsed = JSON.parse(jsonM[0]) as { persona?: string; reason?: string };
       if (parsed.persona) {
         return { persona: parsed.persona.trim(), reason: parsed.reason?.trim() ?? "" };

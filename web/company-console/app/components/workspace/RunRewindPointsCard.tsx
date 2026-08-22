@@ -27,6 +27,7 @@ type RewindPoint = {
 
 async function fetchRewindPoints(url: string): Promise<{ rewind_points: RewindPoint[] }> {
   const response = await fetch(url, { cache: "no-store" });
+  // SAFETY: the run rewind-points route owns this optional points/error envelope after the request URL binds one run.
   const payload = (await response.json().catch(() => ({}))) as {
     rewind_points?: RewindPoint[];
     error?: string;
@@ -65,6 +66,7 @@ export function RunRewindPointsCard({ runId }: { runId: string }) {
           body: JSON.stringify({ capability_hash: capabilityHash }),
         },
       );
+      // SAFETY: the restore mutation returns only the documented optional error envelope; success carries no fields used here.
       const payload = (await response.json().catch(() => ({}))) as { error?: string };
       if (!response.ok) throw new Error(payload.error ?? String(response.status));
       return payload;

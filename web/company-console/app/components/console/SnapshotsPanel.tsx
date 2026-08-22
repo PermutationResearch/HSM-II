@@ -12,12 +12,13 @@ import {
   type SnapshotRow,
 } from "@/app/lib/power-features-client";
 import { cn } from "@/app/lib/utils";
+import type { JsonObject } from "@/app/lib/json-value";
 
 export function SnapshotsPanel() {
   const { companyId, apiBase } = useWorkspace();
   const qc = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [replay, setReplay] = useState<Record<string, unknown> | null>(null);
+  const [replay, setReplay] = useState<JsonObject | null>(null);
   const [replayError, setReplayError] = useState<string | null>(null);
 
   const { data, isLoading, isError, refetch } = useQuery({

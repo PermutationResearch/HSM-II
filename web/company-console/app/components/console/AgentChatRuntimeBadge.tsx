@@ -38,6 +38,7 @@ export function AgentChatRuntimeBadge({ live, className }: Props) {
       try {
         const res = await fetch(getCompanyConsoleAppUrl("/api/agent-chat-runtime"), { cache: "no-store" });
         if (!res.ok) throw new Error(String(res.status));
+        // SAFETY: the agent-chat-runtime route returns the RuntimeSnapshot contract after the successful status check.
         const j = (await res.json()) as RuntimeSnapshot;
         if (!cancelled) {
           setSnapshot(j);

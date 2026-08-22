@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/hsm_extension_policy_authorization.v1.json",
+  "title": "HSM Extension Effect Policy Authorization v1",
+  "description": "Host-issued, short-lived, single-use authorization for one exact composed allow result.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "authorizationId", "challengeId", "inputDigest",
+    "adviceDigest", "resultDigest", "expiresAt"
+  ],
+  "properties": {
+    "schema": { "const": "hsm.extension.policy_authorization.v1" },
+    "authorizationId": { "type": "string", "format": "uuid" },
+    "challengeId": { "type": "string", "format": "uuid" },
+    "inputDigest": { "$ref": "#/$defs/digest" },
+    "adviceDigest": { "$ref": "#/$defs/digest" },
+    "resultDigest": { "$ref": "#/$defs/digest" },
+    "humanApprovalId": { "type": "string", "format": "uuid" },
+    "expiresAt": { "type": "string", "format": "date-time" }
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[A-Fa-f0-9]{64}$"
+    }
+  }
+}

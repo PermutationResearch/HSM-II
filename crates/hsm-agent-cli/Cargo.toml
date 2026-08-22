@@ -18,13 +18,17 @@ path = "src/bin/hsm_acp.rs"
 
 [dependencies]
 anyhow = "1.0"
+async-trait = "0.1"
 clap = { version = "4.5", features = ["derive"] }
 hsm-agent-core = { path = "../hsm-agent-core" }
 hsm-agent-provider-http = { path = "../hsm-agent-provider-http" }
 hsm-agent-runtime = { path = "../hsm-agent-runtime" }
+hsm-agent-tools = { path = "../hsm-agent-tools", features = ["mcp"] }
 hsm-agent-transport = { path = "../hsm-agent-transport" }
 serde_json = "1.0"
-tokio = { version = "1.36", features = ["io-std", "io-util", "macros", "rt", "time"] }
+sha2 = "0.10"
+thiserror = "1.0"
+tokio = { version = "1.36", features = ["io-std", "io-util", "macros", "process", "rt", "sync", "time"] }
 
 [dev-dependencies]
 axum = { version = "0.7", features = ["json"] }

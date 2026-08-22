@@ -35,9 +35,11 @@ use std::{
 use async_trait::async_trait;
 use hsm_agent_transport::{
     tower::Service, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall, RecoveryCapability,
-    TransportError,
+    SpillStore, TransportError,
 };
-use serde_json::json;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::company_os::{
     provider_recovery::persist_provider_dispatch_intent,
@@ -48,6 +50,207 @@ use crate::company_os::{
 const MAX_PROVIDER_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PROVIDER_RESPONSE_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PROVIDER_ERROR_PREVIEW_BYTES: usize = 2 * 1024;
+
+/// Company OS adapter for the transport crate's oversized tool-result spill
+/// seam. It uploads the complete result to the configured object store, then
+/// records the tenant-scoped pointer and governance receipt in one Postgres
+/// transaction. A failed index/receipt never returns a locator to the model.
+pub struct CompanyOsSpillStore {
+    pool: sqlx::PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    task_id: Option<Uuid>,
+    trace_id: Option<Uuid>,
+    actor: String,
+    governance: Value,
+}
+
+impl CompanyOsSpillStore {
+    pub fn new(
+        pool: sqlx::PgPool,
+        company_id: Uuid,
+        run_id: Uuid,
+        task_id: Option<Uuid>,
+        trace_id: Option<Uuid>,
+        actor: impl Into<String>,
+        governance: Value,
+    ) -> anyhow::Result<Self> {
+        let actor = actor.into();
+        if actor.trim().is_empty() || !governance.is_object() {
+            anyhow::bail!(
+                "governed spill store requires a non-empty actor and object governance context"
+            );
+        }
+        Ok(Self {
+            pool,
+            company_id,
+            run_id,
+            task_id,
+            trace_id,
+            actor,
+            governance,
+        })
+    }
+}
+
+/// Install the governed oversized-result sink on an already-admitted tool
+/// registry.  The helper deliberately accepts the immutable Company OS
+/// identity and governance envelope at the call site so an interactive or
+/// pre-admission registry cannot accidentally acquire artifact authority.
+pub fn install_governed_spill_store(
+    registry: &mut crate::tools::ToolRegistry,
+    pool: sqlx::PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    task_id: Option<Uuid>,
+    trace_id: Option<Uuid>,
+    actor: impl Into<String>,
+    governance: Value,
+    session_id: impl Into<String>,
+) -> anyhow::Result<()> {
+    let preview_bytes = std::env::var("HSM_TOOL_SPILL_PREVIEW_BYTES")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(12 * 1024)
+        .clamp(256, 256 * 1024);
+    let store = CompanyOsSpillStore::new(
+        pool, company_id, run_id, task_id, trace_id, actor, governance,
+    )?;
+    registry.set_governed_spill_store(Arc::new(store), session_id, preview_bytes);
+    Ok(())
+}
+
+#[async_trait]
+impl SpillStore for CompanyOsSpillStore {
+    async fn put(
+        &self,
+        locator: &str,
+        session_id: &str,
+        call_id: &str,
+        content: &str,
+    ) -> Result<(), String> {
+        let bytes = content.as_bytes();
+        let content_digest = format!("sha256:{:x}", Sha256::digest(bytes));
+        let mut tx =
+            company_os_core::database::begin_tenant_transaction(&self.pool, self.company_id)
+                .await
+                .map_err(|error| format!("begin governed spill transaction: {error}"))?;
+        // Serialize retries and concurrent workers for the deterministic
+        // locator. This makes a repeated put idempotent before touching the
+        // object store, and prevents a changed result from overwriting an
+        // already-governed artifact under the same session/call identity.
+        let lock_key = format!("agent-tool-result-spill:{}:{}", self.company_id, locator);
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(&lock_key)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| format!("lock governed spill locator: {error}"))?;
+        let existing: Option<(Uuid, Option<String>, i32)> = sqlx::query_as(
+            r#"SELECT id, metadata->>'content_digest', byte_size
+                 FROM company_blob_artifacts
+                WHERE company_id=$1
+                  AND artifact_type='agent_tool_result_spill'
+                  AND metadata->>'locator'=$2
+                LIMIT 1"#,
+        )
+        .bind(self.company_id)
+        .bind(locator)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| format!("check governed spill idempotency: {error}"))?;
+        if let Some((artifact_id, Some(existing_digest), existing_size)) = existing {
+            if existing_digest != content_digest || existing_size != bytes.len() as i32 {
+                return Err(format!(
+                    "governed spill locator already owns different content: {locator}"
+                ));
+            }
+            tx.commit()
+                .await
+                .map_err(|error| format!("commit governed spill idempotency check: {error}"))?;
+            tracing::debug!(
+                %artifact_id,
+                %locator,
+                "reused existing governed tool-result spill"
+            );
+            return Ok(());
+        }
+
+        let object =
+            match crate::object_storage::put_spill_blob(self.company_id, locator, bytes).await {
+                Ok(object) => object,
+                Err(error) => {
+                    // No object was accepted, so the open transaction can simply
+                    // roll back without a compensating delete.
+                    return Err(format!("governed spill object upload failed: {error}"));
+                }
+            };
+        let metadata = json!({
+            "schema": "company_os.agent_tool_result_spill.v1",
+            "locator": locator,
+            "session_id": session_id,
+            "call_id": call_id,
+            "run_id": self.run_id,
+            "content_digest": content_digest,
+        });
+        let artifact_id = match super::blob_artifacts::record_blob_index_tx(
+            &mut tx,
+            self.company_id,
+            "agent_tool_result_spill",
+            &object.bucket,
+            &object.key,
+            object.bytes,
+            Some("text/plain; charset=utf-8"),
+            self.task_id,
+            Some(self.run_id),
+            self.trace_id,
+            None,
+            Some(session_id),
+            Some(&metadata),
+        )
+        .await
+        {
+            Ok(artifact_id) => artifact_id,
+            Err(error) => {
+                let cleanup =
+                    crate::object_storage::delete_object(&object.bucket, &object.key).await;
+                return Err(format!(
+                    "index governed spill artifact: {error}; uploaded object cleanup: {}",
+                    cleanup.err().unwrap_or_else(|| "ok".to_string())
+                ));
+            }
+        };
+        if let Err((_, body)) = super::tool_catalog::record_governed_receipt_idempotent_tx(
+            &mut tx,
+            self.company_id,
+            &self.actor,
+            "agent_tool_result_spilled",
+            "blob_artifact",
+            &artifact_id.to_string(),
+            metadata,
+            &self.governance,
+        )
+        .await
+        {
+            let cleanup = crate::object_storage::delete_object(&object.bucket, &object.key).await;
+            return Err(format!(
+                "record governed spill receipt: {body:?}; uploaded object cleanup: {}",
+                cleanup.err().unwrap_or_else(|| "ok".to_string())
+            ));
+        }
+        if let Err(error) = tx.commit().await {
+            // A commit error is ambiguous: PostgreSQL may have committed even
+            // though the client lost the acknowledgement. Deleting here could
+            // destroy an artifact whose index/receipt is already durable. Keep
+            // the object for the reconciliation collector, which can converge
+            // the orphan/index pair using the deterministic locator and digest.
+            return Err(format!(
+                "commit governed spill transaction is ambiguous; object retained for reconciliation (bucket={}, key={}): {error}",
+                object.bucket, object.key
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// Maps the transport crate's capability to the journal contract's. The two
 /// enums are deliberately duplicated (crate deps point monolith → crates);
@@ -555,6 +758,7 @@ mod tests {
 
     use axum::{http::StatusCode, response::IntoResponse, routing::post, Router};
     use hsm_agent_core::{Agent, AgentError, EventSink};
+    use hsm_agent_runtime::{spawn_agent, TokioRuntime};
     use hsm_agent_transport::{BoundaryOutcome, ChatMessage, ChatRole, ProviderTurnExecutor};
     use tokio::net::TcpListener;
 
@@ -879,7 +1083,7 @@ mod tests {
         );
         let (agent, _events) = Agent::builder(executor)
             .session_id("stack-session")
-            .build()
+            .build_on(TokioRuntime::current().unwrap())
             .unwrap();
         let result = agent.prompt("hello").await.unwrap().result().await.unwrap();
         assert_eq!(result.final_message, "hi there");
@@ -923,7 +1127,7 @@ mod tests {
             RecoveryCapability::ReconcileOnly,
             hsm_agent_transport::DurableTurnCursor::fresh(),
         );
-        let (agent, _events) = Agent::new(executor).unwrap();
+        let (agent, _events) = spawn_agent(executor).unwrap();
         let outcome = agent.prompt("hello").await.unwrap().result().await;
         assert!(matches!(
             outcome,

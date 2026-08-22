@@ -131,14 +131,18 @@ async fn derive_claimed_trace(
             Option<String>,
             Option<String>,
             Option<String>,
+            Option<Uuid>,
+            Option<String>,
+            Option<String>,
             String,
             SqlxJson<Value>,
         ),
     >(
         r#"SELECT run_id, task_id, actor, outcome, created_at,
                   skill_snapshot_slug, skill_snapshot_body_hash,
-                  skill_snapshot_body_excerpt, derivation_schema,
-                  derivation_policy
+                  skill_snapshot_body_excerpt, skill_snapshot_skill_id,
+                  skill_snapshot_version, skill_snapshot_content_sha256,
+                  derivation_schema, derivation_policy
            FROM agent_run_traces
            WHERE company_id = $1
              AND id = $2
@@ -149,8 +153,8 @@ async fn derive_claimed_trace(
     .fetch_one(&mut **tx)
     .await?;
 
-    let skill_snapshot = reconstruct_skill_snapshot(row.5, row.6, row.7)?;
-    let policy = serde_json::from_value::<TraceDerivationPolicy>(row.9 .0)
+    let skill_snapshot = reconstruct_skill_snapshot(row.5, row.6, row.7, row.8, row.9, row.10)?;
+    let policy = serde_json::from_value::<TraceDerivationPolicy>(row.12 .0)
         .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
     let header = TraceHeader {
         run_id: row.0,
@@ -159,17 +163,15 @@ async fn derive_claimed_trace(
         outcome: row.3,
         created_at: row.4,
         skill_snapshot,
-        derivation_schema: row.8,
+        derivation_schema: row.11,
         policy,
     };
 
     if header.derivation_schema != DERIVATION_SCHEMA_V1 {
-        return Err(sqlx::Error::Protocol(
-            format!(
-                "unsupported trace derivation schema: {}",
-                header.derivation_schema
-            ),
-        ));
+        return Err(sqlx::Error::Protocol(format!(
+            "unsupported trace derivation schema: {}",
+            header.derivation_schema
+        )));
     }
 
     let steps = load_trace_steps(tx, claimed).await?;
@@ -301,14 +303,29 @@ fn reconstruct_skill_snapshot(
     slug: Option<String>,
     body_hash: Option<String>,
     body_excerpt: Option<String>,
+    skill_id: Option<Uuid>,
+    version: Option<String>,
+    content_sha256: Option<String>,
 ) -> Result<Option<SkillSnapshotAtRun>, sqlx::Error> {
-    match (slug, body_hash, body_excerpt) {
-        (None, None, None) => Ok(None),
-        (Some(slug), Some(body_hash), body_excerpt) => Ok(Some(SkillSnapshotAtRun {
-            slug,
-            body_hash,
-            body_excerpt: body_excerpt.unwrap_or_default(),
-        })),
+    match (
+        slug,
+        body_hash,
+        body_excerpt,
+        skill_id,
+        version,
+        content_sha256,
+    ) {
+        (None, None, None, None, None, None) => Ok(None),
+        (Some(slug), Some(body_hash), body_excerpt, skill_id, version, content_sha256) => {
+            Ok(Some(SkillSnapshotAtRun {
+                skill_id: skill_id.unwrap_or_else(Uuid::nil),
+                slug,
+                version: version.unwrap_or_default(),
+                content_sha256: content_sha256.unwrap_or_default(),
+                body_hash,
+                body_excerpt: body_excerpt.unwrap_or_default(),
+            }))
+        }
         _ => Err(sqlx::Error::Protocol(
             "incomplete skill snapshot on trace-derivation job".into(),
         )),

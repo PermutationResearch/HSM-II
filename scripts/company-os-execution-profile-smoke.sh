@@ -56,7 +56,7 @@ p = json.loads(sys.argv[1])
 backs = p.get('backends') or []
 assert backs, 'registry missing backends'
 ids = {b.get('id') for b in backs}
-assert 'native_hermes' in ids or any(b.get('id') for b in backs), backs
+assert 'hsm_native_worker' in ids, ids
 print('ok: registry backends=', ', '.join(sorted(str(b.get('id')) for b in backs if b.get('id'))))
 " "$REG_JSON"
 

@@ -204,6 +204,7 @@ export default function WorkspaceHirePage() {
             briefing: t.briefing,
           }),
         });
+        // SAFETY: this endpoint's error envelope is owned by the hire route and only reads its optional string error.
         const j = (await r.json().catch(() => ({}))) as { error?: string };
         if (!r.ok) throw new Error(j.error ?? `${r.status}`);
         results.push(t.name);

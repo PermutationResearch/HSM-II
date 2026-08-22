@@ -1,3 +1,5 @@
+import type { JsonObject, JsonValue } from "@/app/lib/json-value";
+
 /** Raw JSON shapes from `hsm_console` Company OS (keep in sync with Rust handlers). */
 
 export type HsmCompanyHealth = {
@@ -19,6 +21,22 @@ export type HsmCompanyHealth = {
     openrouter_platform_key_configured?: boolean;
     active_gateway_scope?: string | null;
   };
+};
+
+/** Raw `/api/health` envelope used by the compatibility dashboard adapter. */
+export type HsmHealthResponse = {
+  status: string;
+  service: string;
+};
+
+/** Raw `/api/console/stats` envelope used by the compatibility dashboard adapter. */
+export type HsmCompanyStats = {
+  home: string;
+  trail_lines: number;
+  memory_markdown_files: number;
+  agents_enabled: number;
+  tasks_in_progress: number;
+  company_os: boolean;
 };
 
 export type HsmCompanyRow = {
@@ -135,7 +153,7 @@ export type HsmMemoryArtifact = {
   contains_pii: boolean;
   redacted_text?: string | null;
   extracted_text?: string | null;
-  metadata?: Record<string, unknown>;
+  metadata?: JsonObject;
   created_at: string;
   updated_at: string;
 };
@@ -159,7 +177,7 @@ export type HsmMemoryChunk = {
   event_date?: string | null;
   valid_from?: string | null;
   valid_to?: string | null;
-  source_range?: Record<string, unknown>;
+  source_range?: JsonObject;
   contains_pii: boolean;
   redacted_text?: string | null;
 };
@@ -192,7 +210,7 @@ export type HsmMemoryInspect = {
     source_type?: string | null;
     source_uri?: string | null;
     chunk_id?: string | null;
-    source_range?: Record<string, unknown> | null;
+    source_range?: JsonObject | null;
     contains_pii: boolean;
     redacted_body?: string | null;
     primary_artifact_id?: string | null;
@@ -223,6 +241,8 @@ export type HsmCompanyAgentRow = {
   status: string;
   budget_monthly_cents?: number | null;
   sort_order?: number;
+  created_at?: string;
+  updated_at?: string;
 };
 
 export type HsmCompanyCredential = {
@@ -234,7 +254,7 @@ export type HsmCompanyCredential = {
   masked_preview: string;
   notes?: string | null;
   status: "connected" | "missing" | "error";
-  metadata?: Record<string, unknown>;
+  metadata?: JsonObject;
   created_at: string;
   updated_at: string;
 };
@@ -272,7 +292,7 @@ export type HsmThreadSession = {
   session_key: string;
   title: string;
   participants: string[];
-  state: Record<string, unknown>;
+  state: JsonObject;
   is_active: boolean;
   created_by?: string | null;
   created_at: string;
@@ -408,7 +428,7 @@ export type HsmAdmissionPolicyPreview = {
 export type HsmAdmissionLeaseConflicts = {
   schema: "company_os.admission_lease_conflicts.v1";
   active_exclusive: { path: string; agent_id: string; mode: string; expires_at: string }[];
-  recent_conflicts: { path: string; agent_id: string; detail: Record<string, unknown>; at: string }[];
+  recent_conflicts: { path: string; agent_id: string; detail: JsonObject; at: string }[];
   truncated: boolean;
 };
 
@@ -443,11 +463,11 @@ export type HsmAdmissionSelectionDecision = {
   agent_ref: string | null;
   selector_version: string;
   score: number;
-  score_components: Record<string, unknown>;
+  score_components: JsonObject;
   required_skills: unknown;
   matched_skills: unknown;
   capability_fit: string;
-  recommendation: Record<string, unknown>;
+  recommendation: JsonObject;
   receipt_id: string;
   at: string;
 };
@@ -485,8 +505,8 @@ export type HsmAdmissionMemoryEvidenceItem = {
   task_id: string;
   snapshot_digest: string;
   source_revision: string;
-  gate_summary: Record<string, unknown>;
-  capacity_summary: Record<string, unknown>;
+  gate_summary: JsonObject;
+  capacity_summary: JsonObject;
   receipt_id: string;
   captured_at: string;
   expires_at: string;
@@ -593,7 +613,7 @@ export type HsmWorkflowFeedEvent = {
   action: string;
   subject_type: string;
   subject_id: string;
-  payload: Record<string, unknown>;
+  payload: JsonObject;
   created_at: string;
 };
 
@@ -647,7 +667,7 @@ export type HsmSelfImprovementProposal = {
     | "rolled_back";
   auto_apply_eligible: boolean;
   replay_passed?: boolean | null;
-  replay_report?: Record<string, unknown> | null;
+  replay_report?: JsonObject | null;
   applied_at?: string | null;
   created_at: string;
 };
@@ -658,7 +678,7 @@ export type HsmStorePromotion = {
   company_id: string;
   source_store: "roodb" | "ladybug" | "sqlite";
   source_id: string;
-  source_snapshot: Record<string, unknown>;
+  source_snapshot: JsonObject;
   target_table: string;
   target_id?: string | null;
   promoted_by: string;
@@ -705,6 +725,83 @@ export type HsmAgentInventory = {
   instruction_markdown_files: HsmAgentInventoryInstructionFile[];
   hsmii_home_configured: boolean;
 };
+
+// Declared as type aliases, not interfaces: TypeScript grants object type aliases
+// an implicit index signature, so this payload satisfies the NdjsonLine
+// `JsonObject` constraint when written to the chat stream. An interface would
+// need either a cast at the write site or an index signature that lets any key
+// in — both worse than this.
+export type ContextSectionUsage = {
+  /** stable key: identity|date|vision|policy|context_map|skill|team|skills|memory|security|bundle */
+  section: string;
+  /** display label, e.g. "Company vision" */
+  label: string;
+  chars: number;
+  /** ceil(chars / 4) — SAME divisor as crates/hsm-agent-context/src/estimate.rs:27-33 */
+  tokens: number;
+};
+
+export type ContextWindowUsage = {
+  schema: "company_os.context_window_usage.v1";
+  /** denominator; LcmConfig.context_limit (src/lcm/mod.rs:115) */
+  window_tokens: number;
+  /** sum of sections[].tokens */
+  estimated_prompt_tokens: number;
+  /** exact provider count when known, else null */
+  provider_prompt_tokens: number | null;
+  /** fraction where compaction actually fires (src/lcm/mod.rs:112 hard_threshold_percent) */
+  compaction_threshold_percent: number;
+  sections: ContextSectionUsage[];
+};
+
+/** LcmConfig.context_limit — echoed from src/lcm/mod.rs:115. */
+export const CONTEXT_WINDOW_TOKENS = 262_144;
+
+/** LcmConfig.hard_threshold_percent — echoed from src/lcm/mod.rs:112. */
+export const CONTEXT_COMPACTION_THRESHOLD_PERCENT = 0.85;
+
+/**
+ * One accounting row for a prompt section. `tokens` is an ESTIMATE
+ * (chars/4, the divisor the Rust context estimator uses), never an exact count.
+ */
+export function contextSectionUsage(section: string, label: string, text: string): ContextSectionUsage {
+  return { section, label, chars: text.length, tokens: Math.ceil(text.length / 4) };
+}
+
+/** Collapse duplicate section keys by summing chars/tokens, preserving first-seen order. */
+export function mergeContextSections(raw: ContextSectionUsage[]): ContextSectionUsage[] {
+  const byKey = new Map<string, ContextSectionUsage>();
+  for (const row of raw) {
+    const seen = byKey.get(row.section);
+    if (seen) {
+      seen.chars += row.chars;
+      seen.tokens += row.tokens;
+      continue;
+    }
+    byKey.set(row.section, { ...row });
+  }
+  return [...byKey.values()];
+}
+
+/**
+ * Assemble the gauge payload. `providerPromptTokens` is the exact provider count when
+ * the provider reported one, else null — the UI marks the figure estimated in that case.
+ * `sections` is always an estimate regardless.
+ */
+export function buildContextWindowUsage(
+  raw: ContextSectionUsage[],
+  providerPromptTokens: number | null,
+): ContextWindowUsage {
+  const sections = mergeContextSections(raw);
+  return {
+    schema: "company_os.context_window_usage.v1",
+    window_tokens: CONTEXT_WINDOW_TOKENS,
+    estimated_prompt_tokens: sections.reduce((sum, row) => sum + row.tokens, 0),
+    provider_prompt_tokens: providerPromptTokens,
+    compaction_threshold_percent: CONTEXT_COMPACTION_THRESHOLD_PERCENT,
+    sections,
+  };
+}
 
 /** `GET /api/company/companies/:id/ops/overview` */
 export type HsmCompanyOpsOverview = {
@@ -783,7 +880,7 @@ export type HsmCompanyOpsOverview = {
     template_adoption_events_30d: number;
     cost_per_resolved_operation: number;
   };
-  integration_status: Record<string, unknown>;
+  integration_status: JsonObject;
 };
 
 export type HsmCompanyConnector = {
@@ -795,12 +892,12 @@ export type HsmCompanyConnector = {
   base_url?: string | null;
   auth_mode: string;
   credential_provider_key?: string | null;
-  policy: Record<string, unknown>;
+  policy: JsonObject;
   status: string;
   last_success_at?: string | null;
   last_failure_at?: string | null;
   last_error?: string | null;
-  metadata: Record<string, unknown>;
+  metadata: JsonObject;
   created_at: string;
   updated_at: string;
 };
@@ -828,9 +925,9 @@ export type HsmConnectorAccount = {
   user_ref?: string | null;
   credential_provider_key?: string | null;
   scopes: string[];
-  config_meta: Record<string, unknown>;
+  config_meta: JsonObject;
   has_auth_state?: boolean;
-  auth_state?: Record<string, unknown>;
+  auth_state?: JsonObject;
   token_refresh_status?: string | null;
   token_expires_at?: string | null;
   access_token_hint?: string | null;
@@ -867,7 +964,7 @@ export type HsmConnectorSession = {
   linked_accounts: unknown[];
   preferred_connectors: unknown[];
   allowed_toolkits: unknown[];
-  context_meta: Record<string, unknown>;
+  context_meta: JsonObject;
   status: string;
   last_active_at: string;
   created_at: string;
@@ -881,7 +978,7 @@ export type HsmConnectorSessionTemplate = {
   linked_accounts: unknown[];
   preferred_connectors: unknown[];
   allowed_toolkits: unknown[];
-  context_meta: Record<string, unknown>;
+  context_meta: JsonObject;
   created_at: string;
   updated_at: string;
 };
@@ -894,9 +991,9 @@ export type HsmTriggerSubscription = {
   account_ref?: string | null;
   event_type: string;
   trigger_kind: string;
-  filter_spec: Record<string, unknown>;
+  filter_spec: JsonObject;
   action_type: string;
-  action_payload: Record<string, unknown>;
+  action_payload: JsonObject;
   target_session_key?: string | null;
   status: string;
   last_delivered_at?: string | null;
@@ -911,7 +1008,7 @@ export type HsmTriggerDelivery = {
   company_id: string;
   subscription_id: string;
   outcome: string;
-  detail: Record<string, unknown>;
+  detail: JsonObject;
   created_at: string;
 };
 
@@ -940,7 +1037,7 @@ export type HsmEmailOperatorQueueItem = {
   decided_by?: string | null;
   decided_at?: string | null;
   sent_at?: string | null;
-  metadata: Record<string, unknown>;
+  metadata: JsonObject;
   created_at: string;
   updated_at: string;
 };
@@ -954,7 +1051,7 @@ export type HsmCompanyProfile = {
   size_tier: "solo" | "team" | "org" | string;
   inferred: boolean;
   profile_source: string;
-  metadata: Record<string, unknown>;
+  metadata: JsonObject;
   created_at: string;
   updated_at: string;
 };
@@ -992,7 +1089,7 @@ export type HsmOperatorInbox = {
     body_text?: string;
     suggested_reply?: string | null;
     confidence?: number;
-    [key: string]: unknown;
+    [key: string]: JsonValue | undefined;
   }>;
 };
 
@@ -1006,7 +1103,7 @@ export type HsmReflexQueueItem = {
   proposed_body: string;
   proposed_by: string;
   source_outcome: string;
-  error_taxonomy: Record<string, unknown>;
+  error_taxonomy: JsonObject;
   skill_snapshot_slug?: string | null;
   skill_snapshot_body_hash?: string | null;
   re_run_task_id?: string | null;

@@ -7,32 +7,28 @@ import {
   extractChatCompletionText,
   isOpenAiCompatibleBackend,
   normalizeOpenAiCompatibleBaseUrl,
-  resolveAgentChatBackendFromEnv,
 } from "../app/lib/agent-chat-provider.mjs";
 
-test("resolves sglang as a local OpenAI-compatible backend", () => {
-  const backend = resolveAgentChatBackendFromEnv({
-    HSM_AGENT_CHAT_PROVIDER: "sglang",
-    HSM_SGLANG_BASE_URL: "http://127.0.0.1:30000",
-  });
-
-  assert.deepEqual(backend, {
+test("shapes an explicitly supplied isolated sglang backend", () => {
+  const backend = {
     provider: "sglang",
     label: "sglang",
     model: "nvidia/Nemotron-Labs-Diffusion-8B",
     baseUrl: "http://127.0.0.1:30000/v1",
     apiKey: "local-sglang",
-  });
+  };
   assert.equal(isOpenAiCompatibleBackend(backend), true);
   assert.equal(chatCompletionsUrl(backend), "http://127.0.0.1:30000/v1/chat/completions");
 });
 
 test("builds OpenAI-compatible request shape for sglang", () => {
-  const backend = resolveAgentChatBackendFromEnv({
-    HSM_AGENT_CHAT_PROVIDER: "nemotron_sglang",
-    HSM_SGLANG_BASE_URL: "http://localhost:30000/v1/",
-    HSM_AGENT_CHAT_MODEL: "nvidia/Nemotron-Labs-Diffusion-14B",
-  });
+  const backend = {
+    provider: "sglang",
+    label: "sglang",
+    model: "nvidia/Nemotron-Labs-Diffusion-14B",
+    baseUrl: "http://localhost:30000/v1/",
+    apiKey: "local-sglang",
+  };
 
   const req = buildChatCompletionRequest({
     backend,

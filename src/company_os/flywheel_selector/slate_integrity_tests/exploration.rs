@@ -1,5 +1,9 @@
 use super::*;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the fixture exposes every deterministic exploration input for integrity mutation tests"
+)]
 async fn exploration_header_result(
     pool: &PgPool,
     company_id: Uuid,

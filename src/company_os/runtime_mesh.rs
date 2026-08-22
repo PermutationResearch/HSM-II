@@ -14,7 +14,8 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::work_package_governance::{
-    governance_context_tx, resolve_principal_tx, with_governance, SCOPE_TASKS,
+    delegation_enforced_tx, governance_context_tx, resolve_principal_tx, with_governance,
+    SCOPE_TASKS,
 };
 use super::{db_err, no_db, verify_company};
 
@@ -22,7 +23,70 @@ type ApiError = (StatusCode, Json<Value>);
 
 enum DispatchPrincipalSource<'a> {
     Request(&'a HeaderMap),
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "internal dispatch is exercised by runtime-mesh tests before production controller wiring"
+        )
+    )]
     Internal(&'static str),
+}
+
+async fn runtime_mesh_dispatch_guard_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    principal_source: DispatchPrincipalSource<'_>,
+) -> Result<(String, Value), ApiError> {
+    if let DispatchPrincipalSource::Request(headers) = &principal_source {
+        super::event_provenance::install_from_headers_tx(tx, headers).await?;
+    }
+    super::http_api::lock_mutation_authority_tx(tx, company_id, SCOPE_TASKS).await?;
+    let request_principal = matches!(&principal_source, DispatchPrincipalSource::Request(_));
+    let (dispatcher_actor, auth) = match principal_source {
+        DispatchPrincipalSource::Request(headers) => {
+            resolve_principal_tx(tx, company_id, headers, "", "operator")
+                .await
+                .map_err(|error| {
+                    sanitize_principal_error("runtime_mesh.resolve_principal", error)
+                })?
+        }
+        DispatchPrincipalSource::Internal(actor) => (
+            actor.to_string(),
+            Some(json!({
+                "auth_mode": "internal_system",
+                "authenticated_principal": actor,
+            })),
+        ),
+    };
+    let governance = governance_context_tx(
+        tx,
+        company_id,
+        &dispatcher_actor,
+        SCOPE_TASKS,
+        auth.as_ref(),
+    )
+    .await
+    .map_err(|error| db_err("runtime_mesh.governance_context", error))?;
+    let unscoped = governance
+        .pointer("/delegation/mode")
+        .and_then(Value::as_str)
+        == Some("unscoped_bearer");
+    if delegation_enforced_tx(tx, company_id)
+        .await
+        .map_err(|error| db_err("runtime_mesh.delegation_policy", error))?
+        && request_principal
+        && unscoped
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "delegation required for runtime mesh dispatch",
+                "scope": SCOPE_TASKS,
+            })),
+        ));
+    }
+    Ok((dispatcher_actor, governance))
 }
 
 fn sanitize_principal_error(context: &str, error: ApiError) -> ApiError {
@@ -162,6 +226,7 @@ pub(crate) async fn dispatch_task_to_executor(
     pool: &PgPool,
     company_id: Uuid,
     task_id: Uuid,
+    headers: &HeaderMap,
 ) -> Result<Value, (StatusCode, Json<Value>)> {
     let row = pick_executor_daemon(pool, company_id)
         .await
@@ -183,7 +248,7 @@ pub(crate) async fn dispatch_task_to_executor(
         &agent_ref,
         backend.as_deref(),
         true,
-        DispatchPrincipalSource::Internal("execution_controller"),
+        DispatchPrincipalSource::Request(headers),
     )
     .await
 }
@@ -235,31 +300,36 @@ async fn dispatch_task_inner(
         .begin()
         .await
         .map_err(|error| db_err("runtime_mesh.begin_dispatch", error))?;
-    let (dispatcher_actor, auth) = match principal_source {
-        DispatchPrincipalSource::Request(headers) => {
-            resolve_principal_tx(&mut tx, company_id, headers, "", "operator")
-                .await
-                .map_err(|error| {
-                    sanitize_principal_error("runtime_mesh.resolve_principal", error)
-                })?
-        }
-        DispatchPrincipalSource::Internal(actor) => (
-            actor.to_string(),
-            Some(json!({
-                "auth_mode": "internal_system",
-                "authenticated_principal": actor,
-            })),
-        ),
-    };
-    let governance = governance_context_tx(
+    let result = dispatch_task_inner_tx(
         &mut tx,
         company_id,
-        &dispatcher_actor,
-        SCOPE_TASKS,
-        auth.as_ref(),
+        task_id,
+        device_id,
+        agent_ref,
+        execution_backend,
+        checkout,
+        principal_source,
     )
-    .await
-    .map_err(|error| db_err("runtime_mesh.governance_context", error))?;
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("runtime_mesh.commit_dispatch", error))?;
+    Ok(result)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_task_inner_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+    device_id: &str,
+    agent_ref: &str,
+    execution_backend: Option<&str>,
+    checkout: bool,
+    principal_source: DispatchPrincipalSource<'_>,
+) -> Result<Value, ApiError> {
+    let (dispatcher_actor, governance) =
+        runtime_mesh_dispatch_guard_tx(tx, company_id, principal_source).await?;
     let daemon = sqlx::query_as::<_, (Uuid, String)>(
         r#"SELECT id,agent_ref FROM runtime_daemons
            WHERE company_id = $1 AND device_id = $2 AND agent_ref = $3
@@ -270,7 +340,7 @@ async fn dispatch_task_inner(
     .bind(company_id)
     .bind(device_id)
     .bind(agent_ref)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|error| db_err("runtime_mesh.resolve_daemon", error))?;
 
@@ -284,7 +354,7 @@ async fn dispatch_task_inner(
     };
 
     let admission = super::task_admission::check_checkout_admission_tx(
-        &mut tx,
+        tx,
         company_id,
         task_id,
         &canonical_agent_ref,
@@ -326,7 +396,7 @@ async fn dispatch_task_inner(
         .bind(task_id)
         .bind(company_id)
         .bind(&canonical_agent_ref)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|error| db_err("runtime_mesh.update_checkout", error))?
     } else {
@@ -337,7 +407,7 @@ async fn dispatch_task_inner(
         .bind(task_id)
         .bind(company_id)
         .bind(&canonical_agent_ref)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|error| db_err("runtime_mesh.update_owner", error))?
     };
@@ -356,7 +426,7 @@ async fn dispatch_task_inner(
         .bind(daemon_id)
         .bind(backend)
         .bind(company_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|error| db_err("runtime_mesh.update_backend", error))?;
         if backend_update.rows_affected() != 1 {
@@ -401,13 +471,9 @@ async fn dispatch_task_inner(
     .bind(task_id.to_string())
     .bind(SqlxJson(receipt_payload))
     .bind(origin)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|error| db_err("runtime_mesh.insert_dispatch_receipt", error))?;
-
-    tx.commit()
-        .await
-        .map_err(|error| db_err("runtime_mesh.commit_dispatch", error))?;
 
     Ok(json!({
         "ok": true,
@@ -456,8 +522,12 @@ async fn post_dispatch_task(
         }
     };
 
-    let out = dispatch_task_inner(
-        pool,
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("runtime_mesh.begin_request_dispatch", error))?;
+    let out = dispatch_task_inner_tx(
+        &mut tx,
         company_id,
         task_id,
         device_id.trim(),
@@ -467,6 +537,9 @@ async fn post_dispatch_task(
         DispatchPrincipalSource::Request(&headers),
     )
     .await?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("runtime_mesh.commit_request_dispatch", error))?;
     Ok(Json(out))
 }
 
@@ -876,6 +949,34 @@ mod tests {
             super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
             token.parse().expect("principal token header"),
         );
+
+        let refusal = dispatch_task_inner(
+            &pool,
+            company_id,
+            task_id,
+            "device-a",
+            "executor-a",
+            Some("principal-backend"),
+            true,
+            DispatchPrincipalSource::Request(&headers),
+        )
+        .await
+        .expect_err("an unscoped bearer is not runtime-mesh mutation authority");
+        assert_eq!(refusal.0, StatusCode::FORBIDDEN);
+
+        sqlx::query(
+            r#"INSERT INTO company_delegations(
+                   company_id,grantor,grantee,action_scope,expires_at,
+                   grantor_kind,grantor_id,grantee_kind,grantee_id
+               ) VALUES($1,'dispatch-owner','dispatch-owner',$2,now()+interval '1 hour',
+                        'company_agent',$3,'company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(SCOPE_TASKS)
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .expect("seed task-scoped dispatch delegation");
 
         let result = dispatch_task_inner(
             &pool,

@@ -1,0 +1,29 @@
+# HSM-II project boundary. Personal model/provider/plugin preferences belong in
+# ~/.codex/config.toml; authority and repository-local tooling belong here.
+sandbox_mode = "workspace-write"
+approval_policy = "on-request"
+approvals_reviewer = "user"
+
+[sandbox_workspace_write]
+network_access = false
+
+[features]
+hooks = true
+
+[apps._default]
+destructive_enabled = false
+open_world_enabled = false
+default_tools_approval_mode = "writes"
+
+[mcp_servers.company-os]
+command = "/bin/bash"
+args = ["scripts/company-os-mcp-server.sh"]
+# The desktop app-server starts with `/` as its process cwd, so this local
+# activation must pin the checkout until Codex supports config-relative paths.
+cwd = "/Users/cno/hyper-stigmergic-morphogenesisII"
+enabled = true
+startup_timeout_sec = 20
+tool_timeout_sec = 60
+
+[mcp_servers.company-os.env]
+HSM_COMPANY_API_BASE = "http://127.0.0.1:3847"

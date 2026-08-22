@@ -165,10 +165,7 @@ impl SigningBroker {
             },
         );
 
-        Ok(IssuedRunKey {
-            key_id,
-            expires_at,
-        })
+        Ok(IssuedRunKey { key_id, expires_at })
     }
 
     /// Sign a payload as the run's principal.
@@ -274,7 +271,12 @@ mod tests {
         .expect("seed company")
     }
 
-    async fn issue(broker: &SigningBroker, pool: &PgPool, company: Uuid, run: Uuid) -> IssuedRunKey {
+    async fn issue(
+        broker: &SigningBroker,
+        pool: &PgPool,
+        company: Uuid,
+        run: Uuid,
+    ) -> IssuedRunKey {
         broker
             .issue_run_key(
                 pool,
@@ -454,10 +456,16 @@ mod tests {
         let issued = issue(&broker, &pool, company, live).await;
         assert_eq!(broker.retained_keys(), 1);
 
-        assert_eq!(broker.sweep_expired(issued.expires_at - Duration::minutes(1)), 0);
+        assert_eq!(
+            broker.sweep_expired(issued.expires_at - Duration::minutes(1)),
+            0
+        );
         assert_eq!(broker.retained_keys(), 1, "a live key must survive a sweep");
 
-        assert_eq!(broker.sweep_expired(issued.expires_at + Duration::seconds(1)), 1);
+        assert_eq!(
+            broker.sweep_expired(issued.expires_at + Duration::seconds(1)),
+            1
+        );
         assert_eq!(broker.retained_keys(), 0);
     }
 }

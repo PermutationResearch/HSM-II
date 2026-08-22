@@ -413,6 +413,7 @@ export function SopComposerPanel({
               if (v === "__none__") return;
               const src = referenceExamples.find((x) => x.id === v);
               if (!src) return;
+              // SAFETY: src is already a validated SopExampleDocument from the reference catalog; JSON round-tripping preserves that document shape.
               const clone = JSON.parse(JSON.stringify(src)) as SopExampleDocument;
               clone.id = `${normalizeId(clone.id)}_copy_${Date.now().toString(36)}`;
               clone.tab_label = `${clone.tab_label} (copy)`;
@@ -630,7 +631,10 @@ export function SopComposerPanel({
                       <Label className="text-xs">Who leads this step?</Label>
                       <Select
                         value={phase.actor}
-                        onValueChange={(v) => updatePhase(i, { actor: v as SopPhase["actor"] })}
+                        onValueChange={(v) => {
+                          const actor = v === "ai" || v === "human" || v === "both" ? v : phase.actor;
+                          updatePhase(i, { actor });
+                        }}
                       >
                         <SelectTrigger className="border-line bg-ink">
                           <SelectValue />

@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { companyOsUrl } from "@/app/lib/company-api-url";
+import { isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonObject, JsonValue } from "@/app/lib/json-value";
 
 type Channel = {
   id: string;
@@ -39,6 +41,68 @@ type ModerationEntry = {
 
 type ModerationAction = "hide" | "restore" | "expire";
 
+function parseChannel(value: JsonValue): Channel | null {
+  if (!isRecordValue(value) || !isStringValue(value.id) || !isStringValue(value.kind)) return null;
+  return {
+    id: value.id,
+    kind: value.kind,
+    name: value.name === null || isStringValue(value.name) ? value.name : null,
+    bead_id: value.bead_id === null || isStringValue(value.bead_id) ? value.bead_id : null,
+  };
+}
+
+function parseMessage(value: JsonValue): Message | null {
+  if (!isRecordValue(value) || !isStringValue(value.id) || !isNumberValue(value.sequence) || !isStringValue(value.sender) || !isStringValue(value.body)) return null;
+  return {
+    id: value.id,
+    sequence: value.sequence,
+    sender: value.sender,
+    body: value.body,
+    created_at: isStringValue(value.created_at) ? value.created_at : undefined,
+  };
+}
+
+function parsePresence(value: JsonValue): Presence | null {
+  if (!isRecordValue(value) || !isStringValue(value.principal)) return null;
+  return {
+    principal: value.principal,
+    last_heartbeat: isStringValue(value.last_heartbeat) ? value.last_heartbeat : undefined,
+    expires_at: isStringValue(value.expires_at) ? value.expires_at : undefined,
+  };
+}
+
+function isModerationEventAction(value: JsonValue | undefined): value is "hide" | "expire" {
+  return value === "hide" || value === "expire";
+}
+
+function parseModerationEntry(value: JsonValue): ModerationEntry | null {
+  if (
+    !isRecordValue(value) ||
+    !isStringValue(value.message_id) ||
+    !isNumberValue(value.message_sequence) ||
+    !isStringValue(value.sender) ||
+    !isStringValue(value.message_created_at) ||
+    !isModerationEventAction(value.action) ||
+    !isStringValue(value.reason) ||
+    !isStringValue(value.actor) ||
+    !isNumberValue(value.event_sequence) ||
+    !isStringValue(value.event_created_at)
+  ) {
+    return null;
+  }
+  return {
+    message_id: value.message_id,
+    message_sequence: value.message_sequence,
+    sender: value.sender,
+    message_created_at: value.message_created_at,
+    action: value.action,
+    reason: value.reason,
+    actor: value.actor,
+    event_sequence: value.event_sequence,
+    event_created_at: value.event_created_at,
+  };
+}
+
 function channelLabel(channel: Channel) {
   return channel.bead_id ?? channel.name ?? channel.kind;
 }
@@ -59,10 +123,11 @@ function presenceFreshness(entry: Presence, now: number) {
   return `${ageSeconds}s since heartbeat · expires in ${remainingSeconds}s`;
 }
 
-async function jsonOrError(response: Response) {
-  const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
+async function jsonOrError(response: Response): Promise<JsonObject> {
+  const raw: JsonValue = await response.json().catch(() => null);
+  const payload = isRecordValue(raw) ? raw : {};
   if (!response.ok) {
-    throw new Error(typeof payload.error === "string" ? payload.error : "Company OS request failed");
+    throw new Error(isStringValue(payload.error) ? payload.error : "Company OS request failed");
   }
   return payload;
 }
@@ -91,13 +156,11 @@ export default function CoordinationPage() {
     if (!base) return;
     const payload = await request(`${base}/${channel.id}/presence`);
     if (Array.isArray(payload.presence)) {
-      setPresence(payload.presence.filter((item): item is Presence => {
-        return typeof item === "object" && item !== null && typeof (item as Presence).principal === "string";
-      }));
+      setPresence(payload.presence.map(parsePresence).filter((item): item is Presence => item !== null));
       return;
     }
     setPresence(Array.isArray(payload.present)
-      ? payload.present.filter((item): item is string => typeof item === "string").map((principal) => ({ principal }))
+      ? payload.present.filter(isStringValue).map((principal) => ({ principal }))
       : []);
   }, [base, request]);
 
@@ -105,7 +168,7 @@ export default function CoordinationPage() {
     if (!base) return;
     try {
       const payload = await request(`${base}/${channel.id}/moderation?limit=100`);
-      setModerationLedger(Array.isArray(payload.entries) ? payload.entries as ModerationEntry[] : []);
+      setModerationLedger(Array.isArray(payload.entries) ? payload.entries.map(parseModerationEntry).filter((entry): entry is ModerationEntry => entry !== null) : []);
     } catch (cause) {
       // The ledger is intentionally admin-token-gated. A normal participant
       // can still read/send/ack without seeing hidden-message metadata.
@@ -120,10 +183,10 @@ export default function CoordinationPage() {
     setError(null);
     try {
       const payload = await request(`${base}/${channel.id}/messages?limit=100`);
-      const nextMessages = Array.isArray(payload.messages) ? payload.messages as Message[] : [];
+      const nextMessages = Array.isArray(payload.messages) ? payload.messages.map(parseMessage).filter((message): message is Message => message !== null) : [];
       setMessages(nextMessages);
       const lastSequence = nextMessages.at(-1)?.sequence;
-      if (typeof lastSequence === "number") {
+      if (lastSequence !== undefined) {
         await request(`${base}/${channel.id}/cursor`, {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -146,7 +209,7 @@ export default function CoordinationPage() {
     }
     try {
       const payload = await request(base);
-      setChannels(Array.isArray(payload.channels) ? payload.channels as Channel[] : []);
+      setChannels(Array.isArray(payload.channels) ? payload.channels.map(parseChannel).filter((channel): channel is Channel => channel !== null) : []);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -258,11 +321,11 @@ export default function CoordinationPage() {
   }
 
   return (
-    <main data-testid="coordination-surface" className="mx-auto max-w-6xl px-6 py-8 text-[#e8e8e8]">
-      <header className="max-w-3xl border-b border-white/10 pb-7">
-        <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#89898f]">Durable operator surface</p>
-        <h1 className="mt-2 text-3xl font-semibold tracking-tight">Agent coordination</h1>
-        <p className="mt-3 text-sm leading-6 text-[#aaaab0]">A receipt-backed handoff surface. Beads remains task authority; dialogue remains conversation authority; this channel is only their durable coordination projection.</p>
+    <main data-testid="coordination-surface" className="mx-auto max-w-6xl px-6 py-8 text-foreground">
+      <header className="max-w-3xl border-b border-border pb-7">
+        <p className="pc-page-eyebrow">Team</p>
+        <h1 className="pc-page-title">Agent coordination</h1>
+        <p className="pc-page-desc">A receipt-backed handoff surface. Beads remains task authority; dialogue remains conversation authority; this channel is only their durable coordination projection.</p>
       </header>
 
       {error ? <p role="alert" className="mt-5 border-l-2 border-red-400 bg-red-400/5 px-3 py-2 text-sm text-red-200">{error}</p> : null}
@@ -277,7 +340,7 @@ export default function CoordinationPage() {
           <div className="mt-3 space-y-1">
             {channels.map((channel) => {
               const selected = active?.id === channel.id;
-              return <button key={channel.id} type="button" onClick={() => selectChannel(channel)} aria-pressed={selected} className={`block w-full border-l-2 px-3 py-2.5 text-left text-sm transition-colors ${selected ? "border-[#79b8ff] bg-white/[0.08] text-white" : "border-transparent text-[#aaaab0] hover:bg-white/[0.05] hover:text-white"}`}><span className="block truncate font-medium">{channelLabel(channel)}</span><span className="mt-1 block font-mono text-[10px] uppercase tracking-[0.12em] text-[#77777f]">{channel.kind.replace("_", " ")}</span></button>;
+              return <button key={channel.id} type="button" onClick={() => selectChannel(channel)} aria-pressed={selected} className={`block w-full border-l-2 px-3 py-2.5 text-left text-sm transition-colors ${selected ? "border-primary bg-muted text-foreground" : "border-transparent text-muted-foreground hover:bg-muted/70 hover:text-foreground"}`}><span className="block truncate font-medium">{channelLabel(channel)}</span><span className="mt-1 block font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">{channel.kind.replace("_", " ")}</span></button>;
             })}
             {channels.length === 0 ? <p className="px-3 py-5 text-xs leading-5 text-[#89898f]">No durable channels yet. Create a named, direct, task-thread, or broadcast channel through the Company OS API.</p> : null}
           </div>

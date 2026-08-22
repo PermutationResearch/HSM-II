@@ -311,7 +311,8 @@ async fn validate_decision_tx(
     }
     if decision
         .bead_id
-        .as_deref().is_none_or(|bead_id| bead_id.trim() != request.bead_id.trim())
+        .as_deref()
+        .is_none_or(|bead_id| bead_id.trim() != request.bead_id.trim())
     {
         return Err(ClaimPreparationError::conflict(
             "claim Bead does not match selection decision provenance",
@@ -344,16 +345,15 @@ async fn exact_active_agent_token_tx(
     // runs inside this transaction, so it still pins the token and agent rows
     // for the rest of the claim — dropping it would open a TOCTOU window
     // between eligibility and the claim being written.
-    let principal_id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT principal_id FROM company_claim_principal_lock($1,$2,$3,$4)",
-    )
-    .bind(request.company_id)
-    .bind(request.principal_token_id)
-    .bind(request.principal_id)
-    .bind(request.actor.trim())
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(ClaimPreparationError::internal)?;
+    let principal_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT principal_id FROM company_claim_principal_lock($1,$2,$3,$4)")
+            .bind(request.company_id)
+            .bind(request.principal_token_id)
+            .bind(request.principal_id)
+            .bind(request.actor.trim())
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(ClaimPreparationError::internal)?;
     Ok(principal_id == Some(request.principal_id))
 }
 

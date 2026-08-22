@@ -23,7 +23,7 @@ use crate::{
         },
         review_delivery_store::require_human_owner_admin,
         review_intelligence::authorize_artifact_read,
-        tool_catalog::record_governed_receipt_tx,
+        tool_catalog::record_governed_receipt_idempotent_tx,
         work_package_governance::{PRINCIPAL_TOKEN_HEADER, SCOPE_TASKS},
     },
     console::ConsoleState,
@@ -91,11 +91,21 @@ pub async fn persist_explicit_finding_outcome(
     artifact: &ReviewArtifact,
     annotation_id: Uuid,
     request: &RecordFindingOutcome,
+    principal_token_id: Uuid,
+    principal_token: &str,
     actor: &str,
 ) -> Result<Uuid, String> {
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-    let id = persist_explicit_finding_outcome_tx(&mut tx, artifact, annotation_id, request, actor)
-        .await?;
+    let id = persist_explicit_finding_outcome_tx(
+        &mut tx,
+        artifact,
+        annotation_id,
+        request,
+        principal_token_id,
+        principal_token,
+        actor,
+    )
+    .await?;
     tx.commit().await.map_err(|error| error.to_string())?;
     Ok(id)
 }
@@ -105,6 +115,8 @@ async fn persist_explicit_finding_outcome_tx(
     artifact: &ReviewArtifact,
     annotation_id: Uuid,
     request: &RecordFindingOutcome,
+    principal_token_id: Uuid,
+    principal_token: &str,
     actor: &str,
 ) -> Result<Uuid, String> {
     let candidate = ExplicitFindingOutcome {
@@ -121,6 +133,11 @@ async fn persist_explicit_finding_outcome_tx(
     if actor.trim().is_empty() || actor.len() > 256 {
         return Err("finding outcome actor is invalid".into());
     }
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(artifact.company_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| error.to_string())?;
     let annotation_scope: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
         "SELECT task_id,run_id FROM company_os_review_annotations WHERE company_id=$1 AND id=$2 FOR SHARE",
     )
@@ -136,7 +153,9 @@ async fn persist_explicit_finding_outcome_tx(
     }
     if let Some((id, stored)) = sqlx::query_as::<_, (Uuid, Value)>(
         r#"SELECT id,jsonb_build_object('pattern',pattern_fingerprint,'outcome',outcome,
-             'reason',reason,'evidence',evidence_refs)
+             'reason',reason,'evidence',evidence_refs,'task_id',task_id,'run_id',run_id,
+             'review_artifact_id',review_artifact_id,'patch_digest',patch_digest,
+             'recorded_by',recorded_by)
            FROM company_review_finding_outcomes
            WHERE company_id=$1 AND annotation_id=$2 AND submission_key=$3"#,
     )
@@ -147,17 +166,25 @@ async fn persist_explicit_finding_outcome_tx(
     .await
     .map_err(|error| error.to_string())?
     {
-        let expected = json!({"pattern":request.pattern_fingerprint,"outcome":outcome_name(request.outcome),"reason":request.reason,"evidence":request.evidence_refs});
+        let expected = json!({
+            "pattern":request.pattern_fingerprint,
+            "outcome":outcome_name(request.outcome),
+            "reason":request.reason,
+            "evidence":request.evidence_refs,
+            "task_id":artifact.task_id,
+            "run_id":artifact.run_id,
+            "review_artifact_id":artifact.id,
+            "patch_digest":artifact.patch_digest,
+            "recorded_by":actor,
+        });
         if stored != expected {
             return Err("finding outcome idempotency key already owns a different request".into());
         }
         return Ok(id);
     }
     let id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO company_review_finding_outcomes
-           (company_id,task_id,run_id,review_artifact_id,annotation_id,submission_key,
-            patch_digest,pattern_fingerprint,outcome,reason,evidence_refs,recorded_by)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id"#,
+        r#"SELECT company_review_record_finding_outcome(
+             $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)"#,
     )
     .bind(artifact.company_id)
     .bind(artifact.task_id)
@@ -170,6 +197,8 @@ async fn persist_explicit_finding_outcome_tx(
     .bind(outcome_name(request.outcome))
     .bind(&request.reason)
     .bind(SqlxJson(&request.evidence_refs))
+    .bind(principal_token_id)
+    .bind(principal_token)
     .bind(actor)
     .fetch_one(&mut **tx)
     .await
@@ -179,7 +208,7 @@ async fn persist_explicit_finding_outcome_tx(
 
 pub async fn persist_calibration_candidate(
     pool: &PgPool,
-    company_id: Uuid,
+    artifact: &ReviewArtifact,
     delta: &BoundedReviewPolicyDelta,
     outcome_ids: &[Uuid],
     held_out: &HeldOutReviewEval,
@@ -191,7 +220,7 @@ pub async fn persist_calibration_candidate(
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let result = persist_calibration_candidate_tx(
         &mut tx,
-        company_id,
+        artifact,
         delta,
         outcome_ids,
         held_out,
@@ -207,7 +236,7 @@ pub async fn persist_calibration_candidate(
 
 async fn persist_calibration_candidate_tx(
     tx: &mut Transaction<'_, Postgres>,
-    company_id: Uuid,
+    artifact: &ReviewArtifact,
     delta: &BoundedReviewPolicyDelta,
     outcome_ids: &[Uuid],
     held_out: &HeldOutReviewEval,
@@ -222,10 +251,16 @@ async fn persist_calibration_candidate_tx(
     let rows = sqlx::query_as::<_, OutcomeRow>(
         r#"SELECT id,annotation_id,review_artifact_id,patch_digest,pattern_fingerprint,
                   outcome,reason,evidence_refs
-           FROM company_review_finding_outcomes WHERE company_id=$1 AND id=ANY($2)"#,
+           FROM company_review_finding_outcomes
+          WHERE company_id=$1 AND id=ANY($2) AND review_artifact_id=$3
+            AND task_id=$4 AND run_id=$5 AND patch_digest=$6"#,
     )
-    .bind(company_id)
+    .bind(artifact.company_id)
     .bind(outcome_ids)
+    .bind(artifact.id)
+    .bind(artifact.task_id)
+    .bind(artifact.run_id)
+    .bind(&artifact.patch_digest)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -239,9 +274,13 @@ async fn persist_calibration_candidate_tx(
     let decision = evaluate_calibration_candidate(delta, &outcomes, held_out, minimum_support)?;
     let id = sqlx::query_scalar(
         r#"SELECT company_review_persist_policy_candidate(
-             $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)"#,
+             $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)"#,
     )
-    .bind(company_id)
+    .bind(artifact.company_id)
+    .bind(artifact.id)
+    .bind(artifact.task_id)
+    .bind(artifact.run_id)
+    .bind(&artifact.patch_digest)
     .bind(SqlxJson(delta))
     .bind(outcome_ids)
     .bind(SqlxJson(held_out))
@@ -261,7 +300,7 @@ async fn persist_calibration_candidate_tx(
 
 pub async fn promote_candidate(
     pool: &PgPool,
-    company_id: Uuid,
+    artifact: &ReviewArtifact,
     candidate_id: Uuid,
     decision_key: Uuid,
     principal_token_id: Uuid,
@@ -272,7 +311,7 @@ pub async fn promote_candidate(
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let event = promote_candidate_tx(
         &mut tx,
-        company_id,
+        artifact,
         candidate_id,
         decision_key,
         principal_token_id,
@@ -287,7 +326,7 @@ pub async fn promote_candidate(
 
 async fn promote_candidate_tx(
     tx: &mut Transaction<'_, Postgres>,
-    company_id: Uuid,
+    artifact: &ReviewArtifact,
     candidate_id: Uuid,
     decision_key: Uuid,
     principal_token_id: Uuid,
@@ -297,14 +336,15 @@ async fn promote_candidate_tx(
 ) -> Result<Uuid, String> {
     require_human_owner_admin(
         tx,
-        company_id,
+        artifact.company_id,
         principal_token_id,
         actor,
         "review policy promotion",
     )
     .await?;
-    sqlx::query_scalar(r#"SELECT company_review_promote_policy_candidate($1,$2,$3,$4,$5,$6,$7)"#)
-        .bind(company_id)
+    sqlx::query_scalar(r#"SELECT company_review_promote_policy_candidate($1,$2,$3,$4,$5,$6,$7,$8)"#)
+        .bind(artifact.company_id)
+        .bind(artifact.id)
         .bind(candidate_id)
         .bind(decision_key)
         .bind(principal_token_id)
@@ -318,7 +358,7 @@ async fn promote_candidate_tx(
 
 pub async fn rollback_promotion(
     pool: &PgPool,
-    company_id: Uuid,
+    artifact: &ReviewArtifact,
     promotion_event_id: Uuid,
     candidate_id: Uuid,
     decision_key: Uuid,
@@ -330,7 +370,7 @@ pub async fn rollback_promotion(
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let event = rollback_promotion_tx(
         &mut tx,
-        company_id,
+        artifact,
         promotion_event_id,
         candidate_id,
         decision_key,
@@ -346,7 +386,7 @@ pub async fn rollback_promotion(
 
 async fn rollback_promotion_tx(
     tx: &mut Transaction<'_, Postgres>,
-    company_id: Uuid,
+    artifact: &ReviewArtifact,
     promotion_event_id: Uuid,
     candidate_id: Uuid,
     decision_key: Uuid,
@@ -357,16 +397,17 @@ async fn rollback_promotion_tx(
 ) -> Result<Uuid, String> {
     require_human_owner_admin(
         tx,
-        company_id,
+        artifact.company_id,
         principal_token_id,
         actor,
         "review policy rollback",
     )
     .await?;
     sqlx::query_scalar(
-        r#"SELECT company_review_rollback_policy_promotion($1,$2,$3,$4,$5,$6,$7,$8)"#,
+        r#"SELECT company_review_rollback_policy_promotion($1,$2,$3,$4,$5,$6,$7,$8,$9)"#,
     )
-    .bind(company_id)
+    .bind(artifact.company_id)
+    .bind(artifact.id)
     .bind(promotion_event_id)
     .bind(candidate_id)
     .bind(decision_key)
@@ -510,11 +551,18 @@ async fn post_outcome(
         reason: body.reason,
         evidence_refs: body.evidence_refs,
     };
-    let id =
-        persist_explicit_finding_outcome_tx(&mut tx, &artifact, annotation_id, &request, &actor)
-            .await
-            .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
-    record_governed_receipt_tx(
+    let id = persist_explicit_finding_outcome_tx(
+        &mut tx,
+        &artifact,
+        annotation_id,
+        &request,
+        principal_token_id(&governance)?,
+        principal_token(&headers)?,
+        &actor,
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
+    record_governed_receipt_idempotent_tx(
         &mut tx,
         company,
         &actor,
@@ -562,7 +610,7 @@ async fn post_candidate(
     let token = principal_token(&headers)?;
     let (id, decision) = persist_calibration_candidate_tx(
         &mut tx,
-        company,
+        &artifact,
         &body.delta,
         &body.outcome_ids,
         &body.held_out,
@@ -573,7 +621,7 @@ async fn post_candidate(
     )
     .await
     .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
-    record_governed_receipt_tx(
+    record_governed_receipt_idempotent_tx(
         &mut tx,
         company,
         &actor,
@@ -621,7 +669,7 @@ async fn post_promote(
     let token = principal_token(&headers)?;
     let event = promote_candidate_tx(
         &mut tx,
-        company,
+        &artifact,
         candidate_id,
         body.decision_key,
         token_id,
@@ -631,7 +679,7 @@ async fn post_promote(
     )
     .await
     .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
-    record_governed_receipt_tx(
+    record_governed_receipt_idempotent_tx(
         &mut tx,
         company,
         &actor,
@@ -686,7 +734,7 @@ async fn post_rollback(
     let token = principal_token(&headers)?;
     let event = rollback_promotion_tx(
         &mut tx,
-        company,
+        &artifact,
         promotion_id,
         candidate_id,
         body.decision_key,
@@ -697,7 +745,7 @@ async fn post_rollback(
     )
     .await
     .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
-    record_governed_receipt_tx(
+    record_governed_receipt_idempotent_tx(
         &mut tx,
         company,
         &actor,

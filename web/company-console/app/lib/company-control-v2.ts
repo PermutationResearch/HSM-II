@@ -1,4 +1,6 @@
 import { companyOsUrl } from "@/app/lib/company-api-url";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonObject, JsonValue } from "@/app/lib/json-value";
 
 export const COMPANY_CONTROL_V2_SCHEMA = "company_os.control.v2";
 
@@ -43,21 +45,20 @@ export type CompanyControlCommandResult = {
   operation_id?: string;
 };
 
-function object(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {};
+function object(value: JsonValue | null): JsonObject {
+  return isRecordValue(value) ? value : {};
 }
 
 async function controlJson<T>(response: Response, label: string): Promise<T> {
   const body = object(await response.json().catch(() => ({})));
   if (!response.ok) {
-    const message = typeof body.error === "string" ? body.error : `${label} failed (${response.status})`;
+    const message = isStringValue(body.error) ? body.error : `${label} failed (${response.status})`;
     throw new Error(message);
   }
   if (body.schema !== COMPANY_CONTROL_V2_SCHEMA) {
     throw new Error(`${label} returned an invalid control-plane schema`);
   }
+  // SAFETY: each caller supplies the named response contract after this shared schema check.
   return body as T;
 }
 

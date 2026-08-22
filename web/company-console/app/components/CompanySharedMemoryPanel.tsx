@@ -51,6 +51,7 @@ export function CompanySharedMemoryPanel({ apiBase, companyId, postgresOk, onErr
         const n = needle.trim();
         if (n) sp.set("q", n);
         const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/memory?${sp}`));
+        // SAFETY: the shared-memory list route returns the documented entries/error envelope for this company scope.
         const j = (await r.json().catch(() => ({}))) as { entries?: CompanyMemoryEntry[]; error?: string };
         if (!r.ok) throw new Error(j.error ?? `memory ${r.status}`);
         setEntries(j.entries ?? []);
@@ -162,7 +163,7 @@ export function CompanySharedMemoryPanel({ apiBase, companyId, postgresOk, onErr
           <select
             className="rounded border border-line bg-ink px-2 py-1 text-sm text-white"
             value={newKind}
-            onChange={(e) => setNewKind(e.target.value as "general" | "broadcast")}
+            onChange={(e) => setNewKind(e.target.value === "broadcast" ? "broadcast" : "general")}
           >
             <option value="general">general</option>
             <option value="broadcast">broadcast (merged first in LLM context)</option>
@@ -193,7 +194,10 @@ export function CompanySharedMemoryPanel({ apiBase, companyId, postgresOk, onErr
                 }),
               });
               const j = await r.json().catch(() => ({}));
-              if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+              if (!r.ok) {
+                // SAFETY: the shared-memory create route returns the documented optional error envelope on failure.
+                throw new Error((j as { error?: string }).error ?? r.statusText);
+              }
               setNewTitle("");
               setNewBody("");
               setNewTags("");
@@ -250,7 +254,10 @@ export function CompanySharedMemoryPanel({ apiBase, companyId, postgresOk, onErr
                         { method: "POST" },
                       );
                       const j = await r.json().catch(() => ({}));
-                      if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                      if (!r.ok) {
+                        // SAFETY: the shared-memory delete route returns the documented optional error envelope on failure.
+                        throw new Error((j as { error?: string }).error ?? r.statusText);
+                      }
                       await refetch(searchApplied);
                     } catch (err) {
                       onError(err instanceof Error ? err.message : String(err));

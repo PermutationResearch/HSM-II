@@ -7,9 +7,50 @@ import json
 import sys
 import re
 import os
+import stat
 from pathlib import Path
 
 GLOBAL_TRAUMA_FILE = Path.home() / ".cass-memory" / "traumas.jsonl"
+MAX_TRAUMA_FILE_BYTES = 1_048_576
+
+
+def read_pinned_bounded_text(path):
+    """Read one regular file without following a final-component symlink."""
+    flags = os.O_RDONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(path, flags)
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_TRAUMA_FILE_BYTES:
+            raise OSError("trauma source must be a bounded regular file")
+        raw = os.read(fd, MAX_TRAUMA_FILE_BYTES + 1)
+        after = os.fstat(fd)
+        if len(raw) > MAX_TRAUMA_FILE_BYTES:
+            raise OSError("trauma source exceeds bounded read limit")
+        if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+            raise OSError("trauma source identity changed during read")
+        return raw.decode("utf-8")
+    finally:
+        os.close(fd)
+
+
+def load_file_traumas(path):
+    loaded = []
+    try:
+        text = read_pinned_bounded_text(path)
+    except (OSError, UnicodeDecodeError):
+        return loaded
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(item, dict) and item.get("status") == "active":
+            loaded.append(item)
+    return loaded
 
 def find_repo_root():
     """Find the root of the current git repository."""
@@ -26,36 +67,14 @@ def load_traumas():
 
     # Load Global
     if GLOBAL_TRAUMA_FILE.exists():
-        try:
-            with open(GLOBAL_TRAUMA_FILE, "r", encoding="utf-8") as f:
-                for line in f:
-                    if line.strip():
-                        try:
-                            t = json.loads(line)
-                            if isinstance(t, dict) and t.get("status") == "active":
-                                traumas.append(t)
-                        except:
-                            pass
-        except Exception:
-            pass # Fail open on read error (don't block work if DB is corrupt)
+        traumas.extend(load_file_traumas(GLOBAL_TRAUMA_FILE))
 
     # Load Project
     repo_root = find_repo_root()
     if repo_root:
         repo_file = repo_root / ".cass" / "traumas.jsonl"
         if repo_file.exists():
-            try:
-                with open(repo_file, "r", encoding="utf-8") as f:
-                    for line in f:
-                        if line.strip():
-                            try:
-                                t = json.loads(line)
-                                if isinstance(t, dict) and t.get("status") == "active":
-                                    traumas.append(t)
-                            except:
-                                pass
-            except Exception:
-                pass
+            traumas.extend(load_file_traumas(repo_file))
 
     return traumas
 

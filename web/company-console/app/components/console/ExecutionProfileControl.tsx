@@ -19,7 +19,6 @@ import {
   profileById,
   profilesForConsole,
   previewAutoLaneLabel,
-  type ExecutionProfileId,
 } from "@/app/lib/execution-profiles";
 import { cn } from "@/app/lib/utils";
 
@@ -77,7 +76,7 @@ export function ExecutionProfileControl() {
             <DropdownMenuItem
               key={p.id}
               disabled={!avail.ok && p.id !== "auto" && p.id !== "standard"}
-              onSelect={() => setProfileId(p.id as ExecutionProfileId)}
+              onSelect={() => setProfileId(p.id)}
               className={cn(
                 "items-start py-2",
                 profileId === p.id && "bg-accent",

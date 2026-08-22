@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  lstatSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+
+const root = resolve(import.meta.dirname, "..");
+const install = join(root, "install.sh");
+const backup = join(root, "scripts/company_os_backup.sh");
+const requiredCredentials = [
+  "COMPANY_OS_SUPERUSER_PASSWORD",
+  "COMPANY_OS_MIGRATION_PASSWORD",
+  "COMPANY_OS_RUNTIME_PASSWORD",
+  "COMPANY_OS_EXECUTOR_PASSWORD",
+  "COMPANY_OS_RECONCILER_PASSWORD",
+  "COMPANY_OS_READONLY_PASSWORD",
+  "COMPANY_OS_VCS_BROKER_PASSWORD",
+  "COMPANY_OS_API_TOKEN",
+];
+
+function runInstall(dir) {
+  return spawnSync("bash", [install, "--dir", dir, "--no-start", "--no-open"], {
+    cwd: root,
+    encoding: "utf8",
+  });
+}
+
+test("installer creates and reuses only a complete owner-only credential file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hsm-install-hardening-"));
+  const first = runInstall(dir);
+  assert.equal(first.status, 0, first.stderr);
+  const envFile = join(dir, ".env");
+  assert.equal(lstatSync(envFile).mode & 0o777, 0o600);
+  const body = readFileSync(envFile, "utf8");
+  for (const key of requiredCredentials) {
+    assert.match(body, new RegExp("^" + key + "=.+$", "m"));
+  }
+  assert.equal(runInstall(dir).status, 0);
+
+  chmodSync(envFile, 0o644);
+  const permissive = runInstall(dir);
+  assert.notEqual(permissive.status, 0);
+  assert.match(permissive.stderr, /mode 0600/);
+});
+
+test("installer rejects symlink and incomplete credential reuse", () => {
+  const symlinkDir = mkdtempSync(join(tmpdir(), "hsm-install-symlink-"));
+  symlinkSync("/dev/null", join(symlinkDir, ".env"));
+  const symlink = runInstall(symlinkDir);
+  assert.notEqual(symlink.status, 0);
+  assert.match(symlink.stderr, /regular non-symlink file/);
+
+  const incompleteDir = mkdtempSync(join(tmpdir(), "hsm-install-incomplete-"));
+  mkdirSync(incompleteDir, { recursive: true });
+  writeFileSync(
+    join(incompleteDir, ".env"),
+    "COMPANY_OS_RUNTIME_PASSWORD=present\n",
+    { mode: 0o600 },
+  );
+  const incomplete = runInstall(incompleteDir);
+  assert.notEqual(incomplete.status, 0);
+  assert.match(incomplete.stderr, /missing non-empty COMPANY_OS_SUPERUSER_PASSWORD/);
+});
+
+test("backup uses private atomic files and rejects existing or symlink targets", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hsm-backup-hardening-"));
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const psql = join(bin, "psql");
+  writeFileSync(
+    psql,
+    [
+      "#!/usr/bin/env bash",
+      'args="$*"',
+      'if [[ "$args" == *"pg_auth_members"* ]]; then',
+      '  printf "%s\\n" "hsm_review_ledger_owner|hsm_company_migration_owner|f|t|t" "hsm_vcs_broker|hsm_company_migration_owner|t|t|t" "hsm_vcs_broker|hsm_vcs_broker_login|f|f|t" "hsm_vcs_ledger_client|hsm_company_migration_owner|t|t|t" "hsm_vcs_ledger_owner|hsm_company_migration_owner|t|t|t"',
+      'elif [[ "$args" == *"role=hsm_vcs_broker_login"* ]]; then printf "t|f|f|f|f|f|f|4\\n"',
+      'elif [[ "$args" == *"role=hsm_vcs_ledger_owner"* || "$args" == *"role=hsm_vcs_ledger_client"* || "$args" == *"role=hsm_vcs_broker"* || "$args" == *"role=hsm_review_ledger_owner"* ]]; then printf "f|f|f|f|f|f|f|-1\\n"',
+      'else printf "f|t|f|f|f|f|%s|-1\\n" "$([[ "$args" == *"role=hsm_admin"* ]] && echo t || echo f)"',
+      "fi",
+      "",
+    ].join("\n"),
+    { mode: 0o700 },
+  );
+  const pgDump = join(bin, "pg_dump");
+  writeFileSync(
+    pgDump,
+    [
+      "#!/usr/bin/env bash",
+      'out=""',
+      'while [[ $# -gt 0 ]]; do if [[ "$1" == "--file" ]]; then out="$2"; shift 2; else shift; fi; done',
+      'printf "GRANT SELECT ON proof TO hsm_company_readonly;\\n" >"$out"',
+      "",
+    ].join("\n"),
+    { mode: 0o700 },
+  );
+
+  const output = join(dir, "company.sql");
+  const env = {
+    ...process.env,
+    PATH: bin + ":" + process.env.PATH,
+    HSM_COMPANY_OS_DATABASE_URL: "postgres://fixture",
+  };
+  execFileSync("bash", [backup, "--output", output], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(lstatSync(output).mode & 0o777, 0o600);
+  assert.equal(lstatSync(join(dir, "company.roles.sql")).mode & 0o777, 0o600);
+
+  const exists = spawnSync("bash", [backup, "--output", output], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+  });
+  assert.notEqual(exists.status, 0);
+  assert.match(exists.stderr, /refusing to overwrite/);
+
+  const linked = join(dir, "linked.sql");
+  symlinkSync("/dev/null", linked);
+  const symlink = spawnSync("bash", [backup, "--output", linked], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+  });
+  assert.notEqual(symlink.status, 0);
+  assert.match(symlink.stderr, /symlink backup target/);
+});

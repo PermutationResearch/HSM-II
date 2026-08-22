@@ -28,10 +28,10 @@ use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Utc};
 use hsm_hashline::AnchorRef;
 use serde_json::json;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::agent_channel::{acknowledge, send_message_tx, EnvelopeScope};
+use super::agent_channel::{acknowledge_tx, send_message_tx, EnvelopeScope};
 #[cfg(test)]
 use super::agent_channel::{wait_for_test_barrier, MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER};
 use super::agent_file_leases::active_lease_tx;
@@ -310,6 +310,17 @@ pub async fn get_annotation(
     company_id: Uuid,
     annotation_id: Uuid,
 ) -> Result<Option<StoredAnnotation>> {
+    let mut tx = pool.begin().await?;
+    let annotation = get_annotation_tx(&mut tx, company_id, annotation_id).await?;
+    tx.commit().await?;
+    Ok(annotation)
+}
+
+pub(crate) async fn get_annotation_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    annotation_id: Uuid,
+) -> Result<Option<StoredAnnotation>> {
     let row = sqlx::query_as::<_, AnnotationRow>(
         "SELECT r.id, r.review_artifact_id, r.company_id, r.task_id, r.run_id, r.attempt_id, r.agent_id, r.bead_id,
                 r.workspace_generation, r.file_lease_generation, r.file_lease_fence_digest,
@@ -330,7 +341,7 @@ pub async fn get_annotation(
     )
     .bind(company_id)
     .bind(annotation_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await?;
     row.map(TryInto::try_into).transpose()
 }
@@ -1153,8 +1164,22 @@ pub async fn acknowledge_annotation_delivery(
     annotation_id: Uuid,
     acting_principal: &str,
 ) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    let acknowledged =
+        acknowledge_annotation_delivery_tx(&mut tx, company_id, annotation_id, acting_principal)
+            .await?;
+    tx.commit().await?;
+    Ok(acknowledged)
+}
+
+pub(crate) async fn acknowledge_annotation_delivery_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    annotation_id: Uuid,
+    acting_principal: &str,
+) -> Result<bool> {
     let acting_principal = validate_principal(acting_principal)?;
-    let stored = get_annotation(pool, company_id, annotation_id)
+    let stored = get_annotation_tx(tx, company_id, annotation_id)
         .await?
         .ok_or_else(|| anyhow!("review annotation was not found in this company"))?;
     let (message_id, recipient) = match &stored.delivery {
@@ -1175,7 +1200,7 @@ pub async fn acknowledge_annotation_delivery(
     if recipient != acting_principal {
         bail!("only the intended annotation recipient can acknowledge delivery");
     }
-    acknowledge(pool, company_id, message_id, acting_principal)
+    acknowledge_tx(tx, company_id, message_id, acting_principal)
         .await
         .map_err(|error| anyhow!(error.to_string()))
 }

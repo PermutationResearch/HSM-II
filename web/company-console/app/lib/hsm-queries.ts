@@ -2,6 +2,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getConsoleApiBase } from "./console-api-base";
 import { companyOsUrl } from "./company-api-url";
 import { asArray, asObject } from "./runtime-contract";
+import {
+  isBooleanValue,
+  isNumberValue,
+  isStringValue,
+  type JsonObject,
+  type JsonValue,
+} from "./json-value";
 import type {
   HsmAgentInventory,
   HsmCompanyAgentRow,
@@ -56,13 +63,551 @@ export function getApiBase(): string {
   return getConsoleApiBase();
 }
 
-async function readJsonObject(r: Response): Promise<Record<string, unknown>> {
+async function readJsonObject(r: Response): Promise<JsonObject> {
   const raw = await r.json().catch(() => ({}));
   return asObject(raw) ?? {};
 }
 
-function getErrorMessage(obj: Record<string, unknown>, fallback: string): string {
-  return typeof obj.error === "string" && obj.error.trim() ? obj.error : fallback;
+function getErrorMessage(obj: JsonObject, fallback: string): string {
+  return isStringValue(obj.error) && obj.error.trim() ? obj.error : fallback;
+}
+
+/** Values that can arrive from a decoded JSON boundary, including parsed domain rows. */
+type BoundaryValue =
+  | JsonValue
+  | HsmAgentInventory
+  | HsmCompanyAgentRow
+  | HsmCompanyCredential
+  | HsmBrowserProviderStatus
+  | HsmMemoryArtifact
+  | HsmMemoryInspect
+  | HsmCompanyRow
+  | HsmCompanyOpsOverview
+  | HsmCompanyConnector
+  | HsmCompanyProfile
+  | HsmConnectorTemplate
+  | HsmConnectorAccount
+  | HsmConnectorCatalogResponse
+  | HsmConnectorSession
+  | HsmConnectorSessionTemplate
+  | HsmReflexQueueItem
+  | HsmTriggerSubscription
+  | HsmTriggerDelivery
+  | HsmExecutorStatus
+  | HsmEmailOperatorQueueItem
+  | HsmGoalRow
+  | HsmIntelligenceSummary
+  | HsmSelfImprovementProposal
+  | HsmSelfImprovementSummary
+  | HsmStorePromotion
+  | HsmIssueLabelRow
+  | HsmProjectRow
+  | HsmSkillBankEntry
+  | HsmThreadSession
+  | HsmOperatorThreadResponse
+  | HsmWorkflowPack
+  | HsmOperatorInbox
+  | HsmSpendSummaryRow
+  | HsmTaskRow
+  | HsmMissionControlSummary
+  | HsmAdmissionControl
+  | HsmAdmissionCoordination
+  | HsmAdmissionLeaseConflicts
+  | HsmAdmissionSelection
+  | HsmAdmissionClaims
+  | HsmAdmissionMemoryEvidence
+  | HsmAdmissionOverrides
+  | HsmAdmissionOverrideReceipt
+  | HsmAdmissionPolicyPreview
+  | HsmAdmissionPolicyConfirmation;
+type JsonGuard<T extends BoundaryValue> = (value: BoundaryValue) => value is T;
+
+function hasStringFields(value: BoundaryValue, fields: readonly string[]): value is JsonObject {
+  const object = asObject(value);
+  return object !== null && fields.every((field) => isStringValue(object[field]));
+}
+
+function hasNumberFields(value: BoundaryValue, fields: readonly string[]): value is JsonObject {
+  const object = asObject(value);
+  return object !== null && fields.every((field) => isNumberValue(object[field]));
+}
+
+function hasBooleanFields(value: BoundaryValue, fields: readonly string[]): value is JsonObject {
+  const object = asObject(value);
+  return object !== null && fields.every((field) => isBooleanValue(object[field]));
+}
+
+function hasArrayFields(value: BoundaryValue, fields: readonly string[]): value is JsonObject {
+  const object = asObject(value);
+  return object !== null && fields.every((field) => Array.isArray(object[field]));
+}
+
+function hasStringArrayFields(value: BoundaryValue, fields: readonly string[]): value is JsonObject {
+  const object = asObject(value);
+  return (
+    object !== null &&
+    fields.every(
+      (field) =>
+        Array.isArray(object[field]) &&
+        object[field].every((item) => isStringValue(item)),
+    )
+  );
+}
+
+function hasObjectFields(value: BoundaryValue, fields: readonly string[]): value is JsonObject {
+  const object = asObject(value);
+  return object !== null && fields.every((field) => asObject(object[field]) !== null);
+}
+
+function hasSchema(value: BoundaryValue, schema: string): value is JsonObject {
+  const object = asObject(value);
+  return object !== null && object.schema === schema;
+}
+
+function isJsonObjectValue(value: BoundaryValue): value is JsonObject {
+  return asObject(value) !== null;
+}
+
+function parseArray<T extends BoundaryValue>(input: JsonValue, guard: JsonGuard<T>): T[] {
+  if (!Array.isArray(input)) return [];
+  const parsed: T[] = [];
+  for (const value of input) {
+    if (guard(value)) parsed.push(value);
+  }
+  return parsed;
+}
+
+function parseObject<T extends BoundaryValue>(input: JsonValue, guard: JsonGuard<T>): T | null {
+  return guard(input) ? input : null;
+}
+
+function requireObject<T extends BoundaryValue>(
+  input: JsonValue,
+  guard: JsonGuard<T>,
+  label: string,
+): T {
+  const parsed = parseObject(input, guard);
+  if (parsed === null) throw new Error(`invalid ${label} response`);
+  return parsed;
+}
+
+function isHsmCompanyRow(value: BoundaryValue): value is HsmCompanyRow {
+  return hasStringFields(value, ["id", "slug", "display_name", "created_at"]);
+}
+
+function isHsmTaskRow(value: BoundaryValue): value is HsmTaskRow {
+  return hasStringFields(value, ["id", "title", "state"]);
+}
+
+function isHsmCompanyAgentRow(value: BoundaryValue): value is HsmCompanyAgentRow {
+  return hasStringFields(value, ["id", "company_id", "name", "role", "status"]);
+}
+
+function isHsmAgentInventory(value: BoundaryValue): value is HsmAgentInventory {
+  return (
+    hasObjectFields(value, ["agent"]) &&
+    hasStringArrayFields(value, ["roster_skill_refs", "unresolved_skill_refs"]) &&
+    hasArrayFields(value, ["skills_linked", "company_skills_catalog", "instruction_markdown_files"]) &&
+    hasBooleanFields(value, ["hsmii_home_configured"])
+  );
+}
+
+function isHsmSpendSummaryRow(value: BoundaryValue): value is HsmSpendSummaryRow {
+  return (
+    hasStringFields(value, ["company_id"]) &&
+    hasNumberFields(value, ["total_usd"]) &&
+    hasArrayFields(value, ["by_kind"])
+  );
+}
+
+function isHsmGoalRow(value: BoundaryValue): value is HsmGoalRow {
+  return hasStringFields(value, ["id", "company_id", "title", "status", "created_at"]);
+}
+
+function isHsmProjectRow(value: BoundaryValue): value is HsmProjectRow {
+  return (
+    hasStringFields(value, ["id", "company_id", "title", "status", "created_at", "updated_at"]) &&
+    hasNumberFields(value, ["sort_order"])
+  );
+}
+
+function isHsmIssueLabelRow(value: BoundaryValue): value is HsmIssueLabelRow {
+  return (
+    hasStringFields(value, ["id", "company_id", "slug", "display_name", "created_at", "updated_at"]) &&
+    hasNumberFields(value, ["sort_order"])
+  );
+}
+
+function isHsmOperatorThreadResponse(value: BoundaryValue): value is HsmOperatorThreadResponse {
+  return (
+    hasStringFields(value, ["agent_id", "agent_name", "compact_digest"]) &&
+    hasNumberFields(value, ["total_tasks"])
+  );
+}
+
+function isHsmIntelligenceSummary(value: BoundaryValue): value is HsmIntelligenceSummary {
+  return (
+    hasStringFields(value, ["company_id", "source"]) &&
+    hasObjectFields(value, ["goals", "tasks", "workforce", "spend"]) &&
+    hasArrayFields(value, ["workflow_feed"])
+  );
+}
+
+function isHsmSelfImprovementSummary(value: BoundaryValue): value is HsmSelfImprovementSummary {
+  return hasNumberFields(value, [
+    "total_failures_7d",
+    "repeat_failure_rate_7d",
+    "first_pass_success_rate_7d",
+    "proposals_created_7d",
+    "proposals_applied_7d",
+    "rollback_rate_7d",
+  ]);
+}
+
+function isHsmSelfImprovementProposal(value: BoundaryValue): value is HsmSelfImprovementProposal {
+  return hasStringFields(value, [
+    "id",
+    "proposal_type",
+    "target_surface",
+    "patch_kind",
+    "rationale",
+    "status",
+    "created_at",
+  ]) && hasBooleanFields(value, ["auto_apply_eligible"]);
+}
+
+function isHsmStorePromotion(value: BoundaryValue): value is HsmStorePromotion {
+  return (
+    hasStringFields(value, [
+      "id",
+      "company_id",
+      "source_store",
+      "source_id",
+      "target_table",
+      "promoted_by",
+      "status",
+      "created_at",
+    ]) && hasObjectFields(value, ["source_snapshot"])
+  );
+}
+
+function isHsmMemoryArtifact(value: BoundaryValue): value is HsmMemoryArtifact {
+  return (
+    hasStringFields(value, ["id", "company_id", "media_type", "source_type", "extraction_status", "created_at", "updated_at"]) &&
+    hasNumberFields(value, ["retry_count"]) &&
+    hasBooleanFields(value, ["contains_pii"])
+  );
+}
+
+function isHsmMemoryInspect(value: BoundaryValue): value is HsmMemoryInspect {
+  return (
+    hasObjectFields(value, ["memory"]) &&
+    hasArrayFields(value, ["artifacts", "chunks", "lineage"])
+  );
+}
+
+function isHsmCompanyCredential(value: BoundaryValue): value is HsmCompanyCredential {
+  return hasStringFields(value, [
+    "id",
+    "company_id",
+    "provider_key",
+    "label",
+    "masked_preview",
+    "status",
+    "created_at",
+    "updated_at",
+  ]);
+}
+
+function isHsmSkillBankEntry(value: BoundaryValue): value is HsmSkillBankEntry {
+  return hasStringFields(value, ["slug", "name", "description"]);
+}
+
+function isHsmBrowserProviderStatus(value: BoundaryValue): value is HsmBrowserProviderStatus {
+  return (
+    hasStringFields(value, ["key", "label", "kind", "api_base"]) &&
+    hasBooleanFields(value, ["configured"])
+  );
+}
+
+function isHsmThreadSession(value: BoundaryValue): value is HsmThreadSession {
+  return (
+    hasStringFields(value, ["id", "company_id", "session_key", "title", "created_at", "updated_at"]) &&
+    hasStringArrayFields(value, ["participants"]) &&
+    hasObjectFields(value, ["state"]) &&
+    hasBooleanFields(value, ["is_active"])
+  );
+}
+
+function isHsmCompanyOpsOverview(value: BoundaryValue): value is HsmCompanyOpsOverview {
+  return (
+    hasObjectFields(value, ["company", "ops_config", "overview", "spend", "audit", "integration_status"]) &&
+    hasArrayFields(value, ["governance_recent"])
+  );
+}
+
+function isHsmCompanyConnector(value: BoundaryValue): value is HsmCompanyConnector {
+  return (
+    hasStringFields(value, [
+      "id",
+      "company_id",
+      "connector_key",
+      "label",
+      "provider_key",
+      "auth_mode",
+      "status",
+      "created_at",
+      "updated_at",
+    ]) && hasObjectFields(value, ["policy", "metadata"])
+  );
+}
+
+function isHsmConnectorTemplate(value: BoundaryValue): value is HsmConnectorTemplate {
+  return hasStringFields(value, ["key", "label", "category", "provider_key", "auth_mode"]);
+}
+
+function isHsmEmailOperatorQueueItem(value: BoundaryValue): value is HsmEmailOperatorQueueItem {
+  return (
+    hasStringFields(value, [
+      "id",
+      "company_id",
+      "mailbox",
+      "from_address",
+      "subject",
+      "body_text",
+      "status",
+      "created_at",
+      "updated_at",
+    ]) && hasObjectFields(value, ["metadata"])
+  );
+}
+
+function isHsmCompanyProfile(value: BoundaryValue): value is HsmCompanyProfile {
+  return (
+    hasStringFields(value, [
+      "company_id",
+      "industry",
+      "business_model",
+      "compliance_level",
+      "size_tier",
+      "profile_source",
+      "created_at",
+      "updated_at",
+    ]) &&
+    hasBooleanFields(value, ["inferred"]) &&
+    hasObjectFields(value, ["metadata"])
+  );
+}
+
+function isHsmWorkflowPack(value: BoundaryValue): value is HsmWorkflowPack {
+  return hasStringFields(value, ["key", "label", "default_risk", "automation_limit"]);
+}
+
+function isHsmOperatorInbox(value: BoundaryValue): value is HsmOperatorInbox {
+  return (
+    hasStringFields(value, ["company_id"]) &&
+    hasObjectFields(value, ["profile", "counts"]) &&
+    hasArrayFields(value, ["lanes", "items"])
+  );
+}
+
+function isHsmMissionControlSummary(value: BoundaryValue): value is HsmMissionControlSummary {
+  return hasObjectFields(value, ["ops"]) && hasArrayFields(value, ["kpis"]);
+}
+
+function isHsmAdmissionControl(value: BoundaryValue): value is HsmAdmissionControl {
+  return (
+    hasSchema(value, "company_os.admission_control.v1") &&
+    hasStringFields(value, ["companyId", "generatedAt", "agentRef", "authority"]) &&
+    hasObjectFields(value, ["policy", "summary"]) &&
+    hasArrayFields(value, ["decisions"])
+  );
+}
+
+function isHsmAdmissionLeaseConflicts(value: BoundaryValue): value is HsmAdmissionLeaseConflicts {
+  return (
+    hasSchema(value, "company_os.admission_lease_conflicts.v1") &&
+    hasArrayFields(value, ["active_exclusive", "recent_conflicts"]) &&
+    hasBooleanFields(value, ["truncated"])
+  );
+}
+
+function isHsmAdmissionCoordination(value: BoundaryValue): value is HsmAdmissionCoordination {
+  return (
+    hasSchema(value, "company_os.admission_coordination.v1") &&
+    hasNumberFields(value, ["window_hours", "ack_deadline_minutes"]) &&
+    hasBooleanFields(value, ["truncated"]) &&
+    hasArrayFields(value, ["channels"])
+  );
+}
+
+function isHsmAdmissionSelection(value: BoundaryValue): value is HsmAdmissionSelection {
+  return (
+    hasSchema(value, "company_os.admission_selection.v1") &&
+    hasNumberFields(value, ["window_hours"]) &&
+    hasBooleanFields(value, ["truncated"]) &&
+    hasArrayFields(value, ["decisions"])
+  );
+}
+
+function isHsmAdmissionClaims(value: BoundaryValue): value is HsmAdmissionClaims {
+  return (
+    hasSchema(value, "company_os.admission_claims.v1") &&
+    hasNumberFields(value, ["window_hours"]) &&
+    hasBooleanFields(value, ["truncated"]) &&
+    hasArrayFields(value, ["claims"])
+  );
+}
+
+function isHsmAdmissionMemoryEvidence(value: BoundaryValue): value is HsmAdmissionMemoryEvidence {
+  return (
+    hasSchema(value, "company_os.admission_memory_evidence.v1") &&
+    hasNumberFields(value, ["window_hours"]) &&
+    hasBooleanFields(value, ["truncated"]) &&
+    hasArrayFields(value, ["evidence"])
+  );
+}
+
+function isHsmAdmissionOverrides(value: BoundaryValue): value is HsmAdmissionOverrides {
+  return (
+    hasSchema(value, "company_os.admission_overrides.v1") &&
+    hasNumberFields(value, ["window_hours"]) &&
+    hasBooleanFields(value, ["truncated"]) &&
+    hasStringFields(value, ["authority"]) &&
+    hasArrayFields(value, ["effective", "ledger"])
+  );
+}
+
+function isHsmAdmissionOverrideReceipt(value: BoundaryValue): value is HsmAdmissionOverrideReceipt {
+  const object = asObject(value);
+  return (
+    hasSchema(value, "company_os.admission_override_receipt.v1") &&
+    hasStringFields(value, ["receiptId", "taskId", "action"]) &&
+    hasBooleanFields(value, ["held"]) &&
+    object !== null &&
+    (object.action === "hold" || object.action === "release" || object.action === "rollback")
+  );
+}
+
+function isHsmAdmissionPolicyPreview(value: BoundaryValue): value is HsmAdmissionPolicyPreview {
+  return (
+    hasSchema(value, "company_os.admission_policy_preview.v1") &&
+    hasBooleanFields(value, ["advisoryOnly"]) &&
+    hasNumberFields(value, ["recommendationsEvaluated", "receiptAndGateReady", "stillBlocked"]) &&
+    hasObjectFields(value, ["before", "after"]) &&
+    hasStringFields(value, ["note"])
+  );
+}
+
+type HsmAdmissionPolicyConfirmation = {
+  receiptId: string;
+  policy: HsmAdmissionControl["policy"];
+  impact: HsmAdmissionPolicyPreview;
+};
+
+function isHsmAdmissionPolicyConfirmation(
+  value: BoundaryValue,
+): value is HsmAdmissionPolicyConfirmation {
+  return hasStringFields(value, ["receiptId"]) && hasObjectFields(value, ["policy", "impact"]);
+}
+
+function isHsmConnectorAccount(value: BoundaryValue): value is HsmConnectorAccount {
+  return (
+    hasStringFields(value, [
+      "id",
+      "company_id",
+      "provider",
+      "account_ref",
+      "status",
+      "created_at",
+      "updated_at",
+    ]) &&
+    hasStringArrayFields(value, ["scopes"]) &&
+    hasObjectFields(value, ["config_meta"])
+  );
+}
+
+function isHsmConnectorCatalogResponse(value: BoundaryValue): value is HsmConnectorCatalogResponse {
+  return hasArrayFields(value, ["templates"]) && hasObjectFields(value, ["summary"]);
+}
+
+function isHsmConnectorSession(value: BoundaryValue): value is HsmConnectorSession {
+  return (
+    hasStringFields(value, ["id", "company_id", "session_key", "status", "last_active_at", "created_at", "updated_at"]) &&
+    hasArrayFields(value, ["linked_accounts", "preferred_connectors", "allowed_toolkits"]) &&
+    hasObjectFields(value, ["context_meta"])
+  );
+}
+
+function isHsmConnectorSessionTemplate(value: BoundaryValue): value is HsmConnectorSessionTemplate {
+  return (
+    hasStringFields(value, ["company_id", "role_key", "created_at", "updated_at"]) &&
+    hasArrayFields(value, ["linked_accounts", "preferred_connectors", "allowed_toolkits"]) &&
+    hasObjectFields(value, ["context_meta"])
+  );
+}
+
+function isHsmTriggerSubscription(value: BoundaryValue): value is HsmTriggerSubscription {
+  return (
+    hasStringFields(value, [
+      "id",
+      "company_id",
+      "connector_key",
+      "provider_key",
+      "event_type",
+      "trigger_kind",
+      "action_type",
+      "status",
+      "created_at",
+      "updated_at",
+    ]) && hasObjectFields(value, ["filter_spec", "action_payload"])
+  );
+}
+
+function isHsmTriggerDelivery(value: BoundaryValue): value is HsmTriggerDelivery {
+  return (
+    hasStringFields(value, ["id", "company_id", "subscription_id", "outcome", "created_at"]) &&
+    hasObjectFields(value, ["detail"])
+  );
+}
+
+function isHsmExecutorStatus(value: BoundaryValue): value is HsmExecutorStatus {
+  return hasStringFields(value, ["url"]) && hasBooleanFields(value, ["running"]);
+}
+
+function isHsmReflexQueueItem(value: BoundaryValue): value is HsmReflexQueueItem {
+  return (
+    hasStringFields(value, [
+      "id",
+      "company_id",
+      "trace_id",
+      "proposed_skill_slug",
+      "proposed_name",
+      "proposed_description",
+      "proposed_body",
+      "proposed_by",
+      "source_outcome",
+      "status",
+      "created_at",
+      "updated_at",
+    ]) && hasObjectFields(value, ["error_taxonomy"])
+  );
+}
+
+function parseStringArrayMap(input: JsonValue): Record<string, string[]> {
+  const object = asObject(input);
+  if (object === null) return {};
+  const entries: Array<[string, string[]]> = [];
+  for (const [key, value] of Object.entries(object)) {
+    const values: string[] = [];
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (isStringValue(item)) values.push(item);
+      }
+    }
+    entries.push([key, values]);
+  }
+  return Object.fromEntries(entries);
 }
 
 export function useCompanyHealth(apiBase: string) {
@@ -80,21 +625,21 @@ export function useCompanyHealth(apiBase: string) {
       const modelGateway = asObject(body.model_gateway);
       const health = {
         http_status: r.status,
-        error: typeof body.error === "string" ? body.error : undefined,
-        detail: typeof body.detail === "string" ? body.detail : undefined,
-        upstream: typeof body.upstream === "string" ? body.upstream : undefined,
+        error: isStringValue(body.error) ? body.error : undefined,
+        detail: isStringValue(body.detail) ? body.detail : undefined,
+        upstream: isStringValue(body.upstream) ? body.upstream : undefined,
         agent_runtime: agentRuntime
           ? {
               worker: worker
                 ? {
                     primary_provider:
-                      typeof worker.primary_provider === "string" ? worker.primary_provider : undefined,
+                      isStringValue(worker.primary_provider) ? worker.primary_provider : undefined,
                     default_llm_model:
-                      typeof worker.default_llm_model === "string" ? worker.default_llm_model : undefined,
+                      isStringValue(worker.default_llm_model) ? worker.default_llm_model : undefined,
                     execute_worker:
-                      typeof worker.execute_worker === "boolean" ? worker.execute_worker : undefined,
+                      isBooleanValue(worker.execute_worker) ? worker.execute_worker : undefined,
                     llm_providers: asArray(worker.llm_providers).filter(
-                      (provider): provider is string => typeof provider === "string",
+                      (provider): provider is string => isStringValue(provider),
                     ),
                   }
                 : undefined,
@@ -103,18 +648,18 @@ export function useCompanyHealth(apiBase: string) {
         model_gateway: modelGateway
           ? {
               openrouter_platform_key_configured:
-                typeof modelGateway.openrouter_platform_key_configured === "boolean"
+                isBooleanValue(modelGateway.openrouter_platform_key_configured)
                   ? modelGateway.openrouter_platform_key_configured
                   : undefined,
               active_gateway_scope:
-                typeof modelGateway.active_gateway_scope === "string" || modelGateway.active_gateway_scope === null
+                isStringValue(modelGateway.active_gateway_scope) || modelGateway.active_gateway_scope === null
                   ? modelGateway.active_gateway_scope
                   : undefined,
             }
           : undefined,
         postgres_configured:
-          typeof body.postgres_configured === "boolean" ? body.postgres_configured : undefined,
-        postgres_ok: typeof body.postgres_ok === "boolean" ? body.postgres_ok : undefined,
+          isBooleanValue(body.postgres_configured) ? body.postgres_configured : undefined,
+        postgres_ok: isBooleanValue(body.postgres_ok) ? body.postgres_ok : undefined,
       } satisfies HsmCompanyHealth;
       if (!r.ok) {
         const message = getErrorMessage(body, `health ${r.status}`);
@@ -134,7 +679,7 @@ export function useCompanies(apiBase: string) {
       if (!r.ok) {
         throw new Error(getErrorMessage(j, `companies ${r.status}`));
       }
-      return asArray(j.companies) as HsmCompanyRow[];
+      return parseArray(j.companies, isHsmCompanyRow);
     },
   });
 }
@@ -148,7 +693,7 @@ export function useCompanyTasks(apiBase: string, companyId: string | null) {
       if (!r.ok) {
         throw new Error(getErrorMessage(j, `tasks ${r.status}`));
       }
-      return asArray(j.tasks) as HsmTaskRow[];
+      return parseArray(j.tasks, isHsmTaskRow);
     },
     enabled: !!companyId,
   });
@@ -165,7 +710,7 @@ export function useTaskQueue(apiBase: string, companyId: string | null, view?: s
       );
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `task queue ${r.status}`));
-      return asArray(j.tasks) as HsmTaskRow[];
+      return parseArray(j.tasks, isHsmTaskRow);
     },
     enabled: !!companyId,
     refetchInterval: 15_000,
@@ -181,7 +726,7 @@ export function useCompanyAgents(apiBase: string, companyId: string | null) {
       if (!r.ok) {
         throw new Error(getErrorMessage(j, `agents ${r.status}`));
       }
-      return asArray(j.agents) as HsmCompanyAgentRow[];
+      return parseArray(j.agents, isHsmCompanyAgentRow);
     },
     enabled: !!companyId,
   });
@@ -198,14 +743,14 @@ export function useAgentInventory(apiBase: string, companyId: string | null, age
       );
       const r = await fetch(url);
       const text = await r.text();
-      let j: Record<string, unknown> = {};
+      let j: JsonObject = {};
       try {
         j = asObject(text ? JSON.parse(text) : {}) ?? {};
       } catch {
         j = {};
       }
       if (!r.ok) {
-        const errBody = typeof j.error === "string" ? j.error.trim() : "";
+        const errBody = isStringValue(j.error) ? j.error.trim() : "";
         if (r.status === 404 && !errBody) {
           throw new Error(
             "Inventory API missing on this server (empty 404). Rebuild and restart hsm_console from the repo: `cargo run -p hyper-stigmergy --bin hsm_console -- --port 3847` so GET …/agents/:agentId/inventory exists. Ensure HSM_CONSOLE_URL (Next proxy) and NEXT_PUBLIC_API_BASE point at that process.",
@@ -214,7 +759,7 @@ export function useAgentInventory(apiBase: string, companyId: string | null, age
         if (errBody) throw new Error(errBody);
         throw new Error(`inventory ${r.status}`);
       }
-      return j as HsmAgentInventory;
+      return requireObject(j, isHsmAgentInventory, "agent inventory");
     },
     enabled: !!companyId && !!agentId,
   });
@@ -229,7 +774,7 @@ export function useCompanySpendSummary(apiBase: string, companyId: string | null
       if (!r.ok) {
         throw new Error(getErrorMessage(j, `spend ${r.status}`));
       }
-      return j as HsmSpendSummaryRow;
+      return requireObject(j, isHsmSpendSummaryRow, "spend summary");
     },
     enabled: !!companyId,
   });
@@ -244,7 +789,7 @@ export function useCompanyGoals(apiBase: string, companyId: string | null) {
       if (!r.ok) {
         throw new Error(getErrorMessage(j, `goals ${r.status}`));
       }
-      return asArray(j.goals) as HsmGoalRow[];
+      return parseArray(j.goals, isHsmGoalRow);
     },
     enabled: !!companyId,
   });
@@ -257,12 +802,12 @@ export function useCompanyProjects(apiBase: string, companyId: string | null) {
       const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/projects`));
       const j = await readJsonObject(r);
       if (r.status === 404) {
-        return [];
+        return parseArray([], isHsmProjectRow);
       }
       if (!r.ok) {
         throw new Error(getErrorMessage(j, `projects ${r.status}`));
       }
-      return asArray(j.projects) as HsmProjectRow[];
+      return parseArray(j.projects, isHsmProjectRow);
     },
     enabled: !!companyId,
     retry: false,
@@ -276,12 +821,12 @@ export function useCompanyIssueLabels(apiBase: string, companyId: string | null)
       const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/issue-labels`));
       const j = await readJsonObject(r);
       if (r.status === 404) {
-        return [];
+        return parseArray([], isHsmIssueLabelRow);
       }
       if (!r.ok) {
         throw new Error(getErrorMessage(j, `issue-labels ${r.status}`));
       }
-      return asArray(j.labels) as HsmIssueLabelRow[];
+      return parseArray(j.labels, isHsmIssueLabelRow);
     },
     enabled: !!companyId,
     retry: false,
@@ -310,7 +855,7 @@ export function useAgentOperatorThread(apiBase: string, companyId: string | null
       if (!r.ok) {
         throw new Error(getErrorMessage(j, `operator-thread ${r.status}`));
       }
-      return j as HsmOperatorThreadResponse;
+      return requireObject(j, isHsmOperatorThreadResponse, "operator thread");
     },
     enabled: !!companyId && !!agentId,
   });
@@ -325,7 +870,7 @@ export function useCompanyIntelligenceSummary(apiBase: string, companyId: string
       if (!r.ok) {
         throw new Error(getErrorMessage(j, `intelligence ${r.status}`));
       }
-      return j as HsmIntelligenceSummary;
+      return requireObject(j, isHsmIntelligenceSummary, "intelligence summary");
     },
     enabled: !!companyId,
     refetchInterval: 15_000,
@@ -341,7 +886,7 @@ export function useSelfImprovementSummary(apiBase: string, companyId: string | n
       if (!r.ok) {
         throw new Error(getErrorMessage(j, `self-improvement ${r.status}`));
       }
-      const summary = asObject(j.summary) as HsmSelfImprovementSummary | null;
+      const summary = parseObject(j.summary, isHsmSelfImprovementSummary);
       return (
         summary ?? {
           total_failures_7d: 0,
@@ -377,7 +922,7 @@ export function useSelfImprovementProposals(
       if (!r.ok) {
         throw new Error(getErrorMessage(j, `self-improvement proposals ${r.status}`));
       }
-      return asArray(j.proposals) as HsmSelfImprovementProposal[];
+      return parseArray(j.proposals, isHsmSelfImprovementProposal);
     },
     enabled: !!companyId,
     refetchInterval: 30_000,
@@ -402,7 +947,7 @@ export function useStorePromotions(
       if (!r.ok) {
         throw new Error(getErrorMessage(j, `promotions ${r.status}`));
       }
-      return asArray(j.promotions) as HsmStorePromotion[];
+      return parseArray(j.promotions, isHsmStorePromotion);
     },
     enabled: !!companyId,
     refetchInterval: 30_000,
@@ -427,7 +972,7 @@ export function useMemoryArtifacts(
       if (!r.ok) {
         throw new Error(getErrorMessage(j, `memory artifacts ${r.status}`));
       }
-      return asArray(j.artifacts) as HsmMemoryArtifact[];
+      return parseArray(j.artifacts, isHsmMemoryArtifact);
     },
     enabled: !!companyId,
     refetchInterval: 15_000,
@@ -450,7 +995,7 @@ export function useMemoryInspect(
       if (!r.ok) {
         throw new Error(getErrorMessage(j, `memory inspect ${r.status}`));
       }
-      return j as HsmMemoryInspect;
+      return requireObject(j, isHsmMemoryInspect, "memory inspect");
     },
     enabled: !!companyId && !!memoryId,
   });
@@ -469,7 +1014,7 @@ export function useCompanyCredentials(apiBase: string, companyId: string | null)
       if (!r.ok) {
         throw new Error(getErrorMessage(j, `credentials ${r.status}`));
       }
-      return asArray(j.credentials) as HsmCompanyCredential[];
+      return parseArray(j.credentials, isHsmCompanyCredential);
     },
     enabled: !!companyId,
   });
@@ -487,10 +1032,10 @@ export function useSkillBank(apiBase: string, companyId: string | null) {
         throw new Error(getErrorMessage(j, `skill-bank ${r.status}`));
       }
       return {
-        current_skills: asArray(j.current_skills) as HsmSkillBankEntry[],
-        recommended_skills: asArray(j.recommended_skills) as HsmSkillBankEntry[],
-        connected_skill_refs: (asObject(j.connected_skill_refs) as Record<string, string[]>) ?? {},
-        active_agent_count: typeof j.active_agent_count === "number" ? j.active_agent_count : 0,
+        current_skills: parseArray(j.current_skills, isHsmSkillBankEntry),
+        recommended_skills: parseArray(j.recommended_skills, isHsmSkillBankEntry),
+        connected_skill_refs: parseStringArrayMap(j.connected_skill_refs),
+        active_agent_count: isNumberValue(j.active_agent_count) ? j.active_agent_count : 0,
       };
     },
     enabled: !!companyId,
@@ -510,7 +1055,7 @@ export async function fetchSkillBankEntry(
   if (!r.ok) {
     throw new Error(getErrorMessage(j, `skill-bank-entry ${r.status}`));
   }
-  return asObject(j.skill) as HsmSkillBankEntry;
+  return requireObject(j.skill, isHsmSkillBankEntry, "skill bank entry");
 }
 
 export function useBrowserProviders(apiBase: string, companyId: string | null) {
@@ -521,9 +1066,9 @@ export function useBrowserProviders(apiBase: string, companyId: string | null) {
         companyOsUrl(apiBase, `/api/company/companies/${companyId}/browser/providers`),
       );
       const j = await readJsonObject(r);
-      if (r.status === 404) return [];
+      if (r.status === 404) return parseArray([], isHsmBrowserProviderStatus);
       if (!r.ok) throw new Error(getErrorMessage(j, `browser providers ${r.status}`));
-      return asArray(j.providers) as HsmBrowserProviderStatus[];
+      return parseArray(j.providers, isHsmBrowserProviderStatus);
     },
     enabled: !!companyId,
   });
@@ -536,7 +1081,7 @@ export function useThreadSessions(apiBase: string, companyId: string | null) {
       const r = await fetch(`${apiBase}/api/company/companies/${companyId}/thread-sessions`);
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `thread sessions ${r.status}`));
-      return asArray(j.sessions) as HsmThreadSession[];
+      return parseArray(j.sessions, isHsmThreadSession);
     },
     enabled: !!companyId,
   });
@@ -549,7 +1094,7 @@ export function useCompanyOpsOverview(apiBase: string, companyId: string | null)
       const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/ops/overview`));
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `ops overview ${r.status}`));
-      return j as HsmCompanyOpsOverview;
+      return requireObject(j, isHsmCompanyOpsOverview, "operations overview");
     },
     enabled: !!companyId,
     refetchInterval: 30_000,
@@ -563,7 +1108,7 @@ export function useCompanyConnectors(apiBase: string, companyId: string | null) 
       const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/connectors`));
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `connectors ${r.status}`));
-      return asArray(j.connectors) as HsmCompanyConnector[];
+      return parseArray(j.connectors, isHsmCompanyConnector);
     },
     enabled: !!companyId,
   });
@@ -579,7 +1124,7 @@ export function useConnectorTemplates(apiBase: string, category?: string, compan
       const r = await fetch(companyOsUrl(apiBase, `/api/company/connectors/templates?${qs.toString()}`));
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `connector templates ${r.status}`));
-      return asArray(j.templates) as HsmConnectorTemplate[];
+      return parseArray(j.templates, isHsmConnectorTemplate);
     },
   });
 }
@@ -599,7 +1144,7 @@ export function useEmailOperatorQueue(
       );
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `email queue ${r.status}`));
-      return asArray(j.items) as HsmEmailOperatorQueueItem[];
+      return parseArray(j.items, isHsmEmailOperatorQueueItem);
     },
     enabled: !!companyId,
     refetchInterval: 10_000,
@@ -613,7 +1158,7 @@ export function useCompanyProfile(apiBase: string, companyId: string | null) {
       const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/profile`));
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `profile ${r.status}`));
-      return (asObject(j.profile) as HsmCompanyProfile | null) ?? null;
+      return parseObject(j.profile, isHsmCompanyProfile);
     },
     enabled: !!companyId,
   });
@@ -626,7 +1171,7 @@ export function useWorkflowPacks(apiBase: string, companyId: string | null) {
       const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/workflow-packs`));
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `workflow packs ${r.status}`));
-      return asArray(j.workflow_packs) as HsmWorkflowPack[];
+      return parseArray(j.workflow_packs, isHsmWorkflowPack);
     },
     enabled: !!companyId,
   });
@@ -639,7 +1184,7 @@ export function useOperatorInbox(apiBase: string, companyId: string | null) {
       const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/operator-inbox`));
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `operator inbox ${r.status}`));
-      return j as HsmOperatorInbox;
+      return requireObject(j, isHsmOperatorInbox, "operator inbox");
     },
     enabled: !!companyId,
     refetchInterval: 10_000,
@@ -653,7 +1198,7 @@ export function useMissionControl(apiBase: string, companyId: string | null) {
       const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/mission-control`));
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `mission-control ${r.status}`));
-      return j as HsmMissionControlSummary;
+      return requireObject(j, isHsmMissionControlSummary, "mission control");
     },
     enabled: !!companyId,
     refetchInterval: 10_000,
@@ -670,7 +1215,7 @@ export function useAdmissionControl(apiBase: string, companyId: string | null, a
       );
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `admission-control ${r.status}`));
-      return j as HsmAdmissionControl;
+      return requireObject(j, isHsmAdmissionControl, "admission control");
     },
     enabled: !!companyId && !!agentRef.trim(),
     refetchInterval: 10_000,
@@ -686,7 +1231,7 @@ export function useAdmissionLeaseConflicts(apiBase: string, companyId: string | 
       );
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `admission lease-conflicts ${r.status}`));
-      return j as HsmAdmissionLeaseConflicts;
+      return requireObject(j, isHsmAdmissionLeaseConflicts, "admission lease conflicts");
     },
     enabled: !!companyId,
     refetchInterval: 10_000,
@@ -702,7 +1247,7 @@ export function useAdmissionCoordinationEvidence(apiBase: string, companyId: str
       );
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `admission coordination-evidence ${r.status}`));
-      return j as HsmAdmissionCoordination;
+      return requireObject(j, isHsmAdmissionCoordination, "admission coordination evidence");
     },
     enabled: !!companyId,
     refetchInterval: 10_000,
@@ -718,7 +1263,7 @@ export function useAdmissionSelectionDecisions(apiBase: string, companyId: strin
       );
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `admission selection-decisions ${r.status}`));
-      return j as HsmAdmissionSelection;
+      return requireObject(j, isHsmAdmissionSelection, "admission selection decisions");
     },
     enabled: !!companyId,
     refetchInterval: 10_000,
@@ -734,7 +1279,7 @@ export function useAdmissionClaims(apiBase: string, companyId: string | null) {
       );
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `admission claims ${r.status}`));
-      return j as HsmAdmissionClaims;
+      return requireObject(j, isHsmAdmissionClaims, "admission claims");
     },
     enabled: !!companyId,
     refetchInterval: 10_000,
@@ -750,7 +1295,7 @@ export function useAdmissionMemoryEvidence(apiBase: string, companyId: string | 
       );
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `admission memory-evidence ${r.status}`));
-      return j as HsmAdmissionMemoryEvidence;
+      return requireObject(j, isHsmAdmissionMemoryEvidence, "admission memory evidence");
     },
     enabled: !!companyId,
     refetchInterval: 10_000,
@@ -766,7 +1311,7 @@ export function useAdmissionOverrides(apiBase: string, companyId: string | null)
       );
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `admission overrides ${r.status}`));
-      return j as HsmAdmissionOverrides;
+      return requireObject(j, isHsmAdmissionOverrides, "admission overrides");
     },
     enabled: !!companyId,
     refetchInterval: 10_000,
@@ -798,7 +1343,7 @@ export function useApplyAdmissionOverride(apiBase: string, companyId: string) {
       );
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `admission override ${r.status}`));
-      return j as HsmAdmissionOverrideReceipt;
+      return requireObject(j, isHsmAdmissionOverrideReceipt, "admission override");
     },
     onSuccess: () => invalidateAdmission(qc, apiBase, companyId),
   });
@@ -818,7 +1363,7 @@ export function useRollbackAdmissionOverride(apiBase: string, companyId: string)
       );
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `admission override rollback ${r.status}`));
-      return j as HsmAdmissionOverrideReceipt;
+      return requireObject(j, isHsmAdmissionOverrideReceipt, "admission override rollback");
     },
     onSuccess: () => invalidateAdmission(qc, apiBase, companyId),
   });
@@ -837,7 +1382,7 @@ export function usePreviewAdmissionPolicy(apiBase: string, companyId: string) {
       );
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `admission policy preview ${r.status}`));
-      return j as HsmAdmissionPolicyPreview;
+      return requireObject(j, isHsmAdmissionPolicyPreview, "admission policy preview");
     },
   });
 }
@@ -856,7 +1401,7 @@ export function useConfirmAdmissionPolicy(apiBase: string, companyId: string) {
       );
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `admission policy confirm ${r.status}`));
-      return j as { receiptId: string; policy: HsmAdmissionControl["policy"]; impact: HsmAdmissionPolicyPreview };
+      return requireObject(j, isHsmAdmissionPolicyConfirmation, "admission policy confirmation");
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["hsm", "admission-control", apiBase, companyId] });
@@ -870,9 +1415,9 @@ export function useConnectorAccounts(apiBase: string, companyId: string | null) 
     queryFn: async () => {
       const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/connector-accounts`));
       const j = await readJsonObject(r);
-      if (r.status === 404) return [];
+      if (r.status === 404) return parseArray([], isHsmConnectorAccount);
       if (!r.ok) throw new Error(getErrorMessage(j, `connector-accounts ${r.status}`));
-      return asArray(j.accounts) as HsmConnectorAccount[];
+      return parseArray(j.accounts, isHsmConnectorAccount);
     },
     enabled: !!companyId,
   });
@@ -885,7 +1430,7 @@ export function useConnectorCatalog(apiBase: string, companyId: string | null) {
       const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/connectors/catalog`));
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `connectors/catalog ${r.status}`));
-      return j as HsmConnectorCatalogResponse;
+      return requireObject(j, isHsmConnectorCatalogResponse, "connector catalog");
     },
     enabled: !!companyId,
   });
@@ -898,7 +1443,7 @@ export function useConnectorSessions(apiBase: string, companyId: string | null) 
       const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/connector-sessions`));
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `connector-sessions ${r.status}`));
-      return asArray(j.sessions) as HsmConnectorSession[];
+      return parseArray(j.sessions, isHsmConnectorSession);
     },
     enabled: !!companyId,
   });
@@ -913,7 +1458,7 @@ export function useConnectorSessionTemplates(apiBase: string, companyId: string 
       );
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `connector-session-templates ${r.status}`));
-      return asArray(j.templates) as HsmConnectorSessionTemplate[];
+      return parseArray(j.templates, isHsmConnectorSessionTemplate);
     },
     enabled: !!companyId,
   });
@@ -928,7 +1473,7 @@ export function useTriggerSubscriptions(apiBase: string, companyId: string | nul
       );
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `trigger-subscriptions ${r.status}`));
-      return asArray(j.subscriptions) as HsmTriggerSubscription[];
+      return parseArray(j.subscriptions, isHsmTriggerSubscription);
     },
     enabled: !!companyId,
   });
@@ -943,7 +1488,7 @@ export function useTriggerDeliveryLog(apiBase: string, companyId: string | null)
       );
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `trigger-delivery-log ${r.status}`));
-      return asArray(j.deliveries) as HsmTriggerDelivery[];
+      return parseArray(j.deliveries, isHsmTriggerDelivery);
     },
     enabled: !!companyId,
     refetchInterval: 15_000,
@@ -953,7 +1498,7 @@ export function useTriggerDeliveryLog(apiBase: string, companyId: string | null)
 export function useDiscoverConnectorsMutation(apiBase: string, companyId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (body: Record<string, unknown>) => {
+    mutationFn: async (body: JsonObject) => {
       const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/connectors/discover`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -961,7 +1506,7 @@ export function useDiscoverConnectorsMutation(apiBase: string, companyId: string
       });
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `connectors/discover ${r.status}`));
-      return j as { results: Record<string, unknown>[] };
+      return { results: parseArray(j.results, isJsonObjectValue) };
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["hsm", "connector-catalog", apiBase, companyId] });
@@ -972,7 +1517,7 @@ export function useDiscoverConnectorsMutation(apiBase: string, companyId: string
 export function usePutConnectorAccountMutation(apiBase: string, companyId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (body: Record<string, unknown>) => {
+    mutationFn: async (body: JsonObject) => {
       const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/connector-accounts`), {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -991,7 +1536,7 @@ export function usePutConnectorAccountMutation(apiBase: string, companyId: strin
 export function usePutSessionTemplateMutation(apiBase: string, companyId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (args: { roleKey: string; body: Record<string, unknown> }) => {
+    mutationFn: async (args: { roleKey: string; body: JsonObject }) => {
       const r = await fetch(
         companyOsUrl(
           apiBase,
@@ -1016,7 +1561,7 @@ export function usePutSessionTemplateMutation(apiBase: string, companyId: string
 export function useApplyRoleTemplateMutation(apiBase: string, companyId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (body: Record<string, unknown>) => {
+    mutationFn: async (body: JsonObject) => {
       const r = await fetch(
         companyOsUrl(apiBase, `/api/company/companies/${companyId}/connector-sessions/apply-role-template`),
         {
@@ -1038,7 +1583,7 @@ export function useApplyRoleTemplateMutation(apiBase: string, companyId: string)
 export function useCreateTriggerSubscriptionMutation(apiBase: string, companyId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (body: Record<string, unknown>) => {
+    mutationFn: async (body: JsonObject) => {
       const r = await fetch(
         companyOsUrl(apiBase, `/api/company/companies/${companyId}/trigger-subscriptions`),
         {
@@ -1061,7 +1606,7 @@ export function useCreateTriggerSubscriptionMutation(apiBase: string, companyId:
 export function useDeliverTriggerSubscriptionMutation(apiBase: string, companyId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (args: { subscriptionId: string; event?: Record<string, unknown> }) => {
+    mutationFn: async (args: { subscriptionId: string; event?: JsonObject }) => {
       const r = await fetch(
         companyOsUrl(
           apiBase,
@@ -1091,7 +1636,7 @@ export function useExecutorStatus(apiBase: string, enabled = true) {
     queryFn: async () => {
       const r = await fetch(companyOsUrl(apiBase, "/api/company/connectors/executor/status"));
       const j = await readJsonObject(r);
-      return j as HsmExecutorStatus;
+      return requireObject(j, isHsmExecutorStatus, "executor status");
     },
     enabled,
     staleTime: 10_000,
@@ -1103,14 +1648,14 @@ export function useReflexQueue(apiBase: string, companyId: string | null, all = 
   return useQuery({
     queryKey: ["hsm", "reflex-queue", apiBase, companyId, all],
     queryFn: async () => {
-      if (!companyId) return [] as HsmReflexQueueItem[];
+      if (!companyId) return parseArray([], isHsmReflexQueueItem);
       const qs = all ? "?all=1" : "";
       const r = await fetch(
         companyOsUrl(apiBase, `/api/company/companies/${companyId}/trace-skill-promotions/reflex-queue${qs}`),
       );
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `reflex-queue ${r.status}`));
-      return asArray(j.reflex_queue) as HsmReflexQueueItem[];
+      return parseArray(j.reflex_queue, isHsmReflexQueueItem);
     },
     enabled: Boolean(companyId),
     refetchInterval: 8000,
@@ -1154,6 +1699,7 @@ export function useVerifyTraceSkillPromotionMutation(apiBase: string, companyId:
       decision: "approve" | "reject";
       notes?: string;
       requireReRunSuccess?: boolean;
+      regressionEvalRunId?: string;
     }) => {
       const r = await fetch(
         companyOsUrl(
@@ -1168,6 +1714,7 @@ export function useVerifyTraceSkillPromotionMutation(apiBase: string, companyId:
             verifier: "reflex-console",
             notes: args.notes,
             require_re_run_success: args.requireReRunSuccess,
+            regression_eval_run_id: args.regressionEvalRunId,
           }),
         },
       );

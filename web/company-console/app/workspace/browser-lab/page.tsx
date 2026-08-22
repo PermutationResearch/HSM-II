@@ -12,9 +12,10 @@ const DEFAULT_PROMPT =
   "Check a customer issue in a browser-local workspace, draft an action plan, attach evidence, and stop before real company writes.";
 
 function loadRuns(): BrowserLabRun[] {
-  if (typeof window === "undefined") return [];
+  const storage = globalThis.window?.localStorage;
+  if (!storage) return [];
   try {
-    const raw = window.localStorage.getItem(BROWSER_AGENT_LAB_STORAGE_KEY);
+    const raw = storage.getItem(BROWSER_AGENT_LAB_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -24,8 +25,9 @@ function loadRuns(): BrowserLabRun[] {
 }
 
 function saveRuns(runs: BrowserLabRun[]) {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(BROWSER_AGENT_LAB_STORAGE_KEY, JSON.stringify(runs.slice(0, 8)));
+  const storage = globalThis.window?.localStorage;
+  if (!storage) return;
+  storage.setItem(BROWSER_AGENT_LAB_STORAGE_KEY, JSON.stringify(runs.slice(0, 8)));
 }
 
 function statusClass(status: string) {

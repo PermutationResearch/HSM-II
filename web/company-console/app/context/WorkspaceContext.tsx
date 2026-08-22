@@ -12,6 +12,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { getApiBase, useCompanies, useCompanyHealth } from "@/app/lib/hsm-queries";
 import type { HsmCompanyHealth, HsmCompanyRow } from "@/app/lib/hsm-api-types";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 export type PropertiesSelection =
   | { kind: "task"; id: string; title?: string }
@@ -51,50 +52,55 @@ type WorkspaceContextValue = {
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
-function healthFromError(error: unknown): HsmCompanyHealth | null {
-  if (!error || typeof error !== "object") return null;
-  const maybe = (error as { health?: unknown }).health;
-  if (!maybe || typeof maybe !== "object") return null;
-  return maybe as HsmCompanyHealth;
+type WorkspaceHealthClassification = {
+  status: WorkspaceHealthStatus;
+  label: string | null;
+  detail: string | null;
+};
+
+type WorkspaceHealthError = Error & { health?: HsmCompanyHealth };
+
+function healthFromError(error: WorkspaceHealthError | null): HsmCompanyHealth | null {
+  return error?.health ?? null;
 }
 
 function classifyWorkspaceHealth(params: {
   health?: HsmCompanyHealth;
-  error: unknown;
+  error: WorkspaceHealthError | null;
   isError: boolean;
-}): { status: WorkspaceHealthStatus; label: string | null; detail: string | null } {
+}) {
   const fallbackHealth = healthFromError(params.error);
   const health = params.health ?? fallbackHealth ?? undefined;
-  const errorMessage = params.error instanceof Error ? params.error.message : params.error ? String(params.error) : "";
+  const errorMessage = params.error?.message ?? "";
   const detailParts = [
     errorMessage,
     health?.upstream ? `upstream=${health.upstream}` : "",
     health?.detail,
-  ].filter((part): part is string => typeof part === "string" && part.trim().length > 0);
+  ].filter((part): part is string => Boolean(part?.trim()));
   const detail = detailParts.length > 0 ? detailParts.join(" · ") : null;
 
   if (params.isError) {
-    return { status: "api_unreachable", label: "Rust API unreachable", detail };
+    return { status: "api_unreachable", label: "Rust API unreachable", detail } satisfies WorkspaceHealthClassification;
   }
   if (!health) {
-    return { status: "loading", label: null, detail: null };
+    return { status: "loading", label: null, detail: null } satisfies WorkspaceHealthClassification;
   }
   if (health.postgres_configured === false) {
-    return { status: "postgres_missing", label: "Postgres URL missing", detail };
+    return { status: "postgres_missing", label: "Postgres URL missing", detail } satisfies WorkspaceHealthClassification;
   }
   if (health.postgres_configured === true && health.postgres_ok === false) {
-    return { status: "postgres_down", label: "Postgres not responding", detail };
+    return { status: "postgres_down", label: "Postgres not responding", detail } satisfies WorkspaceHealthClassification;
   }
   if (
     health.agent_runtime?.worker?.primary_provider === "openrouter" &&
     health.model_gateway?.openrouter_platform_key_configured === false
   ) {
-    return { status: "model_key_missing", label: "OpenRouter key missing", detail };
+    return { status: "model_key_missing", label: "OpenRouter key missing", detail } satisfies WorkspaceHealthClassification;
   }
   if (health.postgres_configured === true && health.postgres_ok === true) {
-    return { status: "ok", label: null, detail };
+    return { status: "ok", label: null, detail } satisfies WorkspaceHealthClassification;
   }
-  return { status: "unknown", label: "Health check unavailable", detail };
+  return { status: "unknown", label: "Health check unavailable", detail } satisfies WorkspaceHealthClassification;
 }
 
 function healthRecoveryCommand(status: WorkspaceHealthStatus): string | null {
@@ -131,10 +137,43 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (companies.length === 0) return;
-    setCompanyId((prev) => {
-      if (prev && companies.some((c) => c.id === prev)) return prev;
-      return companies[0]?.id ?? null;
-    });
+
+    let cancelled = false;
+    const fallbackCompanyId = companies[0]?.id ?? null;
+
+    // A principal session is the strongest signal for the company the
+    // operator is currently authorised to work in.  The old first-company
+    // default selected a demo tenant (often Acme Launch Works) even after the
+    // operator had completed the governed bootstrap flow, so the next send
+    // immediately hit the authorization gate again after a refresh.
+    void fetch("/api/governance-session", { cache: "no-store", credentials: "include" })
+      .then(async (response) => {
+        if (!response.ok) return null;
+        const raw = await response.json().catch(() => null);
+        return isRecordValue(raw) ? raw : null;
+      })
+      .catch(() => null)
+      .then((session) => {
+        if (cancelled) return;
+        const sessionCompanyId =
+          session?.active === true && isStringValue(session.company_id)
+            ? session.company_id.trim()
+            : "";
+        const authorisedCompanyId = companies.some((company) => company.id === sessionCompanyId)
+          ? sessionCompanyId
+          : null;
+
+        setCompanyId((previous) => {
+          // Preserve an intentional company choice once the catalog is loaded;
+          // only replace the initial/invalid selection with the active session.
+          if (previous && companies.some((company) => company.id === previous)) return previous;
+          return authorisedCompanyId ?? fallbackCompanyId;
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [companies]);
 
   const refreshWorkspace = useCallback(async () => {

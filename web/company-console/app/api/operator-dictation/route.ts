@@ -11,6 +11,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { processOperatorDictation } from "@/app/lib/operator-dictation-server";
 import { rateLimitFromRequest } from "@/app/lib/strict-security";
+import { asObject } from "@/app/lib/runtime-contract";
+import { isStringValue } from "@/app/lib/json-value";
+import type { JsonObject } from "@/app/lib/json-value";
 
 export const maxDuration = 60;
 
@@ -25,8 +28,8 @@ function requestBodyTooLarge(req: NextRequest): boolean {
   return Number.isFinite(n) && n > MAX_DICTATION_REQUEST_BYTES;
 }
 
-async function readJsonBody(req: NextRequest) {
-  return (await req.json().catch(() => ({}))) as Record<string, unknown>;
+async function readJsonBody(req: NextRequest): Promise<JsonObject> {
+  return asObject(await req.json().catch(() => ({}))) ?? {};
 }
 
 export async function POST(req: NextRequest) {
@@ -81,12 +84,12 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await readJsonBody(req);
-    const companyId = typeof body.companyId === "string" ? body.companyId.trim() : "";
+    const companyId = isStringValue(body.companyId) ? body.companyId.trim() : "";
     if (!companyId) {
       return NextResponse.json({ error: "companyId required" }, { status: 400 });
     }
 
-    const transcript = typeof body.transcript === "string" ? body.transcript : "";
+    const transcript = isStringValue(body.transcript) ? body.transcript : "";
     if (transcript.length > MAX_TRANSCRIPT_CHARS) {
       return NextResponse.json(
         { error: `transcript exceeds maximum length (${MAX_TRANSCRIPT_CHARS} characters)` },
@@ -98,10 +101,10 @@ export async function POST(req: NextRequest) {
     const result = await processOperatorDictation({
       companyId,
       transcript,
-      context: typeof body.context === "string" ? body.context : undefined,
-      destination: typeof body.destination === "string" ? body.destination : undefined,
-      persona: typeof body.persona === "string" ? body.persona : undefined,
-      taskTitle: typeof body.taskTitle === "string" ? body.taskTitle : undefined,
+      context: isStringValue(body.context) ? body.context : undefined,
+      destination: isStringValue(body.destination) ? body.destination : undefined,
+      persona: isStringValue(body.persona) ? body.persona : undefined,
+      taskTitle: isStringValue(body.taskTitle) ? body.taskTitle : undefined,
       skipCleanup,
     });
 

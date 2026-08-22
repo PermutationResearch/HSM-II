@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { parseRunLoopState } from "@/app/lib/runtime-contract";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
+import { isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
 
 import {
   dispatchSkillToWorker,
@@ -11,12 +12,25 @@ import {
   workerLoopStateForStatus,
 } from "@/app/lib/agent-chat-server";
 
-type Body = {
-  companyId?: string;
-  runId?: string;
-  taskId?: string;
-  persona?: string;
+type ResumeCheckpoint = {
+  tool_name?: string;
+  call_id?: string;
+  message?: string;
+  approval_key?: string;
+  execution_id?: string;
 };
+
+function parseResumeCheckpoint(value: JsonValue | undefined): ResumeCheckpoint | null {
+  const object = isRecordValue(value) ? value : null;
+  if (!object) return null;
+  return {
+    tool_name: isStringValue(object.tool_name) ? object.tool_name : undefined,
+    call_id: isStringValue(object.call_id) ? object.call_id : undefined,
+    message: isStringValue(object.message) ? object.message : undefined,
+    approval_key: isStringValue(object.approval_key) ? object.approval_key : undefined,
+    execution_id: isStringValue(object.execution_id) ? object.execution_id : undefined,
+  };
+}
 
 async function fetchExpectOk(input: RequestInfo | URL, init: RequestInit, context: string): Promise<void> {
   const res = await fetch(input, init);
@@ -25,20 +39,21 @@ async function fetchExpectOk(input: RequestInfo | URL, init: RequestInit, contex
   }
 }
 
-function warningMessage(context: string, error: unknown): string {
-  const detail = error instanceof Error ? error.message : String(error);
+function warningMessage(context: string, error: Error | string): string {
+  const detail = error instanceof Error ? error.message : error;
   return `${context}: ${detail}`;
 }
 
 export async function POST(req: NextRequest) {
   if (!verifyOperatorToken(req)) {
-    return unauthorizedResponse("json") as NextResponse;
+    return unauthorizedResponse("json");
   }
-  const body = (await req.json().catch(() => null)) as Body | null;
-  const companyId = body?.companyId?.trim();
-  const runId = body?.runId?.trim();
-  const taskId = body?.taskId?.trim();
-  const persona = body?.persona?.trim();
+  const rawBody = await req.json().catch(() => null);
+  const body = isRecordValue(rawBody) ? rawBody : {};
+  const companyId = isStringValue(body.companyId) ? body.companyId.trim() : "";
+  const runId = isStringValue(body.runId) ? body.runId.trim() : "";
+  const taskId = isStringValue(body.taskId) ? body.taskId.trim() : "";
+  const persona = isStringValue(body.persona) ? body.persona.trim() : "";
   if (!companyId || !runId || !taskId || !persona) {
     return NextResponse.json({ error: "companyId, runId, taskId, persona required" }, { status: 400 });
   }
@@ -47,12 +62,12 @@ export async function POST(req: NextRequest) {
   if (!runRes.ok) {
     return NextResponse.json({ error: `run ${runId} not found` }, { status: 404 });
   }
-  const runJson = (await runRes.json()) as { run?: { meta?: Record<string, unknown>; summary?: string | null } };
-  const meta = runJson.run?.meta ?? {};
+  const rawRun = await runRes.json().catch(() => null);
+  const runJson = isRecordValue(rawRun) ? rawRun : {};
+  const run = isRecordValue(runJson.run) ? runJson.run : {};
+  const meta = isRecordValue(run.meta) ? run.meta : {};
   const fromLoopState = parseRunLoopState(meta.loop_state) ?? "paused_approval";
-  const checkpoint = (meta.pending_approval_checkpoint ?? null) as
-    | { tool_name?: string; call_id?: string; message?: string; approval_key?: string; execution_id?: string }
-    | null;
+  const checkpoint = parseResumeCheckpoint(meta.pending_approval_checkpoint);
   const warnings: string[] = [];
 
   if (checkpoint?.approval_key) {
@@ -79,7 +94,7 @@ export async function POST(req: NextRequest) {
   }
 
   const { allKnownSlugs } = await resolveAgentForPersona(companyId, persona);
-  const skillRaw = String(meta.skill ?? "operator-chat");
+  const skillRaw = isStringValue(meta.skill) ? meta.skill : "operator-chat";
   const skill =
     allKnownSlugs.includes(skillRaw) || skillRaw === "operator-chat" ? skillRaw : "operator-chat";
 
@@ -91,7 +106,7 @@ export async function POST(req: NextRequest) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ actor: "operator", text: replayInstruction }),
   }).catch((error) => {
-    const warning = warningMessage("resume note write failed", error);
+    const warning = warningMessage("resume note write failed", error instanceof Error ? error : String(error));
     console.warn(`[agent-runs/resume] ${warning}`);
     warnings.push(warning);
   });
@@ -125,7 +140,7 @@ export async function POST(req: NextRequest) {
     to: "resumed",
     extraMeta: { resumed_into_run_id: result.runId, pending_approval_checkpoint: null },
   }).catch((error) => {
-    const warning = warningMessage("run loop state patch failed", error);
+    const warning = warningMessage("run loop state patch failed", error instanceof Error ? error : String(error));
     console.warn(`[agent-runs/resume] ${warning}`);
     warnings.push(warning);
     return false;
@@ -146,7 +161,7 @@ export async function POST(req: NextRequest) {
       },
     }),
   }).catch((error) => {
-    const warning = warningMessage("resume source run patch failed", error);
+    const warning = warningMessage("resume source run patch failed", error instanceof Error ? error : String(error));
     console.warn(`[agent-runs/resume] ${warning}`);
     warnings.push(warning);
   });

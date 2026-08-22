@@ -2,11 +2,22 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": ".*",
         "hooks": [
           {
             "type": "command",
-            "command": "'/Users/cno/hyper-stigmergic-morphogenesisII/.codex/hooks/trauma_guard.py'"
+            "command": "python3 ./.codex/hooks/company_os_governance_hook.py pre"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./.codex/hooks/company_os_governance_hook.py post"
           }
         ]
       }

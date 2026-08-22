@@ -50,25 +50,24 @@ test("verified task run projection defines envelope statuses and evidence contra
   assert.match(source, /buildHarnessFlightRecord/);
 });
 
-test("verified run timeline route renders trust, missing evidence, and mutation firewall copy", () => {
+test("verified run route renders one server-authoritative run story", () => {
   const page = read("web/company-console/app/workspace/runs/[runId]/page.tsx");
   const index = read("web/company-console/app/workspace/runs/page.tsx");
   const component = read("web/company-console/app/components/console/VerifiedRunTimeline.tsx");
+  const client = read("web/company-console/app/lib/run-story.ts");
   const shell = read("web/company-console/app/components/console/ConsoleAppShell.tsx");
 
   assert.match(page, /VerifiedRunTimeline/);
   assert.match(index, /Run envelopes/);
   assert.match(index, /buildVerifiedTaskRun/);
-  assert.match(component, /Why this is trustworthy/);
-  assert.match(component, /Missing evidence/);
-  assert.match(component, /Mutation firewall/);
-  assert.match(component, /Agent flight recorder/);
-  assert.match(component, /Trace-guided harness diagnosis/);
-  assert.match(component, /diagnosis\.suggestedRepair/);
-  assert.match(component, /Workflow plan/);
-  assert.match(component, /Deterministic phases and specialist subagent steps/);
-  assert.match(component, /Approve proposed mutation/);
-  assert.match(component, /Reject proposed mutation/);
+  assert.match(client, /hsm\.company_os\.run_story\.v1/);
+  assert.match(component, /RunStoryNodeTree/);
+  assert.match(component, /RunStoryEvidenceRail/);
+  assert.match(component, /RunStoryInspector/);
+  assert.match(component, /RunStoryActionBar/);
+  assert.match(component, /RunStoryRawEvidence/);
+  assert.match(component, /story\.run\.terminal/);
+  assert.doesNotMatch(component, /buildVerifiedTaskRun|mutation_proposals|verified_run_status/);
   assert.match(component, /data-testid=["']verified-run-timeline["']/);
   assert.match(shell, /\/workspace\/runs/);
 });

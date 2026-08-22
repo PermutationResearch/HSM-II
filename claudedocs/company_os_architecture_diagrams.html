@@ -1,0 +1,273 @@
+<title>HSM-II Company OS — Architecture & User Flow</title>
+<style>
+  :root {
+    --paper: #F7F8F6;
+    --ink: #1C2321;
+    --muted: #5C6B66;
+    --accent: #2A7F6F;
+    --line: #D8DED9;
+    --card: #FFFFFF;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --paper: #121816;
+      --ink: #E6EDE9;
+      --muted: #93A39D;
+      --accent: #5FBFAC;
+      --line: #2A3531;
+      --card: #1A211E;
+    }
+  }
+  :root[data-theme="dark"] {
+    --paper: #121816;
+    --ink: #E6EDE9;
+    --muted: #93A39D;
+    --accent: #5FBFAC;
+    --line: #2A3531;
+    --card: #1A211E;
+  }
+  body {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    line-height: 1.55;
+    margin: 0;
+    padding: 3rem 1.5rem 5rem;
+  }
+  .wrap { max-width: 1100px; margin: 0 auto; }
+  .eyebrow {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 0.72rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin: 0 0 0.5rem;
+  }
+  h1 {
+    font-size: clamp(1.6rem, 3.5vw, 2.3rem);
+    line-height: 1.15;
+    margin: 0 0 0.4rem;
+    text-wrap: balance;
+    letter-spacing: -0.01em;
+  }
+  .sub { color: var(--muted); max-width: 62ch; margin: 0 0 2.5rem; }
+  h2 {
+    font-size: 1.15rem;
+    margin: 3rem 0 0.35rem;
+    padding-top: 1.8rem;
+    border-top: 1px solid var(--line);
+  }
+  .caption { color: var(--muted); font-size: 0.9rem; max-width: 70ch; margin: 0 0 1.2rem; }
+  .diagram {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 1rem;
+    overflow-x: auto;
+  }
+  .legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; margin: 1rem 0 0; padding: 0; list-style: none; }
+  .legend li { font-size: 0.82rem; color: var(--muted); }
+  .legend b { color: var(--ink); font-weight: 600; }
+  code {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 0.86em;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    padding: 0.05em 0.3em;
+  }
+</style>
+
+<div class="wrap">
+  <p class="eyebrow">hyper-stigmergic-morphogenesis II</p>
+  <h1>Company OS — Full Architecture &amp; Governed User Flow</h1>
+  <p class="sub">A Rust-native governed control plane: every client surface funnels through one Axum API into an authority layer, an embeddable agent runtime, an append-only Postgres ledger, and a quality loop that promotes what worked back into the system.</p>
+
+  <h2>1 · Complete system architecture</h2>
+  <p class="caption">All eight layers and their crates/services. Solid arrows are the default execution spine; the vendor lanes on the right are explicit opt-in and stay gated. Everything durable flows through the append-only event ledger before any projection or dashboard sees it.</p>
+  <div class="diagram">
+<pre class="mermaid">
+flowchart TB
+  subgraph SURFACES["Client Surfaces"]
+    CONSOLE["Company Console<br/>(Next.js · web/)"]
+    MCPS["MCP Server<br/>(services/company-os-mcp-server)"]
+    GATEWAY["Gateway Transports<br/>(Telegram · Slack · Discord · Email)"]
+    CLI["hsm-agent-cli<br/>(headless streaming JSON · ACP)"]
+    SDKS["Client SDKs<br/>(Python · TypeScript · OpenAPI)"]
+  end
+
+  subgraph EDGE["API Edge"]
+    API["hsm_console<br/>(Axum REST · :3847)"]
+    CONTRACT["hsm-api-contract<br/>(shared request/response types)"]
+  end
+
+  subgraph GOV["Authority &amp; Governance — company-os-core"]
+    IDENTITY["Identity &amp; Tenancy<br/>(canonical company_id)"]
+    TASKOS["TaskOS<br/>(companies · goals · tasks · DRIs)"]
+    DELEG["Delegation Policy<br/>(enforce_delegation · expiry)"]
+    ADMIT["Mutation Admission<br/>(handler-owned)"]
+    HITL["HITL Gates<br/>(pause · approve · override)"]
+    RECEIPTS["Receipts &amp; Provenance"]
+    SIG["Ed25519 Event Signatures<br/>(signer registry)"]
+    MODELGOV["Model Governance<br/>(swap-parity gate · cost selector)"]
+  end
+
+  subgraph DISPATCH["Dispatch &amp; Planning"]
+    ATG["ATG Task Graph<br/>(goal_graph · replanner · frontier)"]
+    DAEMON["hsm_daemon<br/>(task polling)"]
+    OUTER["hsm_outer_loop<br/>(worker dispatch)"]
+  end
+
+  subgraph EXEC["Execution Runtime"]
+    LANE["Worker Lane<br/>(company-os-api)"]
+    RUNTIME["TurnRouter → RuntimeSession<br/>(hsm-agent-runtime)"]
+    KERNEL["AgentKernel<br/>(hsm-agent-core)"]
+    WORKER["NativeWorker<br/>(ReAct loop)"]
+    CTX["Context Composer<br/>(hsm-agent-context)"]
+    TOOLS["Tool Registry<br/>(hsm-agent-tools · tool macro)"]
+    TRANSPORT["Tower Transport<br/>(hsm-agent-transport)"]
+    HASHLINE["Governed Edits<br/>(hsm-hashline)"]
+    SANDBOX["Sandbox<br/>(Docker · SRT)"]
+    WASI["WASI Extensions<br/>(hsm-extension-wasi-runtime + SDK)"]
+    VCSB["VCS Broker<br/>(hsm_vcs_broker · CoW workspace clones)"]
+    MUX["Live Sessions<br/>(hsm-session-mux)"]
+  end
+
+  subgraph LANES["Optional Vendor Lanes — gated opt-in"]
+    PROVIDERS["Model Providers<br/>(OpenRouter · Ollama · OpenAI-compat)"]
+    EXECUTOR["Executor Sidecar<br/>(RLM REPL · code-mode)"]
+    SHIM["vendor-cli-shim<br/>(Codex · Claude Code · Gemini · OpenCode)"]
+    CLAUDEH["claude-harness<br/>(vendor-backed execution)"]
+  end
+
+  subgraph STATE["Durable State"]
+    PG[("Postgres<br/>(5 lane URLs · NOINHERIT roles · 340+ migrations)")]
+    EVENTS["Append-only Event Ledgers"]
+    PROJ["Projections<br/>(read-optimized)"]
+    BEADS["Beads Projection<br/>(.beads issue ledger)"]
+    MEMORY["Durable Memory<br/>(hybrid retrieval)"]
+    SKILLS["Skills<br/>(on-disk SKILL.md)"]
+    BLOB["Artifacts / Blob Store"]
+  end
+
+  subgraph QUALITY["Quality &amp; Self-Improvement Loop"]
+    TELEM["Telemetry / Run Events"]
+    EVAL["Eval Packs · hsm_eval · GEPA"]
+    RATCHET["Quality Ratchet<br/>(high-water mark)"]
+    PROMOTE["Promotion Gates"]
+    SI["Self-Improvement Loop<br/>(generate → replay → apply → measure → rollback)"]
+  end
+
+  CONSOLE --> API
+  MCPS --> API
+  GATEWAY --> API
+  CLI --> API
+  SDKS --> API
+  CONTRACT -.->|"typed contracts"| API
+
+  API --> IDENTITY
+  IDENTITY --> TASKOS
+  TASKOS --> ADMIT
+  ADMIT --> DELEG
+  ADMIT --> HITL
+  ADMIT --> RECEIPTS
+  RECEIPTS --> SIG
+
+  TASKOS --> ATG
+  ATG --> DAEMON
+  DAEMON --> OUTER
+  OUTER --> LANE
+
+  LANE --> RUNTIME
+  RUNTIME --> KERNEL
+  KERNEL --> WORKER
+  CTX --> WORKER
+  MEMORY --> CTX
+  SKILLS --> CTX
+  WORKER --> TOOLS
+  TOOLS --> HASHLINE
+  TOOLS --> SANDBOX
+  TOOLS --> WASI
+  TOOLS --> VCSB
+  WORKER --> TRANSPORT
+  TRANSPORT --> PROVIDERS
+  MODELGOV -.->|"model choice"| TRANSPORT
+  WORKER --> MUX
+  MUX -.->|"live stream"| CONSOLE
+
+  LANE -.->|"opt-in"| EXECUTOR
+  LANE -.->|"opt-in"| SHIM
+  LANE -.->|"opt-in"| CLAUDEH
+
+  WORKER --> EVENTS
+  SIG --> EVENTS
+  EVENTS --> PG
+  PG --> PROJ
+  PROJ --> BEADS
+  PROJ -.->|"dashboards"| CONSOLE
+  WORKER --> BLOB
+
+  EVENTS --> TELEM
+  TELEM --> EVAL
+  EVAL --> RATCHET
+  RATCHET --> PROMOTE
+  PROMOTE --> SI
+  SI -.->|"skill injection"| SKILLS
+  PROMOTE -.->|"policy deltas"| GOV
+</pre>
+  </div>
+  <ul class="legend">
+    <li><b>Solid arrow</b> — default execution spine</li>
+    <li><b>Dashed arrow</b> — feedback, streaming, or gated opt-in lane</li>
+    <li><b>Cylinder</b> — durable store of record</li>
+  </ul>
+
+  <h2>2 · User flow — governed task from intent to promoted skill</h2>
+  <p class="caption">One operator request traced end to end: creation, admission, dispatch, the ReAct loop with a HITL pause on a protected mutation, settlement into the ledger, and the quality loop closing back into the system.</p>
+  <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  autonumber
+  actor Op as Operator
+  participant UI as Company Console
+  participant API as hsm_console (:3847)
+  participant GOV as Governance<br/>(identity · delegation · HITL)
+  participant DB as Postgres<br/>(events + projections)
+  participant DSP as hsm_daemon /<br/>outer loop
+  participant W as NativeWorker<br/>(agent runtime)
+  participant T as Tools<br/>(sandbox · hashline · vcs)
+
+  Op->>UI: Create task with goal + company
+  UI->>API: POST task (bearer, company_id)
+  API->>GOV: Resolve identity, delegation, admission
+  GOV-->>API: Admitted — receipt issued
+  API->>DB: Append task_created event (signed)
+  DB-->>UI: Task visible in Work view
+
+  DSP->>DB: Poll ready frontier (ATG)
+  DSP->>W: Dispatch run — context composed<br/>(memory + skills + workspace clone)
+
+  loop ReAct turns
+    W->>T: Tool call (dry-run first on mutations)
+    T-->>W: Result + artifacts
+    W->>DB: Append run events
+    DB-->>UI: Live stream via session-mux
+  end
+
+  W->>GOV: Protected mutation → HITL pause
+  GOV-->>UI: Approval requested
+  Op->>UI: Review diff + evidence, approve
+  UI->>API: Decision (confirm=true)
+  API->>W: Resume with authority
+
+  W->>T: Execute approved mutation
+  T-->>W: Outcome
+  W->>DB: Settle run — receipts, evidence, artifacts
+  DB-->>UI: Projections update<br/>(dashboard · beads · proof)
+
+  Note over DB,W: Quality loop (async): telemetry → eval packs →<br/>ratchet → promotion gates → skill/policy injection
+</pre>
+  </div>
+
+  <p class="caption" style="margin-top:1.4rem">Source: crate and service inventory from <code>crates/</code>, <code>services/</code>, and <code>docs/company-os/COMPLETE_COMPANY_OS.md</code> at branch <code>feat/org-chart-authority-and-project-hierarchy</code>, 2026-08-12.</p>
+</div>

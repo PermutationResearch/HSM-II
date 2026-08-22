@@ -46,6 +46,13 @@ pub enum WorkerFrame {
     ThinkingDelta {
         text: String,
     },
+    /// Provider-owned observation of the model that actually handled the
+    /// turn.  This is advisory only until the Company OS host compares it to
+    /// the immutable admission binding; a contradiction is a hard run
+    /// failure, never a silent provider substitution.
+    ModelObserved {
+        model: String,
+    },
     ToolInputDelta {
         tool_call_id: String,
         partial_json: String,
@@ -310,10 +317,8 @@ mod tests {
     fn frames_serialize_round_trip() {
         let f = frame(
             0,
-            WorkerFrame::ToolRequest {
-                tool_call_id: "c1".into(),
-                tool_name: "search".into(),
-                arguments: serde_json::json!({"q": 1}),
+            WorkerFrame::ModelObserved {
+                model: "claude-opus-5".into(),
             },
         );
         let json = serde_json::to_string(&f).unwrap();

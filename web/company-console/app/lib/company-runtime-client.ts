@@ -1,16 +1,19 @@
 import type { HsmTaskRow } from "@/app/lib/hsm-api-types";
 import { asArray, asObject, type AgentRunRecord } from "@/app/lib/runtime-contract";
+import { isJsonValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonValue } from "@/app/lib/json-value";
 
-type ApiErrorShape = { error?: string };
+type ApiErrorContract = { error?: string };
 
-async function readJson(res: Response): Promise<unknown> {
-  return res.json().catch(() => ({}));
+async function readJson(res: Response): Promise<JsonValue> {
+  const value = await res.json().catch(() => ({}));
+  return isJsonValue(value) ? value : {};
 }
 
-function errorFromJson(json: unknown, fallback: string): string {
+function errorFromJson(json: JsonValue, fallback: string): string {
   const o = asObject(json);
   const e = o?.error;
-  return typeof e === "string" && e.trim() ? e : fallback;
+  return isStringValue(e) && e.trim() ? e : fallback;
 }
 
 export async function getAgentRun(
@@ -24,6 +27,7 @@ export async function getAgentRun(
     throw new Error(errorFromJson(json, res.statusText));
   }
   const o = asObject(json);
+  // SAFETY: the Company OS agent-run endpoint owns this envelope; `asObject` has already rejected non-object JSON at the response boundary.
   return { run: asObject(o?.run) as AgentRunRecord | null };
 }
 
@@ -37,14 +41,15 @@ export async function listCompanyTasks(
     throw new Error(errorFromJson(json, res.statusText));
   }
   const o = asObject(json);
+  // SAFETY: the Company OS tasks endpoint owns this array contract; `asArray` has already rejected non-array JSON at the response boundary.
   return { tasks: asArray(o?.tasks) as HsmTaskRow[] };
 }
 
-export async function patchAgentRun(
+export async function patchAgentRun<T extends object>(
   apiBase: string,
   companyId: string,
   runId: string,
-  patch: Record<string, unknown>,
+  patch: T,
 ): Promise<void> {
   const res = await fetch(`${apiBase}/api/company/companies/${companyId}/agent-runs/${runId}`, {
     method: "PATCH",
@@ -57,11 +62,11 @@ export async function patchAgentRun(
   }
 }
 
-export async function postRunFeedback(
+export async function postRunFeedback<T extends object>(
   apiBase: string,
   companyId: string,
   runId: string,
-  payload: Record<string, unknown>,
+  payload: T,
 ): Promise<{ eventId?: string }> {
   const res = await fetch(`${apiBase}/api/company/companies/${companyId}/agent-runs/${runId}/feedback`, {
     method: "POST",
@@ -74,15 +79,15 @@ export async function postRunFeedback(
   }
   const o = asObject(json);
   const event = asObject(o?.event);
-  return { eventId: typeof event?.id === "string" ? event.id : undefined };
+  return { eventId: isStringValue(event?.id) ? event.id : undefined };
 }
 
-export async function promoteRunFeedbackToTask(
+export async function promoteRunFeedbackToTask<T extends object>(
   apiBase: string,
   companyId: string,
   runId: string,
   eventId: string,
-  payload: Record<string, unknown>,
+  payload: T,
 ): Promise<{ taskId?: string; taskTitle?: string }> {
   const res = await fetch(
     `${apiBase}/api/company/companies/${companyId}/agent-runs/${runId}/feedback/${eventId}/promote-task`,
@@ -99,15 +104,15 @@ export async function promoteRunFeedbackToTask(
   const o = asObject(json);
   const task = asObject(o?.task);
   return {
-    taskId: typeof task?.id === "string" ? task.id : undefined,
-    taskTitle: typeof task?.title === "string" ? task.title : undefined,
+    taskId: isStringValue(task?.id) ? task.id : undefined,
+    taskTitle: isStringValue(task?.title) ? task.title : undefined,
   };
 }
 
-export async function markTaskRequiresHuman(
+export async function markTaskRequiresHuman<T extends object>(
   apiBase: string,
   taskId: string,
-  payload: Record<string, unknown>,
+  payload: T,
 ): Promise<void> {
   const res = await fetch(`${apiBase}/api/company/tasks/${taskId}/requires-human`, {
     method: "POST",
@@ -120,11 +125,11 @@ export async function markTaskRequiresHuman(
   }
 }
 
-export async function postTaskStigmergicNote(
+export async function postTaskStigmergicNote<T extends object>(
   apiBase: string,
   taskId: string,
-  payload: Record<string, unknown>,
-): Promise<{ context_notes?: unknown }> {
+  payload: T,
+): Promise<{ context_notes?: JsonValue }> {
   const res = await fetch(`${apiBase}/api/company/tasks/${taskId}/stigmergic-note`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -138,10 +143,10 @@ export async function postTaskStigmergicNote(
   return { context_notes: o?.context_notes };
 }
 
-export async function createCompanyTask(
+export async function createCompanyTask<T extends object>(
   apiBase: string,
   companyId: string,
-  payload: Record<string, unknown>,
+  payload: T,
 ): Promise<{ taskId?: string }> {
   const res = await fetch(`${apiBase}/api/company/companies/${companyId}/tasks`, {
     method: "POST",
@@ -154,7 +159,7 @@ export async function createCompanyTask(
   }
   const o = asObject(json);
   const task = asObject(o?.task);
-  return { taskId: typeof task?.id === "string" ? task.id : undefined };
+  return { taskId: isStringValue(task?.id) ? task.id : undefined };
 }
 
 export async function callResumeRun(payload: {
@@ -174,14 +179,14 @@ export async function callResumeRun(payload: {
   }
   const o = asObject(json);
   return {
-    run_id: typeof o?.run_id === "string" ? o.run_id : undefined,
-    status: typeof o?.status === "string" ? o.status : undefined,
-    execution_mode: typeof o?.execution_mode === "string" ? o.execution_mode : undefined,
+    run_id: isStringValue(o?.run_id) ? o.run_id : undefined,
+    status: isStringValue(o?.status) ? o.status : undefined,
+    execution_mode: isStringValue(o?.execution_mode) ? o.execution_mode : undefined,
     execution_verified: o?.execution_verified === true,
   };
 }
 
-export function ensureOk(json: unknown): asserts json is { ok: true } & ApiErrorShape {
+export function ensureOk(json: JsonValue): asserts json is { ok: true } & ApiErrorContract {
   const o = asObject(json);
   if (!o || o.ok !== true) {
     throw new Error(errorFromJson(json, "Request failed"));
@@ -213,8 +218,7 @@ export async function callResolveRunInteraction(payload: {
   const o = asObject(json);
   return {
     ok: o?.ok === true,
-    loop_state: typeof o?.loop_state === "string" ? o.loop_state : undefined,
+    loop_state: isStringValue(o?.loop_state) ? o.loop_state : undefined,
     pending_interactions: Array.isArray(o?.pending_interactions) ? o.pending_interactions : undefined,
   };
 }
-

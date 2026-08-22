@@ -1,0 +1,65 @@
+{
+  "schema": "hsm.adapter_lifecycle_proof.v1",
+  "proof_level": "source_and_contract_conformance",
+  "claim_boundary": "This proves advertised lifecycle surfaces are registered, bounded, and wired to their evidence paths. It does not prove credentialed production calls or browserbase network behavior.",
+  "adapters": [
+    {
+      "adapter_id": "vendor_cli:codex",
+      "status": "integration_proven",
+      "evidence": [
+        "manifest_admission",
+        "isolated_process",
+        "mcp_run_correlation",
+        "terminal_settlement",
+        "tool_reentry_idempotency"
+      ]
+    },
+    {
+      "adapter_id": "vendor_cli:claude_code",
+      "status": "integration_proven",
+      "evidence": [
+        "manifest_admission",
+        "isolated_process",
+        "mcp_run_correlation",
+        "terminal_settlement",
+        "steer_capability"
+      ]
+    },
+    {
+      "adapter_id": "vendor_cli:opencode",
+      "status": "integration_proven",
+      "evidence": [
+        "manifest_admission",
+        "isolated_process",
+        "mcp_run_correlation",
+        "terminal_settlement"
+      ]
+    },
+    {
+      "adapter_id": "mcp",
+      "status": "integration_proven",
+      "evidence": [
+        "pinned_initialize",
+        "tool_discovery",
+        "tool_call_result",
+        "stdio_transport",
+        "http_transport"
+      ]
+    },
+    {
+      "adapter_id": "browser",
+      "status": "unit_proven",
+      "evidence": [
+        "explicit_session_identity",
+        "navigation",
+        "form_actions",
+        "screenshot",
+        "download",
+        "close_failure"
+      ],
+      "blockers": [
+        "durable Company OS artifact projection and run-isolated E2E still require a browserbase fixture"
+      ]
+    }
+  ]
+}

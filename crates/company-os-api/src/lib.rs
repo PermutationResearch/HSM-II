@@ -6,10 +6,12 @@
 
 pub mod control_plane;
 pub mod http;
+pub mod operator;
 pub mod orchestration;
 pub mod tasks;
 pub mod worker_events;
 pub mod worker_lane;
+pub mod workflow_selector;
 
 pub use company_os_core as core;
 pub use tasks::*;

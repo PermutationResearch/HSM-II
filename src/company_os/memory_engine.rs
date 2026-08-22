@@ -1453,7 +1453,7 @@ async fn create_and_enqueue(
         super::work_package_governance::SCOPE_MEMORY,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         headers,
         admission,
@@ -1463,6 +1463,23 @@ async fn create_and_enqueue(
     let artifact = create_artifact_job_tx(&mut tx, company_id, &payload)
         .await
         .map_err(|e| ingest_db_err("create_artifact_job", &e))?;
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "memory_artifact_ingest_queued",
+        "memory_artifact",
+        &artifact.id.to_string(),
+        json!({
+            "source_type": &artifact.source_type,
+            "media_type": &artifact.media_type,
+            "provider": &artifact.extraction_provider,
+            "scope": payload.scope,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit()
         .await
         .map_err(|e| ingest_db_err("create_artifact_job", &e))?;
@@ -1752,39 +1769,51 @@ async fn post_retry_artifact(
         super::work_package_governance::SCOPE_MEMORY,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::work_package_governance::SCOPE_MEMORY,
     )
     .await?;
-    let updated = sqlx::query(
+    let updated: Option<Uuid> = sqlx::query_scalar(
         r#"UPDATE memory_artifacts
            SET extraction_status = 'queued',
                last_error = NULL,
                updated_at = NOW()
            WHERE company_id = $1 AND id = $2
-             AND extraction_status IN ('retry_waiting', 'failed', 'dead_letter')"#,
+             AND extraction_status IN ('retry_waiting', 'failed', 'dead_letter')
+           RETURNING id"#,
     )
     .bind(company_id)
     .bind(artifact_id)
-    .execute(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| ingest_db_err("post_retry_artifact", &e))?;
-    if updated.rows_affected() == 0 {
+    let Some(updated_id) = updated else {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "artifact not retryable" })),
         ));
-    }
-    enqueue_artifact_processing(pool.clone(), artifact_id).await;
+    };
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "memory_artifact_retry_queued",
+        "memory_artifact",
+        &updated_id.to_string(),
+        json!({ "artifact_id": updated_id }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": error.to_string() })),
         )
     })?;
+    enqueue_artifact_processing(pool.clone(), artifact_id).await;
     Ok(Json(json!({ "ok": true, "artifact_id": artifact_id })))
 }
 

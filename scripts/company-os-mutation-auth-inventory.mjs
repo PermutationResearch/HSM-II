@@ -15,7 +15,7 @@ const root = resolve(import.meta.dirname, '..')
 // here or it is invisible to every gate below.
 const sourceRoots = [join(root, 'src/company_os'), join(root, 'src/console')]
 
-// The runtime's FIRST gate is `is_company_mutation` (src/company_os/http_api.rs), not
+// The runtime's FIRST gate is `is_company_mutation` (src/company_os/http_ops.rs), not
 // the bypass list further down. A path outside `/api/company/` (and not the runtime
 // chat path) never reaches `admit_company_mutation_guard` at all, so counting it as
 // "holds the central guard across its handler" would be false in both directions.
@@ -53,6 +53,12 @@ function rustFiles(dir) {
     if (entry.isDirectory()) return rustFiles(path)
     return entry.isFile() && entry.name.endsWith('.rs') ? [path] : []
   })
+}
+
+function isTestOnlyRustFile(file) {
+  const path = relative(root, file).replaceAll('\\\\', '/')
+  const name = path.split('/').at(-1)
+  return path.includes('/tests/') || name === 'tests.rs' || name.endsWith('_tests.rs')
 }
 
 function balancedSlice(source, start, open = '(', close = ')') {
@@ -208,24 +214,24 @@ const admissionPreflight = admissionFunctions.get('admit_company_mutation_guard'
 const centralAdmissionRequirements = [
   ['src/console/mod.rs', consoleSource, 'from_fn_with_state('],
   ['src/console/mod.rs', consoleSource, 'require_company_mutation_admission'],
-  ['src/company_os/http_api.rs', admissionSource, 'verify_principal_token_read_only_tx'],
-  ['src/company_os/http_api.rs', admissionSource, 'governance_context_preflight_tx'],
-  ['src/company_os/http_api.rs', admissionSource, 'explicit_company_id(path)'],
-  ['src/company_os/http_api.rs', admissionSource, 'delegation_enforced_tx'],
+  ['src/company_os/http_ops.rs', admissionSource, 'verify_principal_token_read_only_tx'],
+  ['src/company_os/http_ops.rs', admissionSource, 'governance_context_preflight_tx'],
+  ['src/company_os/http_ops.rs', admissionSource, 'explicit_company_id(path)'],
+  ['src/company_os/http_ops.rs', admissionSource, 'delegation_enforced_tx'],
   // Tenant authority must never reach a global route, delegated or not. A wildcard route is
   // admissible only through a separately registered platform principal.
-  ['src/company_os/http_api.rs', admissionSource, 'verified_platform_principal(headers)'],
+  ['src/company_os/http_ops.rs', admissionSource, 'verified_platform_principal(headers)'],
   [
-    'src/company_os/http_api.rs',
+    'src/company_os/http_ops.rs',
     admissionSource,
     'configured platform authority required for global mutation',
   ],
   [
-    'src/company_os/http_api.rs',
+    'src/company_os/http_ops.rs',
     admissionSource,
     'pg_advisory_xact_lock(hashtextextended($1::text, 7046029254386353131))',
   ],
-  ['src/company_os/http_api.rs', admissionSource, 'pg_advisory_xact_lock(-7046029254386353131)'],
+  ['src/company_os/http_ops.rs', admissionSource, 'pg_advisory_xact_lock(-7046029254386353131)'],
 ]
 const missingCentralAdmissionEvidence = centralAdmissionRequirements
   .filter(([, source, evidence]) => !source.includes(evidence))
@@ -255,7 +261,13 @@ for (const [key, entry] of classifications) {
   }
 }
 
-const sourceFiles = sourceRoots.flatMap((dir) => rustFiles(dir))
+// The inventory describes the served runtime. Separate Rust test modules are reachable from the
+// filesystem walk but not from a production build; scanning them can invent mutation routes from
+// Axum fixtures (for example `post(move || ...)`, whose closure keyword was previously reported as
+// a handler named `move`). Inline `#[cfg(test)]` modules are removed by `productionSource` above.
+const sourceFiles = sourceRoots
+  .flatMap((dir) => rustFiles(dir))
+  .filter((file) => !isTestOnlyRustFile(file))
 const sources = new Map(sourceFiles.map((file) => [file, productionSource(readFileSync(file, 'utf8'))]))
 const defsByFile = new Map(sourceFiles.map((file) => [file, functions(sources.get(file))]))
 const functionRefs = new Map()
@@ -355,7 +367,9 @@ for (const file of sourceFiles) {
         ? `${localRouteBindings.get(formattedRouteHead[1]) ?? ''}${formattedRouteHead[2]}`
         : undefined)
       ?? '(dynamic route)'
-    const mutations = [...route.matchAll(/(?:^|[.(,])\s*(post|put|patch|delete)\s*\(\s*([A-Za-z0-9_:]+)/g)]
+    const mutations = [...route.matchAll(
+      /(?:^|[.(,])\s*(?:(?:[A-Za-z0-9_]+)::)*(post|put|patch|delete)\s*\(\s*([A-Za-z0-9_:]+)/g,
+    )]
     for (const match of mutations) {
       const handler = match[2].split('::').at(-1)
       const localHandlerKey = `${file}::${handler}`
@@ -603,6 +617,16 @@ const REVALIDATION_EQUIVALENTS = [
   // Plan materialization's guard: the route's previously inline triple
   // (with its admin exemption) extracted verbatim behind the canonical lock.
   'goal_graph_mutation_guard_tx',
+  // Trace-to-Skill proposal creation and verification use one transaction for
+  // canonical locking, principal resolution, promotion-scope governance,
+  // delegation enforcement, mutation, and receipt. The rerun route deliberately
+  // does not use this helper because external dispatch splits its lifecycle.
+  'trace_mutation_guard_tx',
+  // Runtime mesh dispatch uses the same transaction for its authority guard,
+  // task/daemon mutation, and authenticated receipt. Internal system dispatches
+  // retain their explicit internal authority mode; request principals must carry
+  // an effective tasks-scope delegation when the tenant enforces delegation.
+  'runtime_mesh_dispatch_guard_tx',
 ]
 
 // D1 (decision doc claudedocs/ZWZY_ADMISSION_RATCHET_DECISIONS.md, operator-approved):
@@ -673,12 +697,27 @@ const REVALIDATION_CLASSES = [
     // require an ACTIVE owner/admin row — the role check is the model. They are
     // listed separately (not collapsed) so that weakening either one is reported
     // against the helper that actually changed.
-    helpers: ['require_company_admin', 'require_admin_tx'],
+    helpers: [
+      'require_company_admin',
+      'require_admin_tx',
+      'require_policy_admin_tx',
+      'signing_key_admin_guard_tx',
+      'work_package_admin_principal_tx',
+    ],
     requires: [
       /resolve_admin_principal_tx\s*\(/,
       /lower\(role\) IN \('owner','admin'\)/,
     ],
-    describe: 'admin principal resolution plus an active owner/admin role check',
+      describe: 'admin principal resolution plus an active owner/admin role check',
+  },
+  {
+    name: 'lifecycle-authority',
+    helpers: ['work_package_lifecycle_guard_tx'],
+    requires: [
+      /resolve_admin_principal_tx\s*\(/,
+      /lower\(role\) IN \('owner','admin'\)/,
+    ],
+    describe: 'self-service lifecycle identity or active owner/admin authority',
   },
   {
     name: 'agent-principal',
@@ -860,7 +899,7 @@ for (const [name, fn] of workPackageFunctions) {
   }
 }
 
-// DISCOVERED locking helpers, reported rather than enforced.
+// DISCOVERED locking helpers, reviewed fail-closed.
 //
 // `lockingHelpers` above is built from REVALIDATION_EQUIVALENTS, a hand-maintained
 // name list, so a NEW shared guard that takes the authority lock is invisible to the
@@ -871,9 +910,9 @@ for (const [name, fn] of workPackageFunctions) {
 // This scans every production function for one that reaches
 // `lock_mutation_authority_tx` directly, and reports which of them the name list
 // does not know about. It is NOT wired into `callsLockingHelper`: crediting them
-// was tried, and it produced 5 deadlock-invariant errors — post_ack, post_member,
-// post_message, post_wake and post_webhook_trigger_deliver all reach one of these
-// guards without being in the handler-owned registry. Registering those five is
+// was tried, and it exposed four deadlock-invariant errors — post_ack, post_member,
+// post_message and post_wake reached one of these guards without being in the
+// handler-owned registry. Registering those four is
 // the actual next step, and it is a deliberate migration rather than a flag flip.
 //
 // An estimator that predicted the impact was tried and removed: it reported 0
@@ -881,11 +920,52 @@ for (const [name, fn] of workPackageFunctions) {
 // delegates in ways the estimate did not reproduce. A number that is wrong in the
 // safe-looking direction is worse than no number, so the honest measurement is to
 // flip the credit locally and read the errors.
-const discoveredLockingHelpers = new Set()
+const discoveredLockingHelperSites = new Map()
 for (const file of sourceFiles) {
   for (const [name, fn] of functions(productionSource(readFileSync(file, 'utf8')))) {
-    if (/\block_mutation_authority_tx\s*\(/.test(fn.body)) discoveredLockingHelpers.add(name)
+    if (/\block_mutation_authority_tx\s*\(/.test(fn.body)) {
+      const sites = discoveredLockingHelperSites.get(name) ?? []
+      sites.push(relative(root, file))
+      discoveredLockingHelperSites.set(name, sites)
+    }
   }
+}
+const discoveredLockingHelpers = new Set(discoveredLockingHelperSites.keys())
+// Each entry pins the complete source location set. A new helper, a renamed
+// helper, or another same-named implementation fails `--check` until its
+// authority model and lock lifetime are reviewed. `begin_write` deliberately
+// has two reviewed implementations.
+const REVIEWED_LOCKING_HELPER_SITES = new Map([
+  ['admit_apply_proposal', ['src/company_os/self_improvement.rs']],
+  ['admit_call_tool', ['src/company_os/tool_catalog.rs']],
+  ['admit_manual_trigger_delivery', ['src/company_os/trigger_delivery.rs']],
+  ['admit_review_annotation_mutation', ['src/company_os/review_artifacts.rs']],
+  ['admitted_task_company_context', ['src/company_os/http_worker.rs']],
+  ['apply_proposal_core', ['src/company_os/self_improvement.rs']],
+  ['authorize_agent_lifecycle_tx', ['src/company_os/agents.rs']],
+  ['begin_write', [
+    'src/company_os/workflow_definitions.rs',
+    'src/company_os/workflow_frames.rs',
+  ]],
+  ['create_and_enqueue', ['src/company_os/memory_engine.rs']],
+  ['decide_experiment', ['src/company_os/promotion_registry.rs']],
+  ['dispatch_external_wake_with_admission', ['src/company_os/external_adapter.rs']],
+  ['post_task_run_telemetry_inner', ['src/company_os/http_worker.rs']],
+  ['record_execution_receipt', ['src/company_os/governed_analytics.rs']],
+  ['record_override_inner', ['src/company_os/hitl_scheduler.rs']],
+  ['runner_event', ['src/company_os/external_adapter.rs']],
+  ['trace_rerun_admission_tx', ['src/company_os/trace_skill_promotion.rs']],
+])
+for (const [name, expectedSites] of REVIEWED_LOCKING_HELPER_SITES) {
+  const actualSites = [...(discoveredLockingHelperSites.get(name) ?? [])].sort()
+  const expected = [...expectedSites].sort()
+  if (JSON.stringify(actualSites) !== JSON.stringify(expected)) {
+    classificationErrors.push(
+      `reviewed locking helper sites changed for ${name}: expected ${expected.join(', ')}, `
+      + `got ${actualSites.join(', ') || '<none>'}`,
+    )
+  }
+  if (actualSites.length > 0) lockingHelpers.add(name)
 }
 // Route handlers are excluded: a handler-owned route takes the lock itself by
 // design, and the registry already binds it. What matters here is a SHARED
@@ -1004,6 +1084,9 @@ const guardBypassed = (path) =>
   || path === '/api/company/companies'
   || path === '/api/company/import'
   || path === '/api/company/onboarding/apply'
+  || path === '/api/company/onboarding/draft'
+  || path === '/api/company/passports'
+  || path.startsWith('/api/company/passports/')
   || path === '/api/company/task-handoffs/actions/verify'
   || path.startsWith('/api/company/webhooks/triggers/')
   || (path.includes('/runtime/daemons/')
@@ -1015,6 +1098,7 @@ const guardBypassed = (path) =>
 // route wrongly counted as still-guarded or wrongly counted as safe. Pin it to the literals.
 const EXPECTED_BYPASS_LITERALS = [
   '/api/company/companies', '/api/company/import', '/api/company/onboarding/apply',
+  '/api/company/onboarding/draft', '/api/company/passports', '/api/company/passports/', '/evidence',
   '/api/company/task-handoffs/actions/verify', '/api/company/webhooks/triggers/',
   '/runtime/daemons/', '/heartbeat', '/deregister', '/runtime/daemons/register',
   '/beads/outbox/', '/begin', '/observe', '/reconcile',
@@ -1096,6 +1180,10 @@ const output = {
   },
   classification_errors: classificationErrors,
   undiscovered_locking_helpers: undiscoveredLockingHelpers,
+  reviewed_locking_helpers: [...REVIEWED_LOCKING_HELPER_SITES].map(([name, sites]) => ({
+    name,
+    sites,
+  })),
   classified_exceptions: classifiedExceptions,
   review_required: reviewRequired,
   // The membership behind `guard_held_across_handler`, not just its size. The
@@ -1140,6 +1228,10 @@ const renderedOutput = process.argv.includes('--summary')
     }
   : output
 process.stdout.write(`${JSON.stringify(renderedOutput, null, 2)}\n`)
-if (process.argv.includes('--check') && (reviewRequired.length > 0 || classificationErrors.length > 0)) {
+if (process.argv.includes('--check') && (
+  reviewRequired.length > 0
+  || classificationErrors.length > 0
+  || undiscoveredLockingHelpers.length > 0
+)) {
   process.exitCode = 1
 }

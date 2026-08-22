@@ -1,4 +1,10 @@
 import { companyOsUrl } from "@/app/lib/company-api-url";
+import {
+  isJsonNumber,
+  isJsonObject,
+  isJsonString,
+  type JsonValue,
+} from "@/app/lib/json-value";
 
 /** One row of the strategic-domain alignment table (YC-Bench “RAT” — domain risk/alignment signals). */
 export type YcBenchDomainScore = {
@@ -40,47 +46,44 @@ export type FetchYcBenchProfileResult =
 
 const MAX_VISION_CHARS = 14_000;
 
-function parseDomainScore(raw: unknown): YcBenchDomainScore | null {
-  if (!raw || typeof raw !== "object") return null;
-  const o = raw as Record<string, unknown>;
-  const domain = typeof o.domain === "string" ? o.domain : "";
-  const scoreRaw = o.score;
+function parseDomainScore(raw: JsonValue): YcBenchDomainScore | null {
+  if (!isJsonObject(raw)) return null;
+  const domain = isJsonString(raw.domain) ? raw.domain : "";
+  const scoreRaw = raw.score;
   const score =
-    typeof scoreRaw === "number"
+    isJsonNumber(scoreRaw)
       ? scoreRaw
-      : typeof scoreRaw === "string"
+      : isJsonString(scoreRaw)
         ? Number.parseFloat(scoreRaw)
-        : Number(scoreRaw);
-  const matched_terms = Array.isArray(o.matched_terms)
-    ? o.matched_terms.filter((t): t is string => typeof t === "string")
+        : Number.NaN;
+  const matched_terms = Array.isArray(raw.matched_terms)
+    ? raw.matched_terms.filter(isJsonString)
     : [];
-  const evidence = Array.isArray(o.evidence) ? o.evidence.filter((t): t is string => typeof t === "string") : [];
+  const evidence = Array.isArray(raw.evidence) ? raw.evidence.filter(isJsonString) : [];
   if (!domain || Number.isNaN(score)) return null;
   return { domain, score, matched_terms, evidence };
 }
 
-function parseAgentHint(raw: unknown): YcBenchAgentHint | null {
-  if (!raw || typeof raw !== "object") return null;
-  const o = raw as Record<string, unknown>;
-  const id = typeof o.id === "string" ? o.id : "";
-  const display_name = typeof o.display_name === "string" ? o.display_name : "";
-  const role = typeof o.role === "string" ? o.role : "";
-  const matched_domains = Array.isArray(o.matched_domains)
-    ? o.matched_domains.filter((t): t is string => typeof t === "string")
+function parseAgentHint(raw: JsonValue): YcBenchAgentHint | null {
+  if (!isJsonObject(raw)) return null;
+  const id = isJsonString(raw.id) ? raw.id : "";
+  const display_name = isJsonString(raw.display_name) ? raw.display_name : "";
+  const role = isJsonString(raw.role) ? raw.role : "";
+  const matched_domains = Array.isArray(raw.matched_domains)
+    ? raw.matched_domains.filter(isJsonString)
     : [];
   if (!display_name && !id) return null;
   return { id, display_name, role, matched_domains };
 }
 
-function parseSource(raw: unknown): YcBenchProfileSource {
-  if (!raw || typeof raw !== "object") {
+function parseSource(raw: JsonValue | undefined): YcBenchProfileSource {
+  if (raw === undefined || !isJsonObject(raw)) {
     return { agent_count: 0, skill_count: 0, has_context_markdown: false };
   }
-  const o = raw as Record<string, unknown>;
   return {
-    agent_count: typeof o.agent_count === "number" ? o.agent_count : Number(o.agent_count) || 0,
-    skill_count: typeof o.skill_count === "number" ? o.skill_count : Number(o.skill_count) || 0,
-    has_context_markdown: Boolean(o.has_context_markdown),
+    agent_count: isJsonNumber(raw.agent_count) ? raw.agent_count : 0,
+    skill_count: isJsonNumber(raw.skill_count) ? raw.skill_count : 0,
+    has_context_markdown: raw.has_context_markdown === true,
   };
 }
 
@@ -94,41 +97,31 @@ export async function fetchCompanyYcBenchProfile(
 ): Promise<FetchYcBenchProfileResult> {
   const url = companyOsUrl(apiBase, `/api/company/companies/${companyId}/yc-bench-profile`);
   const r = await fetch(url);
-  const j = (await r.json().catch(() => ({}))) as {
-    error?: string;
-    profile?: {
-      strategy_summary?: string;
-      controller_prompt?: string;
-      top_domains?: unknown;
-      domain_scores?: unknown;
-      source?: unknown;
-      agent_hints?: unknown;
-      imported_skills?: unknown;
-    };
-  };
+  const payload: JsonValue = await r.json().catch(() => ({}));
+  const j = isJsonObject(payload) ? payload : {};
   if (!r.ok) {
-    return { ok: false, status: r.status, error: typeof j.error === "string" ? j.error : r.statusText };
+    return { ok: false, status: r.status, error: isJsonString(j.error) ? j.error : r.statusText };
   }
   const p = j.profile;
-  if (!p) {
+  if (!p || !isJsonObject(p)) {
     return { ok: false, status: r.status, error: "response missing profile" };
   }
   const rawScores = Array.isArray(p.domain_scores) ? p.domain_scores : [];
   const domain_scores = rawScores.map(parseDomainScore).filter((x): x is YcBenchDomainScore => x != null);
   const top_domains = Array.isArray(p.top_domains)
-    ? p.top_domains.filter((t): t is string => typeof t === "string")
+    ? p.top_domains.filter(isJsonString)
     : [];
   const rawHints = Array.isArray(p.agent_hints) ? p.agent_hints : [];
   const agent_hints = rawHints.map(parseAgentHint).filter((x): x is YcBenchAgentHint => x != null);
   const imported_skills = Array.isArray(p.imported_skills)
-    ? p.imported_skills.filter((t): t is string => typeof t === "string")
+    ? p.imported_skills.filter(isJsonString)
     : [];
   const source = parseSource(p.source);
   return {
     ok: true,
     profile: {
-      strategy_summary: typeof p.strategy_summary === "string" ? p.strategy_summary : "",
-      controller_prompt: typeof p.controller_prompt === "string" ? p.controller_prompt : "",
+      strategy_summary: isJsonString(p.strategy_summary) ? p.strategy_summary : "",
+      controller_prompt: isJsonString(p.controller_prompt) ? p.controller_prompt : "",
       top_domains,
       domain_scores,
       source,

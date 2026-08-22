@@ -241,7 +241,7 @@ async fn evaluate_contract(
         super::work_package_governance::SCOPE_WORKFLOW,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -401,7 +401,7 @@ async fn evaluate_contract(
     // Record violations if any
     if !violations.is_empty() {
         for v in &violations {
-            let _ = sqlx::query(
+            sqlx::query(
                 r#"INSERT INTO company_workflow_contract_violations
                    (workflow_id, company_id, violation_kind, violation_ref, description, severity, action_taken, context)
                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"#,
@@ -420,7 +420,8 @@ async fn evaluate_contract(
                 "tool_call_count": wf.tool_call_count,
             }))
             .execute(&mut *tx)
-            .await;
+            .await
+            .map_err(db_err)?;
         }
     }
 
@@ -443,6 +444,26 @@ async fn evaluate_contract(
             tool_allowed,
         },
     };
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "workflow_contract_evaluated",
+        "workflow_state",
+        &workflow_id.to_string(),
+        json!({
+            "contract_valid": eval.contract_valid,
+            "should_abort": eval.should_abort,
+            "should_pause": eval.should_pause,
+            "violation_count": eval.violations.len(),
+            "constraints_ok": eval.constraints_ok,
+            "proposed_action_kind": body.proposed_action_kind.as_deref(),
+            "proposed_tool": body.proposed_tool.as_deref(),
+        }),
+        &governance,
+    )
+    .await?;
 
     tx.commit().await.map_err(|error| {
         (
@@ -529,17 +550,18 @@ async fn record_violation(
         super::work_package_governance::SCOPE_WORKFLOW,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::work_package_governance::SCOPE_WORKFLOW,
     )
     .await?;
-    sqlx::query(
+    let violation_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_workflow_contract_violations
            (workflow_id, company_id, violation_kind, violation_ref, description, severity, action_taken, context)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           RETURNING id"#,
     )
     .bind(workflow_id)
     .bind(company_id)
@@ -549,7 +571,7 @@ async fn record_violation(
     .bind(&body.severity)
     .bind(&body.action_taken)
     .bind(sqlx::types::Json(&body.context))
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
 
@@ -568,6 +590,24 @@ async fn record_violation(
         .execute(&mut *tx)
         .await;
     }
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "workflow_contract_violation_recorded",
+        "workflow_contract_violation",
+        &violation_id.to_string(),
+        json!({
+            "workflow_id": workflow_id,
+            "violation_kind": &body.violation_kind,
+            "violation_ref": &body.violation_ref,
+            "severity": &body.severity,
+            "action_taken": &body.action_taken,
+        }),
+        &governance,
+    )
+    .await?;
 
     tx.commit().await.map_err(|error| {
         (
@@ -605,7 +645,7 @@ async fn resolve_violation(
         super::work_package_governance::SCOPE_WORKFLOW,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -631,6 +671,22 @@ async fn resolve_violation(
     if affected == 0 {
         return Err(not_found("violation not found or already resolved"));
     }
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "workflow_contract_violation_resolved",
+        "workflow_contract_violation",
+        &violation_id.to_string(),
+        json!({
+            "workflow_id": workflow_id,
+            "resolved_by": &body.resolved_by,
+            "notes": &body.notes,
+        }),
+        &governance,
+    )
+    .await?;
 
     tx.commit().await.map_err(|error| {
         (

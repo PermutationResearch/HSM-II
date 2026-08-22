@@ -4,9 +4,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { repoRootFromCwd, resolveMetaHarnessPython } from "@/app/lib/meta-harness-python";
+import { isBooleanValue } from "@/app/lib/json-value";
 
 const LOCAL_PROCESS_CONFIRM_HEADER = "x-company-os-operator-confirm";
 const LOCAL_PROCESS_CONFIRM_VALUE = "run-local-process";
+
+export type KpiValue = boolean | number | string | string[] | null;
+export type KpiMap = { [key: string]: KpiValue };
 
 function isLocalHost(host: string | null): boolean {
   const hostname = (host ?? "").split(":")[0]?.toLowerCase();
@@ -47,9 +51,11 @@ function packToYaml(pack: PackConfig): string {
       .join("\n");
 
   const strVal = (v: string) =>
-    /[:#\[\]{},|>&!%@`]/.test(v) || v.includes("\n") ? `"${v.replace(/"/g, '\\"')}"` : v;
+    /[:#{},|>&!%@`]/.test(v) || v.includes("[") || v.includes("]") || v.includes("\n")
+      ? `"${v.replace(/"/g, '\\"')}"`
+      : v;
 
-  const kpiBlock = (kpis: Record<string, unknown>): string => {
+  const kpiBlock = (kpis: KpiMap): string => {
     const lines: string[] = [];
     for (const [k, v] of Object.entries(kpis)) {
       if (v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0))
@@ -57,7 +63,7 @@ function packToYaml(pack: PackConfig): string {
       if (Array.isArray(v)) {
         lines.push(`${k}:`);
         v.forEach((item) => lines.push(`  - ${strVal(String(item))}`));
-      } else if (typeof v === "boolean") {
+      } else if (isBooleanValue(v)) {
         lines.push(`${k}: ${v}`);
       } else {
         lines.push(`${k}: ${strVal(String(v))}`);
@@ -210,7 +216,7 @@ export interface EvalTask {
   prompt: string;
   scorer: Scorer;
   weight: number;
-  kpis: Record<string, unknown>;
+  kpis: KpiMap;
 }
 
 export interface PackConfig {

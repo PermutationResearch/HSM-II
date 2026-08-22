@@ -180,4 +180,55 @@ The correction slice was checked with:
 - HTML audit-link/structural tag check — passed.
 - `bash scripts/agent-red-squigglies.sh` — completed with one warning caused by unrelated onboarding/public-front-door changes already present in the shared dirty tree.
 
-No runtime behavior changed: the only Rust edit corrects a contract comment. No Rust, SQLx, or browser product suite is claimed as fresh verification, and the onboarding browser smoke suggested by the unrelated red-squiggle warning was not run.
+For the original audit/correction slice, no runtime behavior changed: the only Rust edit corrected a contract comment. No Rust, SQLx, or browser product suite is claimed as fresh verification for that original slice, and the onboarding browser smoke suggested by the unrelated red-squiggle warning was not run.
+
+## Remediation progress after the audit
+
+`hsm-w0g` was corrected and re-closed on 2026-08-08. Forward migration
+`20260808100000__worker_dispatch_lifecycle_receipt_transitions.sql` preserves the applied
+migration checksum while changing the receipt ledger from one row per run to one row per
+run/action. Reconciliation now uses one captured timestamp, appends a stale-cancellation
+action receipt before changing a delayed run from `running` to `cancelled`, and remains
+idempotent on subsequent replay.
+
+Fresh focused evidence for that remediation:
+
+- `delayed_retry_appends_truthful_stale_cancellation_receipt` — 1 passed, 0 failed;
+- complete `worker_dispatch_lifecycle_tests` module — 3 passed, 0 failed;
+- `git diff --check` — passed;
+- Beads drift — zero critical findings; ranking consistency — `ok: true`;
+- shared-tree doctor — zero fatal findings. It warned that the new migration was untracked
+  before commit and retained the unrelated default-branch workflow warning.
+
+The first sandboxed test attempt failed because `sccache` was not permitted. The first
+full-permission attempt compiled but all three tests failed before setup because
+`DATABASE_URL` was absent. The successful runs used the repository's local PostgreSQL test
+database. Pre-existing compiler warnings in unrelated modules remain visible in the test
+output.
+
+`hsm-vmuz` was also corrected and re-closed on 2026-08-08. The provenance checker no
+longer treats absent source, a non-Git source directory, or a repository without `origin` as
+successful evidence. Each environment now refuses pending versions unless the existing exact
+version allowlist names them. No new database role, middleware, or general security layer was
+added. The focused `company-os-core` migration-provenance suite passed 14/14.
+
+The Claude/CNO closure sweep also completed three independently verifiable follow-ups:
+
+- `hsm-hmd` re-closed after the runtime-grants check covered all 268 live tables and verified
+  the exact legacy table/column privilege digest without adding another authorization layer;
+- `hsm-7pr8` closed after live role inspection plus the privileged-role guard suite (7/7) and
+  serialized VCS backend suite (53/53) proved the narrowed authority boundary;
+- `hsm-lol` closed after its signed tenant transaction, server-issued confirmation nonce,
+  economics-report append-only migration, grounding fixes, volume case, and digest comment were
+  all tracked and clean. Fresh local PostgreSQL evidence passed 79/79 focused tests: 5 Scenario
+  Lab economics, 73 workflow-economics, and one append-only report regression.
+
+The first `hsm-lol` run was sandbox-blocked before database setup (`Operation not permitted`);
+the permissioned rerun produced the behavioral result above. The test artifact was built after
+the scoped sources, but a fresh relink is currently blocked by unrelated untracked
+`candidate_effect.rs` work that calls a missing `execute_shadow_plan`; no fresh-compilation claim
+is made for `hsm-lol`.
+
+The other reopened Beads (`hsm-agent-flywheel-operator-rollout-bat.1` and
+`hsm-lcm-frontier-compaction-08o5`) remain open; these remediations do not weaken or bypass
+their acceptance evidence.

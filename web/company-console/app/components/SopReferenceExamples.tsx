@@ -20,11 +20,11 @@ function downloadJson(ex: SopExampleDocument) {
   URL.revokeObjectURL(a.href);
 }
 
-const actorLabel: Record<string, string> = {
+const actorLabel = {
   ai: "Automated",
   human: "Manual",
   both: "Assisted",
-};
+} satisfies Record<string, string>;
 
 function SopExampleBody({
   ex,

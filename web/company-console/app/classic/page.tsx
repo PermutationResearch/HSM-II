@@ -42,11 +42,12 @@ import { TrailGraphView, type GraphLink, type GraphNode, type TrailGraphPayload 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { useCompaniesShCatalog, type CompaniesShItem } from "../../ui/src/hooks/useCompaniesShCatalog";
 import { WorkspaceSidebar, type WorkspaceConsoleView } from "../../ui/src/components/WorkspaceSidebar";
-import { Dashboard, type DashboardDrillDown, type DashboardDrillQueueView } from "../../ui/src/pages/Dashboard";
+import { Dashboard, type DashboardDrillDown } from "../../ui/src/pages/Dashboard";
 import { getConsoleApiBase } from "../lib/console-api-base";
 import { createFromCatalogItem } from "../lib/create-from-catalog";
 import { OPERATOR_ETHOS } from "../lib/operator-ethos-copy";
 import { cn } from "../lib/utils";
+import { isJsonValue, isRecordValue, isStringValue, type JsonObject, type JsonValue } from "../lib/json-value";
 
 type CoWorkspaceTab = "inbox" | "tasks" | "packs" | "sops" | "team" | "advanced";
 
@@ -63,13 +64,14 @@ function companyTabForDashboardDrill(d: DashboardDrillDown): CoWorkspaceTab {
   if (d.type === "spend") return "advanced";
   if (d.type === "inbox") return "inbox";
   if (d.type === "queue") {
-    const v = d.view as DashboardDrillQueueView;
+    // SAFETY: dashboard queue drills are emitted from the closed DashboardDrillDown contract.
+    const v = d.view;
     if (v === "waiting_admin" || v === "pending_approvals" || v === "blocked") return "inbox";
   }
   return "tasks";
 }
 
-function downloadJson(filename: string, data: unknown) {
+function downloadJson(filename: string, data: JsonValue) {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -79,7 +81,7 @@ function downloadJson(filename: string, data: unknown) {
 }
 
 
-type TrailResp = { lines: Record<string, unknown>[]; path: string };
+type TrailResp = { lines: JsonObject[]; path: string };
 type Stats = {
   home: string;
   trail_lines: number;
@@ -100,21 +102,15 @@ type MemoryFilesResp = {
   files: { path: string; snippet: string }[];
 };
 
-type AutoDreamResp = Record<string, unknown>;
+type AutoDreamResp = JsonObject;
+type NewTaskRequest = {
+  title: string;
+  specification?: string;
+  project_id?: string;
+  workspace_attachment_paths?: string[];
+};
 
-type NavId =
-  | "dash"
-  | "onboard"
-  | "company"
-  | "command"
-  | "quality"
-  | "trail"
-  | "memory"
-  | "graph"
-  | "search"
-  | "email"
-  | "marketplace"
-  | "sops";
+type NavId = WorkspaceConsoleView;
 
 type CompanyRow = {
   id: string;
@@ -190,6 +186,45 @@ type PolicyRule = {
   decision_mode: "auto" | "admin_required" | "blocked" | string;
 };
 type BootstrapSecret = { principal: string; principalToken: string; companyId: string; tokenId?: string; expiresAt?: string | null };
+type CompanyCreateResponse = {
+  company?: { id?: string };
+  bootstrap?: {
+    governance?: {
+      owner_principal?: string;
+      principal_token?: string;
+      token_id?: string;
+      expires_at?: string | null;
+    };
+  };
+};
+
+function apiError(value: JsonValue | undefined, fallback: string): string {
+  const object = isRecordValue(value) ? value : null;
+  return isStringValue(object?.error) ? object.error : fallback;
+}
+
+function parseCompanyCreateResponse(value: JsonValue | undefined): CompanyCreateResponse {
+  const object = isRecordValue(value) ? value : {};
+  const company = isRecordValue(object.company) ? object.company : null;
+  const bootstrap = isRecordValue(object.bootstrap) ? object.bootstrap : null;
+  const governance = bootstrap && isRecordValue(bootstrap.governance) ? bootstrap.governance : null;
+  return {
+    company: company && isStringValue(company.id) ? { id: company.id } : undefined,
+    bootstrap: governance
+      ? {
+          governance: {
+            owner_principal: isStringValue(governance.owner_principal) ? governance.owner_principal : undefined,
+            principal_token: isStringValue(governance.principal_token) ? governance.principal_token : undefined,
+            token_id: isStringValue(governance.token_id) ? governance.token_id : undefined,
+            expires_at:
+              isStringValue(governance.expires_at) || governance.expires_at === null
+                ? governance.expires_at
+                : undefined,
+          },
+        }
+      : undefined,
+  };
+}
 
 export default function ConsolePage() {
   const api = useMemo(() => getConsoleApiBase(), []);
@@ -335,8 +370,10 @@ export default function ConsolePage() {
       setTrailGraph(g);
       setMemoryFiles(mem);
       setAutodream(ad);
+      // SAFETY: the hypergraph endpoint owns this response shape; path is checked before use.
       setHyperFileGraph(hg?.path ? { path: hg.path as string, graph: (hg.graph ?? {}) as { nodes?: GraphNode[]; links?: GraphLink[] } } : null);
-      if (hg?.hint && !hg?.path) setHyperHint(hg.hint as string);
+      // SAFETY: the same endpoint contract provides a textual hint when no graph path exists.
+      if (isStringValue(hg?.hint) && !hg?.path) setHyperHint(hg.hint);
       else setHyperHint(null);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -377,12 +414,13 @@ export default function ConsolePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text, simple: emailSimple }),
       });
+      // SAFETY: this route is the server-owned email-draft contract and its response is consumed only after fetch completes.
       const j = (await r.json()) as { ok?: boolean; draft?: string; error?: string };
       if (!r.ok) {
         setEmailApiErr(j.error ?? `HTTP ${r.status}`);
         return;
       }
-      if (j.ok && typeof j.draft === "string") {
+      if (j.ok && isStringValue(j.draft)) {
         setEmailDraft(j.draft);
       } else {
         setEmailApiErr(j.error ?? "Draft failed");
@@ -398,6 +436,7 @@ export default function ConsolePage() {
     async (selOverride?: string | null) => {
       setCoErr(null);
       try {
+        // SAFETY: the Company OS health route owns this stable response contract.
         const h = await fetch(`${api}/api/company/health`).then((r) => r.json() as Promise<CoHealth>);
         setCoHealth(h);
         if (!h.postgres_configured) {
@@ -414,6 +453,7 @@ export default function ConsolePage() {
         }
         const list = await fetch(`${api}/api/company/companies`).then((r) => {
           if (!r.ok) throw new Error(`companies ${r.status}`);
+          // SAFETY: the Company OS companies route owns this stable response contract.
           return r.json() as Promise<{ companies: CompanyRow[] }>;
         });
         setCoCompanies(list.companies ?? []);
@@ -423,36 +463,47 @@ export default function ConsolePage() {
           const [g, proj, t, ag, gov, sp, pr, q] = await Promise.all([
             fetch(`${api}/api/company/companies/${cid}/goals`).then((r) => {
               if (!r.ok) throw new Error(`goals ${r.status}`);
+              // SAFETY: the Company OS goals route owns this stable response contract.
               return r.json() as Promise<{ goals: GoalRowUi[] }>;
             }),
             fetch(`${api}/api/company/companies/${cid}/projects`).then(async (r) => {
               // Older hsm_console builds or routing glitches may 404; keep the rest of Company OS usable.
-              if (r.status === 404) return { projects: [] as ProjectRowUi[] };
+              if (r.status === 404) {
+                const emptyProjects: ProjectRowUi[] = [];
+                return { projects: emptyProjects };
+              }
               if (!r.ok) throw new Error(`projects ${r.status}`);
+              // SAFETY: the Company OS projects route owns this stable response contract.
               return r.json() as Promise<{ projects: ProjectRowUi[] }>;
             }),
             fetch(`${api}/api/company/companies/${cid}/tasks`).then((r) => {
               if (!r.ok) throw new Error(`tasks ${r.status}`);
+              // SAFETY: the Company OS tasks route owns this stable response contract.
               return r.json() as Promise<{ tasks: TaskRow[] }>;
             }),
             fetch(`${api}/api/company/companies/${cid}/agents`).then((r) => {
               if (!r.ok) throw new Error(`agents ${r.status}`);
+              // SAFETY: the Company OS agents route owns this stable response contract.
               return r.json() as Promise<{ agents: CoAgentRow[] }>;
             }),
             fetch(`${api}/api/company/companies/${cid}/governance/events`).then((r) => {
               if (!r.ok) throw new Error(`gov ${r.status}`);
+              // SAFETY: the Company OS governance route owns this stable response contract.
               return r.json() as Promise<{ events: GovEvent[] }>;
             }),
             fetch(`${api}/api/company/companies/${cid}/spend/summary`).then((r) => {
               if (!r.ok) throw new Error(`spend ${r.status}`);
+              // SAFETY: the Company OS spend route owns this stable response contract.
               return r.json() as Promise<SpendSummary>;
             }),
             fetch(`${api}/api/company/companies/${cid}/policies/rules`).then((r) => {
               if (!r.ok) throw new Error(`policy rules ${r.status}`);
+              // SAFETY: the Company OS policy route owns this stable response contract.
               return r.json() as Promise<{ rules: PolicyRule[] }>;
             }),
             fetch(`${api}/api/company/companies/${cid}/tasks/queue?view=${coQueueView}`).then((r) => {
               if (!r.ok) throw new Error(`queue ${r.status}`);
+              // SAFETY: the Company OS queue route owns this stable response contract.
               return r.json() as Promise<{ tasks: TaskRow[] }>;
             }),
           ]);
@@ -560,6 +611,7 @@ export default function ConsolePage() {
       if (!coSel) return;
       const v = viewOverride ?? coQueueView;
       const r = await fetch(`${api}/api/company/companies/${coSel}/tasks/queue?view=${v}`);
+      // SAFETY: the Company OS queue route owns this stable response contract.
       const j = (await r.json()) as { tasks?: TaskRow[]; error?: string };
       if (!r.ok) throw new Error(j.error ?? `queue ${r.status}`);
       setCoQueueTasks(j.tasks ?? []);
@@ -591,7 +643,8 @@ export default function ConsolePage() {
           await q("human_inbox");
           return;
         case "queue":
-          await q(d.view as QueueView);
+          // SAFETY: queue dashboard drills use the closed QueueView vocabulary.
+          await q(d.view);
           return;
         case "task":
           await q("all");
@@ -720,6 +773,7 @@ export default function ConsolePage() {
       setCoErr(null);
       try {
         const r = await fetch(`${api}/api/company/companies/${coSel}/agents/${registryAgentId}`, { method: "DELETE" });
+        // SAFETY: the delete-agent route owns this error envelope.
         const j = (await r.json()) as { error?: string };
         if (!r.ok) throw new Error(j.error ?? r.statusText);
         setFocusAgentPersona((cur) => (cur === personaId ? null : cur));
@@ -757,8 +811,9 @@ export default function ConsolePage() {
         let msg: string | undefined;
         if (raw.trim()) {
           try {
-            const j = JSON.parse(raw) as { error?: string; ok?: boolean };
-            msg = j.error;
+            // SAFETY: the delete response is an owned JSON error envelope when parsing succeeds.
+            const j = JSON.parse(raw);
+            msg = isRecordValue(j) && isStringValue(j.error) ? j.error : undefined;
           } catch {
             msg = raw.slice(0, 280);
           }
@@ -886,8 +941,8 @@ export default function ConsolePage() {
           setCoSel(id);
           void loadCompanyOs(id);
         }}
-        view={view as WorkspaceConsoleView}
-        onNavigate={(id) => setView(id as NavId)}
+        view={view}
+        onNavigate={(id) => setView(id)}
         dashboardLiveCount={dashboardLiveCount}
         inboxCount={inboxCount}
         projects={sidebarProjects}
@@ -1258,8 +1313,10 @@ export default function ConsolePage() {
                         body: JSON.stringify({ slug: coNewSlug.trim(), display_name: coNewName.trim() }),
                       });
                       const j = await r.json();
-                      if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
-                      const created = j as { company?: { id?: string }; bootstrap?: { governance?: { owner_principal?: string; principal_token?: string; token_id?: string; expires_at?: string | null } } };
+                      // SAFETY: this owned mutation returns the Company OS create-workspace envelope.
+                      if (!r.ok) throw new Error(apiError(j, r.statusText));
+                      // SAFETY: the successful response is consumed as the same Company OS create-workspace envelope.
+                      const created = parseCompanyCreateResponse(j);
                       const governance = created.bootstrap?.governance;
                       if (governance?.principal_token && created.company?.id) setBootstrapSecret({ principal: governance.owner_principal ?? "owner", principalToken: governance.principal_token, companyId: created.company.id, tokenId: governance.token_id, expiresAt: governance.expires_at });
                       setCoNewSlug("");
@@ -1391,8 +1448,10 @@ export default function ConsolePage() {
                             body: JSON.stringify({ slug: coNewSlug.trim(), display_name: coNewName.trim() }),
                           });
                           const j = await r.json();
-                          if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
-                          const created = j as { company?: { id?: string }; bootstrap?: { governance?: { owner_principal?: string; principal_token?: string; token_id?: string; expires_at?: string | null } } };
+                          // SAFETY: this owned mutation returns the Company OS create-workspace envelope.
+                          if (!r.ok) throw new Error(apiError(j, r.statusText));
+                          // SAFETY: the successful response is consumed as the same Company OS create-workspace envelope.
+                          const created = parseCompanyCreateResponse(j);
                           const governance = created.bootstrap?.governance;
                           if (governance?.principal_token && created.company?.id) setBootstrapSecret({ principal: governance.owner_principal ?? "owner", principalToken: governance.principal_token, companyId: created.company.id, tokenId: governance.token_id, expiresAt: governance.expires_at });
                           setCoNewSlug("");
@@ -1450,7 +1509,8 @@ export default function ConsolePage() {
                             try {
                               const r = await fetch(`${api}/api/company/companies/${coSel}/export`);
                               const j = await r.json();
-                              if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                              // SAFETY: export errors use the Company OS error envelope.
+                              if (!r.ok) throw new Error(apiError(j, r.statusText));
                               downloadJson(`company-export-${coSel.slice(0, 8)}.json`, j);
                             } catch (e) {
                               setCoErr(e instanceof Error ? e.message : String(e));
@@ -1469,7 +1529,8 @@ export default function ConsolePage() {
                             try {
                               const r = await fetch(`${api}/api/company/companies/${coSel}/api-catalog`);
                               const j = await r.json();
-                              if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                              // SAFETY: catalog errors use the Company OS error envelope.
+                              if (!r.ok) throw new Error(apiError(j, r.statusText));
                               downloadJson(`company-api-catalog-${coSel.slice(0, 8)}.json`, j);
                             } catch (e) {
                               setCoErr(e instanceof Error ? e.message : String(e));
@@ -1491,7 +1552,11 @@ export default function ConsolePage() {
                             setCoErr(null);
                             try {
                               const text = await file.text();
-                              const bundle = JSON.parse(text) as Record<string, unknown>;
+                              const parsedBundle = JSON.parse(text);
+                              if (!isJsonValue(parsedBundle) || !isRecordValue(parsedBundle)) {
+                                throw new Error("Import bundle must be a JSON object");
+                              }
+                              const bundle = parsedBundle;
                               const r = await fetch(`${api}/api/company/import`, {
                                 method: "POST",
                                 headers: { "Content-Type": "application/json" },
@@ -1501,8 +1566,10 @@ export default function ConsolePage() {
                                 }),
                               });
                               const j = await r.json();
-                              if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
-                              const nid = (j as { company_id?: string }).company_id;
+                              // SAFETY: import errors use the Company OS error envelope.
+                              if (!r.ok) throw new Error(apiError(j, r.statusText));
+                              // SAFETY: successful imports return the Company OS company_id envelope.
+                              const nid = isRecordValue(j) && isStringValue(j.company_id) ? j.company_id : undefined;
                               if (nid) {
                                 setCoPackImportOk(null);
                                 setCoSel(nid);
@@ -1844,7 +1911,8 @@ export default function ConsolePage() {
                                 body: JSON.stringify({ title }),
                               });
                               const j = await r.json();
-                              if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                              // SAFETY: project errors use the Company OS error envelope.
+                              if (!r.ok) throw new Error(apiError(j, r.statusText));
                               setCoNewProjectTitle("");
                               await loadCompanyOs();
                             } catch (e) {
@@ -1905,7 +1973,7 @@ export default function ConsolePage() {
                           onClick={async () => {
                             setCoErr(null);
                             try {
-                              const body: Record<string, unknown> = {
+                              const body: NewTaskRequest = {
                                 title: coNewTaskTitle.trim(),
                                 specification: coNewTaskSpec.trim() || undefined,
                               };
@@ -1922,7 +1990,8 @@ export default function ConsolePage() {
                                 body: JSON.stringify(body),
                               });
                               const j = await r.json();
-                              if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                              // SAFETY: task errors use the Company OS error envelope.
+                              if (!r.ok) throw new Error(apiError(j, r.statusText));
                               setCoNewTaskTitle("");
                               setCoNewTaskSpec("");
                               setCoNewTaskWorkspacePaths("");

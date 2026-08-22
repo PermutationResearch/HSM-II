@@ -1303,7 +1303,7 @@ fn validate_nonsymlink_directory(path: &Path, label: &str) -> Result<PathBuf, St
 /// - the read is bounded by `take(limit + 1)` from the same descriptor and
 ///   re-checked, so a file that GROWS after the `fstat` is refused rather than
 ///   read unbounded into memory.
-fn read_pinned_bounded_bytes(
+pub(crate) fn read_pinned_bounded_bytes(
     path: &Path,
     limit: u64,
     label: &str,

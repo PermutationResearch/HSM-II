@@ -4,6 +4,7 @@
  */
 
 import type { BridgeConfig } from "./bridge.js";
+import path from "node:path";
 
 type Env = Record<string, string | undefined>;
 
@@ -37,5 +38,10 @@ export function resolveBridgeConfig(env: Env = process.env): BridgeConfig {
       firstEnv(env, ["HSM_COMPANY_PRINCIPAL_COMPANY_ID", "COMPANY_OS_PRINCIPAL_COMPANY_ID"]) ??
       defaultCompanyId,
     defaultCompanyId,
+    projectRoot:
+      firstEnv(env, ["HSM_ATTUNE_PROJECT_ROOT"]) ?? path.resolve(import.meta.dirname, "../../.."),
+    codexStateFile:
+      firstEnv(env, ["HSM_CODEX_STATE_FILE"]) ??
+      (env.HOME ? path.join(env.HOME, ".codex", ".codex-global-state.json") : undefined),
   };
 }

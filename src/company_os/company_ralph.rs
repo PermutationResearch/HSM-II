@@ -62,7 +62,7 @@ pub async fn review_worker_output(ctx: ReviewContext<'_>) -> CompanyRalphVerdict
     let init_result = EnhancedPersonalAgent::initialize(ctx.home).await;
     drop(_init_permit);
 
-    let mut agent = match init_result {
+    let agent = match init_result {
         Ok(a) => a,
         Err(e) => {
             tracing::warn!(
@@ -91,13 +91,23 @@ pub async fn review_worker_output(ctx: ReviewContext<'_>) -> CompanyRalphVerdict
     };
 
     // Reviewer gets a shorter timeout — it should only be verifying, not executing.
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(120),
-        agent.handle_message(msg),
+    // The shared runtime owns the typed terminal; this path cannot settle from
+    // the legacy agent future directly.
+    match super::native_runtime_adapter::run_native_worker_turn(
+        agent,
+        super::native_runtime_adapter::NativeRuntimeTurnContext::new(
+            hsm_agent_runtime::RuntimeSurface::NativeWorker,
+            format!("ralph-review-{}-{}", ctx.task_id, ctx.run_id),
+            format!("ralph-review-{}-{}", ctx.task_id, ctx.run_id),
+            ctx.company_id.to_string(),
+            ctx.task_id.to_string(),
+            std::time::Duration::from_secs(120),
+        ),
+        msg,
     )
     .await
     {
-        Ok(Ok(reply)) => {
+        Ok(reply) => {
             tracing::info!(
                 target: "hsm_ralph",
                 task_id = %ctx.task_id,
@@ -106,19 +116,11 @@ pub async fn review_worker_output(ctx: ReviewContext<'_>) -> CompanyRalphVerdict
             );
             parse_verdict(&reply)
         }
-        Ok(Err(e)) => {
+        Err(e) => {
             tracing::warn!(
                 target: "hsm_ralph",
                 task_id = %ctx.task_id,
                 "Ralph reviewer agent error ({e}) — defaulting to SHIP"
-            );
-            CompanyRalphVerdict::Ship
-        }
-        Err(_) => {
-            tracing::warn!(
-                target: "hsm_ralph",
-                task_id = %ctx.task_id,
-                "Ralph reviewer timed out after 120s — defaulting to SHIP"
             );
             CompanyRalphVerdict::Ship
         }

@@ -36,6 +36,7 @@ function useMeshPairing(apiBase: string, companyId: string | null) {
         `${apiBase}/api/company/companies/${companyId}/runtime/mesh-pairing`,
       );
       if (!r.ok) throw new Error(`mesh ${r.status}`);
+      // SAFETY: the mesh-pairing route owns this optional node/pairing response envelope.
       return r.json() as Promise<MeshPayload>;
     },
     enabled: !!companyId,
@@ -97,7 +98,7 @@ export function MeshPairingPanel({ taskId }: { taskId?: string | null }) {
           </Button>
           {runGpu.isError ? (
             <span className="text-[10px] text-red-400">
-              {(runGpu.error as Error).message}
+              {runGpu.error instanceof Error ? runGpu.error.message : String(runGpu.error)}
             </span>
           ) : null}
           {runGpu.isSuccess ? (

@@ -10,9 +10,5 @@ if [[ "$LINES" -le "$CAP" ]]; then
   echo "OK: within budget"
   exit 0
 fi
-if [[ "${HSM_HTTP_API_LINE_BUDGET_STRICT:-0}" == "1" ]]; then
-  echo "FAIL: exceeds line budget — see docs/company-os/HTTP_API_LINE_BUDGET.md"
-  exit 1
-fi
-echo "WARN: over budget (set HSM_HTTP_API_LINE_BUDGET_STRICT=1 to fail CI)"
-exit 0
+echo "FAIL: exceeds line budget — see docs/company-os/HTTP_API_LINE_BUDGET.md"
+exit 1

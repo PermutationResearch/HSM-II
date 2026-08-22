@@ -10,6 +10,8 @@
  * harness_state transitions, and stream_event passthrough (handled separately in agent-chat-stream-server).
  */
 
+import { isRecordValue, isStringValue } from "./runtime-value-predicates.mjs";
+
 /** Lifecycle / control events (non-tool) emitted by claude-harness `translateLine` + Rust runtime. */
 const HARNESS_COMPLETION_EVENT_TYPES = new Set([
   "state_transition",
@@ -25,7 +27,7 @@ const HARNESS_COMPLETION_EVENT_TYPES = new Set([
 ]);
 
 function normalizeToolName(name) {
-  return typeof name === "string" ? name.trim().toLowerCase() : "";
+  return isStringValue(name) ? name.trim().toLowerCase() : "";
 }
 
 export function isInternalToolName(name) {
@@ -36,7 +38,7 @@ export function isInternalToolName(name) {
 
 /** Routing / dispatch lines in context_notes — not a roster persona's substantive chat reply. */
 export function isWorkerDispatchRoutingStubText(text) {
-  const t = typeof text === "string" ? text.trim() : "";
+  const t = isStringValue(text) ? text.trim() : "";
   if (!t) return false;
   return (
     t.startsWith("Routed this turn through the worker agent loop") ||
@@ -48,7 +50,7 @@ export function isWorkerDispatchRoutingStubText(text) {
 }
 
 function isBoilerplateToolMessage(message) {
-  const t = typeof message === "string" ? message.trim() : "";
+  const t = isStringValue(message) ? message.trim() : "";
   if (!t) return true;
   if (/^model emitted tool call$/i.test(t)) return true;
   if (/^model streaming tool input$/i.test(t)) return true;
@@ -60,32 +62,32 @@ function isBoilerplateToolMessage(message) {
 }
 
 export function shouldSuppressAgentChatToolEvent(event) {
-  if (!event || typeof event !== "object") return true;
+  if (!isRecordValue(event)) return true;
   if (event.success === false) return false;
   const toolName = normalizeToolName(event.tool_name);
   if (toolName === "worker_dispatch") return true;
-  const eventType = typeof event.event_type === "string" ? event.event_type.trim().toLowerCase() : "";
+  const eventType = isStringValue(event.event_type) ? event.event_type.trim().toLowerCase() : "";
   if (eventType === "tool_start_delta") return true;
   if (eventType === "tool_start" && toolName === "bash") return true;
-  const message = typeof event.message === "string" ? event.message.trim() : "";
+  const message = isStringValue(event.message) ? event.message.trim() : "";
   if (/^tool \(stream_event tool_use\)$/i.test(message)) return true;
   if (isBoilerplateToolMessage(message)) return true;
   return false;
 }
 
 export function isTerminalAgentChatStatus(status) {
-  const s = typeof status === "string" ? status.trim().toLowerCase() : "";
+  const s = isStringValue(status) ? status.trim().toLowerCase() : "";
   return s === "success" || s === "error" || s === "cancelled";
 }
 
 export function shouldSkipAgentChatNotePoll(donePayload) {
-  if (!donePayload || typeof donePayload !== "object") return false;
+  if (!isRecordValue(donePayload)) return false;
   return donePayload.finalized === true || isTerminalAgentChatStatus(donePayload.status);
 }
 
 export function shouldExposeRuntimePayload(payload) {
-  if (!payload || typeof payload !== "object") return false;
-  const eventType = typeof payload.event_type === "string" ? payload.event_type.trim().toLowerCase() : "";
+  if (!isRecordValue(payload)) return false;
+  const eventType = isStringValue(payload.event_type) ? payload.event_type.trim().toLowerCase() : "";
   if (!eventType) return false;
   // Wrapped Anthropic stream chunks — forward_runtime unwraps to top-level stream_event NDJSON.
   if (eventType === "stream_event") return false;
@@ -124,7 +126,7 @@ const REASONING_PREAMBLE_CUES = [
 ];
 
 function stripLeadingReasoningLines(text) {
-  const t = typeof text === "string" ? text.trim() : "";
+  const t = isStringValue(text) ? text.trim() : "";
   if (!t) return t;
   const lines = t.split("\n");
   let start = 0;
@@ -139,7 +141,7 @@ function stripLeadingReasoningLines(text) {
 }
 
 export function isCompanionPlanningNarration(text) {
-  const t = typeof text === "string" ? text.trim().toLowerCase() : "";
+  const t = isStringValue(text) ? text.trim().toLowerCase() : "";
   if (!t) return false;
   if (t.includes("i’ll begin by inspecting the repository layout")) return true;
   if (t.includes("i'll begin by inspecting the repository layout")) return true;
@@ -150,7 +152,7 @@ export function isCompanionPlanningNarration(text) {
 }
 
 function cleanedWorkerSummary(summary) {
-  if (typeof summary !== "string") return "";
+  if (!isStringValue(summary)) return "";
   let s = summary.replace(/\r\n/g, "\n").trim();
   if (!s) return "";
   const lower = s.toLowerCase();
@@ -202,10 +204,10 @@ export function buildExecutionEvidenceReply({ summary, artifacts, executionVerif
   const fileCount = touched.length;
   const tools = new Set();
   for (const row of touched) {
-    if (!row || typeof row !== "object") continue;
+    if (!isRecordValue(row)) continue;
     const rowTools = Array.isArray(row.tools) ? row.tools : [];
     for (const tool of rowTools) {
-      if (typeof tool === "string" && tool.trim()) tools.add(tool.trim());
+      if (isStringValue(tool) && tool.trim()) tools.add(tool.trim());
     }
   }
   const toolList = [...tools].sort();

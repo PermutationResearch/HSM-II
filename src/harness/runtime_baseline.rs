@@ -45,7 +45,15 @@ pub struct BaselineConfig {
     /// Opaque caller-supplied identity binding the back-to-back baseline and
     /// candidate artifacts to one comparison session.
     pub comparison_session_id: Option<String>,
+    /// Number of unrecorded warmup invocations before raw samples begin.
+    pub warmup: usize,
 }
+
+/// Versioned workload envelope shared by the incumbent and candidate lanes.
+/// The comparator still checks the expanded config for exact equality; this
+/// named specification makes the timing/topology contract reviewable and
+/// keeps future changes from silently changing only one lane.
+pub const WORKLOAD_SPEC_VERSION: &str = "company-os.runtime-workloads.v1";
 
 impl Default for BaselineConfig {
     fn default() -> Self {
@@ -58,6 +66,7 @@ impl Default for BaselineConfig {
             scenario_deadline: Duration::from_secs(30),
             include_process_scenario: cfg!(unix),
             comparison_session_id: None,
+            warmup: 2,
         }
     }
 }
@@ -74,6 +83,7 @@ impl BaselineConfig {
             scenario_deadline: Duration::from_secs(10),
             include_process_scenario: cfg!(unix),
             comparison_session_id: None,
+            warmup: 1,
         }
     }
 }
@@ -163,10 +173,25 @@ impl LatencyStats {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ScenarioResult {
     pub name: String,
+    /// Stable identity of the canonical operation executed by this scenario.
+    /// The promotion comparator rejects a pair when these differ or are absent.
+    pub workload_identity: String,
     pub passed: bool,
     /// What was proven or how it failed — never empty on failure.
     pub detail: String,
     pub latency: LatencyStats,
+}
+
+pub(crate) fn scenario_workload_identity(name: &str) -> &'static str {
+    match name {
+        "cancellation_tree_propagation" => "company-os.external-task-tree-cancellation.v1",
+        "orphan_prevention" => "company-os.external-parent-grandchild-reap.v1",
+        "deadline_enforcement" => "company-os.pending-work-deadline.v1",
+        "backpressure" => "company-os.bounded-ordered-delivery.v1",
+        "drain" => "company-os.inflight-worker-drain.v1",
+        "child_process_cleanup" => "company-os.owned-process-tree-timeout-cleanup.v1",
+        _ => "company-os.unknown-workload.v1",
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -313,6 +338,8 @@ async fn cancellation_tree(config: &BaselineConfig) -> ScenarioResult {
         if joined.is_err() {
             return ScenarioResult {
                 name: "cancellation_tree_propagation".into(),
+                workload_identity: scenario_workload_identity("cancellation_tree_propagation")
+                    .into(),
                 passed: false,
                 detail: format!(
                     "tree did not fully cancel within {:?}; observed {}/{node_count_per_run}",
@@ -326,6 +353,8 @@ async fn cancellation_tree(config: &BaselineConfig) -> ScenarioResult {
         if seen != node_count_per_run {
             return ScenarioResult {
                 name: "cancellation_tree_propagation".into(),
+                workload_identity: scenario_workload_identity("cancellation_tree_propagation")
+                    .into(),
                 passed: false,
                 detail: format!("only {seen}/{node_count_per_run} nodes observed cancellation"),
                 latency: LatencyStats::from_samples(latencies),
@@ -335,6 +364,7 @@ async fn cancellation_tree(config: &BaselineConfig) -> ScenarioResult {
     }
     ScenarioResult {
         name: "cancellation_tree_propagation".into(),
+        workload_identity: scenario_workload_identity("cancellation_tree_propagation").into(),
         passed: true,
         detail: format!(
             "{} runs × {node_count_per_run} nodes all observed cancellation",
@@ -395,6 +425,7 @@ async fn orphan_prevention(config: &BaselineConfig) -> ScenarioResult {
         if drained.is_err() {
             return ScenarioResult {
                 name: "orphan_prevention".into(),
+                workload_identity: scenario_workload_identity("orphan_prevention").into(),
                 passed: false,
                 detail: format!(
                     "{} grandchildren still live after abort + {:?}",
@@ -408,6 +439,7 @@ async fn orphan_prevention(config: &BaselineConfig) -> ScenarioResult {
     }
     ScenarioResult {
         name: "orphan_prevention".into(),
+        workload_identity: scenario_workload_identity("orphan_prevention").into(),
         passed: true,
         detail: format!(
             "{} runs × {} parents × 4 grandchildren reaped to zero",
@@ -430,6 +462,7 @@ async fn deadline_enforcement(config: &BaselineConfig) -> ScenarioResult {
         if outcome.is_ok() {
             return ScenarioResult {
                 name: "deadline_enforcement".into(),
+                workload_identity: scenario_workload_identity("deadline_enforcement").into(),
                 passed: false,
                 detail: "pending future reported completion before its deadline".into(),
                 latency: LatencyStats::from_samples(overshoots),
@@ -439,6 +472,7 @@ async fn deadline_enforcement(config: &BaselineConfig) -> ScenarioResult {
     }
     ScenarioResult {
         name: "deadline_enforcement".into(),
+        workload_identity: scenario_workload_identity("deadline_enforcement").into(),
         passed: true,
         detail: format!(
             "{} timeouts fired; latency records overshoot beyond {DEADLINE:?}",
@@ -472,6 +506,7 @@ async fn backpressure(config: &BaselineConfig) -> ScenarioResult {
         if tx.send(i).await.is_err() {
             return ScenarioResult {
                 name: "backpressure".into(),
+                workload_identity: scenario_workload_identity("backpressure").into(),
                 passed: false,
                 detail: "consumer hung up before producers finished".into(),
                 latency: LatencyStats::from_samples(stalls),
@@ -484,6 +519,7 @@ async fn backpressure(config: &BaselineConfig) -> ScenarioResult {
     match tokio::time::timeout(config.scenario_deadline, consumer).await {
         Ok(Ok(received)) if received == messages => ScenarioResult {
             name: "backpressure".into(),
+            workload_identity: scenario_workload_identity("backpressure").into(),
             passed: true,
             detail: format!(
                 "{messages} messages through a {CAPACITY}-slot channel, delivered exactly once"
@@ -492,18 +528,21 @@ async fn backpressure(config: &BaselineConfig) -> ScenarioResult {
         },
         Ok(Ok(received)) => ScenarioResult {
             name: "backpressure".into(),
+            workload_identity: scenario_workload_identity("backpressure").into(),
             passed: false,
             detail: format!("delivered {received}/{messages} messages"),
             latency: LatencyStats::from_samples(stalls),
         },
         Ok(Err(join)) => ScenarioResult {
             name: "backpressure".into(),
+            workload_identity: scenario_workload_identity("backpressure").into(),
             passed: false,
             detail: format!("consumer task failed: {join}"),
             latency: LatencyStats::from_samples(stalls),
         },
         Err(_) => ScenarioResult {
             name: "backpressure".into(),
+            workload_identity: scenario_workload_identity("backpressure").into(),
             passed: false,
             detail: "consumer did not finish within the scenario deadline".into(),
             latency: LatencyStats::from_samples(stalls),
@@ -547,6 +586,7 @@ async fn drain(config: &BaselineConfig) -> ScenarioResult {
         if joined.is_err() || done != config.workers {
             return ScenarioResult {
                 name: "drain".into(),
+                workload_identity: scenario_workload_identity("drain").into(),
                 passed: false,
                 detail: format!("{done}/{} workers completed during drain", config.workers),
                 latency: LatencyStats::from_samples(latencies),
@@ -556,6 +596,7 @@ async fn drain(config: &BaselineConfig) -> ScenarioResult {
     }
     ScenarioResult {
         name: "drain".into(),
+        workload_identity: scenario_workload_identity("drain").into(),
         passed: true,
         detail: format!(
             "{} runs × {} workers completed (not aborted) after shutdown signal",
@@ -587,6 +628,7 @@ async fn child_process_cleanup(config: &BaselineConfig) -> ScenarioResult {
     if !matches!(outcome, Err(OwnedProcessError::TimedOut)) {
         return ScenarioResult {
             name: "child_process_cleanup".into(),
+            workload_identity: scenario_workload_identity("child_process_cleanup").into(),
             passed: false,
             detail: format!("expected TimedOut from the supervised command, got {outcome:?}"),
             latency: LatencyStats::from_samples(latencies),
@@ -604,6 +646,7 @@ async fn child_process_cleanup(config: &BaselineConfig) -> ScenarioResult {
         if !survivors {
             return ScenarioResult {
                 name: "child_process_cleanup".into(),
+                workload_identity: scenario_workload_identity("child_process_cleanup").into(),
                 passed: true,
                 detail: "timed-out process tree fully reaped (no surviving grandchild)".into(),
                 latency: LatencyStats::from_samples(latencies),
@@ -612,6 +655,7 @@ async fn child_process_cleanup(config: &BaselineConfig) -> ScenarioResult {
         if Instant::now() > deadline {
             return ScenarioResult {
                 name: "child_process_cleanup".into(),
+                workload_identity: scenario_workload_identity("child_process_cleanup").into(),
                 passed: false,
                 detail: "grandchild survived the process-group kill".into(),
                 latency: LatencyStats::from_samples(latencies),
@@ -722,6 +766,26 @@ pub async fn run_baseline_for_runtime(
     let mut verdict_history: Vec<Vec<(String, bool)>> = Vec::with_capacity(repeats);
     let mut memory_history: BTreeMap<String, (Vec<(u64, u64)>, usize)> = BTreeMap::new();
     let mut last: Vec<ScenarioResult> = Vec::new();
+    for _ in 0..config.warmup {
+        match runtime {
+            RuntimeUnderTest::TokioStable => {
+                let _ = run_tokio_scenarios(config).await;
+            }
+            RuntimeUnderTest::AsupersyncCandidate => {
+                #[cfg(feature = "asupersync-runtime")]
+                {
+                    let _ = super::runtime_candidate::run_candidate_scenarios(config).await;
+                }
+                #[cfg(not(feature = "asupersync-runtime"))]
+                {
+                    return Err(
+                        "asupersync candidate evidence requires a nightly build with --features asupersync-runtime"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+    }
     for _ in 0..repeats {
         let results = match runtime {
             RuntimeUnderTest::TokioStable => run_tokio_scenarios(config).await,
@@ -770,7 +834,7 @@ pub async fn run_baseline_for_runtime(
 
     let all_passed = last.iter().all(|r| r.passed) && divergent.is_empty();
     Ok(BaselineEvidence {
-        schema: "hsm.runtime_baseline_evidence.v3".to_string(),
+        schema: "hsm.runtime_baseline_evidence.v4".to_string(),
         runtime: runtime.artifact_name().to_string(),
         target: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
         package_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -783,6 +847,8 @@ pub async fn run_baseline_for_runtime(
         comparison_session_id: config.comparison_session_id.clone(),
         host_fingerprint_sha256: host_fingerprint_sha256(),
         config: json!({
+            "workload_spec_version": WORKLOAD_SPEC_VERSION,
+            "timing_boundary": "signal-or-send-start-to-owned-drain",
             "tree_width": config.tree_width,
             "tree_depth": config.tree_depth,
             "workers": config.workers,
@@ -790,6 +856,7 @@ pub async fn run_baseline_for_runtime(
             "repeats": repeats,
             "scenario_deadline_ms": config.scenario_deadline.as_millis() as u64,
             "include_process_scenario": config.include_process_scenario,
+            "warmup": config.warmup,
         }),
         scenarios: last,
         scenario_memory: memory_history
@@ -850,7 +917,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn evidence_is_reproducible_and_quantifies_flakiness() {
         let evidence = run_baseline(&BaselineConfig::fast()).await;
-        assert_eq!(evidence.schema, "hsm.runtime_baseline_evidence.v3");
+        assert_eq!(evidence.schema, "hsm.runtime_baseline_evidence.v4");
         assert_eq!(evidence.runtime, "tokio-stable");
         assert_eq!(evidence.repeats, 2);
         assert!(evidence.generated_at_unix > 0);

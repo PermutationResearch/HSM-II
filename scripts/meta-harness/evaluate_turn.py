@@ -265,7 +265,7 @@ async def stream_smol_code_turn(
     extra_notes: Optional[List[dict]] = None,
 ) -> tuple:
     """
-  Python CodeAgent path — tools via POST …/rlm-tools/tools/call (same registry as native_hermes).
+  Python CodeAgent path — tools via POST …/rlm-tools/tools/call (same registry as hsm_native_worker).
     """
     from smol_code_turn import run_smol_code_turn
 

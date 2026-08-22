@@ -316,6 +316,28 @@ async fn passing_the_deadline_ends_the_run_with_a_distinct_error_code(pool: sqlx
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn expired_wait_frame_lookup_needs_only_runtime_select_privilege(pool: sqlx::PgPool) {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE hsm_company_runtime")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+    let lookup = sqlx::query_as::<_, (Uuid, String)>(EXPIRED_WAIT_FRAME_LOOKUP_SQL)
+        .bind(Uuid::nil())
+        .bind(Uuid::nil())
+        .bind(Uuid::nil())
+        .fetch_optional(&mut *tx)
+        .await;
+
+    assert!(
+        lookup.is_ok(),
+        "the caller-side lookup must stay within runtime SELECT authority; the governed transition function owns the row lock: {lookup:?}"
+    );
+    tx.rollback().await.unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn only_a_running_run_can_be_parked(pool: sqlx::PgPool) {
     // Fails closed: a run that is not running has no slot to release, and
     // forcing it into 'deferred' from an unknown state could park a settling
@@ -340,6 +362,47 @@ async fn only_a_running_run_can_be_parked(pool: sqlx::PgPool) {
         Err(ParkError::RunNotRunning)
     ));
     assert_eq!(run_status(&pool, run_id).await, "error");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn settlement_pending_rejects_sensor_event_without_event_or_sequence_side_effect(
+    pool: sqlx::PgPool,
+) {
+    let (company_id, task_id) = seed(&pool, "poller-settlement-pending").await;
+    let run_id = start_run(&pool, company_id, task_id).await;
+    sqlx::query("UPDATE agent_runs SET status='settlement_pending' WHERE id=$1")
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut tx = pool.begin().await.unwrap();
+    let result = append_sensor_event_tx(
+        &mut tx,
+        company_id,
+        run_id,
+        Some(task_id),
+        "settlement_probe",
+        None,
+        json!({"probe": true}),
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(sqlx::Error::Protocol(ref code))
+            if code == "run_events_settlement_pending"
+    ));
+    tx.commit().await.unwrap();
+
+    let state: (i64, i64) = sqlx::query_as(
+        r#"SELECT (SELECT count(*) FROM run_execution_events WHERE run_id=$1),
+                  (SELECT next_event_seq FROM agent_runs WHERE id=$1)"#,
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(state, (0, 0));
 }
 
 #[sqlx::test(migrations = "./migrations")]

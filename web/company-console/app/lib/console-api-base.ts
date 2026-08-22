@@ -22,12 +22,12 @@ export function getConsoleApiBase(): string {
 export function resolveCompanyConsoleOrigin(): string {
   const explicit = (process.env.NEXT_PUBLIC_COMPANY_CONSOLE_ORIGIN ?? "").trim().replace(/\/+$/, "");
   if (explicit) return explicit;
-  if (typeof window !== "undefined") {
-    const pageOrigin = window.location.origin;
+  if (globalThis.window) {
+    const pageOrigin = globalThis.window.location.origin;
     const apiBase = getConsoleApiBase();
     if (!apiBase || apiBase.replace(/\/+$/, "") === pageOrigin) return pageOrigin;
     const port = (process.env.NEXT_PUBLIC_HSM_COMPANY_CONSOLE_PORT ?? "3050").trim() || "3050";
-    const { protocol, hostname } = window.location;
+    const { protocol, hostname } = globalThis.window.location;
     return `${protocol}//${hostname}:${port}`;
   }
   const port = (process.env.NEXT_PUBLIC_HSM_COMPANY_CONSOLE_PORT ?? "3050").trim() || "3050";
@@ -41,7 +41,7 @@ export function getCompanyConsoleAppUrl(path: string): string {
 
 export function getAgentChatReplyStreamUrl(): string {
   const raw = process.env.NEXT_PUBLIC_AGENT_CHAT_STREAM_URL;
-  const o = (typeof raw === "string" ? raw : "").trim();
+  const o = (raw ?? "").trim();
   if (o) return o;
   return getCompanyConsoleAppUrl("/api/agent-chat-reply/stream");
 }

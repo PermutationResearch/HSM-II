@@ -1,0 +1,14 @@
+{
+  "schema": "hsm.company_os.workflow_recipe_eval.v1",
+  "recipe": "migration-with-approval",
+  "workflowSource": ".hsm/workflows/migration-with-approval.workflow.md",
+  "cases": [
+    {
+      "name": "rehearsal and two approvals guard migration",
+      "inputs": { "migrationPlan": "artifact://migration", "rollbackPlan": "artifact://rollback" },
+      "expectedNodeIds": ["migration", "inventory", "rehearse", "rehearsal-review", "execute-gate", "execute-migration", "validate-migration", "cutover-gate"],
+      "expectedReceipts": ["rehearsal", "independent_review", "dri_approval", "migration_receipt", "validation", "cutover_approval"],
+      "refusals": ["execute_before_approval", "automatic_replay_of_ambiguous_effect", "cutover_without_validation"]
+    }
+  ]
+}

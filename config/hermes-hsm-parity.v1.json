@@ -1,0 +1,123 @@
+{
+  "schema": "hsm.hermes_parity.v1",
+  "upstream": {
+    "name": "Nous Hermes Agent",
+    "reference": "repo-local imported skills and external_integrations/hermes",
+    "immutable_reference": null
+  },
+  "status_levels": [
+    "absent",
+    "documented",
+    "declared",
+    "unit_proven",
+    "integration_proven",
+    "e2e_proven",
+    "production_observed"
+  ],
+  "capabilities": [
+    {
+      "capability_id": "cli.commands",
+      "domain": "cli",
+      "status": "unit_proven",
+      "implementation_refs": ["src/bin/hsm_skills.rs", "crates/hsm-agent-cli/src/lib.rs"],
+      "proof_refs": ["src/bin/hsm_skills.rs"],
+      "blockers": ["No command-by-command Hermes CLI conformance fixture"]
+    },
+    {
+      "capability_id": "sessions.lifecycle",
+      "domain": "sessions",
+      "status": "integration_proven",
+      "implementation_refs": ["crates/hsm-session-mux/src/lib.rs", "src/company_os/attended_session.rs"],
+      "proof_refs": ["crates/hsm-agent-runtime/tests/conformance.rs"],
+      "blockers": ["Hermes bridge has no resume/export/prune API parity proof"]
+    },
+    {
+      "capability_id": "providers.vendor_cli",
+      "domain": "providers",
+      "status": "integration_proven",
+      "implementation_refs": ["src/company_os/vendor_cli_lane.rs", "services/vendor-cli-shim/src/index.ts"],
+      "proof_refs": ["services/vendor-cli-shim/src/shim.test.ts", "docs/company-os/proofs/hsm-adapter-lifecycle.v1.json"],
+      "blockers": ["Live credentialed provider runs are not part of deterministic CI"]
+    },
+    {
+      "capability_id": "scheduling.persisted_jobs",
+      "domain": "scheduling",
+      "status": "integration_proven",
+      "implementation_refs": ["src/company_os/daemon_scheduler.rs", "src/company_os/hitl_scheduler.rs"],
+      "proof_refs": ["src/company_os/hitl_scheduler.rs"],
+      "blockers": ["No Hermes cron import/export compatibility fixture"]
+    },
+    {
+      "capability_id": "sandbox.process_and_filesystem",
+      "domain": "sandboxing",
+      "status": "integration_proven",
+      "implementation_refs": ["src/company_os/coding_worker_runtime.rs", "services/executor/src/sandbox.ts"],
+      "proof_refs": ["services/executor/src/sandbox.test.ts", "crates/hsm-agent-adapters/tests/contracts.rs"],
+      "blockers": ["Platform-specific kernel enforcement varies by host"]
+    },
+    {
+      "capability_id": "media.artifacts",
+      "domain": "media",
+      "status": "declared",
+      "implementation_refs": ["src/company_os/blob_artifacts.rs", ".claude/skills/hermes-main/media"],
+      "proof_refs": ["docs/company-os/proofs/hermes-imported-skills.v1.json"],
+      "blockers": ["No cross-format image/audio/video functional fixture pack"]
+    },
+    {
+      "capability_id": "voice.input",
+      "domain": "voice",
+      "status": "unit_proven",
+      "implementation_refs": ["config/FREEFLOW_COMPANY_OS.md"],
+      "proof_refs": ["config/FREEFLOW_COMPANY_OS.md"],
+      "blockers": ["FluidVoice is native HSM behavior, not Hermes bridge parity evidence"]
+    },
+    {
+      "capability_id": "browser.automation",
+      "domain": "browser",
+      "status": "unit_proven",
+      "implementation_refs": ["src/tools/browser_tools.rs", "src/company_os/adapter_protocol.rs"],
+      "proof_refs": ["src/tools/browser_tools.rs", "docs/company-os/proofs/hsm-adapter-lifecycle.v1.json"],
+      "blockers": ["No company/run-isolated browser lifecycle E2E", "Screenshot evidence is inline rather than a durable Company OS artifact"]
+    },
+    {
+      "capability_id": "mcp.discovery_and_calls",
+      "domain": "tools",
+      "status": "integration_proven",
+      "implementation_refs": ["src/company_os/mcp_transport.rs", "src/company_os/mcp_discovery.rs"],
+      "proof_refs": ["src/company_os/mcp_discovery.rs", "crates/hsm-agent-tools/src/mcp_protocol.rs"],
+      "blockers": ["Resources and prompts are intentionally not advertised until implemented"]
+    },
+    {
+      "capability_id": "gateway.telegram",
+      "domain": "gateway",
+      "status": "integration_proven",
+      "implementation_refs": ["services/company-os-gateway-transports/src/index.mjs", "src/company_os/gateway.rs"],
+      "proof_refs": ["services/company-os-gateway-transports/src/transport.test.mjs", "services/company-os-gateway-transports/src/index.test.mjs"],
+      "blockers": ["Live Bot API credential proof is operator-controlled"]
+    },
+    {
+      "capability_id": "gateway.discord",
+      "domain": "gateway",
+      "status": "integration_proven",
+      "implementation_refs": ["services/company-os-gateway-transports/src/index.mjs", "src/company_os/gateway.rs"],
+      "proof_refs": ["services/company-os-gateway-transports/src/transport.test.mjs", "services/company-os-gateway-transports/src/discord-gateway.test.mjs"],
+      "blockers": ["Live Bot API credential proof is operator-controlled"]
+    },
+    {
+      "capability_id": "gateway.slack",
+      "domain": "gateway",
+      "status": "integration_proven",
+      "implementation_refs": ["services/company-os-gateway-transports/src/index.mjs", "src/company_os/gateway.rs"],
+      "proof_refs": ["services/company-os-gateway-transports/src/transport.test.mjs", "services/company-os-gateway-transports/src/index.test.mjs"],
+      "blockers": ["Live Slack credential proof is operator-controlled"]
+    },
+    {
+      "capability_id": "skills.import_and_validation",
+      "domain": "skills",
+      "status": "integration_proven",
+      "implementation_refs": ["src/skill_markdown.rs", "src/company_os/company_skills.rs"],
+      "proof_refs": ["docs/company-os/proofs/hermes-imported-skills.v1.json"],
+      "blockers": ["Structural proof is not functional execution proof", "No imported skill is promoted without canonical eval evidence"]
+    }
+  ]
+}

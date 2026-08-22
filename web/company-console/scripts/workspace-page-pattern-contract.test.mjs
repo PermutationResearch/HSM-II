@@ -21,7 +21,7 @@ test("shared workspace page pattern encodes state, requirements, evidence, recov
   assert.match(contract, /ready|needs_input|blocked|degraded/);
 
   assert.match(component, /aria-labelledby=\{headingId\}/);
-  assert.match(component, /One obvious next action/);
+  assert.match(component, /Primary action/);
   assert.match(component, /Current state/);
   assert.match(component, /Requirements/);
   assert.match(component, /Evidence/);
@@ -41,7 +41,7 @@ test("high-traffic workspace routes use the shared page pattern", () => {
 
   assert.match(runs, /Open latest run|Start a task/);
   assert.match(search, /Focus search/);
-  assert.match(routines, /Run routine/);
+  assert.match(routines, /Record run request/);
   assert.match(businessData, /Business Data/);
   assert.match(businessData, /Canonical entities/);
   assert.match(businessData, /Live sync lanes/);
@@ -76,7 +76,7 @@ test("Scenario Lab is registered as a schema-routed AgentChat tool", () => {
   const replyRoute = read("app/api/agent-chat-reply/route.ts");
   const rustTools = read("../../src/tools/company_os_tools.rs");
   const rustMod = read("../../src/tools/mod.rs");
-  const registry = read("../../src/tools/registry.rs");
+  const _registry = read("../../src/tools/registry.rs");
 
   assert.match(agentChat, /COMPANY_SCENARIO_RUN_TOOL_SCHEMA/);
   assert.match(agentChat, /planScenarioToolCall/);

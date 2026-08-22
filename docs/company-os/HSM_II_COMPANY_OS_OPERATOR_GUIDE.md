@@ -265,7 +265,7 @@ What HSM-II now adopts or already has:
 | Paperclip update | HSM-II / Company OS status |
 | --- | --- |
 | First-party sandbox-provider plugins (Modal alongside E2B, Cloudflare, Daytona) | BaseLayer is now added as a browser-hosting connector + native worker tool. Modal/E2B/Cloudflare-style sandbox-provider plugins remain a future connector/plugin lane. |
-| Workspace diffs as a first-class viewer plugin | HSM-II has workspace files, colgrep, run traces, and git tools. A split/unified diff viewer plugin is not implemented yet. |
+| Workspace diffs as a first-class viewer plugin | Live: the Company Console review surface renders broker-authoritative task/run artifacts in unified or split mode and persists governed annotations. |
 | Routine env secrets with persisted revisions and safe metadata | Company OS has connector accounts, credentials, governance, and runtime policy deltas. Routine-scoped secret precedence (`agent < project < routine`) is not yet modeled as a first-class contract. |
 | Local Cloud Upstream sync | HSM-II has import/export, bundles, hosted docs, and SDKs. A conflict-preview local-to-cloud activation workflow is not implemented yet. |
 | ACPX-Claude local adapter diagnostics | HSM-II has Claude harness/agent-chat integration; ACPX-specific adapter support is not implemented yet. |

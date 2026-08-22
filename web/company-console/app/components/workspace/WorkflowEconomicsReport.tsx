@@ -18,6 +18,7 @@ import { AlertTriangle, GitCompare, Info, ListTree } from "lucide-react";
 
 import { Badge } from "@/app/components/ui/badge";
 import { cn } from "@/app/lib/utils";
+import type { JsonValue } from "@/app/lib/json-value";
 import {
   barPercent,
   compareEconomicsReports,
@@ -31,22 +32,22 @@ import {
   type ValueView,
 } from "./scenario-economics-model";
 
-const EVIDENCE_STATE_STYLES: Record<EvidenceState, string> = {
+const EVIDENCE_STATE_STYLES = {
   observed: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
   operator_supplied: "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300",
   estimated: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
   derived: "border-violet-500/40 bg-violet-500/10 text-violet-700 dark:text-violet-300",
   unknown: "border-destructive/50 bg-destructive/10 text-destructive",
-};
+} satisfies Record<EvidenceState, string>;
 
 /** Written glyph so the state survives greyscale, color blindness, and screen readers. */
-const EVIDENCE_STATE_GLYPHS: Record<EvidenceState, string> = {
+const EVIDENCE_STATE_GLYPHS = {
   observed: "●",
   operator_supplied: "◆",
   estimated: "▲",
   derived: "◇",
   unknown: "✕",
-};
+} satisfies Record<EvidenceState, string>;
 
 function formatDuration(seconds: number | null): string {
   if (seconds === null) return "unknown";
@@ -249,7 +250,7 @@ function ComparisonTable({ rows }: { rows: ComparisonRow[] }) {
   );
 }
 
-const NO_BASELINES: { id: string; label: string; proof: unknown }[] = [];
+const NO_BASELINES: { id: string; label: string; proof: JsonValue }[] = [];
 const NO_TASKS: unknown[] = [];
 
 export function WorkflowEconomicsReport({
@@ -259,9 +260,9 @@ export function WorkflowEconomicsReport({
   tasksCreated = NO_TASKS,
   tasksAnchorId,
 }: {
-  proof: unknown;
+  proof: JsonValue;
   /** Earlier runs of the same scenario, newest first, used as comparison baselines. */
-  comparableProofs?: { id: string; label: string; proof: unknown }[];
+  comparableProofs?: { id: string; label: string; proof: JsonValue }[];
   /** Reference time for wall-clock report age. Omit during SSR to stay hydration-safe. */
   nowIso?: string | null;
   tasksCreated?: unknown[];

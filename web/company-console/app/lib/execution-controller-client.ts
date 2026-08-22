@@ -1,22 +1,21 @@
 import { asArray, asObject } from "@/app/lib/runtime-contract";
+import { isBooleanValue, isNumberValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 
-type ApiErrorShape = { error?: string };
-
-async function readJson(res: Response): Promise<unknown> {
+async function readJson(res: Response): Promise<JsonValue> {
   return res.json().catch(() => ({}));
 }
 
-function errorFromJson(json: unknown, fallback: string): string {
+function errorFromJson(json: JsonValue, fallback: string): string {
   const o = asObject(json);
   const e = o?.error;
-  return typeof e === "string" && e.trim() ? e : fallback;
+  return isStringValue(e) && e.trim() ? e : fallback;
 }
 
 export type ExecutionEventRow = {
   seq: number;
   event_type: string;
   actor: string;
-  payload: Record<string, unknown>;
+  payload: JsonObject;
   created_at?: string;
 };
 
@@ -33,17 +32,17 @@ export async function fetchTaskExecutionEvents(
   const events = asArray(o?.events).map((row) => {
     const r = asObject(row) ?? {};
     return {
-      seq: typeof r.seq === "number" ? r.seq : 0,
-      event_type: typeof r.event_type === "string" ? r.event_type : "unknown",
-      actor: typeof r.actor === "string" ? r.actor : "system",
-      payload: (asObject(r.payload) ?? {}) as Record<string, unknown>,
-      created_at: typeof r.created_at === "string" ? r.created_at : undefined,
+      seq: isNumberValue(r.seq) ? r.seq : 0,
+      event_type: isStringValue(r.event_type) ? r.event_type : "unknown",
+      actor: isStringValue(r.actor) ? r.actor : "system",
+      payload: asObject(r.payload) ?? {},
+      created_at: isStringValue(r.created_at) ? r.created_at : undefined,
     };
   });
   const last = o?.last_seq;
   return {
     events,
-    last_seq: typeof last === "number" ? last : events.at(-1)?.seq ?? null,
+    last_seq: isNumberValue(last) ? last : events.at(-1)?.seq ?? null,
   };
 }
 
@@ -76,9 +75,9 @@ export async function listExecutionBackends(
   const backends = asArray(o?.backends).map((b) => {
     const row = asObject(b) ?? {};
     return {
-      id: typeof row.id === "string" ? row.id : "unknown",
-      label: typeof row.label === "string" ? row.label : "unknown",
-      available: row.available === true,
+      id: isStringValue(row.id) ? row.id : "unknown",
+      label: isStringValue(row.label) ? row.label : "unknown",
+      available: isBooleanValue(row.available) ? row.available : false,
     };
   });
   return { backends };
@@ -88,7 +87,7 @@ export async function dispatchTaskToGpuExecutor(
   apiBase: string,
   companyId: string,
   taskId: string,
-): Promise<Record<string, unknown>> {
+): Promise<JsonObject> {
   const res = await fetch(
     `${apiBase}/api/company/companies/${encodeURIComponent(companyId)}/tasks/${encodeURIComponent(taskId)}/dispatch`,
     {
@@ -99,7 +98,7 @@ export async function dispatchTaskToGpuExecutor(
   );
   const json = await readJson(res);
   if (!res.ok) throw new Error(errorFromJson(json, res.statusText));
-  return (asObject(json) ?? {}) as Record<string, unknown>;
+  return asObject(json) ?? {};
 }
 
 /** Uses execution controller; `remote_daemon` auto-dispatches to mesh executor. */
@@ -112,7 +111,7 @@ export async function executeViaController(
     actor?: string;
     skill_slug?: string;
   },
-): Promise<Record<string, unknown>> {
+): Promise<JsonObject> {
   const res = await fetch(`${apiBase}/api/company/tasks/${taskId}/execute`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -120,5 +119,5 @@ export async function executeViaController(
   });
   const json = await readJson(res);
   if (!res.ok) throw new Error(errorFromJson(json, res.statusText));
-  return (asObject(json) ?? {}) as Record<string, unknown>;
+  return asObject(json) ?? {};
 }

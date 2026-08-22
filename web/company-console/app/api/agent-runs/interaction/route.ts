@@ -4,31 +4,55 @@ import { parseRunLoopState } from "@/app/lib/runtime-contract";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { UPSTREAM } from "@/app/lib/agent-chat-server";
 import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
+import { asArray, asObject } from "@/app/lib/runtime-contract";
+import { isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 
 const fetch = companyOsServerFetch;
 
-type Body = {
-  companyId?: string;
-  runId?: string;
-  interaction?: {
-    kind?: "approval" | "elicitation";
-    resume_token?: string;
-    tool_name?: string;
-    call_id?: string | null;
-    message?: string;
-  };
-  action?: "approve" | "reject" | "respond";
-  responseText?: string;
+type InteractionKind = "approval" | "elicitation";
+type InteractionAction = "approve" | "reject" | "respond";
+type InteractionPayload = JsonObject & {
+  kind: InteractionKind;
+  resume_token: string;
 };
 
-function asObj(v: unknown): Record<string, unknown> | null {
-  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+type InteractionRequest = {
+  companyId: string;
+  runId: string;
+  interaction: InteractionPayload;
+  action: InteractionAction;
+  responseText: string;
+};
+
+function parseInteractionRequest(value: JsonValue | null): InteractionRequest | null {
+  const body = asObject(value);
+  const companyId = isStringValue(body?.companyId) ? body.companyId.trim() : "";
+  const runId = isStringValue(body?.runId) ? body.runId.trim() : "";
+  const interaction = asObject(body?.interaction);
+  const action = isStringValue(body?.action) ? body.action : "";
+  if (!companyId || !runId || !interaction) return null;
+  if (action !== "approve" && action !== "reject" && action !== "respond") return null;
+  const kind = interaction.kind;
+  const resumeToken = interaction.resume_token;
+  if (!isStringValue(kind) || (kind !== "approval" && kind !== "elicitation")) return null;
+  if (!isStringValue(resumeToken) || !resumeToken.trim()) return null;
+  const normalizedKind: InteractionKind = kind === "approval" ? "approval" : "elicitation";
+  const normalizedAction: InteractionAction =
+    action === "approve" ? "approve" : action === "reject" ? "reject" : "respond";
+  return {
+    companyId,
+    runId,
+    interaction: { ...interaction, kind: normalizedKind, resume_token: resumeToken },
+    action: normalizedAction,
+    responseText: isStringValue(body?.responseText) ? body.responseText : "",
+  };
 }
 
-function toPending(meta: Record<string, unknown>): Array<Record<string, unknown>> {
-  const arr = meta.pending_interactions;
-  if (!Array.isArray(arr)) return [];
-  return arr.map((x) => asObj(x)).filter((x): x is Record<string, unknown> => !!x);
+function toPending(meta: JsonObject): JsonObject[] {
+  return asArray(meta.pending_interactions).flatMap((value) => {
+    const pending = asObject(value);
+    return pending ? [pending] : [];
+  });
 }
 
 async function fetchExpectOk(input: RequestInfo | URL, init: RequestInit, context: string): Promise<void> {
@@ -38,18 +62,18 @@ async function fetchExpectOk(input: RequestInfo | URL, init: RequestInit, contex
   }
 }
 
-function warningMessage(context: string, error: unknown): string {
-  const detail = error instanceof Error ? error.message : String(error);
+function warningMessage(context: string, error: Error | string): string {
+  const detail = error instanceof Error ? error.message : error;
   return `${context}: ${detail}`;
 }
 
 export async function POST(req: NextRequest) {
   if (!verifyOperatorToken(req)) {
-    return unauthorizedResponse("json") as NextResponse;
+    return unauthorizedResponse("json");
   }
-  const body = (await req.json().catch(() => null)) as Body | null;
-  const companyId = body?.companyId?.trim();
-  const runId = body?.runId?.trim();
+  const body = parseInteractionRequest(await req.json().catch(() => null));
+  const companyId = body?.companyId;
+  const runId = body?.runId;
   const interaction = body?.interaction;
   const action = body?.action;
   const responseText = body?.responseText ?? "";
@@ -62,7 +86,7 @@ export async function POST(req: NextRequest) {
   }
 
   const kind = interaction.kind;
-  const resumeToken = (interaction.resume_token ?? "").trim();
+  const resumeToken = interaction.resume_token;
   if (!kind || !resumeToken) {
     return NextResponse.json(
       { error: "interaction.kind and interaction.resume_token required" },
@@ -74,14 +98,17 @@ export async function POST(req: NextRequest) {
   if (!runRes.ok) {
     return NextResponse.json({ error: `run ${runId} not found` }, { status: 404 });
   }
-  const runJson = (await runRes.json()) as { run?: { meta?: Record<string, unknown> } };
-  const meta = (runJson.run?.meta ?? {}) as Record<string, unknown>;
+  const runJson = asObject(await runRes.json().catch(() => null));
+  const run = asObject(runJson?.run);
+  const meta = asObject(run?.meta) ?? {};
   const pending = toPending(meta);
 
   try {
     if (kind === "approval") {
-      const approvalKey =
-        (asObj(meta.pending_approval_checkpoint)?.approval_key as string | undefined) ?? resumeToken;
+      const pendingApproval = asObject(meta.pending_approval_checkpoint);
+      const approvalKey = isStringValue(pendingApproval?.approval_key)
+        ? pendingApproval.approval_key
+        : resumeToken;
       if (approvalKey) {
         await fetchExpectOk(`${UPSTREAM}/api/approvals/decide`, {
           method: "POST",
@@ -144,7 +171,10 @@ export async function POST(req: NextRequest) {
       },
     }),
   }).catch((error) => {
-    const warning = warningMessage("agent-run metadata sync failed after interaction", error);
+    const warning = warningMessage(
+      "agent-run metadata sync failed after interaction",
+      error instanceof Error ? error : String(error),
+    );
     console.warn(`[agent-runs/interaction] ${warning}`);
     warnings.push(warning);
   });

@@ -14,6 +14,7 @@ import {
 import { extractReplyFromChatCompletionPayload } from "@/app/lib/llm-text-content";
 import { asObject } from "@/app/lib/runtime-contract";
 import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
+import type { JsonObject } from "@/app/lib/json-value";
 
 const fetch = companyOsServerFetch;
 
@@ -117,8 +118,9 @@ async function chatCompletionNonStream(params: {
   messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
   maxTokens: number;
   temperature: number;
+  onResponse?: (payload: JsonObject) => void;
 }): Promise<string> {
-  const { backend, messages, maxTokens, temperature } = params;
+  const { backend, messages, maxTokens, temperature, onResponse } = params;
   const req = buildChatCompletionRequest({ backend, messages, maxTokens, temperature, stream: false });
   const res = await fetch(req.url, {
     method: "POST",
@@ -131,6 +133,7 @@ async function chatCompletionNonStream(params: {
   }
   const dataRaw = await res.json().catch(() => ({}));
   const dataObj = asObject(dataRaw);
+  if (dataObj) onResponse?.(dataObj);
   const text = isOpenAiCompatibleBackend(backend)
     ? extractChatCompletionText(dataObj)
     : extractReplyFromChatCompletionPayload(dataObj);
@@ -138,7 +141,11 @@ async function chatCompletionNonStream(params: {
 }
 
 /** Pass 1: structured dated event list from thread material. */
-export async function extractTimelineFromCorpus(backend: AgentChatBackend, corpus: string): Promise<string> {
+export async function extractTimelineFromCorpus(
+  backend: AgentChatBackend,
+  corpus: string,
+  onResponse?: (payload: JsonObject) => void,
+): Promise<string> {
   const system =
     "You extract chronological factual events from an operator/agent thread. Output plain text only: one event per line, oldest first. " +
     "Each line format: [time_or_session_hint] brief_event — cite whether the fact came from OPERATOR or AGENT. " +
@@ -155,6 +162,7 @@ export async function extractTimelineFromCorpus(backend: AgentChatBackend, corpu
         ],
         maxTokens: 1024,
         temperature: 0.1,
+        onResponse,
       })
     ).trim() || ""
   );
@@ -178,8 +186,9 @@ export async function verifyTemporalGrounding(params: {
   question: string;
   reply: string;
   evidence: string;
+  onResponse?: (payload: JsonObject) => void;
 }): Promise<boolean> {
-  const { backend, question, reply, evidence } = params;
+  const { backend, question, reply, evidence, onResponse } = params;
   const prompt =
     `You are a strict verifier.\nQuestion: ${question}\nCandidate reply:\n${reply}\n\nEvidence (thread excerpt):\n${evidence.slice(0, 8000)}\n\n` +
     `Respond with exactly one token: SUPPORTED or UNSUPPORTED.\n` +
@@ -189,6 +198,7 @@ export async function verifyTemporalGrounding(params: {
     messages: [{ role: "user", content: prompt }],
     maxTokens: 16,
     temperature: 0,
+    onResponse,
   });
   return out.toUpperCase().trim().replace(/^[^A-Z]+/, "").startsWith("SUPPORTED");
 }
@@ -213,9 +223,10 @@ export async function tryTemporalTwoPassReplyNonStreaming(params: {
   lastOperatorText: string;
   maxTokens: number;
   temperature: number;
+  onResponse?: (payload: JsonObject) => void;
 }): Promise<string | null> {
-  const { backend, enrichedSystem, corpus, lastOperatorText, maxTokens, temperature } = params;
-  const timeline = await extractTimelineFromCorpus(backend, corpus);
+  const { backend, enrichedSystem, corpus, lastOperatorText, maxTokens, temperature, onResponse } = params;
+  const timeline = await extractTimelineFromCorpus(backend, corpus, onResponse);
   if (!timeline.trim()) {
     return null;
   }
@@ -229,6 +240,7 @@ export async function tryTemporalTwoPassReplyNonStreaming(params: {
     ],
     maxTokens,
     temperature,
+    onResponse,
   });
   reply = reply.trim();
   if (!reply) {
@@ -240,6 +252,7 @@ export async function tryTemporalTwoPassReplyNonStreaming(params: {
       question: lastOperatorText,
       reply,
       evidence: corpus,
+      onResponse,
     }).catch(() => true);
     if (!supported) {
       reply =

@@ -115,7 +115,7 @@ pub use docker_bash::{docker_bash_enabled, run_in_docker};
 pub use events::{HarnessEvent, TransitionParams};
 pub use lh_contract::{
     HarnessRunEnvelope, LhActorRole, LhArtifactRef, LhContextScope, LhToolInvocationEnvelope,
-    LhUploadRef, RunIdentity,
+    LhUploadRef, PrincipalRef, RunIdentity,
 };
 pub use lh_trace::{llm_chat_span, record_policy_result, tool_execution_span};
 pub use migrations::{Migration, MigrationRunner};

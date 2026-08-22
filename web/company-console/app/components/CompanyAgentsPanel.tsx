@@ -9,6 +9,8 @@ import {
   type ExampleWorkforceAgentSource,
   exampleWorkforceAgentNames,
 } from "@/app/lib/example-company-agents";
+import { isJsonValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonValue } from "@/app/lib/json-value";
 
 export type CoAgentRow = {
   id: string;
@@ -25,11 +27,11 @@ export type CoAgentRow = {
   sort_order: number;
 };
 
-const PRESET_SOURCE_LABEL: Record<ExampleWorkforceAgentSource, string> = {
+const PRESET_SOURCE_LABEL = {
   paperclip: "Paperclip template roster",
   hermes: "Hermes bridge",
   sop: "SOP demo personas",
-};
+} satisfies Record<ExampleWorkforceAgentSource, string>;
 
 type Props = {
   api: string;
@@ -41,7 +43,20 @@ type Props = {
   loadCompanyOs: () => Promise<void>;
 };
 
-function adapterConfigStr(cfg: unknown): string {
+type UpdateAgentBody = {
+  role: string;
+  title: string | null;
+  capabilities: string | null;
+  briefing: string | null;
+  reports_to: string | null;
+  adapter_type: string | null;
+  adapter_config: JsonValue;
+  budget_monthly_cents: number | null | undefined;
+  status: string;
+  sort_order: number;
+};
+
+function adapterConfigStr(cfg: JsonValue | null | undefined): string {
   if (cfg === undefined || cfg === null) return "{}";
   try {
     return JSON.stringify(cfg, null, 2);
@@ -81,11 +96,11 @@ export function CompanyAgentsPanel({
   const exampleNames = useMemo(() => exampleWorkforceAgentNames(), []);
 
   const presetsBySource = useMemo(() => {
-    const m: Record<ExampleWorkforceAgentSource, ExampleWorkforceAgentPreset[]> = {
-      paperclip: [],
-      hermes: [],
-      sop: [],
-    };
+    const m = {
+      paperclip: new Array<ExampleWorkforceAgentPreset>(),
+      hermes: new Array<ExampleWorkforceAgentPreset>(),
+      sop: new Array<ExampleWorkforceAgentPreset>(),
+    } satisfies Record<ExampleWorkforceAgentSource, ExampleWorkforceAgentPreset[]>;
     for (const p of EXAMPLE_WORKFORCE_AGENT_PRESETS) m[p.source].push(p);
     return m;
   }, []);
@@ -125,7 +140,7 @@ export function CompanyAgentsPanel({
       setCoErr("Agent id (name) is required — use letters, digits, _ or - only.");
       return;
     }
-    let adapter_config: unknown = {};
+    let adapter_config: JsonValue = {};
     try {
       adapter_config = JSON.parse(newAdapterJson.trim() || "{}");
     } catch {
@@ -156,8 +171,9 @@ export function CompanyAgentsPanel({
           budget_monthly_cents,
         }),
       });
-      const j = (await r.json()) as { error?: string };
-      if (!r.ok) throw new Error(j.error ?? r.statusText);
+      const payload = await r.json().catch(() => null);
+      const j = isRecordValue(payload) ? payload : null;
+      if (!r.ok) throw new Error(isStringValue(j?.error) ? j.error : r.statusText);
       setNewName("");
       setNewRole("worker");
       setNewTitle("");
@@ -424,7 +440,7 @@ function AgentEditorRow({
   const [briefing, setBriefing] = useState(agent.briefing ?? "");
   const [reportsTo, setReportsTo] = useState(agent.reports_to ?? "");
   const [adapterType, setAdapterType] = useState(agent.adapter_type ?? "");
-  const [adapterJson, setAdapterJson] = useState(() => adapterConfigStr(agent.adapter_config));
+  const [adapterJson, setAdapterJson] = useState(() => adapterConfigStr(isJsonValue(agent.adapter_config) ? agent.adapter_config : null));
   const [budgetDollars, setBudgetDollars] = useState(
     agent.budget_monthly_cents != null ? String(agent.budget_monthly_cents / 100) : ""
   );
@@ -440,7 +456,7 @@ function AgentEditorRow({
     setBriefing(agent.briefing ?? "");
     setReportsTo(agent.reports_to ?? "");
     setAdapterType(agent.adapter_type ?? "");
-    setAdapterJson(adapterConfigStr(agent.adapter_config));
+    setAdapterJson(adapterConfigStr(isJsonValue(agent.adapter_config) ? agent.adapter_config : null));
     setBudgetDollars(agent.budget_monthly_cents != null ? String(agent.budget_monthly_cents / 100) : "");
     setStatus(agent.status);
     setSortOrder(String(agent.sort_order));
@@ -449,7 +465,7 @@ function AgentEditorRow({
   const managerLabel = agent.reports_to ? byId.get(agent.reports_to)?.name ?? "—" : "—";
 
   const save = async () => {
-    let adapter_config: unknown;
+    let adapter_config: JsonValue;
     try {
       adapter_config = JSON.parse(adapterJson.trim() || "{}");
     } catch {
@@ -457,7 +473,7 @@ function AgentEditorRow({
       return;
     }
     const btrim = budgetDollars.trim();
-    let budget_monthly_cents: unknown = undefined;
+    let budget_monthly_cents: number | null | undefined = undefined;
     if (btrim === "") {
       budget_monthly_cents = null;
     } else {
@@ -476,7 +492,7 @@ function AgentEditorRow({
     setCoErr(null);
     setSaving(true);
     try {
-      const body: Record<string, unknown> = {
+      const body = {
         role: role.trim(),
         title: title.trim() === "" ? null : title.trim(),
         capabilities: capabilities.trim() === "" ? null : capabilities.trim(),
@@ -487,14 +503,15 @@ function AgentEditorRow({
         budget_monthly_cents,
         status: status.trim() || "active",
         sort_order: so,
-      };
+      } satisfies UpdateAgentBody;
       const r = await fetch(`${api}/api/company/companies/${companyId}/agents/${agent.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      const j = (await r.json()) as { error?: string };
-      if (!r.ok) throw new Error(j.error ?? r.statusText);
+      const payload = await r.json().catch(() => null);
+      const j = isRecordValue(payload) ? payload : null;
+      if (!r.ok) throw new Error(isStringValue(j?.error) ? j.error : r.statusText);
       await onSaved();
     } catch (e) {
       setCoErr(e instanceof Error ? e.message : String(e));
@@ -517,8 +534,9 @@ function AgentEditorRow({
       const r = await fetch(`${api}/api/company/companies/${companyId}/agents/${agent.id}`, {
         method: "DELETE",
       });
-      const j = (await r.json()) as { error?: string };
-      if (!r.ok) throw new Error(j.error ?? r.statusText);
+      const payload = await r.json().catch(() => null);
+      const j = isRecordValue(payload) ? payload : null;
+      if (!r.ok) throw new Error(isStringValue(j?.error) ? j.error : r.statusText);
       await onSaved();
     } catch (e) {
       setCoErr(e instanceof Error ? e.message : String(e));

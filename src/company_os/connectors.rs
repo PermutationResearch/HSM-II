@@ -686,6 +686,12 @@ async fn put_connector_account(
     };
     verify_company(pool, company_id).await?;
     let mut tx = pool.begin().await.map_err(|e| db_err("connectors", e))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
         &mut tx,
         company_id,
@@ -957,6 +963,12 @@ async fn put_connector_session(
     };
     verify_company(pool, company_id).await?;
     let mut tx = pool.begin().await.map_err(|e| db_err("connectors", e))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
         &mut tx,
         company_id,
@@ -1046,11 +1058,15 @@ async fn put_connector_session(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::items_after_test_module,
+    reason = "connector lifecycle tests stay beside the mutation route while additional connector operations follow"
+)]
 mod tests {
     use super::*;
 
-    fn credential_env_lock() -> std::sync::MutexGuard<'static, ()> {
-        super::super::workspace_catalog::credential_env_lock()
+    async fn credential_env_lock() -> tokio::sync::MutexGuard<'static, ()> {
+        super::super::workspace_catalog::credential_env_lock().await
     }
 
     async fn governed_headers(pool: &sqlx::PgPool, company_id: Uuid) -> HeaderMap {
@@ -1075,13 +1091,83 @@ mod tests {
         )
         .bind(company_id)
         .bind(super::super::work_package_governance::SCOPE_CONNECTORS)
-        .bind(grantor_id).bind(principal_id).execute(pool).await.unwrap();
+        .bind(grantor_id)
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(
             super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
             raw.parse().unwrap(),
         );
         headers
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn notification_draft_requires_configured_connector_and_stays_disabled(
+        pool: sqlx::PgPool,
+    ) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('notification-draft', 'Notification draft') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-notification-draft"),
+            Some(pool.clone()),
+        );
+        let headers = governed_headers(&pool, company_id).await;
+        let body = || CreateTriggerSubscriptionBody {
+            connector_key: "slack".into(),
+            provider_key: "slack".into(),
+            event_type: "approval_required".into(),
+            action_type: "send_notification".into(),
+            account_ref: None,
+            trigger_kind: Some("manual".into()),
+            filter_spec: None,
+            action_payload: Some(json!({"target":"#company-os"})),
+            target_session_key: None,
+            created_by: None,
+        };
+
+        let (missing_status, missing_body) = create_trigger_subscription(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Json(body()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing_status, StatusCode::BAD_REQUEST);
+        assert!(missing_body.0["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("configured connector"));
+
+        sqlx::query(
+            "INSERT INTO connector_accounts(company_id,provider,account_ref,status) VALUES($1,'slack','primary','active')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (_, created) =
+            create_trigger_subscription(State(state), Path(company_id), headers, Json(body()))
+                .await
+                .unwrap();
+        assert_eq!(created.0["subscription"]["status"], "disabled");
+        assert_eq!(created.0["draft"], true);
+        assert_eq!(created.0["delivery_activated"], false);
+        let stored: String = sqlx::query_scalar(
+            "SELECT status FROM company_trigger_subscriptions WHERE company_id=$1 AND action_type='send_notification'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, "disabled");
     }
 
     #[test]
@@ -1204,7 +1290,7 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn omitted_auth_state_preserves_existing_vault_material(pool: sqlx::PgPool) {
-        let _env = credential_env_lock();
+        let _env = credential_env_lock().await;
         std::env::set_var(
             "HSM_COMPANY_CREDENTIALS_KEY",
             "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -1255,9 +1341,9 @@ mod tests {
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
     }
 
-    #[test]
-    fn connector_vault_write_fails_closed_without_encryption_key() {
-        let _env = credential_env_lock();
+    #[tokio::test]
+    async fn connector_vault_write_fails_closed_without_encryption_key() {
+        let _env = credential_env_lock().await;
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
         assert!(encrypt_auth_state(
             Uuid::new_v4(),
@@ -1305,6 +1391,12 @@ async fn create_trigger_subscription(
     };
     verify_company(pool, company_id).await?;
     let mut tx = pool.begin().await.map_err(|e| db_err("connectors", e))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
         &mut tx,
         company_id,
@@ -1328,6 +1420,43 @@ async fn create_trigger_subscription(
             ),
         ));
     }
+    let notification_draft = action_type.eq_ignore_ascii_case("send_notification");
+    if notification_draft {
+        let account_ref = body
+            .account_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let configured: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                 SELECT 1 FROM connector_accounts
+                 WHERE company_id = $1
+                   AND lower(provider) = $2
+                   AND status = 'active'
+                   AND ($3::text IS NULL OR account_ref = $3)
+               )"#,
+        )
+        .bind(company_id)
+        .bind(&provider_key)
+        .bind(account_ref)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| db_err("connectors.notification_draft_account", e))?;
+        if !configured {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "a configured connector account is required before saving a notification draft",
+                    "delivery_activated": false
+                })),
+            ));
+        }
+    }
+    let persisted_status = if notification_draft {
+        "disabled"
+    } else {
+        "active"
+    };
     let trigger_kind = body
         .trigger_kind
         .as_deref()
@@ -1351,9 +1480,9 @@ async fn create_trigger_subscription(
     let row = sqlx::query_as::<_, TriggerSubscriptionRow>(
         r#"INSERT INTO company_trigger_subscriptions
               (company_id, connector_key, provider_key, account_ref, event_type, trigger_kind,
-               filter_spec, action_type, action_payload, target_session_key, created_by)
+               filter_spec, action_type, action_payload, target_session_key, status, created_by)
            VALUES
-              ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9::jsonb,$10,$11)
+              ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9::jsonb,$10,$11,$12)
            RETURNING id, company_id, connector_key, provider_key, account_ref, event_type,
                      trigger_kind, filter_spec, action_type, action_payload, target_session_key,
                      status, last_delivered_at, last_error, created_by, created_at::text, updated_at::text"#,
@@ -1368,6 +1497,7 @@ async fn create_trigger_subscription(
     .bind(&action_type)
     .bind(SqlxJson(body.action_payload.unwrap_or_else(|| json!({}))))
     .bind(body.target_session_key.as_deref().map(str::trim))
+    .bind(persisted_status)
     .bind(body.created_by.as_deref().map(str::trim))
     .fetch_one(&mut *tx)
     .await
@@ -1379,7 +1509,12 @@ async fn create_trigger_subscription(
         "authored_trigger_subscription_created",
         "trigger_subscription",
         &row.id.to_string(),
-        json!({"connector_key":connector_key,"event_type":event_type}),
+        json!({
+            "connector_key":connector_key,
+            "event_type":event_type,
+            "status":persisted_status,
+            "delivery_activated":!notification_draft
+        }),
         &governance,
     )
     .await?;
@@ -1387,7 +1522,9 @@ async fn create_trigger_subscription(
     Ok((
         StatusCode::CREATED,
         Json(json!({
-            "subscription": public_trigger_subscription(row)
+            "subscription": public_trigger_subscription(row),
+            "draft": notification_draft,
+            "delivery_activated": !notification_draft
         })),
     ))
 }
@@ -1768,6 +1905,12 @@ async fn put_connector_session_template(
     };
     verify_company(pool, company_id).await?;
     let mut tx = pool.begin().await.map_err(|e| db_err("connectors", e))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
         &mut tx,
         company_id,
@@ -1839,6 +1982,12 @@ async fn apply_connector_session_role_template(
     };
     verify_company(pool, company_id).await?;
     let mut tx = pool.begin().await.map_err(|e| db_err("connectors", e))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
         &mut tx,
         company_id,

@@ -16,7 +16,7 @@
 //! nothing and authorizes no domain filters.
 
 use serde_json::json;
-use sqlx::{types::Json as SqlxJson, PgPool, Row};
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::tools::web_run::SearchCommands;
@@ -131,6 +131,26 @@ pub async fn configure_policy(
     allowed_domains: &[String],
     actor: &str,
 ) -> Result<Uuid, anyhow::Error> {
+    let mut tx = pool.begin().await?;
+    let receipt_id = configure_policy_tx(
+        &mut tx,
+        company_id,
+        conversation_egress_consent,
+        allowed_domains,
+        actor,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(receipt_id)
+}
+
+pub(crate) async fn configure_policy_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    conversation_egress_consent: bool,
+    allowed_domains: &[String],
+    actor: &str,
+) -> Result<Uuid, anyhow::Error> {
     if actor.trim().is_empty() {
         anyhow::bail!("actor is required");
     }
@@ -144,7 +164,6 @@ pub async fn configure_policy(
             normalized.push(domain);
         }
     }
-    let mut tx = pool.begin().await?;
     let receipt_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO governance_events
              (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
@@ -159,7 +178,7 @@ pub async fn configure_policy(
         "conversation_egress_consent": conversation_egress_consent,
         "allowed_domains": normalized,
     })))
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     sqlx::query(
         r#"INSERT INTO company_web_run_egress_policy
@@ -177,9 +196,8 @@ pub async fn configure_policy(
     .bind(&normalized)
     .bind(actor)
     .bind(receipt_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    tx.commit().await?;
     Ok(receipt_id)
 }
 
@@ -209,9 +227,7 @@ pub fn enforce(
     for query in queries {
         for raw in query.domains.iter().flatten() {
             let requested = raw.trim().trim_end_matches('.').to_ascii_lowercase();
-            if !policy.allowed_domains.contains(&requested)
-                && !unauthorized.contains(&requested)
-            {
+            if !policy.allowed_domains.contains(&requested) && !unauthorized.contains(&requested) {
                 unauthorized.push(requested);
             }
         }

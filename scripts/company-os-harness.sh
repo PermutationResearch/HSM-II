@@ -32,7 +32,7 @@ if [[ "$MODE" != "ollama-smoke" ]]; then
   export HSM_AGENT_CHAT_MODEL="${HSM_AGENT_CHAT_MODEL:-${HSM_OPENROUTER_FREE_MODEL}}"
   export DEFAULT_LLM_MODEL="${DEFAULT_LLM_MODEL:-${HSM_OPENROUTER_FREE_MODEL}}"
   export HSM_LLM_PROVIDER_ORDER=openrouter
-  export HSM_EXECUTE_WORKER_BACKEND=native_hermes
+  export HSM_EXECUTE_WORKER_BACKEND=hsm_native_worker
   export HSM_EXECUTOR=0
   export HSM_OLLAMA_SKIP_PREWARM=1
 fi

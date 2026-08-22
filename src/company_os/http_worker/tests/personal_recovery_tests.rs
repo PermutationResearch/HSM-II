@@ -4,7 +4,7 @@ use std::process::Stdio;
 use super::*;
 #[sqlx::test(migrations = "./migrations")]
 async fn native_reclaim_replays_private_provider_response_through_fresh_agent_loop(pool: PgPool) {
-    let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+    let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
     std::env::set_var(
         "HSM_COMPANY_CREDENTIALS_KEY",
         "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -22,7 +22,7 @@ async fn native_reclaim_replays_private_provider_response_through_fresh_agent_lo
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         crate::company_os::worker_lane::WorkerLane::Full,
     )
     .await
@@ -73,7 +73,7 @@ async fn native_reclaim_replays_private_provider_response_through_fresh_agent_lo
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         crate::company_os::worker_lane::WorkerLane::Full,
         true,
     )
@@ -171,7 +171,7 @@ impl Drop for RestoredEnvVar {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn recovered_last_turn_tool_skips_unjournaled_finalize_fallback(pool: PgPool) {
-    let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+    let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
     let _max_turns = RestoredEnvVar::set("HSM_HERMES_MAX_TURNS", "1");
     std::env::set_var(
         "HSM_COMPANY_CREDENTIALS_KEY",
@@ -190,7 +190,7 @@ async fn recovered_last_turn_tool_skips_unjournaled_finalize_fallback(pool: PgPo
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         crate::company_os::worker_lane::WorkerLane::Full,
     )
     .await
@@ -233,7 +233,7 @@ async fn recovered_last_turn_tool_skips_unjournaled_finalize_fallback(pool: PgPo
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         crate::company_os::worker_lane::WorkerLane::Full,
         true,
     )
@@ -412,7 +412,7 @@ async fn native_process_restart_child() {
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "qd7-process-restart-child",
-        "native_hermes",
+        "hsm_native_worker",
         crate::company_os::worker_lane::WorkerLane::Full,
         resume_if_stale,
     )
@@ -486,7 +486,7 @@ async fn native_process_restart_child() {
             admission.identity(),
             "qd7-process-restart-child",
             NativeWorkerTerminal::success(
-                "native_hermes",
+                "hsm_native_worker",
                 Some("recovered after real process kill"),
                 Some("process-restart acceptance complete"),
                 true,
@@ -501,7 +501,7 @@ async fn native_process_restart_child() {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn native_process_kill_restart_acceptance(pool: PgPool) {
-    let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+    let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
     let _credentials = RestoredEnvVar::set("HSM_COMPANY_CREDENTIALS_KEY", PROCESS_RESTART_KEY);
     let _credentials_id = RestoredEnvVar::set(
         "HSM_COMPANY_CREDENTIALS_KEY_ID",
@@ -579,7 +579,7 @@ async fn native_process_kill_restart_acceptance(pool: PgPool) {
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "qd7-process-restart-child",
-        "native_hermes",
+        "hsm_native_worker",
         crate::company_os::worker_lane::WorkerLane::Full,
         true,
     )
@@ -705,7 +705,7 @@ async fn native_process_kill_restart_acceptance(pool: PgPool) {
             company_id,
             original_identity,
             "qd7-prior-generation-zombie",
-            NativeWorkerTerminal::success("native_hermes", Some("zombie"), None, true),
+            NativeWorkerTerminal::success("hsm_native_worker", Some("zombie"), None, true),
         )
         .await
         .is_err(),
@@ -718,7 +718,7 @@ async fn native_process_kill_restart_acceptance(pool: PgPool) {
             company_id,
             NativeWorkerDispatchIdentity::new(),
             "qd7-fresh-duplicate",
-            "native_hermes",
+            "hsm_native_worker",
             crate::company_os::worker_lane::WorkerLane::Full,
             true,
         )

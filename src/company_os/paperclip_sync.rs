@@ -3,7 +3,7 @@
 use crate::paperclip::dri::{DriEntry, DriTenure};
 use crate::paperclip::goal::{Goal, GoalStatus};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -169,6 +169,20 @@ pub async fn sync_paperclip_dris(
     company_id: Uuid,
     entries: Vec<DriEntry>,
 ) -> Result<Value, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    let report = sync_paperclip_dris_in_tx(&mut transaction, company_id, entries).await?;
+    transaction.commit().await?;
+    Ok(report)
+}
+
+/// Core DRI sync on a caller-owned transaction. Governed HTTP callers use this
+/// variant so the upserts share the authority lock, admission revalidation,
+/// provenance envelope, and receipt commit boundary.
+pub async fn sync_paperclip_dris_in_tx(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    entries: Vec<DriEntry>,
+) -> Result<Value, sqlx::Error> {
     let mut upserted = 0u32;
     for e in &entries {
         let (tenure_kind, valid_from, valid_until) = tenure_to_db(&e.tenure);
@@ -200,7 +214,7 @@ pub async fn sync_paperclip_dris(
         .bind(valid_from)
         .bind(valid_until)
         .bind(Some(e.id.clone()))
-        .execute(pool)
+        .execute(&mut **transaction)
         .await?;
         upserted += 1;
     }

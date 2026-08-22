@@ -23,9 +23,16 @@ import type {
   CompletionEvent,
   HarnessInteractionKind,
   HarnessState,
+  HostModelBinding,
   RunRequest,
   UserMessage,
 } from './types.js';
+import {
+  dialogueTurnId,
+  fetchCompanyOsSessionProjection,
+  ingestCompanyOsDialogueTurn,
+  type CompanyOsSessionProjection,
+} from './session_bridge.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -96,12 +103,24 @@ type PendingInteraction = {
   ts_ms: number;
 };
 
-type SessionHistoryRecord = {
+export type SessionHistoryRecord = {
   task_id: string;
+  company_id?: string;
+  run_id?: string;
+  host_model_binding?: HostModelBinding;
+  prompt?: string;
   session_id?: string;
   updated_at: string;
   last_state: HarnessState;
   last_resume_token?: string;
+  last_assistant_text?: string;
+  company_os_session_projection?: CompanyOsSessionProjection;
+  company_os_bridge?: {
+    status: 'ok' | 'unavailable' | 'refused';
+    reason?: string;
+    ingested_turn_id?: string;
+  };
+  dialogue_ingest_turn_id?: string;
   pending: PendingInteraction[];
   raw_lines: string[];
   events: CompletionEvent[];
@@ -154,6 +173,32 @@ export async function getSessionHistory(taskId: string): Promise<SessionHistoryR
   return loadSession(taskId);
 }
 
+/**
+ * Read the local provider history and attach the canonical Company OS session
+ * projection when the run is bound to one.  This is read-only; a missing
+ * Company bearer/base never downgrades a later fork/rewind mutation.
+ */
+export async function getSessionHistoryWithCompanyOs(
+  taskId: string,
+): Promise<SessionHistoryRecord> {
+  const session = await loadSession(taskId);
+  if (!session.company_id || !session.run_id) return session;
+  const bridge = await fetchCompanyOsSessionProjection({
+    task_id: session.task_id,
+    company_id: session.company_id,
+    run_id: session.run_id,
+    session_id: session.session_id,
+    host_model_binding: session.host_model_binding,
+  });
+  session.company_os_bridge = {
+    status: bridge.status,
+    ...(bridge.reason ? { reason: bridge.reason } : {}),
+  };
+  if (bridge.projection) session.company_os_session_projection = bridge.projection;
+  else delete session.company_os_session_projection;
+  return session;
+}
+
 export async function getPendingInteractions(taskId: string): Promise<PendingInteraction[]> {
   const session = await loadSession(taskId);
   return session.pending;
@@ -198,9 +243,19 @@ function stateEvent(
 function translateLine(
   msg: ClaudeStreamLine,
   toolNames: Map<string, string>,
+  hostModelBinding?: HostModelBinding,
 ): CompletionEvent[] {
   switch (msg.type) {
     case 'system':
+      // The init frame is the first provider-owned observation of what the
+      // CLI actually selected.  Do not let a valid-looking stream continue
+      // when Claude ignored/reinterpreted the immutable admission binding:
+      // the run receipt would otherwise claim authority over a model that did
+      // not execute.  The caller tears down the child and surfaces this as a
+      // protocol failure below.
+      if (hostModelBinding) {
+        validateObservedHostModel(hostModelBinding, msg.model);
+      }
       // Emit an explicit state transition + synthetic tool_start for compatibility.
       return [
         stateEvent('state_transition', 'running', undefined, undefined, undefined, 'queued -> running'),
@@ -297,6 +352,14 @@ function translateLine(
             event_type: 'background_completion',
             success: true,
             message: msg.result ?? 'completed',
+            cost_usd: msg.total_cost_usd,
+            usage: msg.usage
+              ? {
+                  prompt_tokens: msg.usage.prompt_tokens ?? msg.usage.input_tokens,
+                  completion_tokens: msg.usage.completion_tokens ?? msg.usage.output_tokens,
+                  total_tokens: msg.usage.total_tokens,
+                }
+              : undefined,
           }),
         ];
       } else {
@@ -310,12 +373,45 @@ function translateLine(
             event_type: 'background_completion',
             success: false,
             message: errMsg,
+            cost_usd: msg.total_cost_usd,
+            usage: msg.usage
+              ? {
+                  prompt_tokens: msg.usage.prompt_tokens ?? msg.usage.input_tokens,
+                  completion_tokens: msg.usage.completion_tokens ?? msg.usage.output_tokens,
+                  total_tokens: msg.usage.total_tokens,
+                }
+              : undefined,
           }),
         ];
       }
 
     default:
       return [];
+  }
+}
+
+/**
+ * Validate the provider-owned model observation against the immutable host
+ * binding.  This is intentionally exact for the Claude CLI lane: unlike an
+ * OpenRouter wrapper, Claude's `system.init.model` is already the canonical
+ * model identifier and there is no safe alias to infer.
+ */
+export function validateObservedHostModel(
+  binding: HostModelBinding,
+  observedModel: string,
+): void {
+  validateHostModelBinding(binding);
+  if (typeof observedModel !== 'string') {
+    throw new Error('Claude system.init model observation is missing');
+  }
+  const observed = observedModel.trim();
+  if (!observed || observed.length > 256 || /\s/u.test(observed) || /[\0\r\n]/u.test(observed)) {
+    throw new Error('Claude system.init model observation is invalid');
+  }
+  if (observed !== binding.effective_model) {
+    throw new Error(
+      `Claude system.init model contradicts host binding (observed=${JSON.stringify(observed)}, effective=${JSON.stringify(binding.effective_model)})`,
+    );
   }
 }
 
@@ -392,7 +488,126 @@ export function resolveToolArgs(
  * Build the claude CLI args array from a RunRequest.
  * mcpConfigPath is optional — supplied when executor mode is active.
  */
-function buildArgs(req: RunRequest, mcpConfigPath?: string): string[] {
+export function selectedHostModel(binding?: HostModelBinding): string | undefined {
+  if (!binding) return undefined;
+  validateHostModelBinding(binding);
+  const model = binding.effective_model.trim();
+  if (model.startsWith('-')) {
+    throw new Error('host model binding contains an invalid model identifier');
+  }
+  return model;
+}
+
+export function validateHostModelBinding(binding: HostModelBinding): void {
+  const token = (name: string, value: unknown): string => {
+    if (typeof value !== 'string') {
+      throw new Error(`host model binding ${name} is required`);
+    }
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.length > 256 || /\s/u.test(trimmed) || /[\0\r\n]/u.test(trimmed)) {
+      throw new Error(`host model binding ${name} is invalid`);
+    }
+    return trimmed;
+  };
+  if (binding.schema !== 'hsm.company_os.host_model_binding.v1') {
+    throw new Error('host model binding schema is unsupported');
+  }
+  token('provider', binding.provider);
+  token('model', binding.model);
+  token('effective_model', binding.effective_model);
+  token('source', binding.source);
+  token('fallback_policy', binding.fallback_policy);
+  token('attestation authority', binding.attestation?.authority);
+  token('attestation reference', binding.attestation?.reference);
+  if (binding.requested_model != null) token('requested_model', binding.requested_model);
+  if (binding.fallback_reason != null) {
+    const reason = binding.fallback_reason.trim();
+    if (!reason || reason.length > 512 || /[\u0000-\u001f\u007f-\u009f]/u.test(reason)) {
+      throw new Error('host model binding fallback_reason is invalid');
+    }
+  }
+  if (!['codex_host', 'claude_host', 'zeron_selected', 'company_adopted_fallback'].includes(binding.source)) {
+    throw new Error('host model binding source is unsupported');
+  }
+  if (!['deny', 'company_adopted'].includes(binding.fallback_policy)) {
+    throw new Error('host model binding fallback policy is unsupported');
+  }
+  if (binding.fallback_policy === 'deny' && binding.fallback_reason) {
+    throw new Error('host-selected model binding cannot carry a fallback reason');
+  }
+  if (binding.source === 'codex_host' &&
+      (binding.provider !== 'codex' || binding.attestation.authority !== 'codex')) {
+    throw new Error('codex host model binding authority contradicts provider');
+  }
+  if (binding.source === 'claude_host' &&
+      (binding.provider !== 'claude' || binding.attestation.authority !== 'claude')) {
+    throw new Error('claude host model binding authority contradicts provider');
+  }
+  if (binding.source === 'zeron_selected' && binding.attestation.authority !== 'zeron') {
+    throw new Error('zeron model binding authority contradicts source');
+  }
+  if (binding.source === 'zeron_selected' &&
+      !new Set([
+        'anthropic',
+        'google',
+        'gemini',
+        'ollama',
+        'openai',
+        'openrouter',
+        'claude',
+        'claude-code',
+        'codex',
+        'pi',
+        'omp',
+        'subs',
+        'subscription',
+        'local',
+      ]).has(binding.provider.toLowerCase())) {
+    throw new Error('zeron model binding provider is not an admitted Zeron lane');
+  }
+  const expectedAuthority = ({
+    codex_host: 'codex',
+    claude_host: 'claude',
+    zeron_selected: 'zeron',
+    company_adopted_fallback: 'company_os',
+  } as Record<string, string>)[binding.source];
+  if (!expectedAuthority || binding.attestation.authority !== expectedAuthority) {
+    throw new Error('host model binding attestation authority contradicts source');
+  }
+  if (binding.source === 'company_adopted_fallback' &&
+      (binding.fallback_policy !== 'company_adopted' || !binding.fallback_reason?.trim())) {
+    throw new Error('company fallback model binding is incomplete');
+  }
+  if (binding.model !== binding.effective_model &&
+      (binding.source !== 'company_adopted_fallback' || binding.requested_model !== binding.model)) {
+    throw new Error('host model binding model/effective_model contradict without an explicit fallback request');
+  }
+  if (binding.requested_model != null && binding.requested_model !== binding.model) {
+    throw new Error('host model binding requested_model contradicts model');
+  }
+  if (binding.source !== 'company_adopted_fallback' && binding.fallback_policy !== 'deny') {
+    throw new Error('host-selected model binding must deny fallback');
+  }
+}
+
+export function bindHostModel(
+  events: CompletionEvent[],
+  binding?: HostModelBinding,
+): CompletionEvent[] {
+  if (!binding) return events;
+  return events.map((event) => ({
+    ...event,
+    host_model_binding: binding,
+    provider: binding.provider,
+    model: binding.effective_model,
+    requested_model: binding.requested_model ?? undefined,
+    effective_model: binding.effective_model,
+    model_source: binding.source,
+    fallback_reason: binding.fallback_reason,
+  }));
+}
+
+export function buildArgs(req: RunRequest, mcpConfigPath?: string): string[] {
   const args: string[] = [
     '-p',
     req.prompt,
@@ -404,6 +619,9 @@ function buildArgs(req: RunRequest, mcpConfigPath?: string): string[] {
   if (req.max_turns != null && req.max_turns > 0) {
     args.push('--max-turns', String(req.max_turns));
   }
+
+  const model = selectedHostModel(req.host_model_binding);
+  if (model) args.push('--model', model);
 
   args.push(...resolveToolArgs(req, mcpConfigPath));
   return args;
@@ -499,8 +717,45 @@ function detectApproval(raw: string): { resumeToken: string; message: string } |
  * exposes the executor's execute/resume tools to the Claude Code agent.
  */
 export async function* runTask(req: RunRequest): AsyncGenerator<CompletionEvent> {
+  // A standalone Claude process is an attended host lane.  Letting the CLI
+  // resolve its own ambient/default model would make the run receipt
+  // unverifiable, so the host binding is mandatory before any subprocess or
+  // MCP config is created.
+  if (!req.host_model_binding) {
+    throw new Error('claude host model binding is required before starting a run');
+  }
+  validateHostModelBinding(req.host_model_binding);
+  // `claude -p` is a Claude-host execution surface. A Codex, Zeron, or
+  // non-Claude Company fallback binding must never be translated into a
+  // Claude CLI model flag; that would silently change the model authority.
+  if (
+    req.host_model_binding.provider !== 'claude' ||
+    req.host_model_binding.source !== 'claude_host'
+  ) {
+    throw new Error(
+      `claude CLI execution requires an attended Claude host binding; received ${req.host_model_binding.source}/${req.host_model_binding.provider}`,
+    );
+  }
   const executorUrl = process.env['HSM_EXECUTOR_URL']?.trim() || null;
   const session = await loadSession(req.task_id);
+  const bindingJson = JSON.stringify(req.host_model_binding);
+  if (
+    session.host_model_binding &&
+    JSON.stringify(session.host_model_binding) !== bindingJson
+  ) {
+    throw new Error('Claude session host model binding contradicts the new run binding');
+  }
+  if (session.company_id && req.company_id && session.company_id !== req.company_id) {
+    throw new Error('Claude session company identity contradicts the new run');
+  }
+  if (session.run_id && req.run_id && session.run_id !== req.run_id) {
+    throw new Error('Claude session run identity contradicts the new run');
+  }
+  if (req.company_id) session.company_id = req.company_id;
+  if (req.run_id) session.run_id = req.run_id;
+  session.host_model_binding = req.host_model_binding;
+  session.prompt = req.prompt;
+  await saveSession(session);
 
   // Write MCP config for executor mode; undefined means native Claude Code tools
   let mcpConfigPath: string | undefined;
@@ -543,6 +798,7 @@ export async function* runTask(req: RunRequest): AsyncGenerator<CompletionEvent>
   let notifyConsumer: (() => void) | null = null;
   let procDone = false;
   let procError: Error | null = null;
+  let protocolFailureEmitted = false;
 
   function enqueue(events: CompletionEvent[]): void {
     if (events.length === 0) return;
@@ -552,7 +808,7 @@ export async function* runTask(req: RunRequest): AsyncGenerator<CompletionEvent>
   }
 
   if (req.resume_token) {
-    const resumeEvents = [
+    const resumeEvents = bindHostModel([
       stateEvent(
         'resuming',
         'resuming',
@@ -561,7 +817,7 @@ export async function* runTask(req: RunRequest): AsyncGenerator<CompletionEvent>
         req.checkpoint_ref ? { checkpoint_ref: req.checkpoint_ref } : undefined,
         'resume requested by caller',
       ),
-    ];
+    ], req.host_model_binding);
     await recordEvents(resumeEvents);
     enqueue(resumeEvents);
   }
@@ -583,8 +839,72 @@ export async function* runTask(req: RunRequest): AsyncGenerator<CompletionEvent>
       }
       if (ev.harness_state) session.last_state = ev.harness_state;
       if (ev.resume_token) session.last_resume_token = ev.resume_token;
+      if (ev.event_type === 'background_completion') {
+        session.last_assistant_text = ev.message.slice(0, 64_000);
+      }
     }
     await saveSession(session);
+
+    // Only a successful provider result is a dialogue turn.  The Company OS
+    // projection is fetched first so the bridge uses the server-owned session
+    // identity (never a guessed Claude token), then the idempotent ingest call
+    // records the completed turn.  Missing auth/base is reported in the local
+    // history and never becomes an unauthenticated mutation.
+    const completed = events.find(
+      (ev) => ev.event_type === 'background_completion' && ev.success && ev.message,
+    );
+    if (
+      completed &&
+      !session.dialogue_ingest_turn_id &&
+      session.company_id &&
+      session.run_id &&
+      session.prompt
+    ) {
+      const projection = await fetchCompanyOsSessionProjection({
+        task_id: session.task_id,
+        company_id: session.company_id,
+        run_id: session.run_id,
+        session_id: session.session_id,
+        host_model_binding: session.host_model_binding,
+      });
+      if (projection.projection) {
+        session.company_os_session_projection = projection.projection;
+      } else delete session.company_os_session_projection;
+      const bridge = await ingestCompanyOsDialogueTurn(
+        {
+          task_id: session.task_id,
+          company_id: session.company_id,
+          run_id: session.run_id,
+          session_id: session.session_id,
+          host_model_binding: session.host_model_binding,
+        },
+        session.prompt,
+        completed.message,
+        projection.projection,
+      );
+      session.company_os_bridge = {
+        status: bridge.status,
+        ...(bridge.reason ? { reason: bridge.reason } : {}),
+      };
+      if (bridge.status === 'ok') {
+        // The turn id is deterministic in the bridge, so a response-loss retry
+        // remains safe while this local marker prevents duplicate calls in one
+        // process.  Keep the digest-like opaque marker out of provider output.
+        session.dialogue_ingest_turn_id = dialogueTurnId(
+          {
+            task_id: session.task_id,
+            company_id: session.company_id,
+            run_id: session.run_id,
+            session_id: session.session_id,
+            host_model_binding: session.host_model_binding,
+          },
+          session.prompt,
+          completed.message,
+        );
+        session.company_os_bridge.ingested_turn_id = session.dialogue_ingest_turn_id;
+      }
+      await saveSession(session);
+    }
   }
 
   rl.on('line', async (line: string) => {
@@ -593,7 +913,7 @@ export async function* runTask(req: RunRequest): AsyncGenerator<CompletionEvent>
     await recordRawLine(trimmed);
     try {
       const msg = JSON.parse(trimmed) as ClaudeStreamLine;
-      const events = translateLine(msg, toolNames);
+      const events = translateLine(msg, toolNames, req.host_model_binding);
 
       // Check every tool_complete event's message for executor elicitation payload
       const augmented: CompletionEvent[] = [];
@@ -660,20 +980,46 @@ export async function* runTask(req: RunRequest): AsyncGenerator<CompletionEvent>
           }
         }
       }
-      await recordEvents(augmented);
-      enqueue(augmented);
-    } catch {
-      // Non-JSON line from stdout guard divert or stray output — ignore.
+      const boundEvents = bindHostModel(augmented, req.host_model_binding);
+      await recordEvents(boundEvents);
+      enqueue(boundEvents);
+    } catch (error) {
+      // Non-JSON lines are expected on the CLI's stdout guard, but a typed
+      // model-authority refusal must never be swallowed as stray output.
+      if (error instanceof SyntaxError) return;
+      if (!procError) {
+        procError = error instanceof Error ? error : new Error(String(error));
+      }
+      if (!protocolFailureEmitted) {
+        protocolFailureEmitted = true;
+        const failed = bindHostModel(
+          [stateEvent('failed', 'failed', undefined, undefined, undefined, procError.message)],
+          req.host_model_binding,
+        );
+        void recordEvents(failed);
+        enqueue(failed);
+      }
+      child.kill('SIGTERM');
     }
   });
 
   child.on('close', (code: number | null) => {
     procDone = true;
     if (code !== null && code !== 0) {
-      procError = new Error(`claude exited with code ${code}`);
-      void recordEvents([stateEvent('failed', 'failed', undefined, undefined, undefined, `exit code ${code}`)]);
+      if (!procError) procError = new Error(`claude exited with code ${code}`);
+      if (!protocolFailureEmitted) {
+        void recordEvents(bindHostModel(
+          [stateEvent('failed', 'failed', undefined, undefined, undefined, procError.message)],
+          req.host_model_binding,
+        ));
+      }
     } else {
-      void recordEvents([stateEvent('state_transition', 'completed', undefined, undefined, undefined, 'process closed')]);
+      if (!procError) {
+        void recordEvents(bindHostModel(
+          [stateEvent('state_transition', 'completed', undefined, undefined, undefined, 'process closed')],
+          req.host_model_binding,
+        ));
+      }
     }
     notifyConsumer?.();
     notifyConsumer = null;

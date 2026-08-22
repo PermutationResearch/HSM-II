@@ -571,12 +571,10 @@ pub(super) async fn project_locked_work_tx(
     ];
     let linked_beads = links.iter().map(|link| link.bead_id.clone()).collect();
     let (mut lifecycle, external_transition) = states(work, &links);
-    let canonical_run_id = work
-        .terminal_run_id
-        .or(match active_run_ids.as_slice() {
-            [run_id] => Some(*run_id),
-            _ => None,
-        });
+    let canonical_run_id = work.terminal_run_id.or(match active_run_ids.as_slice() {
+        [run_id] => Some(*run_id),
+        _ => None,
+    });
     let run_snapshot_consistent = match canonical_run_id {
         Some(run_id) => context_run_id == Some(run_id),
         None => context_run_id.is_none(),

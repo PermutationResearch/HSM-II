@@ -1,3 +1,5 @@
+import { isStringValue } from "@/app/lib/json-value";
+
 export type VoiceIntentAction =
   | "create_task"
   | "add_note"
@@ -16,12 +18,23 @@ export type VoiceIntentEvidence = {
   approvalIntent?: "approve" | "reject" | "revise";
 };
 
-export const VOICE_ACTION_LABELS: Record<VoiceIntentAction, string> = {
+export const VOICE_ACTION_LABELS = {
   create_task: "Create task",
   add_note: "Add task note",
   start_run: "Create task + start run",
   record_approval_intent: "Record approval intent",
-};
+} satisfies Record<VoiceIntentAction, string>;
+
+export const VOICE_INTENT_ACTIONS = [
+  "create_task",
+  "add_note",
+  "start_run",
+  "record_approval_intent",
+] as const satisfies readonly VoiceIntentAction[];
+
+export function isVoiceIntentAction<T>(value: T): value is T & VoiceIntentAction {
+  return isStringValue(value) && VOICE_INTENT_ACTIONS.some((action) => action === value);
+}
 
 export const VOICE_MUTATION_FIREWALL_COPY =
   "Mutation firewall: voice cannot apply mutations, promote changes, or approve patches by itself. It can only capture reviewed intent and write an evidence record after the operator presses the explicit action.";

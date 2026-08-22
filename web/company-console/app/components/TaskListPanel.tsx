@@ -3,6 +3,8 @@
 import { Dispatch, SetStateAction, useEffect, useMemo, useState } from "react";
 import { friendlyTaskState } from "../lib/inboxPlainLanguage";
 import { StatusChip, type ChipTone } from "./StatusChip";
+import { asObject } from "@/app/lib/runtime-contract";
+import { isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 type TaskRow = {
   id: string;
@@ -34,7 +36,7 @@ type TaskRow = {
 export function workspaceAttachmentPathsFromTask(t: { workspace_attachment_paths?: unknown }): string[] {
   const v = t.workspace_attachment_paths;
   if (!Array.isArray(v)) return [];
-  return v.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((s) => s.trim());
+  return v.filter((x): x is string => isStringValue(x) && x.trim().length > 0).map((s) => s.trim());
 }
 
 export function capabilityRefsFromTask(t: { capability_refs?: unknown }): { kind: string; ref: string }[] {
@@ -42,11 +44,10 @@ export function capabilityRefsFromTask(t: { capability_refs?: unknown }): { kind
   if (!Array.isArray(v)) return [];
   const out: { kind: string; ref: string }[] = [];
   for (const x of v) {
-    if (x && typeof x === "object" && !Array.isArray(x)) {
-      const o = x as Record<string, unknown>;
-      const ref = typeof o.ref === "string" ? o.ref.trim() : "";
+    if (isRecordValue(x)) {
+      const ref = isStringValue(x.ref) ? x.ref.trim() : "";
       if (!ref) continue;
-      const kind = typeof o.kind === "string" && o.kind.trim() ? o.kind.trim() : "skill";
+      const kind = isStringValue(x.kind) && x.kind.trim() ? x.kind.trim() : "skill";
       out.push({ kind, ref });
     }
   }
@@ -150,7 +151,7 @@ export function TaskListPanel(props: Props) {
     if (dashboardFilter) {
       switch (dashboardFilter.kind) {
         case "priority":
-          list = list.filter((t) => (typeof t.priority === "number" ? t.priority : 1) === dashboardFilter.level);
+          list = list.filter((t) => (isNumberValue(t.priority) ? t.priority : 1) === dashboardFilter.level);
           break;
         case "state":
           list = list.filter((t) => t.state === dashboardFilter.state);
@@ -284,6 +285,7 @@ export function TaskListPanel(props: Props) {
       <ul className="divide-y divide-[#30363D]">
         {visibleTasks.map((t) => {
           const capRefs = capabilityRefsFromTask(t);
+          const latestDecision = coLatestTaskDecision.get(t.id);
           return (
           <li
             key={t.id}
@@ -363,8 +365,8 @@ export function TaskListPanel(props: Props) {
                           agent_ref: coCheckoutAgent.trim() || "agent",
                         }),
                       });
-                      const j = await r.json();
-                      if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                      const j = asObject(await r.json());
+                      if (!r.ok) throw new Error(isStringValue(j?.error) ? j.error : r.statusText);
                       await loadCompanyOs();
                     } catch (e) {
                       setCoErr(e instanceof Error ? e.message : String(e));
@@ -387,8 +389,8 @@ export function TaskListPanel(props: Props) {
                           actor: coCheckoutAgent.trim() || "console",
                         }),
                       });
-                      const j = await r.json();
-                      if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                      const j = asObject(await r.json());
+                      if (!r.ok) throw new Error(isStringValue(j?.error) ? j.error : r.statusText);
                       await loadCompanyOs();
                     } catch (e) {
                       setCoErr(e instanceof Error ? e.message : String(e));
@@ -405,8 +407,8 @@ export function TaskListPanel(props: Props) {
                     onClick={async () => {
                       setCoErr(null);
                       const reason =
-                        typeof window !== "undefined"
-                          ? window.prompt("Why should a human look at this? (optional)") ?? ""
+                        globalThis.window
+                          ? globalThis.window.prompt("Why should a human look at this? (optional)") ?? ""
                           : "";
                       try {
                         const r = await fetch(`${api}/api/company/tasks/${t.id}/requires-human`, {
@@ -418,8 +420,8 @@ export function TaskListPanel(props: Props) {
                             reason: reason.trim(),
                           }),
                         });
-                        const j = await r.json();
-                        if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                        const j = asObject(await r.json());
+                        if (!r.ok) throw new Error(isStringValue(j?.error) ? j.error : r.statusText);
                         await loadCompanyOs();
                       } catch (e) {
                         setCoErr(e instanceof Error ? e.message : String(e));
@@ -450,7 +452,7 @@ export function TaskListPanel(props: Props) {
                 placeholder="workspace/content/…"
                 value={
                   workspacePathDraft[t.id] !== undefined
-                    ? workspacePathDraft[t.id]!
+                    ? workspacePathDraft[t.id] ?? ""
                     : workspaceAttachmentPathsFromTask(t).join("\n")
                 }
                 onChange={(e) =>
@@ -468,7 +470,7 @@ export function TaskListPanel(props: Props) {
                   try {
                     const raw =
                       workspacePathDraft[t.id] !== undefined
-                        ? workspacePathDraft[t.id]!
+                        ? workspacePathDraft[t.id] ?? ""
                         : workspaceAttachmentPathsFromTask(t).join("\n");
                     const paths = raw
                       .split(/\r?\n/)
@@ -480,7 +482,7 @@ export function TaskListPanel(props: Props) {
                       body: JSON.stringify({ workspace_attachment_paths: paths }),
                     });
                     const j = await r.json();
-                    if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                    if (!r.ok) throw new Error(isStringValue(j?.error) ? j.error : r.statusText);
                     setWorkspacePathDraft((m) => {
                       const n = { ...m };
                       delete n[t.id];
@@ -509,7 +511,7 @@ export function TaskListPanel(props: Props) {
                 placeholder='["example-skill", { "kind": "tool", "ref": "company_memory_search" }]'
                 value={
                   capabilityRefsDraft[t.id] !== undefined
-                    ? capabilityRefsDraft[t.id]!
+                    ? capabilityRefsDraft[t.id] ?? ""
                     : JSON.stringify(capRefs.length ? capRefs.map((c) => ({ kind: c.kind, ref: c.ref })) : [])
                 }
                 onChange={(e) =>
@@ -527,9 +529,9 @@ export function TaskListPanel(props: Props) {
                   try {
                     const raw =
                       capabilityRefsDraft[t.id] !== undefined
-                        ? capabilityRefsDraft[t.id]!
+                        ? capabilityRefsDraft[t.id] ?? ""
                         : JSON.stringify(capRefs.length ? capRefs.map((c) => ({ kind: c.kind, ref: c.ref })) : []);
-                    const parsed = JSON.parse(raw) as unknown;
+                    const parsed = JSON.parse(raw);
                     if (!Array.isArray(parsed)) throw new Error("capability_refs must be a JSON array");
                     const r = await fetch(`${api}/api/company/tasks/${t.id}/context`, {
                       method: "PATCH",
@@ -537,7 +539,7 @@ export function TaskListPanel(props: Props) {
                       body: JSON.stringify({ capability_refs: parsed }),
                     });
                     const j = await r.json();
-                    if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                    if (!r.ok) throw new Error(isStringValue(j?.error) ? j.error : r.statusText);
                     setCapabilityRefsDraft((m) => {
                       const n = { ...m };
                       delete n[t.id];
@@ -590,7 +592,7 @@ export function TaskListPanel(props: Props) {
                         body: JSON.stringify({ text, actor: coCheckoutAgent.trim() || "operator" }),
                       });
                       const j = await r.json();
-                      if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                      if (!r.ok) throw new Error(isStringValue(j?.error) ? j.error : r.statusText);
                       setTaskRunMsgDraft((m) => {
                         const n = { ...m };
                         delete n[t.id];
@@ -619,7 +621,7 @@ export function TaskListPanel(props: Props) {
                         body: JSON.stringify({ log_append }),
                       });
                       const j = await r.json();
-                      if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                      if (!r.ok) throw new Error(isStringValue(j?.error) ? j.error : r.statusText);
                       setTaskRunMsgDraft((m) => {
                         const n = { ...m };
                         delete n[t.id];
@@ -635,16 +637,15 @@ export function TaskListPanel(props: Props) {
                 </button>
               </div>
             </details>
-            {coLatestTaskDecision.get(t.id) && (
+            {latestDecision && (
               <div className="mt-2">
                 <span className="inline-flex items-center gap-1 rounded border border-line bg-ink/60 px-2 py-0.5 text-[10px] text-gray-400">
                   {(() => {
-                    const ev = coLatestTaskDecision.get(t.id)!;
-                    const p = (ev.payload ?? {}) as { decision_mode?: string; reason?: string };
-                    const d = (p.decision_mode ?? "").toUpperCase() || "DECISION";
-                    const rs = (p.reason ?? "").trim();
+                    const p = asObject(latestDecision.payload);
+                    const d = (isStringValue(p?.decision_mode) ? p.decision_mode : "").toUpperCase() || "DECISION";
+                    const rs = isStringValue(p?.reason) ? p.reason.trim() : "";
                     const reasonPart = rs ? ` · ${rs}` : "";
-                    return `last ${d} by ${ev.actor} · ${ev.created_at}${reasonPart}`;
+                    return `last ${d} by ${latestDecision.actor} · ${latestDecision.created_at}${reasonPart}`;
                   })()}
                 </span>
               </div>
@@ -705,11 +706,11 @@ export function TaskListPanel(props: Props) {
                           escalate_after: maybeIso(coSlaEscAt[t.id] ?? ""),
                           sla_policy: (coSlaPol[t.id] ?? "").trim() || undefined,
                           status_reason: (coSlaReason[t.id] ?? "").trim() || undefined,
-                          priority: Number.isFinite(prio as number) ? prio : undefined,
+                          priority: prio !== undefined && Number.isFinite(prio) ? prio : undefined,
                         }),
                       });
-                      const j = await r.json();
-                      if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                      const j = asObject(await r.json());
+                      if (!r.ok) throw new Error(isStringValue(j?.error) ? j.error : r.statusText);
                       await loadCompanyOs();
                     } catch (e) {
                       setCoErr(e instanceof Error ? e.message : String(e));
@@ -737,4 +738,3 @@ export function TaskListPanel(props: Props) {
     </div>
   );
 }
-

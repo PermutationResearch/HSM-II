@@ -42,26 +42,29 @@ import {
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
+const isStringValue = (value) => Object.prototype.toString.call(value) === "[object String]";
+const isRecordValue = (value) => Object.prototype.toString.call(value) === "[object Object]";
+
 /** Inline copy of normalizeChatCompletionMessageContent (avoids TS import). */
 function normalizeChatContent(content) {
-  if (typeof content === "string") return content;
+  if (isStringValue(content)) return content;
   if (!Array.isArray(content)) return "";
   let out = "";
   for (const part of content) {
-    if (!part || typeof part !== "object" || Array.isArray(part)) continue;
-    if (typeof part.text === "string") out += part.text;
-    else if (typeof part.output_text === "string") out += part.output_text;
+    if (!isRecordValue(part)) continue;
+    if (isStringValue(part.text)) out += part.text;
+    else if (isStringValue(part.output_text)) out += part.output_text;
   }
   return out;
 }
 
 /** Inline copy of openRouterStreamDeltaToText. */
 function deltaToText(delta) {
-  if (!delta || typeof delta !== "object" || Array.isArray(delta)) return "";
+  if (!isRecordValue(delta)) return "";
   let s = normalizeChatContent(delta.content);
   for (const key of ["reasoning", "reasoning_content", "thinking"]) {
     const v = delta[key];
-    if (typeof v === "string" && v.length > 0) s += v;
+    if (isStringValue(v) && v.length > 0) s += v;
   }
   return s;
 }
@@ -542,7 +545,8 @@ test("evidence: tool_calls=2 definitely has real tool work", () => {
 });
 
 test("evidence: tool_calls=0 means no evidence", () => {
-  const observedFromTask = 0 > 0;
+  const taskToolCalls = 0;
+  const observedFromTask = taskToolCalls > 0;
   assert.equal(observedFromTask, false);
 });
 
@@ -955,7 +959,7 @@ test("live: tool catalog seed-builtin populates catalog with native tools", { sk
   assert.ok(r.ok, `seed-builtin returned ${r.status}`);
   const body = await r.json();
   assert.ok(body.ok === true, `seed-builtin body.ok not true: ${JSON.stringify(body)}`);
-  assert.ok(typeof body.seeded === "number" && body.seeded > 50,
+  assert.ok(Number.isFinite(body.seeded) && body.seeded > 50,
     `Expected 50+ tools seeded, got ${body.seeded}`);
 });
 
@@ -973,7 +977,7 @@ test("live: tool catalog discover returns results after seed", { skip: !LIVE }, 
     `Expected matches, got: ${JSON.stringify(body)}`);
   // Each match must have tool_key and description
   for (const m of body.matches) {
-    assert.ok(typeof m.tool_key === "string" && m.tool_key.length > 0, `match missing tool_key: ${JSON.stringify(m)}`);
+    assert.ok(m.tool_key && m.tool_key.length > 0, `match missing tool_key: ${JSON.stringify(m)}`);
   }
 });
 

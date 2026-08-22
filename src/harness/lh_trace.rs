@@ -24,12 +24,17 @@ pub fn tool_execution_span(tool_name: &str, envelope: Option<&HarnessRunEnvelope
     let correlation_id = envelope
         .and_then(|e| e.run.correlation_id.as_deref())
         .unwrap_or("");
+    let principal = envelope
+        .and_then(|e| e.principal.as_ref())
+        .map(|principal| principal.principal.as_str())
+        .unwrap_or("none");
     tracing::info_span!(
         "hsm.harness.tool",
         tool_name = %tool_name,
         harness_thread_id = %thread_id,
         harness_actor = actor,
         harness_context_scope = scope,
+        harness_principal = %principal,
         correlation_id = %correlation_id,
         policy_allowed = Empty,
         policy_reason = Empty,

@@ -185,7 +185,7 @@ async fn create_policy(
         super::work_package_governance::SCOPE_POLICY,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -221,6 +221,23 @@ async fn create_policy(
     .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        body.company_id,
+        &actor,
+        "context_policy_created",
+        "context_policy",
+        &row.id.to_string(),
+        json!({
+            "policy_name": &row.policy_name,
+            "role": &row.role,
+            "workflow_phase": &row.workflow_phase,
+            "active": row.active,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(db_err)?;
 
     Ok((StatusCode::CREATED, Json(json!(row))))
@@ -337,7 +354,7 @@ async fn update_policy(
         super::work_package_governance::SCOPE_POLICY,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -434,6 +451,23 @@ async fn update_policy(
     .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "context_policy_updated",
+        "context_policy",
+        &updated.id.to_string(),
+        json!({
+            "policy_name": &updated.policy_name,
+            "role": &updated.role,
+            "workflow_phase": &updated.workflow_phase,
+            "active": updated.active,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(db_err)?;
 
     Ok(Json(json!(updated)))
@@ -464,25 +498,38 @@ async fn delete_policy(
         super::work_package_governance::SCOPE_POLICY,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::work_package_governance::SCOPE_POLICY,
     )
     .await?;
-    let affected = sqlx::query("DELETE FROM context_policies WHERE id = $1 AND company_id=$2")
-        .bind(id)
-        .bind(company_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?
-        .rows_affected();
+    let deleted_id: Option<Uuid> = sqlx::query_scalar(
+        "DELETE FROM context_policies WHERE id = $1 AND company_id=$2 RETURNING id",
+    )
+    .bind(id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let Some(deleted_id) = deleted_id else {
+        return Err(not_found("policy not found"));
+    };
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "context_policy_deleted",
+        "context_policy",
+        &deleted_id.to_string(),
+        json!({ "policy_id": deleted_id }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(db_err)?;
 
-    if affected == 0 {
-        return Err(not_found("policy not found"));
-    }
     Ok(Json(json!({ "deleted": id })))
 }
 

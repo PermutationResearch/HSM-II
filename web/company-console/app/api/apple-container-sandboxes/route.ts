@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { NextResponse } from "next/server";
+import { isJsonValue, isNumberValue, isRecordValue, isStringValue, type JsonObject } from "@/app/lib/json-value";
 
 const execFileAsync = promisify(execFile);
 const MAX_LOG_BYTES = 12_000;
@@ -15,33 +16,35 @@ type SandboxRow = {
   logs: string;
 };
 
-function parseContainerList(raw: string): Array<Record<string, unknown>> {
+function parseContainerList(raw: string): JsonObject[] {
   const trimmed = raw.trim();
   if (!trimmed) return [];
   try {
     const parsed = JSON.parse(trimmed);
-    if (Array.isArray(parsed)) return parsed as Array<Record<string, unknown>>;
-    if (parsed && typeof parsed === "object") return [parsed as Record<string, unknown>];
+    if (!isJsonValue(parsed)) return [];
+    if (Array.isArray(parsed)) return parsed.filter(isRecordValue);
+    if (isRecordValue(parsed)) return [parsed];
   } catch {
     return trimmed
       .split("\n")
       .map((line) => {
         try {
-          return JSON.parse(line) as Record<string, unknown>;
+          const parsed = JSON.parse(line);
+          return isJsonValue(parsed) && isRecordValue(parsed) ? parsed : null;
         } catch {
           return null;
         }
       })
-      .filter((row): row is Record<string, unknown> => !!row);
+      .filter((row): row is JsonObject => !!row);
   }
   return [];
 }
 
-function pickString(row: Record<string, unknown>, keys: string[]): string | null {
+function pickString(row: JsonObject, keys: string[]): string | null {
   for (const key of keys) {
     const value = row[key];
-    if (typeof value === "string" && value.trim()) return value;
-    if (typeof value === "number") return String(value);
+    if (isStringValue(value) && value.trim()) return value;
+    if (isNumberValue(value)) return String(value);
   }
   return null;
 }

@@ -16,6 +16,8 @@ export type AxGateTurnResult =
     }
   | { ran: false; reason: string };
 
+import { isNumberValue } from "@/app/lib/json-value";
+
 type CompletionEvent = {
   event_type?: string;
   success?: boolean;
@@ -46,6 +48,7 @@ function parseNdjsonLines(text: string): CompletionEvent[] {
     const t = line.trim();
     if (!t) continue;
     try {
+      // SAFETY: the Ax harness emits one CompletionEvent JSON object per NDJSON line.
       out.push(JSON.parse(t) as CompletionEvent);
     } catch {
       /* skip */
@@ -128,7 +131,7 @@ export async function runOperatorAxGateTurn(params: {
       if (ev.interaction?.ship === "approve" || ev.interaction?.ship === "block") {
         ship = ev.interaction.ship;
       }
-      if (typeof ev.interaction?.confidence === "number") {
+      if (isNumberValue(ev.interaction?.confidence)) {
         confidence = ev.interaction.confidence;
       }
     }
@@ -138,7 +141,7 @@ export async function runOperatorAxGateTurn(params: {
       if (ev.interaction?.ship === "approve" || ev.interaction?.ship === "block") {
         ship = ev.interaction.ship;
       }
-      if (typeof ev.interaction?.confidence === "number") {
+      if (isNumberValue(ev.interaction?.confidence)) {
         confidence = ev.interaction.confidence;
       }
       if (!harnessOk && ev.message) {

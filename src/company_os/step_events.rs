@@ -9,7 +9,7 @@ use serde_json::json;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::run_execution_events::{append_tx, AppendRunEventBody};
+use super::run_execution_events::{append_guarded_tx, AppendRunEventBody};
 
 /// `event_type` for every step-policy row.
 pub const STEP_EVENT_TYPE: &str = "step_policy";
@@ -33,7 +33,7 @@ pub async fn append_step_event_tx(
         map.insert("attempt_address".into(), json!(attempt.address()));
         map.insert("attempt_label".into(), json!(attempt.label()));
     }
-    append_tx(
+    append_guarded_tx(
         tx,
         run_id,
         company_id,

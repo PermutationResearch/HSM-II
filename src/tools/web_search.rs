@@ -373,9 +373,11 @@ impl Tool for WebSearchTool {
                     // Try to search first with DuckDuckGo, then crawl top result
                     match self.search_duckduckgo(query, 1).await {
                         Ok(r) if !r.is_empty() => r[0].url.clone(),
-                        _ => return ToolOutput::error(
-                            "Cloudflare crawl requires a URL. Please provide a full URL starting with http:// or https://"
-                        ),
+                        _ => {
+                            return ToolOutput::error(
+                                "Cloudflare crawl requires a URL. Please provide a full URL starting with http:// or https://",
+                            );
+                        }
                     }
                 };
 

@@ -1,0 +1,159 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1280" viewBox="0 0 1800 1280" role="img" aria-labelledby="title desc">
+  <title id="title">HSM-II Complete System Architecture</title>
+  <desc id="desc">Layered architecture of the Company OS product surfaces, control plane, runtime, intelligence, ledger, quality loop, optional integrations, and delivery system.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#334155"/>
+    </marker>
+    <marker id="arrow-red" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#dc2626"/>
+    </marker>
+    <marker id="arrow-green" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#16a34a"/>
+    </marker>
+    <filter id="shadow" x="-10%" y="-15%" width="120%" height="140%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0f172a" flood-opacity=".10"/>
+    </filter>
+    <style>
+      .title{font:700 34px Inter,Arial,sans-serif;fill:#172554}.subtitle{font:18px Inter,Arial,sans-serif;fill:#475569}
+      .zone-title{font:700 21px Inter,Arial,sans-serif}.box-title{font:700 18px Inter,Arial,sans-serif}.box-copy{font:15px Inter,Arial,sans-serif}
+      .arrow{fill:none;stroke:#334155;stroke-width:2.5;marker-end:url(#arrow)}.authority{fill:none;stroke:#dc2626;stroke-width:2.8;marker-end:url(#arrow-red)}
+      .feedback{fill:none;stroke:#16a34a;stroke-width:2.5;stroke-dasharray:8 7;marker-end:url(#arrow-green)}
+      .optional{fill:none;stroke:#64748b;stroke-width:2.2;stroke-dasharray:8 7;marker-end:url(#arrow)}
+      .small{font:14px Inter,Arial,sans-serif;fill:#475569}.rule{font:700 16px Inter,Arial,sans-serif;fill:#7f1d1d}
+    </style>
+  </defs>
+  <rect width="1800" height="1280" fill="#ffffff"/>
+  <text x="60" y="54" class="title">HSM-II Complete System Architecture</text>
+  <text x="62" y="86" class="subtitle">Canonical local-first Company OS spine · solid = authoritative/default · dashed = optional/supporting</text>
+
+  <!-- layer backgrounds -->
+  <rect x="45" y="115" width="1710" height="170" rx="18" fill="#eff6ff" stroke="#93c5fd" stroke-width="2"/>
+  <text x="68" y="145" class="zone-title" fill="#1e3a8a">1 · Product and entry surfaces</text>
+  <rect x="45" y="310" width="1710" height="185" rx="18" fill="#fff7ed" stroke="#fca5a5" stroke-width="2"/>
+  <text x="68" y="340" class="zone-title" fill="#7f1d1d">2 · Application edge and authoritative control plane</text>
+  <rect x="45" y="520" width="1710" height="195" rx="18" fill="#faf5ff" stroke="#c4b5fd" stroke-width="2"/>
+  <text x="68" y="550" class="zone-title" fill="#4c1d95">3 · HSM native runtime and intelligence layer</text>
+  <rect x="45" y="740" width="1710" height="195" rx="18" fill="#f0fdfa" stroke="#5eead4" stroke-width="2"/>
+  <text x="68" y="770" class="zone-title" fill="#134e4a">4 · Durable state, evidence, quality, and governed improvement</text>
+  <rect x="45" y="960" width="1710" height="200" rx="18" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+  <text x="68" y="990" class="zone-title" fill="#334155">5 · Optional adapters, delivery, and support</text>
+
+  <!-- arrows behind boxes -->
+  <path class="arrow" d="M248 260 L248 372"/>
+  <path class="arrow" d="M665 260 C665 300 625 320 625 372"/>
+  <path class="arrow" d="M1082 260 C1082 320 625 315 625 372"/>
+  <path class="arrow" d="M416 416 L460 416"/>
+  <path class="arrow" d="M790 416 L840 416"/>
+  <path class="authority" d="M1210 416 L1260 416"/>
+  <path class="arrow" d="M625 460 C625 510 248 500 248 588"/>
+  <path class="authority" d="M1425 460 C1425 510 248 500 248 588"/>
+  <path class="arrow" d="M416 633 L460 633"/>
+  <path class="arrow" d="M790 633 L840 633"/>
+  <path class="arrow" d="M790 616 C930 570 1120 570 1260 616"/>
+  <path class="authority" d="M1025 460 C1025 650 248 650 248 808"/>
+  <path class="authority" d="M1425 460 C1425 690 248 660 248 808"/>
+  <path class="arrow" d="M1025 678 C1025 740 248 720 248 808"/>
+  <path class="arrow" d="M416 853 L460 853"/>
+  <path class="arrow" d="M1025 678 L1025 808"/>
+  <path class="arrow" d="M248 678 C248 735 1425 730 1425 808"/>
+  <path class="feedback" d="M1425 808 C1425 720 1090 725 1025 678"/>
+  <path class="optional" d="M248 1028 C248 940 1425 770 1425 678"/>
+  <path class="optional" d="M625 1028 C625 930 1025 745 1025 678"/>
+  <path class="arrow" d="M1025 1028 C1025 900 248 950 248 898"/>
+  <path class="optional" d="M1425 1028 L1425 898"/>
+
+  <!-- product boxes -->
+  <g filter="url(#shadow)">
+    <rect x="80" y="175" width="336" height="85" rx="13" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+    <rect x="460" y="175" width="330" height="85" rx="13" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+    <rect x="840" y="175" width="370" height="85" rx="13" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+    <rect x="1260" y="175" width="330" height="85" rx="13" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+  </g>
+  <text x="248" y="207" text-anchor="middle" class="box-title" fill="#172554">Company Console</text>
+  <text x="248" y="232" text-anchor="middle" class="box-copy" fill="#172554">Next.js workspace + AgentChat</text>
+  <text x="625" y="207" text-anchor="middle" class="box-title" fill="#172554">Native and API clients</text>
+  <text x="625" y="232" text-anchor="middle" class="box-copy" fill="#172554">CLI · ACP · daemon · SDK · MCP</text>
+  <text x="1025" y="207" text-anchor="middle" class="box-title" fill="#172554">Communication gateways</text>
+  <text x="1025" y="232" text-anchor="middle" class="box-copy" fill="#172554">Web · browser · email · Slack · Discord · Telegram</text>
+  <text x="1425" y="207" text-anchor="middle" class="box-title" fill="#172554">Publishing surfaces</text>
+  <text x="1425" y="232" text-anchor="middle" class="box-copy" fill="#172554">Static website + hosted handbook</text>
+
+  <!-- control boxes -->
+  <g filter="url(#shadow)">
+    <rect x="80" y="372" width="336" height="88" rx="13" fill="#fee2e2" stroke="#dc2626" stroke-width="2"/>
+    <rect x="460" y="372" width="330" height="88" rx="13" fill="#fee2e2" stroke="#dc2626" stroke-width="2"/>
+    <rect x="840" y="372" width="370" height="88" rx="13" fill="#fee2e2" stroke="#dc2626" stroke-width="2"/>
+    <rect x="1260" y="372" width="330" height="88" rx="13" fill="#fee2e2" stroke="#dc2626" stroke-width="2"/>
+  </g>
+  <text x="248" y="405" text-anchor="middle" class="box-title" fill="#450a0a">Next.js application edge</text>
+  <text x="248" y="431" text-anchor="middle" class="box-copy" fill="#450a0a">Auth proxy + NDJSON stream shaping</text>
+  <text x="625" y="405" text-anchor="middle" class="box-title" fill="#450a0a">hsm_console</text>
+  <text x="625" y="431" text-anchor="middle" class="box-copy" fill="#450a0a">Rust / Axum composition API</text>
+  <text x="1025" y="398" text-anchor="middle" class="box-title" fill="#450a0a">Company operating graph</text>
+  <text x="1025" y="423" text-anchor="middle" class="box-copy" fill="#450a0a">Companies · goals · tasks · DRIs · workflows</text>
+  <text x="1025" y="446" text-anchor="middle" class="box-copy" fill="#450a0a">routines · forks · waits · Beads correlation</text>
+  <text x="1425" y="398" text-anchor="middle" class="box-title" fill="#450a0a">Governed authority</text>
+  <text x="1425" y="423" text-anchor="middle" class="box-copy" fill="#450a0a">Identity · tenancy · policy · HITL · admission</text>
+  <text x="1425" y="446" text-anchor="middle" class="box-copy" fill="#450a0a">leases · budgets · provenance · receipts</text>
+
+  <!-- runtime boxes -->
+  <g filter="url(#shadow)">
+    <rect x="80" y="588" width="336" height="90" rx="13" fill="#ede9fe" stroke="#7c3aed" stroke-width="2"/>
+    <rect x="460" y="588" width="330" height="90" rx="13" fill="#ede9fe" stroke="#7c3aed" stroke-width="2"/>
+    <rect x="840" y="588" width="370" height="90" rx="13" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+    <rect x="1260" y="588" width="330" height="90" rx="13" fill="#ede9fe" stroke="#7c3aed" stroke-width="2"/>
+  </g>
+  <text x="248" y="620" text-anchor="middle" class="box-title" fill="#2e1065">RuntimeSession + agent kernel</text>
+  <text x="248" y="646" text-anchor="middle" class="box-copy" fill="#2e1065">One lifecycle · ordered events · cancellation</text>
+  <text x="625" y="620" text-anchor="middle" class="box-title" fill="#2e1065">HSM native ReAct worker</text>
+  <text x="625" y="646" text-anchor="middle" class="box-copy" fill="#2e1065">Planning + capability-gated tool loop</text>
+  <text x="1025" y="611" text-anchor="middle" class="box-title" fill="#451a03">World model + intelligence</text>
+  <text x="1025" y="636" text-anchor="middle" class="box-copy" fill="#451a03">Context · memory · retrieval · workspace · skills</text>
+  <text x="1025" y="659" text-anchor="middle" class="box-copy" fill="#451a03">snapshots · search · graphs · advisory analysis</text>
+  <text x="1425" y="611" text-anchor="middle" class="box-title" fill="#2e1065">Transports + adapters</text>
+  <text x="1425" y="636" text-anchor="middle" class="box-copy" fill="#2e1065">Model gateway · workers · vendor CLI · MCP</text>
+  <text x="1425" y="659" text-anchor="middle" class="box-copy" fill="#2e1065">Docker or opt-in SRT sandbox</text>
+
+  <!-- data and quality boxes -->
+  <g filter="url(#shadow)">
+    <rect x="80" y="808" width="336" height="90" rx="13" fill="#ccfbf1" stroke="#0f766e" stroke-width="2"/>
+    <rect x="460" y="808" width="330" height="90" rx="13" fill="#ccfbf1" stroke="#0f766e" stroke-width="2"/>
+    <rect x="840" y="808" width="370" height="90" rx="13" fill="#ccfbf1" stroke="#0f766e" stroke-width="2"/>
+    <rect x="1260" y="808" width="330" height="90" rx="13" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  </g>
+  <text x="248" y="840" text-anchor="middle" class="box-title" fill="#042f2e">Postgres primary</text>
+  <text x="248" y="866" text-anchor="middle" class="box-copy" fill="#042f2e">Company-scoped operational authority</text>
+  <text x="625" y="831" text-anchor="middle" class="box-title" fill="#042f2e">Event ledger + read models</text>
+  <text x="625" y="856" text-anchor="middle" class="box-copy" fill="#042f2e">Append-only events · anchors · projections</text>
+  <text x="625" y="879" text-anchor="middle" class="box-copy" fill="#042f2e">replay · drift · repair checkpoints</text>
+  <text x="1025" y="831" text-anchor="middle" class="box-title" fill="#042f2e">Artifacts + workspaces</text>
+  <text x="1025" y="856" text-anchor="middle" class="box-copy" fill="#042f2e">Blob/object store · repository · VCS broker</text>
+  <text x="1025" y="879" text-anchor="middle" class="box-copy" fill="#042f2e">file leases · hashline · Beads settlement</text>
+  <text x="1425" y="831" text-anchor="middle" class="box-title" fill="#052e16">Quality and improvement loop</text>
+  <text x="1425" y="856" text-anchor="middle" class="box-copy" fill="#052e16">Runs · traces · review · eval · GEPA · ratchet</text>
+  <text x="1425" y="879" text-anchor="middle" class="box-copy" fill="#052e16">promotion · rollback · governed proposals</text>
+
+  <!-- optional and delivery boxes -->
+  <g filter="url(#shadow)">
+    <rect x="80" y="1028" width="336" height="95" rx="13" fill="#f3f4f6" stroke="#64748b" stroke-width="2" stroke-dasharray="7 6"/>
+    <rect x="460" y="1028" width="330" height="95" rx="13" fill="#f3f4f6" stroke="#64748b" stroke-width="2" stroke-dasharray="7 6"/>
+    <rect x="840" y="1028" width="370" height="95" rx="13" fill="#e0f2fe" stroke="#0369a1" stroke-width="2"/>
+    <rect x="1260" y="1028" width="330" height="95" rx="13" fill="#e0f2fe" stroke="#0369a1" stroke-width="2"/>
+  </g>
+  <text x="248" y="1052" text-anchor="middle" class="box-title" fill="#111827">Optional model and worker lanes</text>
+  <text x="248" y="1077" text-anchor="middle" class="box-copy" fill="#111827">OpenRouter · Ollama · Codex · Claude · Gemini</text>
+  <text x="248" y="1100" text-anchor="middle" class="box-copy" fill="#111827">OpenCode · RLM · executor · harnesses</text>
+  <text x="625" y="1052" text-anchor="middle" class="box-title" fill="#111827">Optional external intelligence</text>
+  <text x="625" y="1077" text-anchor="middle" class="box-copy" fill="#111827">Connectors · OAuth · BaseLayer · graph sources</text>
+  <text x="625" y="1100" text-anchor="middle" class="box-copy" fill="#111827">OSINT · ReferenceAtlas · transport workers</text>
+  <text x="1025" y="1052" text-anchor="middle" class="box-title" fill="#082f49">Local-first delivery</text>
+  <text x="1025" y="1077" text-anchor="middle" class="box-copy" fill="#082f49">company-os-up.sh · Docker Compose or host</text>
+  <text x="1025" y="1100" text-anchor="middle" class="box-copy" fill="#082f49">Postgres + API :3847 + Console :3050</text>
+  <text x="1425" y="1052" text-anchor="middle" class="box-title" fill="#082f49">Supporting surfaces</text>
+  <text x="1425" y="1077" text-anchor="middle" class="box-copy" fill="#082f49">Rustler NIF · research/eval loops · SDK/schemas</text>
+  <text x="1425" y="1100" text-anchor="middle" class="box-copy" fill="#082f49">docs · observability · no independent authority</text>
+
+  <rect x="65" y="1193" width="1670" height="50" rx="12" fill="#fff1f2" stroke="#fda4af"/>
+  <text x="900" y="1224" text-anchor="middle" class="rule">Authority rule: models, advice, graphs, replicas, and evals inform decisions; only governed primary-ledger transactions authorize effects.</text>
+</svg>

@@ -41,6 +41,7 @@ function useRuntimeConsole(apiBase: string, companyId: string | null) {
         `${apiBase}/api/company/companies/${companyId}/runtime/console`,
       );
       if (!r.ok) throw new Error(`runtime console ${r.status}`);
+      // SAFETY: the runtime console endpoint owns and version-controls RuntimeConsolePayload.
       return r.json() as Promise<RuntimeConsolePayload>;
     },
     enabled: !!companyId,

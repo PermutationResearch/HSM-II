@@ -40,10 +40,10 @@ type ExecutionProfileContextValue = {
 const ExecutionProfileContext = createContext<ExecutionProfileContextValue | null>(null);
 
 function syncProfileCookie(profileId: ExecutionProfileId) {
-  if (typeof document === "undefined") return;
+  if (!globalThis.document) return;
   const value = encodeURIComponent(serializeExecutionProfileCookie(profileId));
   const maxAge = 60 * 60 * 24 * 30;
-  document.cookie = `${EXECUTION_PROFILE_COOKIE_KEY}=${value}; path=/; max-age=${maxAge}; SameSite=Lax`;
+  globalThis.document.cookie = `${EXECUTION_PROFILE_COOKIE_KEY}=${value}; path=/; max-age=${maxAge}; SameSite=Lax`;
 }
 
 export function ExecutionProfileProvider({ children }: { children: ReactNode }) {

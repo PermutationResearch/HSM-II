@@ -3,6 +3,7 @@
  */
 import type { FallbackReason } from "@/app/lib/fallback-reason";
 import type { TurnLane, TurnPlanV1 } from "@/app/lib/turn-plan";
+import { isJsonValue, type JsonObject } from "@/app/lib/json-value";
 
 const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/$/, "");
 
@@ -16,7 +17,7 @@ export type RunEventAppend = {
   duration_ms?: number;
   error_code?: string;
   fallback_reason?: FallbackReason;
-  payload?: Record<string, unknown>;
+  payload?: JsonObject;
 };
 
 export async function appendRunExecutionEvent(
@@ -47,7 +48,7 @@ export async function logTurnPlanCommitted(companyId: string, plan: TurnPlanV1):
     lane: plan.lane,
     backend: plan.worker_backend ?? undefined,
     model: plan.model,
-    payload: { plan, grammar: "operator_stream_v1" },
+    payload: { plan: isJsonValue(plan) ? plan : null, grammar: "operator_stream_v1" },
   });
 }
 
@@ -64,7 +65,7 @@ export async function logOperatorStreamEvent(
     duration_ms?: number;
     error_code?: string;
     fallback_reason?: FallbackReason;
-    payload?: Record<string, unknown>;
+    payload?: JsonObject;
   },
 ): Promise<void> {
   await appendRunExecutionEvent(companyId, runId, {

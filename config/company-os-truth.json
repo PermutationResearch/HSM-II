@@ -9,6 +9,7 @@
     "docs/company-os/COMPLETE_COMPANY_OS.md",
     "docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md",
     "docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md",
+    "docs/company-os/HSM_NATIVE_SPINE.md",
     "docs/company-os/native-snapshot-gepa-harness.md",
     "docs/company-os/native-sdk-agent-runtime-contract.md",
     "docs/company-os/native-dynamic-workflows.md",
@@ -19,9 +20,10 @@
   "default_profile": {
     "provider": "openrouter",
     "model": "openai/gpt-oss-120b:free",
-    "execution_backend": "native",
-    "worker_backend": "native_hermes",
-    "worker_backend_note": "Historical backend token for the HSM-II native ReAct worker, not an external Hermes runtime.",
+    "execution_backend": "hsm_native_worker",
+    "worker_backend": "hsm_native_worker",
+    "worker_backend_compatibility_token": "native_hermes",
+    "worker_backend_note": "HSM-II native ReAct worker; native_hermes is accepted only when reading historical records.",
     "claude_harness": false,
     "executor": false,
     "opencode_escalation": false,
@@ -93,7 +95,7 @@
     },
     {
       "id": "native_worker",
-      "name": "HSM-II native ReAct worker",
+      "name": "HSM native worker",
       "status": "default",
       "purpose": "Default agent loop for tools, finalization, evidence, and policy-aware work.",
       "entrypoints": [

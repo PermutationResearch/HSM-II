@@ -139,7 +139,7 @@ with urllib.request.urlopen(f"{base}/api/company/companies/{company_id}/runtime/
 lanes = payload.get("optional_lanes") or []
 assert lanes, "runtime console missing optional_lanes"
 by_id = {lane.get("id"): lane for lane in lanes}
-assert by_id.get("native_react", {}).get("status") == "default", "native_react lane is not marked default"
+assert by_id.get("hsm_native_worker", {}).get("status") == "default", "hsm_native_worker lane is not marked default"
 assert any(lane.get("status") in ("off", "missing_provider", "experimental") for lane in lanes), "optional lanes are not visibly separated"
 print("ok: runtime lanes visible")
 PY

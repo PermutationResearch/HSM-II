@@ -70,10 +70,18 @@ for (const row of removed) {
 // ledger is a ceiling. A split shrinks the file (update the baseline then);
 // growth above the recorded baseline fails the gate so oversized modules
 // cannot quietly keep growing while their split is pending.
-const budgetRows = [...ledger.matchAll(/^\| `([^`]+)` \| ([\d,]+) \| /gm)].map((match) => ({
-  path: match[1],
-  baseline: Number(match[2].replaceAll(",", "")),
-}));
+const budgetRowsByPath = new Map();
+for (const match of ledger.matchAll(/^\| `([^`]+)` \| ([\d,]+) \| /gm)) {
+  // A reviewed active-ceiling table may precede historical rows for the same
+  // path. Keep the first occurrence so the decision trail remains intact.
+  if (!budgetRowsByPath.has(match[1])) {
+    budgetRowsByPath.set(match[1], {
+      path: match[1],
+      baseline: Number(match[2].replaceAll(",", "")),
+    });
+  }
+}
+const budgetRows = [...budgetRowsByPath.values()];
 if (budgetRows.length === 0) {
   failures.push("ledger has no oversized-module budget rows; the ratchet is vacuous");
 }

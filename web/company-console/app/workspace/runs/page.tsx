@@ -13,9 +13,11 @@ import { buildVerifiedTaskRun } from "@/app/lib/verified-task-run";
 import { createWorkspaceRouteState } from "@/app/lib/workspace-page-contract";
 import { RunGridChart } from "@/app/components/console/RunTimelineChart";
 import type { RunGridRunInput } from "@/app/lib/run-timeline-model";
+import { companyScopedRunHref } from "@/app/lib/company-scoped-routes";
 
 export default function WorkspaceVerifiedRunsPage() {
-  const { apiBase, companyId } = useWorkspace();
+  const { apiBase, companyId, companies } = useWorkspace();
+  const companySlug = companies.find((company) => company.id === companyId)?.slug;
   const runsQuery = useQuery({
     queryKey: ["hsm", "verified-runs-index", apiBase, companyId],
     enabled: !!companyId,
@@ -23,12 +25,15 @@ export default function WorkspaceVerifiedRunsPage() {
       const res = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/agent-runs?limit=50`));
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(String(asObject(json)?.error ?? res.statusText));
+      // SAFETY: asArray/asObject establish the JSON container; AgentRunRecord is the route-owned row contract.
       return asArray(asObject(json)?.runs) as AgentRunRecord[];
     },
     refetchInterval: 20_000,
   });
 
   const runs = runsQuery.data ?? [];
+  // SAFETY: the chart consumes the same agent-run rows returned by this page's query.
+  const chartRuns = runs as RunGridRunInput[];
   const latestRun = runs[0];
   const routeState = createWorkspaceRouteState({
     kind: !companyId ? "needs_input" : runsQuery.error ? "degraded" : "ready",
@@ -39,7 +44,9 @@ export default function WorkspaceVerifiedRunsPage() {
         ? "Run index could not load. Existing direct run links may still work."
         : `${runs.length} recent run envelope${runs.length === 1 ? "" : "s"} available.`,
     primaryAction: latestRun
-      ? { label: "Open latest run", href: `/workspace/runs/${latestRun.id}` }
+      ? latestRun.id && companySlug
+        ? { label: "Open latest run", href: companyScopedRunHref(companySlug, latestRun.id) }
+        : { label: "Open run list", href: "/workspace/runs" }
       : { label: "Start a task", href: "/workspace/issues" },
     requirements: [
       { label: "Company selected", met: !!companyId },
@@ -79,8 +86,12 @@ export default function WorkspaceVerifiedRunsPage() {
             <p className="text-sm text-muted-foreground">
               Run grid unavailable while the index is degraded.
             </p>
+          ) : !companySlug ? (
+            <p className="text-sm text-muted-foreground">Company scope is unavailable; run links are paused.</p>
           ) : (
-            <RunGridChart runs={runs as RunGridRunInput[]} />
+            <>
+              <RunGridChart runs={chartRuns} companySlug={companySlug} />
+            </>
           )}
         </CardContent>
       </Card>
@@ -99,15 +110,18 @@ export default function WorkspaceVerifiedRunsPage() {
             <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm">
               {runsQuery.error instanceof Error ? runsQuery.error.message : "Failed to load runs"}
             </div>
+          ) : !companySlug ? (
+            <p className="text-sm text-muted-foreground">Company scope is unavailable; run links are paused.</p>
           ) : runs.length === 0 ? (
             <p className="text-sm text-muted-foreground">No agent runs yet. Start a task from chat or an automation to create the first envelope.</p>
           ) : (
             runs.map((run) => {
+              if (!run.id) return null;
               const verified = buildVerifiedTaskRun(run, []);
               return (
                 <Link
                   key={run.id}
-                  href={`/workspace/runs/${run.id}`}
+                  href={companyScopedRunHref(companySlug, run.id)}
                   className="grid gap-2 rounded border border-admin-border bg-black/10 p-3 transition-colors hover:bg-white/5 md:grid-cols-[140px_1fr_180px]"
                 >
                   <div className="flex flex-wrap gap-2">

@@ -35,10 +35,10 @@ type PowerModeContextValue = {
 const PowerModeContext = createContext<PowerModeContextValue | null>(null);
 
 function syncCookie(state: PowerModeState) {
-  if (typeof document === "undefined") return;
+  if (!globalThis.document) return;
   const value = serializePowerModeCookie(state);
   const maxAge = 60 * 60 * 24 * 30;
-  document.cookie = `${POWER_MODE_COOKIE_KEY}=${value}; path=/; max-age=${maxAge}; SameSite=Lax`;
+  globalThis.document.cookie = `${POWER_MODE_COOKIE_KEY}=${value}; path=/; max-age=${maxAge}; SameSite=Lax`;
 }
 
 export function PowerModeProvider({ children }: { children: ReactNode }) {

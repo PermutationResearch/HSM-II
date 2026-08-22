@@ -13,6 +13,25 @@
  * server and the client. Wall-clock report age is opt-in via `nowIso`.
  */
 
+import {
+  isBooleanValue,
+  isNumberValue,
+  isRecordValue,
+  isStringValue,
+  type JsonObject,
+  type JsonValue,
+} from "@/app/lib/json-value";
+
+function readKnownValue<const Entries extends object>(
+  entries: Entries,
+  key: PropertyKey,
+): Entries[keyof Entries] | undefined {
+  if (!Object.hasOwn(entries, key)) return undefined;
+
+  // SAFETY: Object.hasOwn established that key is an own key of entries.
+  return entries[key as keyof Entries];
+}
+
 export type EvidenceState =
   | "observed"
   | "operator_supplied"
@@ -27,6 +46,11 @@ export type CompletenessGrade =
   | "insufficient";
 
 export type EconomicsRunStatus = "completed" | "needs_input" | "refused";
+
+function isEconomicsRunStatus(value: JsonValue | undefined): value is EconomicsRunStatus {
+  return isStringValue(value) &&
+    (value === "completed" || value === "needs_input" || value === "refused");
+}
 
 export type ValueView =
   /** Exact decimal string as persisted by the calculator. */
@@ -109,6 +133,8 @@ export type CitationRow = {
   lagSecondsAtCalculation: number | null;
 };
 
+export type RefusalView = { code: string; detail: string };
+
 export type EconomicsReportView = {
   status: EconomicsRunStatus;
   statusLabel: string;
@@ -140,7 +166,7 @@ export type EconomicsReportView = {
   missingMetricLabels: string[];
   assumptionMetrics: string[];
   assumptionMetricLabels: string[];
-  refusals: { code: string; detail: string }[];
+  refusals: RefusalView[];
   bands: BandRow[];
   thresholds: ThresholdRow[];
   sensitivityTermination: { code: string; label: string; detail: string } | null;
@@ -178,7 +204,17 @@ export type ComparisonView =
       caveats: ComparisonIncompatibility[];
     };
 
-const METRIC_LABELS: Record<string, string> = {
+function isCompletenessGrade(value: JsonValue | undefined): value is CompletenessGrade {
+  return (
+    isStringValue(value) &&
+    (value === "complete_observed" ||
+      value === "complete_with_assumptions" ||
+      value === "partial" ||
+      value === "insufficient")
+  );
+}
+
+const METRIC_LABELS = {
   workflow_volume: "Workflow volume",
   customer_value_per_workflow: "Customer value per workflow",
   variable_cost_per_workflow: "Variable cost per workflow",
@@ -206,56 +242,56 @@ const METRIC_LABELS: Record<string, string> = {
   break_even_price: "Break-even price",
   break_even_volume: "Break-even volume",
   payback_seconds: "Payback period",
-};
+} satisfies Record<string, string>;
 
 const BREAK_EVEN_METRICS = new Set(["break_even_price", "break_even_volume", "payback_seconds"]);
 
-const EVIDENCE_STATE_LABELS: Record<EvidenceState, string> = {
+const EVIDENCE_STATE_LABELS = {
   observed: "Observed",
   operator_supplied: "Operator supplied",
   estimated: "Estimated",
   derived: "Derived",
   unknown: "Unknown",
-};
+} satisfies Record<EvidenceState, string>;
 
-const UNKNOWN_REASON_LABELS: Record<string, string> = {
+const UNKNOWN_REASON_LABELS = {
   not_observed: "not observed",
   not_settled: "not settled",
   not_allocated: "not allocated",
   withheld: "withheld",
   not_applicable: "not applicable",
-};
+} satisfies Record<string, string>;
 
-const COMPLETENESS_LABELS: Record<CompletenessGrade, string> = {
+const COMPLETENESS_LABELS = {
   complete_observed: "Complete — all inputs observed",
   complete_with_assumptions: "Complete — includes assumptions",
   partial: "Partial — some inputs unknown",
   insufficient: "Insufficient — cannot be calculated",
-};
+} satisfies Record<CompletenessGrade, string>;
 
-const STATUS_LABELS: Record<EconomicsRunStatus, string> = {
+const STATUS_LABELS = {
   completed: "Calculated",
   needs_input: "Needs input",
   refused: "Refused",
-};
+} satisfies Record<EconomicsRunStatus, string>;
 
-const BAND_LABELS: Record<string, string> = {
+const BAND_LABELS = {
   low: "Low",
   base: "Base",
   high: "High",
   custom: "Custom",
-};
+} satisfies Record<string, string>;
 
-const FAILURE_LABELS: Record<string, string> = {
+const FAILURE_LABELS = {
   contribution_non_positive: "Contribution not positive",
   margin_below_target: "Margin below target",
   payback_beyond_target: "Payback beyond target",
   review_capacity_exceeded: "Review capacity exceeded",
   evidence_completeness_below_policy: "Evidence completeness below policy",
   procurement_delay_beyond_limit: "Procurement delay beyond limit",
-};
+} satisfies Record<string, string>;
 
-const THRESHOLD_LABELS: Record<string, string> = {
+const THRESHOLD_LABELS = {
   crossed: "Threshold crossed",
   discontinuous: "Discontinuous boundary",
   non_monotonic: "Non-monotonic — no single threshold",
@@ -263,9 +299,9 @@ const THRESHOLD_LABELS: Record<string, string> = {
   never_fail: "Never fails on this axis",
   incomplete: "Incomplete — evidence insufficient",
   not_applicable_two_way: "Not applicable to a two-way grid",
-};
+} satisfies Record<string, string>;
 
-const REFUSAL_LABELS: Record<string, string> = {
+const REFUSAL_LABELS = {
   company_mismatch: "The contract names a different company than the request.",
   snapshot_not_found: "The cited evidence snapshot does not exist.",
   snapshot_digest_mismatch: "The evidence snapshot digest does not match the cited snapshot.",
@@ -273,17 +309,17 @@ const REFUSAL_LABELS: Record<string, string> = {
   contract: "The workflow economics contract was rejected.",
   calculator: "The deterministic calculator refused the inputs.",
   sensitivity: "The sensitivity grid was refused.",
-};
+} satisfies Record<string, string>;
 
-function isRecord(input: unknown): input is Record<string, unknown> {
-  return typeof input === "object" && input !== null && !Array.isArray(input);
+function isRecord(input: JsonValue | undefined): input is JsonObject {
+  return isRecordValue(input);
 }
 
-function str(input: unknown, fallback = ""): string {
-  return typeof input === "string" ? input : fallback;
+function str(input: JsonValue | undefined, fallback = ""): string {
+  return isStringValue(input) ? input : fallback;
 }
 
-function list(input: unknown): unknown[] {
+function list(input: JsonValue | undefined): JsonValue[] {
   return Array.isArray(input) ? input : [];
 }
 
@@ -299,10 +335,10 @@ function metricLabel(metric: string): string {
   const normalized = metric.includes("_")
     ? metric
     : metric.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
-  return METRIC_LABELS[metric] ?? METRIC_LABELS[normalized] ?? titleize(normalized);
+  return readKnownValue(METRIC_LABELS, metric) ?? readKnownValue(METRIC_LABELS, normalized) ?? titleize(normalized);
 }
 
-function readValue(input: unknown): ValueView {
+function readValue(input: JsonValue | undefined): ValueView {
   const obj = isRecord(input) ? input : {};
   const state = str(obj.state);
   if (state === "known") {
@@ -317,11 +353,11 @@ function readValue(input: unknown): ValueView {
   return {
     kind: "unknown",
     reason,
-    detail: str(obj.detail) || (UNKNOWN_REASON_LABELS[reason] ?? titleize(reason)),
+    detail: str(obj.detail) || (readKnownValue(UNKNOWN_REASON_LABELS, reason) ?? titleize(reason)),
   };
 }
 
-function readUnit(input: unknown): UnitView {
+function readUnit(input: JsonValue | undefined): UnitView {
   const obj = isRecord(input) ? input : {};
   const kind = str(obj.kind, "unknown");
   if (kind === "money") return { kind, label: str(obj.currency, "money") };
@@ -381,10 +417,10 @@ function compareExact(left: string, right: string): -1 | 0 | 1 | null {
   return av < bv ? -1 : 1;
 }
 
-function readRefusal(input: unknown): { code: string; detail: string } {
+function readRefusal(input: JsonValue | undefined): RefusalView {
   const obj = isRecord(input) ? input : {};
   const code = str(obj.code, "unknown");
-  const base = REFUSAL_LABELS[code] ?? titleize(code);
+  const base = readKnownValue(REFUSAL_LABELS, code) ?? titleize(code);
   const metrics = list(obj.metrics)
     .map((metric) => metricLabel(str(metric)))
     .filter(Boolean);
@@ -395,23 +431,24 @@ function readRefusal(input: unknown): { code: string; detail: string } {
   return { code, detail: parts.join(" ") };
 }
 
-function thresholdRow(input: unknown): ThresholdRow | null {
+function thresholdRow(input: JsonValue | undefined): ThresholdRow | null {
   const obj = isRecord(input) ? input : null;
   if (!obj) return null;
   const rawStatus = obj.status;
   let status = "";
   let detail = "";
-  if (typeof rawStatus === "string") {
+  if (isStringValue(rawStatus)) {
     status = rawStatus;
   } else if (isRecord(rawStatus)) {
     const [key] = Object.keys(rawStatus);
     status = key ?? "";
-    const body = isRecord(rawStatus[status]) ? (rawStatus[status] as Record<string, unknown>) : {};
+    const selected = rawStatus[status];
+    const body = isRecord(selected) ? selected : {};
     const left = str(body.left_value);
     const right = str(body.right_value);
     if (left || right) {
-      const leftFailed = body.left_failed === true ? " (fails)" : "";
-      const rightFailed = body.right_failed === true ? " (fails)" : "";
+      const leftFailed = isBooleanValue(body.left_failed) && body.left_failed ? " (fails)" : "";
+      const rightFailed = isBooleanValue(body.right_failed) && body.right_failed ? " (fails)" : "";
       detail = `Between ${left}${leftFailed} and ${right}${rightFailed}.`;
     }
   }
@@ -420,15 +457,15 @@ function thresholdRow(input: unknown): ThresholdRow | null {
     axisKey: str(obj.axis_key),
     dimension: str(obj.dimension),
     failure,
-    failureLabel: FAILURE_LABELS[failure] ?? titleize(failure),
+    failureLabel: readKnownValue(FAILURE_LABELS, failure) ?? titleize(failure),
     status,
-    statusLabel: THRESHOLD_LABELS[status] ?? titleize(status),
+    statusLabel: readKnownValue(THRESHOLD_LABELS, status) ?? titleize(status),
     detail,
   };
 }
 
 function focusOutput(
-  receipt: unknown,
+  receipt: JsonValue | undefined,
   focusMetric: string,
 ): { value: ValueView; unit: UnitView } | null {
   const outputs = list(isRecord(receipt) ? receipt.outputs : null);
@@ -449,7 +486,7 @@ function focusOutput(
  * instead of rendering an empty economics report.
  */
 export function readEconomicsReport(
-  proof: unknown,
+  proof: JsonValue | undefined,
   options: { focusMetric?: string; companyId?: string } = {},
 ): EconomicsReportView | null {
   const proofObj = isRecord(proof) ? proof : null;
@@ -478,15 +515,9 @@ export function readEconomicsReport(
   const calculatedAt = receipt ? str(receipt.calculated_at) || null : null;
   const observationAsOf = str(observation.as_of) || null;
 
-  const status = (["completed", "needs_input", "refused"] as const).includes(
-    str(analysis.status) as EconomicsRunStatus,
-  )
-    ? (str(analysis.status) as EconomicsRunStatus)
-    : "refused";
-  const completeness = (
-    ["complete_observed", "complete_with_assumptions", "partial", "insufficient"] as const
-  ).includes(str(analysis.completeness) as CompletenessGrade)
-    ? (str(analysis.completeness) as CompletenessGrade)
+  const status = isEconomicsRunStatus(analysis.status) ? analysis.status : "refused";
+  const completeness = isCompletenessGrade(analysis.completeness)
+    ? analysis.completeness
     : "insufficient";
 
   const inputs: InputRow[] = list(contract.inputs)
@@ -535,10 +566,8 @@ export function readEconomicsReport(
   const bands: BandRow[] = [];
   for (const cell of list(sensitivity?.cells)) {
     if (!isRecord(cell)) continue;
-    const cellCompleteness = (
-      ["complete_observed", "complete_with_assumptions", "partial", "insufficient"] as const
-    ).includes(str(cell.completeness) as CompletenessGrade)
-      ? (str(cell.completeness) as CompletenessGrade)
+    const cellCompleteness = isCompletenessGrade(cell.completeness)
+      ? cell.completeness
       : "insufficient";
     const failures = list(cell.failures).map((failure) => str(failure)).filter(Boolean);
     const coordinates: BandCoordinate[] = list(cell.coordinates)
@@ -550,10 +579,12 @@ export function readEconomicsReport(
           dimension: str(coordinate.dimension),
           pointKey: str(coordinate.point_key),
           band,
-          bandLabel: BAND_LABELS[band] ?? titleize(band),
+          bandLabel: readKnownValue(BAND_LABELS, band) ?? titleize(band),
           axisValue: str(coordinate.axis_value),
           unit: readUnit(coordinate.unit),
-          discontinuous: coordinate.discontinuous_from_previous === true,
+          discontinuous:
+            isBooleanValue(coordinate.discontinuous_from_previous) &&
+            coordinate.discontinuous_from_previous,
         };
       });
     if (!coordinates.length) continue;
@@ -566,7 +597,7 @@ export function readEconomicsReport(
       completeness: cellCompleteness,
       completenessLabel: COMPLETENESS_LABELS[cellCompleteness],
       failures,
-      failureLabels: failures.map((failure) => FAILURE_LABELS[failure] ?? titleize(failure)),
+      failureLabels: failures.map((failure) => readKnownValue(FAILURE_LABELS, failure) ?? titleize(failure)),
       focusValue: focus?.value ?? null,
       focusUnit: focus?.unit ?? null,
     });
@@ -579,15 +610,14 @@ export function readEconomicsReport(
   let termination: EconomicsReportView["sensitivityTermination"] = null;
   let sensitivityPartial = false;
   const rawTermination = sensitivity?.termination;
-  if (typeof rawTermination === "string") {
+  if (isStringValue(rawTermination)) {
     termination = { code: rawTermination, label: titleize(rawTermination), detail: "" };
   } else if (isRecord(rawTermination)) {
     const [key] = Object.keys(rawTermination);
-    const body = isRecord(rawTermination[key ?? ""])
-      ? (rawTermination[key as string] as Record<string, unknown>)
-      : {};
-    const evaluated = typeof body.evaluated_cells === "number" ? body.evaluated_cells : null;
-    const total = typeof body.total_cells === "number" ? body.total_cells : null;
+    const selected = key ? rawTermination[key] : undefined;
+    const body = isRecord(selected) ? selected : {};
+    const evaluated = isNumberValue(body.evaluated_cells) ? body.evaluated_cells : null;
+    const total = isNumberValue(body.total_cells) ? body.total_cells : null;
     sensitivityPartial = key === "cancelled";
     termination = {
       code: str(key),
@@ -628,8 +658,9 @@ export function readEconomicsReport(
     formulaVersion: str(analysis.formula_version),
     contractVersion: str(contract.contract_version),
     reportingCurrency: str(contract.reporting_currency) || str(receipt?.reporting_currency),
-    currencyScale:
-      typeof specification.currency_scale === "number" ? String(specification.currency_scale) : "",
+    currencyScale: isNumberValue(specification.currency_scale)
+      ? String(specification.currency_scale)
+      : "",
     workflowKey: str(identity.workflow_key) || str(receipt?.workflow_key),
     workflowVersion: str(identity.workflow_version) || str(receipt?.workflow_version),
     scenarioKey: str(receipt?.scenario_key) || str(sensitivity?.scenario_key),
@@ -778,10 +809,14 @@ export function compareEconomicsReports(
 
   const byMetric = new Map<string, { left?: OutputRow; right?: OutputRow }>();
   for (const output of [...left.outputs, ...left.breakEven]) {
-    byMetric.set(output.metric, { ...(byMetric.get(output.metric) ?? {}), left: output });
+    const pair = byMetric.get(output.metric);
+    if (pair) pair.left = output;
+    else byMetric.set(output.metric, { left: output });
   }
   for (const output of [...right.outputs, ...right.breakEven]) {
-    byMetric.set(output.metric, { ...(byMetric.get(output.metric) ?? {}), right: output });
+    const pair = byMetric.get(output.metric);
+    if (pair) pair.right = output;
+    else byMetric.set(output.metric, { right: output });
   }
 
   const rows: ComparisonRow[] = [];

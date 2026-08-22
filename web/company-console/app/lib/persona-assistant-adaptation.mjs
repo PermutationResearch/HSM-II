@@ -14,7 +14,7 @@ const ALLOWED_SOURCES = new Set(TASK_ENVELOPE_ALLOWED_SOURCES);
 const PRIORITY_RANK = { urgent: 4, high: 3, normal: 2, low: 1 };
 
 function cleanString(value) {
-  return typeof value === "string" ? value.trim() : "";
+  return isStringValue(value) ? value.trim() : "";
 }
 
 function compactStrings(values) {
@@ -308,3 +308,4 @@ export function buildRegionRunReport(run = {}) {
       : "No parent run or region id attached.",
   };
 }
+import { isStringValue } from "./runtime-value-predicates.mjs";

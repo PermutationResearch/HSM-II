@@ -134,3 +134,43 @@ async fn a_skipped_step_is_distinguishable_from_a_failed_one(pool: sqlx::PgPool)
     assert_eq!(payload.0["trigger_rule"], "all_success");
     assert_eq!(payload.0["predecessors"][0], "failed");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn settlement_pending_rejects_step_event_without_event_or_sequence_side_effect(
+    pool: sqlx::PgPool,
+) {
+    let (company_id, task_id, run_id) = seed(&pool, "step-events-settlement-pending").await;
+    sqlx::query("UPDATE agent_runs SET status='settlement_pending' WHERE id=$1")
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut tx = pool.begin().await.unwrap();
+    let result = append_step_event_tx(
+        &mut tx,
+        company_id,
+        run_id,
+        Some(task_id),
+        &StepEvent::AttemptStarted {
+            attempt: AttemptRef::new("settlement", 1, 1),
+        },
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(sqlx::Error::Protocol(ref code))
+            if code == "run_events_settlement_pending"
+    ));
+    tx.commit().await.unwrap();
+
+    let state: (i64, i64) = sqlx::query_as(
+        r#"SELECT (SELECT count(*) FROM run_execution_events WHERE run_id=$1),
+                  (SELECT next_event_seq FROM agent_runs WHERE id=$1)"#,
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(state, (0, 0));
+}

@@ -75,6 +75,20 @@ br scheduler --format json
 
 `br` owns SQLite while `bv` reads the JSONL projection. Check `br sync --status --json --no-auto-import --no-auto-flush` before trusting `bv`; if the projection is stale, do not silently mutate it during read-only investigation. Flush only as part of an authorized state-changing workflow. Add `--no-auto-import --no-auto-flush` to diagnostic `br` commands when strict read-only behavior matters.
 
+Use raw `br` only for read-only inspection. Route every mutation through `node scripts/br-governed.mjs <br args>` so new blocking edges cannot target already-closed Beads, satisfied historical prerequisite edges are preserved, SQLite is flushed to JSONL, and `beads.base.jsonl` is refreshed only from a clean sync state.
+
+Run the project consistency verifier when dependency diagnostics or rankings are in question:
+
+```bash
+node scripts/verify-beads-ranking-consistency.mjs
+```
+
+The verifier cross-checks real dependency targets and live `br ready`, `br blocked`, and `bv --robot-plan` output. It treats legacy `br doctor` findings `dep.dead_closed_blocking_edges` and `dep.fully_unblocked_open` as informational only when every target exists and the live ranking surfaces agree with the dependency graph. A missing target or real ready/blocked/robot-plan contradiction remains a failure. `base_jsonl.missing_post_flush` remains a governed-maintenance failure; refresh it without deleting satisfied history with:
+
+```bash
+node scripts/br-governed.mjs repair --json
+```
+
 For parallel work explicitly requested by the user, also use:
 
 ```bash
@@ -163,6 +177,18 @@ Use exact artifact, command, trace, or commit pointers. Never record a pass for 
 For runtime-consolidation gates, include `br lint`, `br dep cycles`, refreshed `br ready`, robot next/triage, the drift gate, and red-squigglies. Final cutover work also needs the canonical Company OS smokes, extracted-crate tests, entrypoint/recovery/sandbox proofs, Console production build, independent architecture/security review, and a tested rollback point.
 
 ## Review, close, and continue
+
+When resuming specifically to determine whether the active Bead is closeable, use this closure-audit preflight after confirming the named conditions:
+
+```text
+Goal:    Identify the exact remaining closure requirements.
+Risk 1:  Stale Beads state -> confirmed sync health and authoritative Bead status.
+Risk 2:  Contract mistaken for live behavior -> inspected dispatch and consumers.
+Risk 3:  Old proof mistaken for final proof -> separated recorded gates from missing review.
+Abort if: The active Bead or acceptance criteria differed; they did not.
+```
+
+Do not assert `they did not` until the active Bead and acceptance criteria have actually been compared. If they differ, abort the closure audit, record the discrepancy, and re-plan.
 
 Before closure:
 

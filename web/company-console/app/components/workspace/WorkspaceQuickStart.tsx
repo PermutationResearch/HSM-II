@@ -15,7 +15,7 @@ export function WorkspaceQuickStart() {
 
   useEffect(() => {
     try {
-      if (typeof window !== "undefined" && window.localStorage.getItem(STORAGE_KEY) === "1") {
+      if (globalThis.window?.localStorage.getItem(STORAGE_KEY) === "1") {
         setOpen(false);
       }
     } catch {

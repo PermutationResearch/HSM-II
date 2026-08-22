@@ -3,14 +3,16 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowUpRight, Bot, CheckCircle2, ChevronRight, Loader2, Sparkles, Users, Zap } from "lucide-react";
+import { Bot, CheckCircle2, ChevronRight, Loader2, Sparkles, Users, Zap } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import type { HsmCompanyAgentRow, HsmSkillBankEntry } from "@/app/lib/hsm-api-types";
 import { fetchSkillBankEntry, useCompanyAgents, useSkillBank } from "@/app/lib/hsm-queries";
 import { cn } from "@/app/lib/utils";
 import { AGENT_TEMPLATES, fmtMoney } from "@/app/lib/agent-templates";
-import type { AgentTemplate } from "@/app/lib/agent-templates";
+import { companyScopedAgentHref } from "@/app/lib/company-scoped-routes";
+import { isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonValue } from "@/app/lib/json-value";
 
 function humanizeAgentName(name: string): string {
   return name
@@ -30,8 +32,8 @@ function initials(value: string): string {
     .join("");
 }
 
-function budgetLabel(cents?: number | null): string {
-  if (cents == null) return null as unknown as string;
+function budgetLabel(cents?: number | null): string | null {
+  if (cents == null) return null;
   return `$${(cents / 100).toFixed(0)}/mo`;
 }
 
@@ -41,12 +43,12 @@ type ReputationSnapshot = {
   route: "ready" | "review" | "approval";
 };
 
-function scoreFromPayload(payload: unknown): number | null {
-  if (!payload || typeof payload !== "object") return null;
-  const obj = payload as Record<string, unknown>;
+function scoreFromPayload(payload: JsonValue | null): number | null {
+  const obj = isRecordValue(payload) ? payload : null;
+  if (!obj) return null;
   for (const key of ["score", "reputation", "confidence", "trust_score"]) {
     const value = obj[key];
-    if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
+    if (isNumberValue(value) && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
   }
   return null;
 }
@@ -71,9 +73,10 @@ function ReputationBadge({ query }: { query: string }) {
       signal: ctrl.signal,
     })
       .then(async (res) => {
-        const payload = await res.json().catch(() => ({}));
+        const payload = await res.json().catch(() => null);
+        const payloadObject = isRecordValue(payload) ? payload : null;
         const score = scoreFromPayload(payload);
-        const verdict = typeof payload.verdict === "string" ? payload.verdict : res.ok ? "unknown" : "unavailable";
+        const verdict = isStringValue(payloadObject?.verdict) ? payloadObject.verdict : res.ok ? "unknown" : "unavailable";
         if (!cancelled) setRep({ score, verdict, route: routeFromReputation(score, verdict) });
       })
       .catch(() => {
@@ -128,10 +131,12 @@ function AgentRow({
   agent,
   skillBank,
   onSelect,
+  companySlug,
 }: {
   agent: HsmCompanyAgentRow;
   skillBank: { connected_skill_refs: Record<string, string[]> };
   onSelect: () => void;
+  companySlug: string;
 }) {
   const displayName = humanizeAgentName(agent.name);
   const skillCount = linkedSkillCount(agent, skillBank);
@@ -139,12 +144,12 @@ function AgentRow({
 
   return (
     <Link
-      href={`/workspace/agents/${agent.id}?tab=workspace`}
+      href={companyScopedAgentHref(companySlug, agent.id, "tab=workspace")}
       onClick={onSelect}
-      className="group flex items-center gap-3 rounded-xl px-3 py-3 transition-colors duration-[130ms] hover:bg-white/[0.05]"
+      className="group flex items-center gap-3 rounded-lg px-3 py-3 transition-colors duration-[130ms] hover:bg-muted/70"
     >
       {/* Avatar */}
-      <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.06] font-sans text-[13px] font-semibold text-[#8e8e93]">
+      <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted font-sans text-[13px] font-semibold text-muted-foreground">
         {initials(displayName)}
       </div>
 
@@ -185,7 +190,7 @@ function SkillRow({
       onClick={onSelect}
       className={cn(
         "flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left transition-colors duration-[130ms]",
-        selected ? "bg-white/[0.10]" : "hover:bg-white/[0.05]",
+        selected ? "bg-muted text-foreground" : "hover:bg-muted/70",
       )}
     >
       <Zap className={cn("mt-0.5 size-3.5 shrink-0", selected ? "text-[#0a84ff]" : "text-[#636366]")} strokeWidth={1.5} />
@@ -196,7 +201,7 @@ function SkillRow({
         <p className="mt-0.5 line-clamp-1 font-mono text-[11px] text-[#4a4a4e]">/{skill.slug}</p>
       </div>
       {(skill.linked_agent_count ?? 0) > 0 ? (
-        <span className="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-0.5 font-sans text-[11px] text-[#636366]">
+        <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground">
           {skill.linked_agent_count}
         </span>
       ) : null}
@@ -258,7 +263,7 @@ function SkillBankPanel({
         <div className="flex items-center gap-2.5">
           <Sparkles className="size-4 shrink-0 text-[#0a84ff]" strokeWidth={1.5} />
           <p className="font-sans text-[15px] font-semibold text-[#ebebf5]">Skill bank</p>
-          <span className="rounded-md bg-white/[0.06] px-2 py-0.5 font-sans text-[12px] text-[#636366]">
+          <span className="rounded-md bg-muted px-2 py-0.5 font-sans text-[12px] text-muted-foreground">
             {skillBank.active_agent_count} active agents
           </span>
         </div>
@@ -273,7 +278,7 @@ function SkillBankPanel({
             onClick={() => setTab(t.id)}
             className={cn(
               "flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-sans text-[13px] font-medium transition-colors duration-[130ms]",
-              tab === t.id ? "bg-white/[0.10] text-white" : "text-[#636366] hover:bg-white/[0.05] hover:text-[#8e8e93]",
+              tab === t.id ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
             )}
           >
             {t.label}
@@ -398,8 +403,9 @@ function RolePickerEmptyState({
             briefing: t.briefing,
           }),
         });
-        const j = (await r.json().catch(() => ({}))) as { error?: string };
-        if (!r.ok) throw new Error(j.error ?? `${r.status}`);
+        const payload = await r.json().catch(() => null);
+        const j = isRecordValue(payload) ? payload : null;
+        if (!r.ok) throw new Error(isStringValue(j?.error) ? j.error : `${r.status}`);
       } catch (e) {
         setErr(`Failed to hire ${t.name}: ${e instanceof Error ? e.message : String(e)}`);
         setHiring(false);
@@ -541,7 +547,7 @@ function RolePickerEmptyState({
 }
 
 export default function WorkspaceAgentsPage() {
-  const { apiBase, companyId, setPropertiesSelection } = useWorkspace();
+  const { apiBase, companyId, companies, setPropertiesSelection } = useWorkspace();
   const { data: agents = [], isLoading, error } = useCompanyAgents(apiBase, companyId);
   const { data: skillBank, isLoading: skillBankLoading, isError: skillBankError } = useSkillBank(apiBase, companyId);
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "paused">("all");
@@ -567,6 +573,11 @@ export default function WorkspaceAgentsPage() {
     return <p className="font-sans text-[14px] text-[#636366]">Select a company in the header.</p>;
   }
 
+  const companySlug = companies.find((company) => company.id === companyId)?.slug;
+  if (!companySlug) {
+    return <p className="font-sans text-[14px] text-[#636366]">Company scope is unavailable; agent links are paused.</p>;
+  }
+
   if (error) {
     return (
       <div className="rounded-xl border border-[#ff453a]/30 bg-[#ff453a]/10 p-4 font-sans text-[13px] text-[#ff453a]">
@@ -578,9 +589,10 @@ export default function WorkspaceAgentsPage() {
   return (
     <div className="space-y-8">
       {/* Page header */}
-      <div className="border-b border-[#2c2c2e] pb-5">
-        <h1 className="font-sans text-[22px] font-semibold text-[#ebebf5]">Agents</h1>
-        <p className="mt-1 font-sans text-[14px] leading-relaxed text-[#636366]">
+      <div className="border-b border-border pb-5">
+        <p className="pc-page-eyebrow">Team</p>
+        <h1 className="pc-page-title">Agents</h1>
+        <p className="pc-page-desc">
           See who is active, what they know, and where to open their workspace.
         </p>
       </div>
@@ -604,8 +616,8 @@ export default function WorkspaceAgentsPage() {
                 className={cn(
                   "flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-sans text-[13px] font-medium transition-colors duration-[130ms]",
                   statusFilter === f
-                    ? "bg-white/[0.10] text-white"
-                    : "text-[#636366] hover:bg-white/[0.05] hover:text-[#8e8e93]",
+                    ? "bg-muted text-foreground"
+                    : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
                 )}
               >
                 {f === "all" ? "All" : f === "active" ? "Active" : "Paused"}
@@ -648,6 +660,7 @@ export default function WorkspaceAgentsPage() {
                     agent={agent}
                     skillBank={skillBank ?? { current_skills: [], recommended_skills: [], connected_skill_refs: {}, active_agent_count: 0 }}
                     onSelect={() => setPropertiesSelection({ kind: "agent", id: agent.id, name: agent.name })}
+                    companySlug={companySlug}
                   />
                 </div>
               ))}

@@ -135,6 +135,16 @@ async fn runtime_cannot_rewrite_review_authority_or_forge_policy_candidates(pool
         !runtime_candidate_insert,
         "candidate eligibility must not be runtime-writable"
     );
+    let runtime_outcome_insert: bool = sqlx::query_scalar(
+        "SELECT has_table_privilege('hsm_company_runtime','company_review_finding_outcomes','INSERT')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !runtime_outcome_insert,
+        "explicit outcomes must use the exact broker-owned routine"
+    );
 
     let mut candidate_tx = pool.begin().await.unwrap();
     sqlx::query("SET LOCAL ROLE hsm_company_runtime")
@@ -194,7 +204,10 @@ async fn runtime_cannot_rewrite_review_authority_or_forge_policy_candidates(pool
         .await
         .expect_err("the runtime role must not be able to rewrite a principal token");
     assert_eq!(
-        refused.as_database_error().and_then(|e| e.code()).as_deref(),
+        refused
+            .as_database_error()
+            .and_then(|e| e.code())
+            .as_deref(),
         Some("42501"),
         "expected insufficient_privilege, got {refused}"
     );
@@ -325,9 +338,13 @@ async fn candidate_input_domains_and_derived_class_bounds_fail_deliberately(pool
         "candidate_accepted_yield": 12
     });
     let negative_error = sqlx::query_scalar::<_, Uuid>(
-        "SELECT company_review_persist_policy_candidate($1,$2,$3,$4,3,$5,$6,true,'{}',$7,$8,'review-owner')",
+        "SELECT company_review_persist_policy_candidate($1,$2,$3,$4,$5,$6,$7,$8,3,$9,$10,true,'{}',$11,$12,'review-owner')",
     )
     .bind(artifact.company_id)
+    .bind(artifact.id)
+    .bind(artifact.task_id)
+    .bind(artifact.run_id)
+    .bind(&artifact.patch_digest)
     .bind(SqlxJson(delta.clone()))
     .bind(&all[..4])
     .bind(SqlxJson(negative))
@@ -343,9 +360,13 @@ async fn candidate_input_domains_and_derived_class_bounds_fail_deliberately(pool
         .contains("nonnegative integer metrics"));
 
     let class_error = sqlx::query_scalar::<_, Uuid>(
-        "SELECT company_review_persist_policy_candidate($1,$2,$3,$4,3,$5,$6,false,$7,$8,$9,'review-owner')",
+        "SELECT company_review_persist_policy_candidate($1,$2,$3,$4,$5,$6,$7,$8,3,$9,$10,false,$11,$12,$13,$14,'review-owner')",
     )
     .bind(artifact.company_id)
+    .bind(artifact.id)
+    .bind(artifact.task_id)
+    .bind(artifact.run_id)
+    .bind(&artifact.patch_digest)
     .bind(SqlxJson(delta))
     .bind(&all)
     .bind(SqlxJson(serde_json::to_value(held_out()).unwrap()))
@@ -398,17 +419,26 @@ async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: Pg
     for (index, kind) in kinds.into_iter().enumerate() {
         let annotation_id = annotation(&pool, &artifact, index as i32 + 1).await;
         let request = request(&pattern, kind);
-        let id =
-            persist_explicit_finding_outcome(&pool, &artifact, annotation_id, &request, "reviewer")
-                .await
-                .unwrap();
+        let id = persist_explicit_finding_outcome(
+            &pool,
+            &artifact,
+            annotation_id,
+            &request,
+            owner_token_id,
+            &owner_token,
+            "review-owner",
+        )
+        .await
+        .unwrap();
         assert_eq!(
             persist_explicit_finding_outcome(
                 &pool,
                 &artifact,
                 annotation_id,
                 &request,
-                "reviewer",
+                owner_token_id,
+                &owner_token,
+                "review-owner",
             )
             .await
             .unwrap(),
@@ -423,7 +453,7 @@ async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: Pg
     };
     let (candidate, decision) = persist_calibration_candidate(
         &pool,
-        artifact.company_id,
+        &artifact,
         &delta,
         &outcome_ids,
         &held_out(),
@@ -444,7 +474,7 @@ async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: Pg
     assert!(!runtime_can_insert_policy_events);
     assert!(promote_candidate(
         &pool,
-        artifact.company_id,
+        &artifact,
         candidate,
         Uuid::new_v4(),
         owner_token_id,
@@ -472,7 +502,7 @@ async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: Pg
     let promotion_key = Uuid::new_v4();
     let promotion = promote_candidate(
         &pool,
-        artifact.company_id,
+        &artifact,
         candidate,
         promotion_key,
         owner_token_id,
@@ -485,7 +515,7 @@ async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: Pg
     assert_eq!(
         promote_candidate(
             &pool,
-            artifact.company_id,
+            &artifact,
             candidate,
             promotion_key,
             owner_token_id,
@@ -499,7 +529,7 @@ async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: Pg
     );
     assert!(promote_candidate(
         &pool,
-        artifact.company_id,
+        &artifact,
         candidate,
         promotion_key,
         owner_token_id,
@@ -514,7 +544,7 @@ async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: Pg
     successor_eval.baseline_false_positives = 8;
     let (successor_candidate, successor_decision) = persist_calibration_candidate(
         &pool,
-        artifact.company_id,
+        &artifact,
         &delta,
         &outcome_ids,
         &successor_eval,
@@ -528,7 +558,7 @@ async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: Pg
     assert!(successor_decision.eligible_for_human_promotion);
     let successor_promotion = promote_candidate(
         &pool,
-        artifact.company_id,
+        &artifact,
         successor_candidate,
         Uuid::new_v4(),
         owner_token_id,
@@ -540,7 +570,7 @@ async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: Pg
     .unwrap();
     assert!(rollback_promotion(
         &pool,
-        artifact.company_id,
+        &artifact,
         successor_promotion,
         candidate,
         Uuid::new_v4(),
@@ -555,7 +585,7 @@ async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: Pg
     let rollback_key = Uuid::new_v4();
     let rollback = rollback_promotion(
         &pool,
-        artifact.company_id,
+        &artifact,
         successor_promotion,
         successor_candidate,
         rollback_key,
@@ -569,7 +599,7 @@ async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: Pg
     assert_eq!(
         rollback_promotion(
             &pool,
-            artifact.company_id,
+            &artifact,
             successor_promotion,
             successor_candidate,
             rollback_key,
@@ -584,7 +614,7 @@ async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: Pg
     );
     assert!(rollback_promotion(
         &pool,
-        artifact.company_id,
+        &artifact,
         promotion,
         candidate,
         Uuid::new_v4(),
@@ -641,7 +671,9 @@ async fn unsupported_candidate_persists_refusal_but_cannot_promote(pool: PgPool)
         &artifact,
         annotation_id,
         &request(&pattern, FindingOutcomeKind::FalsePositive),
-        "reviewer",
+        owner_token_id,
+        &owner_token,
+        "review-owner",
     )
     .await
     .unwrap();
@@ -652,7 +684,7 @@ async fn unsupported_candidate_persists_refusal_but_cannot_promote(pool: PgPool)
     };
     let (candidate, decision) = persist_calibration_candidate(
         &pool,
-        artifact.company_id,
+        &artifact,
         &delta,
         &[outcome_id],
         &held_out(),
@@ -688,7 +720,7 @@ async fn unsupported_candidate_persists_refusal_but_cannot_promote(pool: PgPool)
         .contains("direct review"));
     assert!(promote_candidate(
         &pool,
-        artifact.company_id,
+        &artifact,
         candidate,
         Uuid::new_v4(),
         owner_token_id,

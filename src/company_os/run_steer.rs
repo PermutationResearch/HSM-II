@@ -20,7 +20,7 @@
 //! delivered steer as run evidence.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use axum::{
     extract::{Extension, Path, State},
@@ -30,7 +30,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Mutex as AsyncMutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -43,6 +43,7 @@ pub const MAX_STEER_BYTES: usize = 16 * 1024;
 /// flooding caller cannot grow host memory; a full queue refuses rather than
 /// blocks the HTTP handler.
 const STEER_QUEUE_DEPTH: usize = 16;
+pub(crate) const INTERNAL_CANCEL_QUEUED_SENTINEL: &str = "\u{0000}hsm:cancel_queued";
 
 /// A live run and whether its worker can actually act on guidance.
 ///
@@ -53,6 +54,9 @@ const STEER_QUEUE_DEPTH: usize = 16;
 struct LiveRun {
     sender: mpsc::Sender<String>,
     accepts_steer: bool,
+    registration_id: Uuid,
+    cancel: Arc<dyn Fn() -> bool + Send + Sync>,
+    cancel_queued: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 type Registry = Mutex<HashMap<Uuid, LiveRun>>;
@@ -66,6 +70,34 @@ fn lock() -> std::sync::MutexGuard<'static, HashMap<Uuid, LiveRun>> {
     registry()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+type DeliveryBoundaries = Mutex<HashMap<Uuid, Weak<AsyncMutex<()>>>>;
+
+fn delivery_boundaries() -> &'static DeliveryBoundaries {
+    static BOUNDARIES: OnceLock<DeliveryBoundaries> = OnceLock::new();
+    BOUNDARIES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Acquires the process-local ordering boundary for one run.
+///
+/// This does not inspect the live-session registry, so taking it before
+/// authorization does not disclose whether a run is active. The weak registry
+/// also means idle run ids leave no permanently retained mutex behind.
+async fn acquire_delivery_boundary(run_id: Uuid) -> OwnedMutexGuard<()> {
+    let boundary = {
+        let mut boundaries = delivery_boundaries()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(boundary) = boundaries.get(&run_id).and_then(Weak::upgrade) {
+            boundary
+        } else {
+            let boundary = Arc::new(AsyncMutex::new(()));
+            boundaries.insert(run_id, Arc::downgrade(&boundary));
+            boundary
+        }
+    };
+    boundary.lock_owned().await
 }
 
 /// Why a steer could not be delivered. Every variant is a refusal — there is no
@@ -92,7 +124,10 @@ impl std::fmt::Display for SteerError {
             Self::SessionClosed => write!(f, "run session is shutting down"),
             Self::QueueFull => write!(f, "run has not drained its steer queue"),
             Self::InvalidPayload => {
-                write!(f, "steer text must be non-empty and at most {MAX_STEER_BYTES} bytes")
+                write!(
+                    f,
+                    "steer text must be non-empty and at most {MAX_STEER_BYTES} bytes"
+                )
             }
             Self::Unsupported => {
                 write!(f, "this run's worker cannot accept guidance mid-run")
@@ -108,11 +143,18 @@ impl std::error::Error for SteerError {}
 #[derive(Debug)]
 pub struct SteerSession {
     run_id: Uuid,
+    registration_id: Uuid,
 }
 
 impl Drop for SteerSession {
     fn drop(&mut self) {
-        lock().remove(&self.run_id);
+        let mut registry = lock();
+        if registry
+            .get(&self.run_id)
+            .is_some_and(|live| live.registration_id == self.registration_id)
+        {
+            registry.remove(&self.run_id);
+        }
     }
 }
 
@@ -126,42 +168,145 @@ impl Drop for SteerSession {
 /// attempt is the live one, and the superseded loop's sender simply closes.
 #[must_use]
 pub fn register(run_id: Uuid, accepts_steer: bool) -> (SteerSession, mpsc::Receiver<String>) {
+    register_with_cancel(run_id, accepts_steer, Arc::new(|| false))
+}
+
+/// Registers a live run with a host-owned cancellation callback. The callback
+/// is invoked only after the registry confirms that this exact attempt is
+/// still live, so an old run cannot cancel a replacement attempt.
+pub fn register_with_cancel(
+    run_id: Uuid,
+    accepts_steer: bool,
+    cancel: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> (SteerSession, mpsc::Receiver<String>) {
     let (sender, rx) = mpsc::channel(STEER_QUEUE_DEPTH);
+    let sender_for_queue_cancel = sender.clone();
+    let registration_id = Uuid::new_v4();
     lock().insert(
         run_id,
         LiveRun {
             sender,
             accepts_steer,
+            registration_id,
+            cancel,
+            cancel_queued: Arc::new(move || {
+                sender_for_queue_cancel
+                    .try_send(INTERNAL_CANCEL_QUEUED_SENTINEL.to_owned())
+                    .is_ok()
+            }),
         },
     );
-    (SteerSession { run_id }, rx)
+    (
+        SteerSession {
+            run_id,
+            registration_id,
+        },
+        rx,
+    )
 }
 
-/// Queues `text` for delivery to a live run.
-///
-/// # Errors
-///
-/// [`SteerError`] when the payload is unusable or no live run can take it. The
-/// caller must surface the refusal rather than reporting success.
-pub fn deliver(run_id: Uuid, text: &str) -> Result<(), SteerError> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelError {
+    NoLiveSession,
+    SessionClosed,
+}
+
+impl std::fmt::Display for CancelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoLiveSession => write!(f, "no live run session to cancel"),
+            Self::SessionClosed => write!(f, "run session is shutting down"),
+        }
+    }
+}
+
+impl std::error::Error for CancelError {}
+
+/// Requests cancellation of the currently registered attempt. A successful
+/// return means the host cancellation capability accepted the request; the
+/// worker still owns the durable terminal transition.
+pub fn cancel(run_id: Uuid) -> Result<bool, CancelError> {
+    let callback = {
+        let registry = lock();
+        let live = registry.get(&run_id).ok_or(CancelError::NoLiveSession)?;
+        Arc::clone(&live.cancel)
+    };
+    if callback() {
+        Ok(true)
+    } else {
+        Err(CancelError::SessionClosed)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueuedCancelError {
+    NoLiveSession,
+    QueueFull,
+    SessionClosed,
+}
+
+impl std::fmt::Display for QueuedCancelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoLiveSession => write!(f, "no live run session to cancel queued input"),
+            Self::QueueFull => write!(f, "run input queue is full"),
+            Self::SessionClosed => write!(f, "run session is shutting down"),
+        }
+    }
+}
+
+impl std::error::Error for QueuedCancelError {}
+
+/// Enqueues an internal, non-user sentinel that tells the live worker to
+/// discard already queued steering/input messages. The sentinel cannot be
+/// supplied through the public steer endpoint because control characters are
+/// rejected there.
+pub fn cancel_queued(run_id: Uuid) -> Result<bool, QueuedCancelError> {
+    let callback = {
+        let registry = lock();
+        let live = registry
+            .get(&run_id)
+            .ok_or(QueuedCancelError::NoLiveSession)?;
+        Arc::clone(&live.cancel_queued)
+    };
+    if callback() {
+        Ok(true)
+    } else {
+        Err(QueuedCancelError::QueueFull)
+    }
+}
+
+/// Sends after the caller has acquired this run's delivery boundary.
+fn deliver_while_ordered(run_id: Uuid, text: &str) -> Result<(), SteerError> {
     let trimmed = text.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_STEER_BYTES {
         return Err(SteerError::InvalidPayload);
     }
-    let sender = {
-        let registry = lock();
-        let live = registry.get(&run_id).ok_or(SteerError::NoLiveSession)?;
-        if !live.accepts_steer {
-            return Err(SteerError::Unsupported);
-        }
-        live.sender.clone()
-    };
-    sender
+    // Keep the registry mutex through the non-blocking send. Registration,
+    // deregistration, and delivery therefore agree on the exact live attempt;
+    // the per-run async boundary held by the caller orders concurrent sends.
+    let registry = lock();
+    let live = registry.get(&run_id).ok_or(SteerError::NoLiveSession)?;
+    if !live.accepts_steer {
+        return Err(SteerError::Unsupported);
+    }
+    live.sender
         .try_send(trimmed.to_string())
         .map_err(|error| match error {
             mpsc::error::TrySendError::Full(_) => SteerError::QueueFull,
             mpsc::error::TrySendError::Closed(_) => SteerError::SessionClosed,
         })
+}
+
+/// Queues `text` for ordered delivery to a live run.
+///
+/// # Errors
+///
+/// [`SteerError`] when the payload is unusable or no live run can take it. The
+/// caller must surface the refusal rather than reporting success.
+pub async fn deliver(run_id: Uuid, text: &str) -> Result<(), SteerError> {
+    let _boundary = acquire_delivery_boundary(run_id).await;
+    deliver_while_ordered(run_id, text)
 }
 
 /// Whether a run is currently steerable on this host. Advisory only — a run can
@@ -199,7 +344,7 @@ async fn post_run_steer(
     // Required: this is what puts the route under verified mutation admission
     // and makes it visible to the mutation-auth inventory. A POST without it
     // is an unauthenticated hole the inventory cannot see.
-    Extension(_admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<SteerBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -209,25 +354,30 @@ async fn post_run_steer(
         ));
     };
 
+    // Take the effect boundary before authorization so concurrent requests for
+    // this run cannot commit in one order and enqueue in another. It reveals no
+    // liveness state and holds no database resource.
+    let _delivery_boundary = acquire_delivery_boundary(run_id).await;
+    admission.require_company(company_id)?;
+
     let mut tx = pool
         .begin()
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-    let (actor, auth) =
-        super::work_package_governance::resolve_admin_principal_tx(
-            &mut tx,
-            company_id,
-            &headers,
-            "",
-            "operator",
-        )
-        .await?;
-    if auth
-        .as_ref()
-        .and_then(|value| value.get("auth_mode"))
-        .and_then(Value::as_str)
-        != Some("principal_token")
-    {
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let (actor, auth) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    if auth.get("auth_mode").and_then(Value::as_str) != Some("principal_token") {
         return Err(api_error(
             StatusCode::UNAUTHORIZED,
             "steering a running agent requires an authenticated principal token",
@@ -236,14 +386,13 @@ async fn post_run_steer(
 
     // The run must belong to this company and still be running. Steering a
     // finished run would mint a receipt for guidance nothing can act on.
-    let run: Option<(Option<Uuid>, String)> = sqlx::query_as(
-        "SELECT task_id, status FROM agent_runs WHERE company_id = $1 AND id = $2",
-    )
-    .bind(company_id)
-    .bind(run_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let run: Option<(Option<Uuid>, String)> =
+        sqlx::query_as("SELECT task_id, status FROM agent_runs WHERE company_id = $1 AND id = $2")
+            .bind(company_id)
+            .bind(run_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     tx.commit()
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
@@ -257,7 +406,7 @@ async fn post_run_steer(
         ));
     }
 
-    deliver(run_id, &body.text).map_err(|error| {
+    deliver_while_ordered(run_id, &body.text).map_err(|error| {
         let status = match error {
             SteerError::InvalidPayload => StatusCode::BAD_REQUEST,
             SteerError::Unsupported => StatusCode::NOT_IMPLEMENTED,
@@ -274,11 +423,38 @@ async fn post_run_steer(
             "run_id": run_id,
             "text": super::work_package_governance::redact_text(&body.text),
         });
-        if let Err(error) =
-            super::execution_log::append(pool, task_id, company_id, STEER_RECEIPT_ACTION, &actor, payload)
-                .await
+        let mut receipt_tx = pool
+            .begin()
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        if let Err(error) = super::execution_log::append_tx(
+            &mut receipt_tx,
+            task_id,
+            company_id,
+            STEER_RECEIPT_ACTION,
+            &actor,
+            payload.clone(),
+        )
+        .await
         {
-            tracing::error!(target: "hsm_worker_receipts", %error, %run_id, "steer receipt failed");
+            let _ = receipt_tx.rollback().await;
+            tracing::error!(target: "hsm_worker_receipts", %error, %run_id, "steer task receipt failed");
+        } else if let Err((_status, response)) = super::tool_catalog::record_governed_receipt_tx(
+            &mut receipt_tx,
+            company_id,
+            &actor,
+            STEER_RECEIPT_ACTION,
+            "agent_run",
+            &run_id.to_string(),
+            payload,
+            &auth,
+        )
+        .await
+        {
+            let _ = receipt_tx.rollback().await;
+            tracing::error!(target: "hsm_worker_receipts", %run_id, detail = ?response.0, "steer governance receipt failed");
+        } else if let Err(error) = receipt_tx.commit().await {
+            tracing::error!(target: "hsm_worker_receipts", %error, %run_id, "steer receipt transaction failed");
         }
     }
 
@@ -301,28 +477,34 @@ mod tests {
         let run = Uuid::new_v4();
         let (_session, mut rx) = register(run, true);
 
-        deliver(run, "first").expect("delivered");
-        deliver(run, "  second  ").expect("delivered");
+        deliver(run, "first").await.expect("delivered");
+        deliver(run, "  second  ").await.expect("delivered");
 
         assert_eq!(rx.recv().await.as_deref(), Some("first"));
         // Trimmed on the way in, so the worker never sees operator whitespace.
         assert_eq!(rx.recv().await.as_deref(), Some("second"));
     }
 
-    #[test]
-    fn steering_an_unknown_run_is_refused_not_silently_dropped() {
-        assert_eq!(deliver(Uuid::new_v4(), "hello"), Err(SteerError::NoLiveSession));
+    #[tokio::test(flavor = "current_thread")]
+    async fn steering_an_unknown_run_is_refused_not_silently_dropped() {
+        assert_eq!(
+            deliver(Uuid::new_v4(), "hello").await,
+            Err(SteerError::NoLiveSession)
+        );
     }
 
     /// A worker that cannot take a mid-run turn must produce a distinct refusal.
     /// Reporting success here would be the worst outcome: the operator believes
     /// the agent was redirected while it carries on with the original task.
-    #[test]
-    fn a_run_whose_worker_cannot_take_a_turn_is_refused_as_unsupported() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_run_whose_worker_cannot_take_a_turn_is_refused_as_unsupported() {
         let run = Uuid::new_v4();
         let (_session, mut rx) = register(run, false);
 
-        assert_eq!(deliver(run, "change course"), Err(SteerError::Unsupported));
+        assert_eq!(
+            deliver(run, "change course").await,
+            Err(SteerError::Unsupported)
+        );
         // Distinguishable from an unknown run — the run IS live.
         assert!(is_live(run));
         assert_eq!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty));
@@ -330,33 +512,71 @@ mod tests {
 
     /// The guard is the whole safety story: if a run's registration outlived it,
     /// an operator would be told a dead run had accepted their guidance.
-    #[test]
-    fn dropping_the_session_makes_the_run_unsteerable() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn dropping_the_session_makes_the_run_unsteerable() {
         let run = Uuid::new_v4();
         let (session, _rx) = register(run, true);
         assert!(is_live(run));
         drop(session);
         assert!(!is_live(run));
-        assert_eq!(deliver(run, "hello"), Err(SteerError::NoLiveSession));
+        assert_eq!(deliver(run, "hello").await, Err(SteerError::NoLiveSession));
     }
 
-    #[test]
-    fn empty_and_oversized_payloads_are_refused() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn empty_and_oversized_payloads_are_refused() {
         let run = Uuid::new_v4();
         let (_session, _rx) = register(run, true);
-        assert_eq!(deliver(run, "   "), Err(SteerError::InvalidPayload));
+        assert_eq!(deliver(run, "   ").await, Err(SteerError::InvalidPayload));
         let huge = "x".repeat(MAX_STEER_BYTES + 1);
-        assert_eq!(deliver(run, &huge), Err(SteerError::InvalidPayload));
+        assert_eq!(deliver(run, &huge).await, Err(SteerError::InvalidPayload));
     }
 
-    #[test]
-    fn a_run_that_never_drains_refuses_rather_than_growing_unbounded() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn live_run_cancellation_invokes_the_host_capability_once() {
+        let run = Uuid::new_v4();
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled_for_callback = cancelled.clone();
+        let (session, _rx) = register_with_cancel(
+            run,
+            true,
+            std::sync::Arc::new(move || {
+                !cancelled_for_callback.swap(true, std::sync::atomic::Ordering::AcqRel)
+            }),
+        );
+        assert_eq!(cancel(run), Ok(true));
+        assert_eq!(cancel(run), Err(CancelError::SessionClosed));
+        assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
+        drop(session);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn live_run_can_request_queued_input_cancellation() {
+        let run = Uuid::new_v4();
+        let (_session, mut rx) = register(run, true);
+        deliver(run, "queued guidance")
+            .await
+            .expect("queued guidance");
+        assert_eq!(cancel_queued(run), Ok(true));
+        assert_eq!(rx.recv().await.as_deref(), Some("queued guidance"));
+        assert_eq!(
+            rx.recv().await.as_deref(),
+            Some(INTERNAL_CANCEL_QUEUED_SENTINEL)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_run_that_never_drains_refuses_rather_than_growing_unbounded() {
         let run = Uuid::new_v4();
         let (_session, _rx) = register(run, true);
         for index in 0..STEER_QUEUE_DEPTH {
-            deliver(run, &format!("steer {index}")).expect("within queue depth");
+            deliver(run, &format!("steer {index}"))
+                .await
+                .expect("within queue depth");
         }
-        assert_eq!(deliver(run, "one too many"), Err(SteerError::QueueFull));
+        assert_eq!(
+            deliver(run, "one too many").await,
+            Err(SteerError::QueueFull)
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -365,10 +585,179 @@ mod tests {
         let (_first, mut first_rx) = register(run, true);
         let (_second, mut second_rx) = register(run, true);
 
-        deliver(run, "to the live attempt").expect("delivered");
+        deliver(run, "to the live attempt")
+            .await
+            .expect("delivered");
 
-        assert_eq!(second_rx.recv().await.as_deref(), Some("to the live attempt"));
+        assert_eq!(
+            second_rx.recv().await.as_deref(),
+            Some("to the live attempt")
+        );
         // The superseded loop sees its channel close rather than stealing work.
         assert_eq!(first_rx.recv().await, None);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn concurrent_deliveries_wait_on_one_per_run_boundary() {
+        let run = Uuid::new_v4();
+        let (_session, mut rx) = register(run, true);
+        let first = acquire_delivery_boundary(run).await;
+
+        let second = acquire_delivery_boundary(run);
+        tokio::pin!(second);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut second)
+                .await
+                .is_err(),
+            "the second delivery must wait for the first run boundary",
+        );
+        deliver_while_ordered(run, "first").expect("first delivered");
+        drop(first);
+        let second = tokio::time::timeout(std::time::Duration::from_secs(1), second)
+            .await
+            .expect("second boundary released");
+        deliver_while_ordered(run, "second").expect("second delivered");
+        drop(second);
+
+        assert_eq!(rx.recv().await.as_deref(), Some("first"));
+        assert_eq!(rx.recv().await.as_deref(), Some("second"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn dropping_a_superseded_session_does_not_remove_the_live_attempt() {
+        let run = Uuid::new_v4();
+        let (old_session, mut old_rx) = register(run, true);
+        let (_live_session, mut live_rx) = register(run, true);
+        drop(old_session);
+
+        deliver(run, "still live").await.expect("delivered");
+        assert_eq!(old_rx.recv().await, None);
+        assert_eq!(live_rx.recv().await.as_deref(), Some("still live"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn handler_revalidates_the_admitted_principal_before_delivery(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('run-steer-admission','Run steer admission') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Steer task','in_progress',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed task");
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'running','hsm') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed run");
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'steer-root','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed delegation grantor");
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'steer-operator','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed steer principal");
+        let token = format!("hsmp_steer_{}", Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'steer-operator',$2,'steer-root','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(&token))
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .expect("seed principal token");
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'steer-root','steer-operator',$2,now()+interval '1 hour',
+                       'company_agent',$3,'company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::SCOPE_TASKS)
+        .bind(grantor_id)
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .expect("seed tasks delegation");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().expect("token header"),
+        );
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-run-steer-admission"),
+            Some(pool.clone()),
+        );
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "steer-operator".to_string(),
+            platform_authority: false,
+        };
+        let (_session, mut receiver) = register(run_id, true);
+
+        let delivered = post_run_steer(
+            State(state.clone()),
+            Path((company_id, run_id)),
+            headers.clone(),
+            Extension(admission),
+            Json(SteerBody {
+                text: "take the verified path".to_string(),
+            }),
+        )
+        .await
+        .expect("verified steer delivered");
+        assert_eq!(delivered.0["delivered"], true);
+        assert_eq!(
+            receiver.recv().await.as_deref(),
+            Some("take the verified path")
+        );
+        let receipt_actor: String = sqlx::query_scalar(
+            "SELECT actor FROM task_events WHERE task_id=$1 AND event_type=$2 ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(task_id)
+        .bind(STEER_RECEIPT_ACTION)
+        .fetch_one(&pool)
+        .await
+        .expect("steer receipt");
+        assert_eq!(receipt_actor, "steer-operator");
+
+        let forged = post_run_steer(
+            State(state),
+            Path((company_id, run_id)),
+            headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "forged-operator".to_string(),
+                platform_authority: false,
+            }),
+            Json(SteerBody {
+                text: "should not land".to_string(),
+            }),
+        )
+        .await
+        .expect_err("admitted identity mismatch must fail closed");
+        assert_eq!(forged.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            receiver.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty),
+            "refused guidance must not reach the worker queue",
+        );
     }
 }

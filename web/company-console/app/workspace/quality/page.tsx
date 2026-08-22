@@ -5,6 +5,7 @@ import {
   ArrowRight,
   Bot,
   CheckCircle2,
+  Circle,
   ClipboardCheck,
   Clock3,
   Gauge,
@@ -19,16 +20,17 @@ import {
 import { Button } from "@/app/components/ui/button";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { useCompanyAgents } from "@/app/lib/hsm-queries";
-import type { EvalTask, PackConfig, Scorer } from "@/app/api/eval-run/route";
+import type { EvalTask, KpiMap, PackConfig, Scorer } from "@/app/api/eval-run/route";
 import type { HsmCompanyAgentRow } from "@/app/lib/hsm-api-types";
 import { cn } from "@/app/lib/utils";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 type QualityKpi = {
   id: Scorer;
   title: string;
   plain: string;
   prompt: string;
-  kpis: Record<string, unknown>;
+  kpis: KpiMap;
   signal: "outcome" | "grounding" | "tools" | "handoff" | "answer" | "workflow" | "robustness";
 };
 
@@ -173,17 +175,19 @@ function scoreFromLine(line: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function verdictForScore(score: number | null): { label: string; tone: "ready" | "review" | "blocked" } {
-  if (score == null) return { label: "Waiting for evidence", tone: "review" };
-  if (score >= 0.78) return { label: "Ready", tone: "ready" };
-  if (score >= 0.5) return { label: "Needs review", tone: "review" };
-  return { label: "Do not promote", tone: "blocked" };
+type QualityVerdict = { label: string; tone: "ready" | "review" | "blocked" };
+
+function verdictForScore(score: number | null) {
+  if (score == null) return { label: "Waiting for evidence", tone: "review" } satisfies QualityVerdict;
+  if (score >= 0.78) return { label: "Ready", tone: "ready" } satisfies QualityVerdict;
+  if (score >= 0.5) return { label: "Needs review", tone: "review" } satisfies QualityVerdict;
+  return { label: "Do not promote", tone: "blocked" } satisfies QualityVerdict;
 }
 
 function toneClass(tone: "ready" | "review" | "blocked") {
-  if (tone === "ready") return "border-[#30d158]/30 bg-[#30d158]/10 text-[#30d158]";
-  if (tone === "blocked") return "border-[#ff453a]/30 bg-[#ff453a]/10 text-[#ff453a]";
-  return "border-[#ff9f0a]/30 bg-[#ff9f0a]/10 text-[#ff9f0a]";
+  if (tone === "ready") return "border-emerald-200 bg-emerald-50 text-emerald-700";
+  if (tone === "blocked") return "border-red-200 bg-red-50 text-red-700";
+  return "border-amber-200 bg-amber-50 text-amber-800";
 }
 
 function buildTask(agent: HsmCompanyAgentRow, kpi: QualityKpi): EvalTask {
@@ -294,8 +298,8 @@ export default function WorkspaceQualityPage() {
         for (const chunk of chunks) {
           const dataLine = chunk.split("\n").find((line) => line.startsWith("data:"));
           if (!dataLine) continue;
-          const parsed = JSON.parse(dataLine.slice(5)) as { line?: string };
-          const line = parsed.line ?? "";
+          const parsed = JSON.parse(dataLine.slice(5));
+          const line = isRecordValue(parsed) && isStringValue(parsed.line) ? parsed.line : "";
           if (!line || line === "__DONE__") continue;
           lines.push(line);
           const nextScore = scoreFromLine(line);
@@ -318,43 +322,43 @@ export default function WorkspaceQualityPage() {
   }
 
   return (
-    <div className="space-y-4">
-      <section className="overflow-hidden rounded-2xl border border-[#2c2c2e] bg-[#101012]">
+    <div className="space-y-4" data-testid="quality-control-plane">
+      <section className="overflow-hidden rounded-xl border border-[color:var(--apple-separator)] bg-white" data-testid="quality-overview">
         <div className="grid gap-0 lg:grid-cols-[1.05fr_0.95fr]">
-          <div className="border-b border-[#2c2c2e] p-5 lg:border-b-0 lg:border-r">
+          <div className="border-b border-[color:var(--apple-separator)] p-5 lg:border-b-0 lg:border-r">
             <p className="pc-page-eyebrow">Agent Quality</p>
-            <h1 className="pc-page-title">Know whether your agents are actually working.</h1>
+            <h1 className="pc-page-title mt-1">Know which agents are ready for real work.</h1>
             <p className="pc-page-desc mt-2 max-w-3xl">
-              Define what good looks like, run agents against real company tasks, inspect the run story, and promote only versions that improve quality, cost, latency, and safety.
+              Select agents, run the checks, and use trace-backed evidence to decide what can be promoted.
             </p>
             <div className="mt-5 flex flex-wrap gap-2">
               {["Quality packs", "Agent KPIs", "Run stories", "Promotion gates"].map((item) => (
                 <span
                   key={item}
-                  className="rounded-lg border border-[#3a3a3c] bg-white/[0.04] px-2.5 py-1 font-sans text-[12px] text-[#d1d1d6]"
+                  className="rounded-full border border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-2)] px-2.5 py-1 font-sans text-[11px] text-[color:var(--apple-secondary-label)]"
                 >
                   {item}
                 </span>
               ))}
             </div>
           </div>
-          <div className="grid grid-cols-3 divide-x divide-[#2c2c2e]">
+          <div className="grid grid-cols-3 divide-x divide-[color:var(--apple-separator)] bg-[color:var(--apple-surface-2)]">
             <div className="p-4">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#636366]">Agents</p>
-              <p className="mt-2 font-mono text-2xl text-[#f5f5f7]">{selectedAgents.length}</p>
-              <p className="mt-1 text-[12px] text-[#8e8e93]">in this pack</p>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--apple-tertiary-label)]">Agents</p>
+              <p className="mt-2 text-xl font-semibold text-[color:var(--apple-label)]">{selectedAgents.length}</p>
+              <p className="mt-1 text-[11px] text-[color:var(--apple-secondary-label)]">selected</p>
             </div>
             <div className="p-4">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#636366]">KPIs</p>
-              <p className="mt-2 font-mono text-2xl text-[#f5f5f7]">{selectedKpiRows.length}</p>
-              <p className="mt-1 text-[12px] text-[#8e8e93]">quality checks</p>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--apple-tertiary-label)]">Checks</p>
+              <p className="mt-2 text-xl font-semibold text-[color:var(--apple-label)]">{selectedKpiRows.length}</p>
+              <p className="mt-1 text-[11px] text-[color:var(--apple-secondary-label)]">per agent</p>
             </div>
             <div className="p-4">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#636366]">Verdict</p>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--apple-tertiary-label)]">Verdict</p>
               <p className={cn("mt-2 w-fit rounded-md border px-2 py-1 text-[12px] font-medium", toneClass(verdict.tone))}>
                 {verdict.label}
               </p>
-              <p className="mt-1 text-[12px] text-[#8e8e93]">
+              <p className="mt-1 text-[11px] text-[color:var(--apple-secondary-label)]">
                 {meanScore == null ? "not run" : `${Math.round(meanScore * 100)}% mean`}
               </p>
             </div>
@@ -375,19 +379,19 @@ export default function WorkspaceQualityPage() {
       */}
       <div className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(320px,1fr))]">
         <section className="space-y-4">
-          <div className="rounded-2xl border border-[#2c2c2e] bg-[#1c1c1e]">
-            <div className="border-b border-[#2c2c2e] px-4 py-3">
+          <div className="rounded-xl border border-[color:var(--apple-separator)] bg-white" data-testid="quality-agent-picker">
+            <div className="border-b border-[color:var(--apple-separator)] px-4 py-3">
               <div className="flex items-center gap-2">
-                <Bot className="size-4 text-[#0a84ff]" strokeWidth={1.5} />
-                <h2 className="font-sans text-[15px] font-semibold text-[#f5f5f7]">Agents in this quality pack</h2>
+                <Bot className="size-4 text-primary" strokeWidth={1.5} />
+                <h2 className="font-sans text-[14px] font-semibold text-[color:var(--apple-label)]">Agents in this quality pack</h2>
               </div>
-              <p className="mt-1 text-[12px] text-[#8e8e93]">Choose any agents the company has made and run KPIs against them.</p>
+              <p className="mt-1 text-[11.5px] text-[color:var(--apple-secondary-label)]">Choose who to evaluate against the selected checks.</p>
             </div>
-            <div className="max-h-[360px] overflow-auto p-2">
+            <div className="max-h-[330px] divide-y divide-[color:var(--apple-separator)] overflow-auto px-3">
               {agentsLoading ? (
-                <p className="px-3 py-4 text-[13px] text-[#8e8e93]">Loading agents...</p>
+                <p className="px-1 py-4 text-[13px] text-[color:var(--apple-secondary-label)]">Loading agents...</p>
               ) : activeAgents.length === 0 ? (
-                <p className="px-3 py-4 text-[13px] text-[#8e8e93]">No active agents yet. Hire or import agents first.</p>
+                <p className="px-1 py-4 text-[13px] text-[color:var(--apple-secondary-label)]">No active agents yet. Hire or import agents first.</p>
               ) : (
                 activeAgents.map((agent) => {
                   const selected = selectedAgents.some((a) => a.id === agent.id);
@@ -397,23 +401,23 @@ export default function WorkspaceQualityPage() {
                       type="button"
                       onClick={() => toggleAgent(agent.id)}
                       className={cn(
-                        "flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition-colors duration-[130ms]",
-                        selected ? "bg-[#0a84ff]/15" : "hover:bg-white/[0.05]",
+                        "my-1 flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors duration-[130ms]",
+                        selected ? "bg-primary/[0.07]" : "hover:bg-[color:var(--apple-surface-2)]",
                       )}
                     >
                       <span
                         className={cn(
-                          "flex size-8 shrink-0 items-center justify-center rounded-lg border font-mono text-[11px]",
-                          selected ? "border-[#0a84ff]/30 bg-[#0a84ff]/15 text-[#7ab7ff]" : "border-[#3a3a3c] bg-white/[0.04] text-[#8e8e93]",
+                          "flex size-8 shrink-0 items-center justify-center rounded-lg border text-[10.5px] font-semibold",
+                          selected ? "border-primary/25 bg-white text-primary" : "border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-2)] text-[color:var(--apple-secondary-label)]",
                         )}
                       >
                         {humanizeAgentName(agent).slice(0, 2).toUpperCase()}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[13px] font-medium text-[#f5f5f7]">{humanizeAgentName(agent)}</span>
-                        <span className="block truncate font-mono text-[11px] text-[#636366]">{personaForAgent(agent)}</span>
+                        <span className="block truncate text-[12.5px] font-medium text-[color:var(--apple-label)]">{humanizeAgentName(agent)}</span>
+                        <span className="block truncate text-[10.5px] text-[color:var(--apple-tertiary-label)]">{personaForAgent(agent)}</span>
                       </span>
-                      {selected ? <CheckCircle2 className="size-4 text-[#0a84ff]" strokeWidth={1.5} /> : null}
+                      {selected ? <CheckCircle2 className="size-4 text-primary" strokeWidth={1.7} /> : <Circle className="size-4 text-[color:var(--apple-separator-strong)]" strokeWidth={1.5} />}
                     </button>
                   );
                 })
@@ -421,15 +425,15 @@ export default function WorkspaceQualityPage() {
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[#2c2c2e] bg-[#1c1c1e]">
-            <div className="border-b border-[#2c2c2e] px-4 py-3">
+          <div className="rounded-xl border border-[color:var(--apple-separator)] bg-white" data-testid="quality-kpi-picker">
+            <div className="border-b border-[color:var(--apple-separator)] px-4 py-3">
               <div className="flex items-center gap-2">
-                <Target className="size-4 text-[#30d158]" strokeWidth={1.5} />
-                <h2 className="font-sans text-[15px] font-semibold text-[#f5f5f7]">KPIs</h2>
+                <Target className="size-4 text-emerald-600" strokeWidth={1.5} />
+                <h2 className="font-sans text-[14px] font-semibold text-[color:var(--apple-label)]">Quality checks</h2>
               </div>
-              <p className="mt-1 text-[12px] text-[#8e8e93]">Plain-language checks become deterministic eval-pack scorers.</p>
+              <p className="mt-1 text-[11.5px] text-[color:var(--apple-secondary-label)]">Plain-language expectations scored against real work.</p>
             </div>
-            <div className="space-y-1 p-2">
+            <div className="divide-y divide-[color:var(--apple-separator)] px-3">
               {QUALITY_KPIS.map((kpi) => {
                 const selected = selectedKpis.has(kpi.id);
                 return (
@@ -438,14 +442,14 @@ export default function WorkspaceQualityPage() {
                     type="button"
                     onClick={() => toggleKpi(kpi.id)}
                     className={cn(
-                      "flex w-full items-start gap-3 rounded-xl px-3 py-3 text-left transition-colors duration-[130ms]",
-                      selected ? "bg-white/[0.08]" : "hover:bg-white/[0.05]",
+                      "my-1 flex w-full items-start gap-3 rounded-lg px-2 py-2 text-left transition-colors duration-[130ms]",
+                      selected ? "bg-emerald-50/70" : "hover:bg-[color:var(--apple-surface-2)]",
                     )}
                   >
-                    <span className={cn("mt-0.5 size-2 rounded-full", selected ? "bg-[#30d158]" : "bg-[#48484a]")} />
+                    <span className={cn("mt-1 size-2 rounded-full", selected ? "bg-emerald-500" : "bg-[color:var(--apple-separator-strong)]")} />
                     <span className="min-w-0 flex-1">
-                      <span className="block text-[13px] font-medium text-[#f5f5f7]">{kpi.title}</span>
-                      <span className="mt-0.5 block text-[12px] leading-5 text-[#8e8e93]">{kpi.plain}</span>
+                      <span className="block text-[12.5px] font-medium text-[color:var(--apple-label)]">{kpi.title}</span>
+                      <span className="mt-0.5 block text-[11.5px] leading-5 text-[color:var(--apple-secondary-label)]">{kpi.plain}</span>
                     </span>
                   </button>
                 );
@@ -455,14 +459,14 @@ export default function WorkspaceQualityPage() {
         </section>
 
         <section className="space-y-4">
-          <div className="rounded-2xl border border-[#2c2c2e] bg-[#1c1c1e]">
-            <div className="flex flex-col gap-3 border-b border-[#2c2c2e] px-5 py-4 md:flex-row md:items-center md:justify-between">
+          <div className="rounded-xl border border-[color:var(--apple-separator)] bg-white" data-testid="quality-run-surface">
+            <div className="flex flex-col gap-3 border-b border-[color:var(--apple-separator)] px-4 py-3 md:flex-row md:items-center md:justify-between">
               <div>
                 <div className="flex items-center gap-2">
-                  <ClipboardCheck className="size-4 text-[#0a84ff]" strokeWidth={1.5} />
-                  <h2 className="font-sans text-[15px] font-semibold text-[#f5f5f7]">Quality run</h2>
+                  <ClipboardCheck className="size-4 text-primary" strokeWidth={1.5} />
+                  <h2 className="font-sans text-[14px] font-semibold text-[color:var(--apple-label)]">Quality run</h2>
                 </div>
-                <p className="mt-1 text-[12px] text-[#8e8e93]">
+                <p className="mt-1 text-[11.5px] text-[color:var(--apple-secondary-label)]">
                   {company ? `${company.display_name}: ` : ""}{selectedAgents.length * selectedKpiRows.length} checks in this pack.
                 </p>
               </div>
@@ -470,7 +474,7 @@ export default function WorkspaceQualityPage() {
                 type="button"
                 onClick={runQualityCheck}
                 disabled={runState === "running" || selectedAgents.length === 0 || selectedKpiRows.length === 0}
-                className="h-9 rounded-lg bg-[#0a84ff] px-3 text-[13px] font-medium text-white hover:bg-[#2997ff]"
+                className="h-8 rounded-lg bg-primary px-3 text-[12px] font-semibold text-white shadow-none hover:bg-primary/90"
               >
                 {runState === "running" ? (
                   <Loader2 className="size-4 animate-spin" strokeWidth={1.5} />
@@ -487,7 +491,7 @@ export default function WorkspaceQualityPage() {
               truncated "Waiting for evidence" to "W..". Container-relative, so
               the tiles wrap to two rows rather than shredding their own values.
             */}
-            <div className="grid gap-0 border-b border-[#2c2c2e] [grid-template-columns:repeat(auto-fit,minmax(150px,1fr))] md:divide-x md:divide-[#2c2c2e]">
+            <div className="grid gap-0 border-b border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-2)] [grid-template-columns:repeat(auto-fit,minmax(145px,1fr))] md:divide-x md:divide-[color:var(--apple-separator)]">
               <QualityMetric icon={Gauge} label="Trust score" value={meanScore == null ? "--" : `${Math.round(meanScore * 100)}%`} />
               <QualityMetric icon={ShieldCheck} label="Promotion" value={verdict.label} />
               <QualityMetric icon={Clock3} label="Latency" value={runState === "idle" ? "--" : "Trace-backed"} />
@@ -500,14 +504,14 @@ export default function WorkspaceQualityPage() {
               here — 113px of overflow. Same container-relative sizing.
             */}
             <div className="grid gap-0 [grid-template-columns:repeat(auto-fit,minmax(300px,1fr))]">
-              <div className="p-5">
+              <div className="p-4">
                 <div className="flex items-center justify-between">
-                  <h3 className="font-sans text-[13px] font-semibold text-[#f5f5f7]">Run story</h3>
+                  <h3 className="font-sans text-[13px] font-semibold text-[color:var(--apple-label)]">Run story</h3>
                   <span className={cn("rounded-md border px-2 py-1 text-[11px] font-medium", toneClass(verdict.tone))}>
                     {verdict.label}
                   </span>
                 </div>
-                <div className="mt-4 grid gap-3">
+                <div className="mt-3 divide-y divide-[color:var(--apple-separator)] border-y border-[color:var(--apple-separator)]">
                   <RunStoryRow
                     icon={Sparkles}
                     title="What good looks like"
@@ -540,14 +544,14 @@ export default function WorkspaceQualityPage() {
                 </div>
               </div>
 
-              <div className="border-t border-[#2c2c2e] p-5 lg:border-l lg:border-t-0">
-                <h3 className="font-sans text-[13px] font-semibold text-[#f5f5f7]">Raw stream</h3>
+              <div className="border-t border-[color:var(--apple-separator)] p-4 lg:border-l lg:border-t-0">
+                <h3 className="font-sans text-[13px] font-semibold text-[color:var(--apple-label)]">Raw stream</h3>
                 <div
                   ref={logRef}
-                  className="mt-3 h-[280px] overflow-auto rounded-xl border border-[#2c2c2e] bg-black/30 p-3 font-mono text-[11px] leading-5 text-[#8e8e93]"
+                  className="mt-3 h-[240px] overflow-auto rounded-lg border border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-2)] p-3 font-mono text-[10.5px] leading-5 text-[color:var(--apple-secondary-label)]"
                 >
                   {runLines.length === 0 ? (
-                    <p className="text-[#636366]">No run yet. The trace stream will appear here.</p>
+                    <p className="text-[color:var(--apple-tertiary-label)]">No run yet. The trace stream will appear here.</p>
                   ) : (
                     runLines.map((line, index) => (
                       <p key={`${index}-${line.slice(0, 20)}`} className="break-words">
@@ -573,13 +577,13 @@ export default function WorkspaceQualityPage() {
 
 function QualityMetric({ icon: Icon, label, value }: { icon: typeof Gauge; label: string; value: string }) {
   return (
-    <div className="flex items-center gap-3 p-4">
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.05] text-[#8e8e93]">
+    <div className="flex items-center gap-3 p-3.5">
+      <span className="flex size-7 shrink-0 items-center justify-center text-[color:var(--apple-tertiary-label)]">
         <Icon className="size-4" strokeWidth={1.5} />
       </span>
       <span className="min-w-0">
-        <span className="block font-mono text-[10px] uppercase tracking-[0.16em] text-[#636366]">{label}</span>
-        <span className="mt-1 block truncate text-[13px] font-medium text-[#f5f5f7]">{value}</span>
+        <span className="block text-[9.5px] font-semibold uppercase tracking-[0.08em] text-[color:var(--apple-tertiary-label)]">{label}</span>
+        <span className="mt-1 block truncate text-[12px] font-medium text-[color:var(--apple-label)]">{value}</span>
       </span>
     </div>
   );
@@ -587,11 +591,11 @@ function QualityMetric({ icon: Icon, label, value }: { icon: typeof Gauge; label
 
 function RunStoryRow({ icon: Icon, title, body }: { icon: typeof Sparkles; title: string; body: string }) {
   return (
-    <div className="flex gap-3 rounded-xl border border-[#2c2c2e] bg-white/[0.03] p-3">
-      <Icon className="mt-0.5 size-4 shrink-0 text-[#8e8e93]" strokeWidth={1.5} />
+    <div className="flex gap-3 py-3">
+      <Icon className="mt-0.5 size-4 shrink-0 text-[color:var(--apple-tertiary-label)]" strokeWidth={1.5} />
       <div>
-        <p className="text-[13px] font-medium text-[#f5f5f7]">{title}</p>
-        <p className="mt-1 text-[12px] leading-5 text-[#8e8e93]">{body}</p>
+        <p className="text-[12.5px] font-medium text-[color:var(--apple-label)]">{title}</p>
+        <p className="mt-1 text-[11.5px] leading-5 text-[color:var(--apple-secondary-label)]">{body}</p>
       </div>
     </div>
   );
@@ -599,9 +603,9 @@ function RunStoryRow({ icon: Icon, title, body }: { icon: typeof Sparkles; title
 
 function OfferStep({ title, body }: { title: string; body: string }) {
   return (
-    <div className="rounded-2xl border border-[#2c2c2e] bg-[#1c1c1e] p-4">
-      <p className="font-sans text-[13px] font-semibold text-[#f5f5f7]">{title}</p>
-      <p className="mt-1 text-[12px] leading-5 text-[#8e8e93]">{body}</p>
+    <div className="border-t-2 border-primary/20 px-1 pt-3">
+      <p className="font-sans text-[12px] font-semibold text-[color:var(--apple-label)]">{title}</p>
+      <p className="mt-1 text-[11px] leading-5 text-[color:var(--apple-secondary-label)]">{body}</p>
     </div>
   );
 }

@@ -12,6 +12,7 @@ import { Loader2, Plus, Trash2, FileDown, RefreshCw } from "lucide-react";
 import { Button } from "@/app/components/ui/button";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { cn } from "@/app/lib/utils";
+import { isStringValue } from "@/app/lib/json-value";
 
 type ScorerTemplate = {
   scorer: string;
@@ -19,13 +20,16 @@ type ScorerTemplate = {
   kpis: Record<string, string>; // field -> type hint ("bool", "int ...", "list[str] ...")
 };
 
+type KpiValue = boolean | number | string | string[];
+type KpiMap = Record<string, KpiValue>;
+
 type TaskRow = {
   id: string;
   label: string;
   persona: string;
   prompt: string;
   scorer: string;
-  kpis: Record<string, unknown>;
+  kpis: KpiMap;
   threshold: number;
   weight: number;
   enabled: boolean;
@@ -91,9 +95,9 @@ export default function EvalPackOnboardingPage() {
     loadAll();
   }, [loadAll]);
 
-  function buildKpis(): Record<string, unknown> {
+  function buildKpis() {
     if (!selectedTemplate) return {};
-    const out: Record<string, unknown> = {};
+    const out: KpiMap = {};
     for (const [field, hint] of Object.entries(selectedTemplate.kpis)) {
       const kind = fieldKind(hint);
       const raw = kpiValues[field];
@@ -101,7 +105,7 @@ export default function EvalPackOnboardingPage() {
         if (raw === true) out[field] = true;
         continue;
       }
-      const s = typeof raw === "string" ? raw.trim() : "";
+      const s = isStringValue(raw) ? raw.trim() : "";
       if (s === "") continue; // skip empties (optional or unset)
       if (kind === "int") {
         const n = Number.parseInt(s, 10);
@@ -393,7 +397,7 @@ export default function EvalPackOnboardingPage() {
                     ) : (
                       <input
                         className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100"
-                        value={(kpiValues[field] as string) ?? ""}
+                        value={isStringValue(kpiValues[field]) ? kpiValues[field] : ""}
                         onChange={(e) =>
                           setKpiValues((s) => ({
                             ...s,

@@ -1,6 +1,8 @@
 /** Console-side Power Mode — surfaces safe features by default; dangerous lanes stay opt-in. */
 
 import { isLabFeatureConfigurable, isLabFeatureDefaultEnabled } from "@/app/lib/lab-capabilities";
+import { isBooleanValue, isNumberValue, isRecordValue } from "@/app/lib/json-value";
+import type { JsonObject, JsonValue } from "@/app/lib/json-value";
 
 export type PowerFeatureKey =
   | "rlmRepl"
@@ -24,7 +26,7 @@ export type PowerModeState = {
 export const POWER_MODE_STORAGE_KEY = "hsm.company-console.power-mode.v1";
 export const POWER_MODE_COOKIE_KEY = "hsm_power_mode";
 
-export const POWER_FEATURE_LABELS: Record<PowerFeatureKey, string> = {
+export const POWER_FEATURE_LABELS = {
   rlmRepl: "RLM REPL executor",
   traceRouter: "Trace router",
   ralphLoop: "Ralph refinement loop",
@@ -35,10 +37,10 @@ export const POWER_FEATURE_LABELS: Record<PowerFeatureKey, string> = {
   dynamicWorkflows: "Dynamic workflow plans",
   colgrep: "ColGREP workspace search",
   runtimeMesh: "Runtime mesh status",
-};
+} satisfies Record<PowerFeatureKey, string>;
 
 /** Safe-by-default feature map when Power Mode is on. */
-export const POWER_MODE_ON_FEATURES: Record<PowerFeatureKey, boolean> = {
+export const POWER_MODE_ON_FEATURES = {
   rlmRepl: isLabFeatureDefaultEnabled("rlmRepl"),
   traceRouter: isLabFeatureDefaultEnabled("traceRouter"),
   ralphLoop: isLabFeatureDefaultEnabled("ralphLoop"),
@@ -49,9 +51,9 @@ export const POWER_MODE_ON_FEATURES: Record<PowerFeatureKey, boolean> = {
   dynamicWorkflows: isLabFeatureDefaultEnabled("dynamicWorkflows"),
   colgrep: isLabFeatureDefaultEnabled("colgrep"),
   runtimeMesh: isLabFeatureDefaultEnabled("runtimeMesh"),
-};
+} satisfies Record<PowerFeatureKey, boolean>;
 
-export const POWER_MODE_OFF_FEATURES: Record<PowerFeatureKey, boolean> = {
+export const POWER_MODE_OFF_FEATURES = {
   rlmRepl: false,
   traceRouter: false,
   ralphLoop: false,
@@ -62,7 +64,20 @@ export const POWER_MODE_OFF_FEATURES: Record<PowerFeatureKey, boolean> = {
   dynamicWorkflows: false,
   colgrep: false,
   runtimeMesh: false,
-};
+} satisfies Record<PowerFeatureKey, boolean>;
+
+const POWER_FEATURE_KEYS: readonly PowerFeatureKey[] = [
+  "rlmRepl",
+  "traceRouter",
+  "ralphLoop",
+  "snapshots",
+  "promotionExperiments",
+  "gepa",
+  "browserSnapshots",
+  "dynamicWorkflows",
+  "colgrep",
+  "runtimeMesh",
+];
 
 export function defaultPowerModeState(): PowerModeState {
   return {
@@ -72,41 +87,42 @@ export function defaultPowerModeState(): PowerModeState {
   };
 }
 
-export function normalizePowerModeState(raw: unknown): PowerModeState {
+export function normalizePowerModeState(raw: JsonValue): PowerModeState {
   const base = defaultPowerModeState();
-  if (!raw || typeof raw !== "object") return base;
-  const o = raw as Record<string, unknown>;
+  if (!isRecordValue(raw)) return base;
+  const o: JsonObject = raw;
   const powerMode = o.powerMode === true;
   const enabledFeatures = { ...base.enabledFeatures };
-  if (o.enabledFeatures && typeof o.enabledFeatures === "object") {
-    for (const key of Object.keys(POWER_MODE_ON_FEATURES) as PowerFeatureKey[]) {
-      const v = (o.enabledFeatures as Record<string, unknown>)[key];
-      if (typeof v === "boolean") enabledFeatures[key] = v;
+  if (isRecordValue(o.enabledFeatures)) {
+    for (const key of POWER_FEATURE_KEYS) {
+      const v = o.enabledFeatures[key];
+      if (isBooleanValue(v)) enabledFeatures[key] = v;
     }
   }
-  for (const key of Object.keys(POWER_MODE_ON_FEATURES) as PowerFeatureKey[]) {
+  for (const key of POWER_FEATURE_KEYS) {
     if (!isLabFeatureConfigurable(key)) {
       enabledFeatures[key] = false;
     }
   }
   if (powerMode) {
-    for (const key of Object.keys(POWER_MODE_ON_FEATURES) as PowerFeatureKey[]) {
+    for (const key of POWER_FEATURE_KEYS) {
       if (enabledFeatures[key] === false && POWER_MODE_ON_FEATURES[key]) {
         enabledFeatures[key] = true;
       }
     }
   }
   let ralphIterations = base.ralphIterations;
-  if (typeof o.ralphIterations === "number" && Number.isFinite(o.ralphIterations)) {
+  if (isNumberValue(o.ralphIterations) && Number.isFinite(o.ralphIterations)) {
     ralphIterations = Math.max(0, Math.min(5, Math.round(o.ralphIterations)));
   }
   return { powerMode, enabledFeatures, ralphIterations };
 }
 
 export function readPowerModeFromStorage(): PowerModeState {
-  if (typeof window === "undefined") return defaultPowerModeState();
+  const browserWindow = globalThis.window;
+  if (!browserWindow) return defaultPowerModeState();
   try {
-    const raw = window.localStorage.getItem(POWER_MODE_STORAGE_KEY);
+    const raw = browserWindow.localStorage.getItem(POWER_MODE_STORAGE_KEY);
     if (!raw) return defaultPowerModeState();
     return normalizePowerModeState(JSON.parse(raw));
   } catch {
@@ -115,8 +131,9 @@ export function readPowerModeFromStorage(): PowerModeState {
 }
 
 export function writePowerModeToStorage(state: PowerModeState): void {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(POWER_MODE_STORAGE_KEY, JSON.stringify(state));
+  const browserWindow = globalThis.window;
+  if (!browserWindow) return;
+  browserWindow.localStorage.setItem(POWER_MODE_STORAGE_KEY, JSON.stringify(state));
 }
 
 export function serializePowerModeCookie(state: PowerModeState): string {

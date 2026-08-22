@@ -574,7 +574,7 @@ async fn create_task(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -599,6 +599,24 @@ async fn create_task(
     .fetch_one(&mut *tx)
     .await
     .map_err(map_db_err)?;
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "eval_pack_task_created",
+        "eval_pack_task",
+        &id.to_string(),
+        json!({
+            "label": body.label.trim(),
+            "persona": body.persona.trim(),
+            "scorer": body.scorer.trim(),
+            "threshold": body.threshold,
+            "weight": body.weight,
+        }),
+        &governance,
+    )
+    .await?;
 
     tx.commit().await.map_err(|error| {
         (
@@ -644,14 +662,14 @@ async fn update_task(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    let affected = sqlx::query(
+    let updated_id: Option<Uuid> = sqlx::query_scalar(
         r#"UPDATE company_eval_packs
            SET persona = $3,
                prompt = $4,
@@ -661,7 +679,8 @@ async fn update_task(
                weight = CAST($8 AS numeric),
                enabled = $9,
                updated_at = now()
-           WHERE company_id = $1 AND label = $2"#,
+           WHERE company_id = $1 AND label = $2
+           RETURNING id"#,
     )
     .bind(company_id)
     .bind(label.trim())
@@ -672,17 +691,32 @@ async fn update_task(
     .bind(body.threshold)
     .bind(body.weight)
     .bind(body.enabled)
-    .execute(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(map_db_err)?
-    .rows_affected();
+    .map_err(map_db_err)?;
 
-    if affected == 0 {
+    let Some(updated_id) = updated_id else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "no task with that label for this company" })),
         ));
-    }
+    };
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "eval_pack_task_updated",
+        "eval_pack_task",
+        &updated_id.to_string(),
+        json!({
+            "label": label.trim(),
+            "persona": body.persona.trim(),
+            "scorer": body.scorer.trim(),
+            "enabled": body.enabled,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -716,31 +750,42 @@ async fn delete_task(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    let affected = sqlx::query(
+    let disabled_id: Option<Uuid> = sqlx::query_scalar(
         r#"UPDATE company_eval_packs
            SET enabled = FALSE, updated_at = now()
-           WHERE company_id = $1 AND label = $2 AND enabled = TRUE"#,
+           WHERE company_id = $1 AND label = $2 AND enabled = TRUE
+           RETURNING id"#,
     )
     .bind(company_id)
     .bind(label.trim())
-    .execute(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(map_db_err)?
-    .rows_affected();
+    .map_err(map_db_err)?;
 
-    if affected == 0 {
+    let Some(disabled_id) = disabled_id else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "no enabled task with that label for this company" })),
         ));
-    }
+    };
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "eval_pack_task_disabled",
+        "eval_pack_task",
+        &disabled_id.to_string(),
+        json!({ "label": label.trim() }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -866,7 +911,7 @@ async fn create_kill_criterion(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -897,6 +942,24 @@ async fn create_kill_criterion(
     .fetch_one(&mut *tx)
     .await
     .map_err(map_db_err)?;
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "eval_pack_kill_criterion_created",
+        "eval_pack_kill_criterion",
+        &id.to_string(),
+        json!({
+            "label": body.label.trim(),
+            "metric": body.metric.trim(),
+            "comparator": body.comparator.trim(),
+            "threshold": body.threshold,
+            "action": body.action.as_deref(),
+        }),
+        &governance,
+    )
+    .await?;
 
     tx.commit().await.map_err(|error| {
         (
@@ -933,31 +996,42 @@ async fn delete_kill_criterion(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    let affected = sqlx::query(
+    let disabled_id: Option<Uuid> = sqlx::query_scalar(
         r#"UPDATE company_eval_kill_criteria
            SET enabled = FALSE, firing = FALSE, updated_at = now()
-           WHERE company_id = $1 AND label = $2 AND enabled = TRUE"#,
+           WHERE company_id = $1 AND label = $2 AND enabled = TRUE
+           RETURNING id"#,
     )
     .bind(company_id)
     .bind(label.trim())
-    .execute(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(map_db_err)?
-    .rows_affected();
+    .map_err(map_db_err)?;
 
-    if affected == 0 {
+    let Some(disabled_id) = disabled_id else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "no enabled kill-criterion with that label" })),
         ));
-    }
+    };
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "eval_pack_kill_criterion_disabled",
+        "eval_pack_kill_criterion",
+        &disabled_id.to_string(),
+        json!({ "label": label.trim() }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1046,7 +1120,7 @@ async fn evaluate_kill_criteria(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -1058,6 +1132,17 @@ async fn evaluate_kill_criteria(
         .fetch_one(&mut *tx)
         .await
         .map_err(map_db_err)?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "eval_pack_kill_criteria_evaluated",
+        "company",
+        &company_id.to_string(),
+        json!({ "firing_count": fired }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1311,6 +1396,10 @@ async fn submit_review(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::items_after_test_module,
+    reason = "verifier tests stay beside review handling while remaining eval-pack endpoints follow"
+)]
 mod verifier_tests {
     use super::*;
     use crate::company_os::work_package_governance::{
@@ -1831,7 +1920,7 @@ async fn preload_fixtures(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -1895,6 +1984,23 @@ async fn preload_fixtures(
         total_skipped += skipped;
         total_invalid += invalid_here;
     }
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "eval_pack_fixtures_preloaded",
+        "company",
+        &company_id.to_string(),
+        json!({
+            "packs_inspected": rows.len(),
+            "total_loaded": total_loaded,
+            "total_skipped_existing": total_skipped,
+            "total_invalid_records": total_invalid,
+        }),
+        &governance,
+    )
+    .await?;
 
     tx.commit().await.map_err(|error| {
         (

@@ -123,7 +123,7 @@ async fn promote_dashboard(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -140,6 +140,17 @@ async fn promote_dashboard(
     )
     .await
     .map_err(|e| db_err("cxo_insights", e))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "executive_dashboard_promoted",
+        "executive_dashboard_version",
+        &id.to_string(),
+        json!({ "version": version, "status": "draft" }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|e| db_err("cxo_insights", e))?;
     Ok(Json(json!({
         "dashboard_id": id,
@@ -165,7 +176,7 @@ async fn activate_dashboard(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -193,6 +204,17 @@ async fn activate_dashboard(
     if affected == 0 {
         return Err(not_found("dashboard not found"));
     }
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "executive_dashboard_activated",
+        "executive_dashboard_version",
+        &dashboard_id.to_string(),
+        json!({ "status": "active" }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|e| db_err("cxo_insights", e))?;
     Ok(Json(
         json!({ "dashboard_id": dashboard_id, "status": "active" }),
@@ -255,7 +277,7 @@ async fn install_check(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -278,6 +300,17 @@ async fn install_check(
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("cxo_insights", e))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "insight_check_installed",
+        "scheduled_insight_check",
+        &id.to_string(),
+        json!({ "check_kind": kind, "interval_sec": interval }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -325,6 +358,13 @@ async fn promote_db_preview(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_VALIDATION,
+    )
+    .await?;
     let dashboard_id = insert_dashboard_draft_tx(
         &mut tx,
         company_id,
@@ -344,13 +384,6 @@ async fn promote_db_preview(
         .unwrap_or_default();
 
     let mut installed_checks = Vec::new();
-    super::http_api::revalidate_mutation_admission_tx(
-        &mut tx,
-        &headers,
-        &admission,
-        super::work_package_governance::SCOPE_VALIDATION,
-    )
-    .await?;
     for wf in workflows.iter().take(20) {
         let wf_title = wf
             .get("title")
@@ -409,6 +442,22 @@ async fn promote_db_preview(
     } else {
         None
     };
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "db_preview_promoted",
+        "executive_dashboard_version",
+        &dashboard_id.to_string(),
+        json!({
+            "version": version,
+            "installed_checks": installed_checks.len(),
+            "runtime_policy_delta": delta_id,
+        }),
+        &governance,
+    )
+    .await?;
 
     tx.commit().await.map_err(|error| {
         (

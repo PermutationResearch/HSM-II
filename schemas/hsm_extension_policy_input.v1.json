@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/hsm_extension_policy_input.v1.json",
+  "title": "HSM Authoritative Extension Policy Input v1",
+  "description": "Host-projected identity and policy facts for one exact extension effect.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "companyId", "invocationId", "operationId", "extensionId", "extensionVersion",
+    "capability", "effect", "resource", "idempotencyKeyDigest", "effectInputDigest",
+    "preparedEffectDigest", "effectEnvelopeDigest", "tenantPolicyStateVersion",
+    "tenantPolicyDigest", "coreDecision", "tenantDecision",
+    "extensionRequirement", "taskDecision"
+  ],
+  "properties": {
+    "schema": { "const": "hsm.extension.policy_input.v1" },
+    "companyId": { "type": "string", "format": "uuid" },
+    "taskId": { "type": ["string", "null"], "format": "uuid" },
+    "runId": { "type": ["string", "null"], "format": "uuid" },
+    "invocationId": { "type": "string", "format": "uuid" },
+    "operationId": { "type": "string", "format": "uuid" },
+    "extensionId": { "$ref": "#/$defs/identifier" },
+    "extensionVersion": { "$ref": "#/$defs/identifier" },
+    "capability": { "$ref": "#/$defs/identifier" },
+    "effect": { "$ref": "#/$defs/effect" },
+    "resource": { "$ref": "#/$defs/resource" },
+    "idempotencyKeyDigest": { "$ref": "#/$defs/sha256" },
+    "effectInputDigest": { "$ref": "#/$defs/sha256" },
+    "preparedEffectDigest": { "$ref": "#/$defs/sha256" },
+    "effectEnvelopeDigest": { "$ref": "#/$defs/sha256" },
+    "tenantPolicyStateVersion": { "type": "integer", "minimum": 1 },
+    "tenantPolicyDigest": { "$ref": "#/$defs/sha256" },
+    "taskAuthorityDigest": { "$ref": "#/$defs/sha256" },
+    "coreDecision": { "$ref": "#/$defs/authoritativeDecision" },
+    "tenantDecision": { "$ref": "#/$defs/authoritativeDecision" },
+    "extensionRequirement": { "$ref": "#/$defs/authoritativeDecision" },
+    "taskDecision": { "$ref": "#/$defs/authoritativeDecision" }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    },
+    "authoritativeDecision": {
+      "enum": ["allow", "require_human_approval", "deny"]
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[A-Fa-f0-9]{64}$"
+    },
+    "effect": {
+      "enum": [
+        "pure", "read_only", "local_artifact", "database_mutation",
+        "workspace_mutation", "external_mutation", "financial_effect",
+        "communication_effect", "identity_or_permission_change", "destructive_effect"
+      ]
+    },
+    "resource": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scope"],
+          "properties": { "scope": { "const": "invocation" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scope", "resourceType"],
+          "properties": {
+            "scope": { "const": "tenant" },
+            "resourceType": { "$ref": "#/$defs/identifier" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scope", "resourceType", "resourceId"],
+          "properties": {
+            "scope": { "const": "exact" },
+            "resourceType": { "$ref": "#/$defs/identifier" },
+            "resourceId": { "type": "string", "minLength": 1, "maxLength": 1024 }
+          }
+        }
+      ]
+    }
+  }
+}

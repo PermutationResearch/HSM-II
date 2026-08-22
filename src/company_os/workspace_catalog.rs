@@ -275,6 +275,10 @@ struct DecideEmailReplyBody {
     _actor: String,
     #[serde(default)]
     reason: Option<String>,
+    #[serde(default)]
+    webauthn_ceremony_id: Option<Uuid>,
+    #[serde(default)]
+    webauthn_response: Option<webauthn_rs::prelude::PublicKeyCredential>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -442,6 +446,7 @@ struct OperatorInboxTaskRow {
     state: String,
     priority: i32,
     requires_human: bool,
+    status_reason: Option<String>,
     created_at: String,
 }
 
@@ -509,11 +514,11 @@ fn credential_key_bytes_for(key_id: &str) -> Option<[u8; 32]> {
 }
 
 #[cfg(test)]
-pub(crate) fn credential_env_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+pub(crate) async fn credential_env_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .await
 }
 
 pub(crate) fn encrypt_credential_secret_for(context: &str, secret: &str) -> Result<String, String> {
@@ -889,6 +894,7 @@ async fn rewrap_credentials(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
@@ -898,10 +904,17 @@ async fn rewrap_credentials(
         .begin()
         .await
         .map_err(|e| db_err("rewrap_credentials.begin", &e))?;
-    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
         &mut tx,
         company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
         &headers,
+        &admission,
         super::work_package_governance::SCOPE_CONNECTORS,
     )
     .await?;
@@ -1046,9 +1059,9 @@ async fn rewrap_credentials(
 mod credential_governance_tests {
     use super::*;
 
-    #[test]
-    fn v2_envelopes_are_key_identified_context_bound_and_plaintext_fails_closed() {
-        let _env = credential_env_lock();
+    #[tokio::test]
+    async fn v2_envelopes_are_key_identified_context_bound_and_plaintext_fails_closed() {
+        let _env = credential_env_lock().await;
         std::env::set_var(
             "HSM_COMPANY_CREDENTIALS_KEY",
             "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -1077,7 +1090,7 @@ mod credential_governance_tests {
     async fn credential_mutations_require_delegation_and_store_only_encrypted_material(
         pool: sqlx::PgPool,
     ) {
-        let _env = credential_env_lock();
+        let _env = credential_env_lock().await;
         std::env::set_var(
             "HSM_COMPANY_CREDENTIALS_KEY",
             "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -1236,6 +1249,11 @@ mod credential_governance_tests {
             )),
             Path(company_id),
             owner_headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "owner".into(),
+                platform_authority: false,
+            }),
         )
         .await
         .expect("owner rewrap succeeds");
@@ -1647,6 +1665,8 @@ fn read_workspace_proposal_markdown(
 async fn promote_skill_proposal_governed(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PromoteSkillProposalBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -1654,18 +1674,15 @@ async fn promote_skill_proposal_governed(
     };
     verify_company(pool, company_id).await?;
     let slug = clamp_slug(&body.slug);
+    // The authenticated admission principal, not this legacy compatibility
+    // field, owns the promotion receipt.
+    let _requested_actor = body.actor.as_deref();
     if slug.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "slug required" })),
         ));
     }
-    let actor = body
-        .actor
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("operator");
     let min_runs = body.min_runs.unwrap_or(3).clamp(1, 50);
     let company_home =
         sqlx::query_scalar::<_, Option<String>>("SELECT hsmii_home FROM companies WHERE id = $1")
@@ -1725,6 +1742,25 @@ async fn promote_skill_proposal_governed(
         .map(|s| s.to_string())
         .unwrap_or_else(|| "Promoted from governed proposal".to_string());
 
+    admission.require_company(company_id)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("promote_skill_proposal.begin", &e))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (actor, _) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+
     let mut gate_reasons = Vec::<String>::new();
     let mut verification_ok = false;
     let mut policy_ok = true;
@@ -1735,7 +1771,7 @@ async fn promote_skill_proposal_governed(
                WHERE task_id = $1"#,
         )
         .bind(task_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| db_err("promote_skill_proposal_snap", &e))?;
         if let Some((status, log_tail, tool_calls)) = snap {
@@ -1764,7 +1800,7 @@ async fn promote_skill_proposal_governed(
         )
         .bind(company_id)
         .bind(task_id.to_string())
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| db_err("promote_skill_proposal_policy", &e))?;
         policy_ok = policy_violations == 0;
@@ -1784,7 +1820,7 @@ async fn promote_skill_proposal_governed(
              AND s.updated_at >= NOW() - INTERVAL '30 days'"#,
     )
     .bind(company_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("promote_skill_proposal_baseline", &e))?;
     let (skill_runs, skill_success): (i64, f64) = sqlx::query_as(
@@ -1798,7 +1834,7 @@ async fn promote_skill_proposal_governed(
     )
     .bind(company_id)
     .bind(format!("%{}%", slug))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("promote_skill_proposal_skill_outcomes", &e))?;
     let outcome_ok = skill_runs >= min_runs && skill_success >= baseline;
@@ -1835,7 +1871,7 @@ async fn promote_skill_proposal_governed(
     )
     .bind(company_id)
     .bind(&slug)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| db_err("promote_skill_proposal_existing", &e))?;
     let mut rollback_path: Option<String> = None;
@@ -1873,7 +1909,7 @@ async fn promote_skill_proposal_governed(
     .bind(&description)
     .bind(&proposal_markdown)
     .bind(&skill_path)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|e| db_err("promote_skill_proposal_upsert", &e))?;
 
@@ -1882,7 +1918,7 @@ async fn promote_skill_proposal_governed(
            VALUES ($1, $2, 'skill_promoted_governed', 'skill', $3, $4, 'info')"#,
     )
     .bind(company_id)
-    .bind(actor)
+    .bind(&actor)
     .bind(slug.clone())
     .bind(SqlxJson(json!({
         "slug": slug,
@@ -1896,8 +1932,12 @@ async fn promote_skill_proposal_governed(
         "min_runs": min_runs,
         "from_task_id": body.from_task_id
     })))
-    .execute(pool)
-    .await;
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| db_err("promote_skill_proposal_receipt", &e))?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("promote_skill_proposal.commit", &e))?;
 
     Ok(Json(json!({
         "promoted": true,
@@ -1998,6 +2038,8 @@ fn title_desc_from_body(slug: &str, body: &str) -> (String, String) {
 async fn import_hermes_skills(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ImportHermesSkillsBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -2015,6 +2057,24 @@ async fn import_hermes_skills(
             ),
         ));
     }
+    admission.require_company(company_id)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("import_hermes_skills.begin", &e))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (actor, _) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
     let mut imported = 0usize;
     let mut attempted = 0usize;
     for path in &files {
@@ -2048,17 +2108,17 @@ async fn import_hermes_skills(
         .bind(description)
         .bind(raw)
         .bind(skill_path)
-        .execute(pool)
+        .execute(&mut *tx)
         .await;
-        if result.is_ok() {
-            imported += 1;
-        }
+        result.map_err(|e| db_err("import_hermes_skills.upsert", &e))?;
+        imported += 1;
     }
     let _ = sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, 'skills_importer', 'import_hermes_skills', 'company', $2, $3, 'info')"#,
+           VALUES ($1, $2, 'import_hermes_skills', 'company', $3, $4, 'info')"#,
     )
     .bind(company_id)
+    .bind(&actor)
     .bind(company_id.to_string())
     .bind(SqlxJson(json!({
         "include_optional": include_optional,
@@ -2067,8 +2127,12 @@ async fn import_hermes_skills(
         "attempted": attempted,
         "imported": imported,
     })))
-    .execute(pool)
-    .await;
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| db_err("import_hermes_skills.receipt", &e))?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("import_hermes_skills.commit", &e))?;
     Ok(Json(json!({
         "ok": true,
         "include_optional": include_optional,
@@ -2152,6 +2216,8 @@ async fn export_agentskills_bundle(
 async fn import_agentskills_bundle(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ImportAgentSkillsBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -2160,6 +2226,24 @@ async fn import_agentskills_bundle(
     verify_company(pool, company_id).await?;
     let dry_run = body.dry_run.unwrap_or(false);
     let overwrite = body.overwrite.unwrap_or(true);
+    admission.require_company(company_id)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("import_agentskills_bundle.begin", &e))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
     let mut attempted = 0usize;
     let mut imported = 0usize;
     let mut rejected = 0usize;
@@ -2218,7 +2302,7 @@ async fn import_agentskills_bundle(
             .bind(body_md)
             .bind(skill_path)
             .bind(source)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
         } else {
             sqlx::query(
@@ -2233,13 +2317,26 @@ async fn import_agentskills_bundle(
             .bind(body_md)
             .bind(skill_path)
             .bind(source)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
         };
-        if result.is_ok() {
-            imported += 1;
-        }
+        result.map_err(|e| db_err("import_agentskills_bundle.upsert", &e))?;
+        imported += 1;
     }
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "agentskills_bundle_imported",
+        "company",
+        &company_id.to_string(),
+        json!({"dry_run": dry_run, "overwrite": overwrite, "attempted": attempted, "imported": imported, "rejected": rejected}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("import_agentskills_bundle.commit", &e))?;
     Ok(Json(json!({
         "ok": true,
         "standard": "agentskills.io",
@@ -2352,6 +2449,8 @@ fn skill_category_from_slug(slug: &str) -> String {
 async fn import_agentskills_from_fs(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ImportAgentSkillsFromFsBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -2423,6 +2522,24 @@ async fn import_agentskills_from_fs(
     let mut imported = 0usize;
     let mut rejected = 0usize;
     let mut categories = std::collections::BTreeMap::<String, usize>::new();
+    admission.require_company(company_id)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("import_agentskills_from_fs.begin", &e))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (actor, _) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
 
     for (slug, path) in &by_slug {
         let raw = match std::fs::read_to_string(path) {
@@ -2467,7 +2584,7 @@ async fn import_agentskills_from_fs(
             .bind(body_md)
             .bind(skill_path)
             .bind(&source)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
         } else {
             sqlx::query(
@@ -2482,19 +2599,19 @@ async fn import_agentskills_from_fs(
             .bind(body_md)
             .bind(skill_path)
             .bind(&source)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
         };
-        if result.is_ok() {
-            imported += 1;
-        }
+        result.map_err(|e| db_err("import_agentskills_from_fs.upsert", &e))?;
+        imported += 1;
     }
 
     let _ = sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, 'agentskills_fs_importer', 'import_agentskills_from_fs', 'company', $2, $3, 'info')"#,
+           VALUES ($1, $2, 'import_agentskills_from_fs', 'company', $3, $4, 'info')"#,
     )
     .bind(company_id)
+    .bind(&actor)
     .bind(company_id.to_string())
     .bind(SqlxJson(json!({
         "dry_run": dry_run,
@@ -2509,8 +2626,12 @@ async fn import_agentskills_from_fs(
         "rejected": rejected,
         "categories": categories
     })))
-    .execute(pool)
-    .await;
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| db_err("import_agentskills_from_fs.receipt", &e))?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("import_agentskills_from_fs.commit", &e))?;
 
     Ok(Json(json!({
         "ok": true,
@@ -2533,6 +2654,8 @@ async fn import_agentskills_from_fs(
 async fn import_legacy_agent_data(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<LegacyAgentDataImportBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -2548,6 +2671,24 @@ async fn import_legacy_agent_data(
     }
     let dry_run = body.dry_run.unwrap_or(true);
     let overwrite = body.overwrite_skills.unwrap_or(true);
+    admission.require_company(company_id)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("import_legacy_agent_data.begin", &e))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (actor, _) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
     let mut imported_skills = 0usize;
     let mut imported_memories = 0usize;
     if !dry_run {
@@ -2586,7 +2727,7 @@ async fn import_legacy_agent_data(
                 .bind(body_md)
                 .bind(skill_path)
                 .bind(skill_source)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await
             } else {
                 sqlx::query(
@@ -2601,12 +2742,11 @@ async fn import_legacy_agent_data(
                 .bind(body_md)
                 .bind(skill_path)
                 .bind(skill_source)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await
             };
-            if result.is_ok() {
-                imported_skills += 1;
-            }
+            result.map_err(|e| db_err("import_legacy_agent_data.skill", &e))?;
+            imported_skills += 1;
         }
         for mem in body.memories.iter() {
             let title = mem.title.trim();
@@ -2623,7 +2763,7 @@ async fn import_legacy_agent_data(
                 .unwrap_or_else(|| format!("legacy_migration:{source}"));
             let scope = normalize_memory_scope(mem.scope.as_deref());
             let kind = normalize_memory_kind_for_import(mem.kind.as_deref());
-            let mem_req = super::memory_arbitrator::MemoryWriteRequest::bundle_import(
+            let mut mem_req = super::memory_arbitrator::MemoryWriteRequest::bundle_import(
                 company_id,
                 scope.to_string(),
                 None,
@@ -2635,18 +2775,29 @@ async fn import_legacy_agent_data(
                 None,
                 None,
             );
-            if super::memory_arbitrator::write_memory(pool, mem_req)
+            match super::memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
                 .await
-                .is_ok()
+                .map_err(|e| db_err("import_legacy_agent_data.memory", &e))?
             {
-                imported_memories += 1;
+                super::memory_arbitrator::MemoryWriteTxOutcome::Stored { .. } => {
+                    imported_memories += 1;
+                }
+                super::memory_arbitrator::MemoryWriteTxOutcome::Denied { .. } => {
+                    return Err((
+                        StatusCode::FAILED_DEPENDENCY,
+                        Json(
+                            json!({"error":"legacy memory import denied by memory admission policy"}),
+                        ),
+                    ));
+                }
             }
         }
         let _ = sqlx::query(
             r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-               VALUES ($1, 'migration_importer', 'import_legacy_agent_data', 'company', $2, $3, 'info')"#,
+               VALUES ($1, $2, 'import_legacy_agent_data', 'company', $3, $4, 'info')"#,
         )
         .bind(company_id)
+        .bind(&actor)
         .bind(company_id.to_string())
         .bind(SqlxJson(json!({
             "source": source,
@@ -2654,9 +2805,13 @@ async fn import_legacy_agent_data(
             "memories": imported_memories,
             "command_allowlist_count": body.command_allowlist.len(),
         })))
-        .execute(pool)
-        .await;
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| db_err("import_legacy_agent_data.receipt", &e))?;
     }
+    tx.commit()
+        .await
+        .map_err(|e| db_err("import_legacy_agent_data.commit", &e))?;
     Ok(Json(json!({
         "ok": true,
         "dry_run": dry_run,
@@ -2672,6 +2827,8 @@ async fn import_legacy_agent_data(
 async fn prune_bootstrap_skills(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PruneBootstrapSkillsBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -2701,6 +2858,24 @@ async fn prune_bootstrap_skills(
         .as_ref()
         .map(|p| format!("hermes_bootstrap:{p}"))
         .unwrap_or_default();
+    admission.require_company(company_id)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("prune_bootstrap_skills.begin", &e))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
     let count: i64 = if pack_norm.is_some() {
         sqlx::query_scalar(
             r#"SELECT COUNT(*) FROM company_skills
@@ -2708,7 +2883,7 @@ async fn prune_bootstrap_skills(
         )
         .bind(company_id)
         .bind(&pack_source)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| db_err("prune_bootstrap_count_pack", &e))?
     } else {
@@ -2719,7 +2894,7 @@ async fn prune_bootstrap_skills(
                       OR source LIKE 'hermes_bootstrap_disabled:%')"#,
         )
         .bind(company_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| db_err("prune_bootstrap_count_all", &e))?
     };
@@ -2733,7 +2908,7 @@ async fn prune_bootstrap_skills(
                 )
                 .bind(company_id)
                 .bind(&pack_source)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(|e| db_err("prune_bootstrap_disable_pack", &e))?;
             } else {
@@ -2743,7 +2918,7 @@ async fn prune_bootstrap_skills(
                        WHERE company_id = $1 AND source LIKE 'hermes_bootstrap:%'"#,
                 )
                 .bind(company_id)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(|e| db_err("prune_bootstrap_disable_all", &e))?;
             }
@@ -2754,7 +2929,7 @@ async fn prune_bootstrap_skills(
             )
             .bind(company_id)
             .bind(&pack_source)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| db_err("prune_bootstrap_delete_pack", &e))?;
         } else {
@@ -2765,11 +2940,25 @@ async fn prune_bootstrap_skills(
                           OR source LIKE 'hermes_bootstrap_disabled:%')"#,
             )
             .bind(company_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| db_err("prune_bootstrap_delete_all", &e))?;
         }
     }
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "bootstrap_skills_pruned",
+        "company",
+        &company_id.to_string(),
+        json!({"dry_run": dry_run, "mode": mode, "pack": pack_norm, "matched": count}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("prune_bootstrap_skills.commit", &e))?;
     Ok(Json(json!({
         "ok": true,
         "dry_run": dry_run,
@@ -2917,7 +3106,7 @@ async fn put_company_profile(
         super::work_package_governance::SCOPE_POLICY,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -2998,6 +3187,20 @@ async fn put_company_profile(
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("put_company_profile", &e))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "company_profile_upserted",
+        "company_profile",
+        &company_id.to_string(),
+        json!({
+            "profile_source": row.profile_source,
+            "inferred": row.inferred,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -3182,7 +3385,7 @@ async fn upsert_connector(
         super::work_package_governance::SCOPE_CONNECTORS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -3219,6 +3422,21 @@ async fn upsert_connector(
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("upsert_connector", &e))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "connector_upserted",
+        "connector",
+        &row.id.to_string(),
+        json!({
+            "connector_key": row.connector_key,
+            "provider_key": row.provider_key,
+            "status": row.status,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -3231,12 +3449,32 @@ async fn upsert_connector(
 async fn patch_connector(
     State(st): State<ConsoleState>,
     Path((company_id, connector_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PatchConnectorBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    admission.require_company(company_id)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("patch_connector.begin", &e))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let row = sqlx::query_as::<_, CompanyConnectorRow>(
         r#"UPDATE company_connectors
            SET status = COALESCE($3, status),
@@ -3257,7 +3495,7 @@ async fn patch_connector(
     .bind(body.last_error.as_deref())
     .bind(body.policy.map(SqlxJson))
     .bind(body.metadata.map(SqlxJson))
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| db_err("patch_connector", &e))?;
     let Some(connector) = row else {
@@ -3266,6 +3504,20 @@ async fn patch_connector(
             Json(json!({ "error": "connector not found" })),
         ));
     };
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "connector_patched",
+        "connector",
+        &connector_id.to_string(),
+        json!({"status": connector.status}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("patch_connector.commit", &e))?;
     Ok(Json(json!({ "connector": connector })))
 }
 
@@ -3596,6 +3848,7 @@ async fn propose_email_reply(
     State(st): State<ConsoleState>,
     Path(item_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ProposeEmailReplyBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -3607,30 +3860,50 @@ async fn propose_email_reply(
             Json(json!({"error":"suggested_reply required"})),
         ));
     }
+    let company_id: Uuid =
+        sqlx::query_scalar("SELECT company_id FROM company_email_operator_queue WHERE id=$1")
+            .bind(item_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| db_err("propose_email_reply.company", &e))?
+            .ok_or_else(|| {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({"error":"email queue item not found"})),
+                )
+            })?;
+    admission.require_company(company_id)?;
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| db_err("propose_email_reply.begin", &e))?;
-    let company_id: Uuid = sqlx::query_scalar(
-        "SELECT company_id FROM company_email_operator_queue WHERE id=$1 FOR UPDATE",
-    )
-    .bind(item_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| db_err("propose_email_reply.company", &e))?
-    .ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"email queue item not found"})),
-        )
-    })?;
-    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+    super::http_api::lock_mutation_authority_tx(
         &mut tx,
         company_id,
-        &headers,
         super::work_package_governance::SCOPE_CONNECTORS,
     )
     .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    let locked_company: Option<Uuid> = sqlx::query_scalar(
+        "SELECT company_id FROM company_email_operator_queue WHERE id=$1 AND company_id=$2 FOR UPDATE",
+    )
+    .bind(item_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| db_err("propose_email_reply.lock", &e))?;
+    if locked_company.is_none() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"email queue item not found"})),
+        ));
+    }
     let row = sqlx::query_as::<_, EmailOperatorQueueRow>(
         r#"UPDATE company_email_operator_queue
            SET suggested_reply = $2,
@@ -3676,34 +3949,66 @@ async fn decide_email_reply(
     State(st): State<ConsoleState>,
     Path(item_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<DecideEmailReplyBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let decision = body.decision.trim().to_ascii_lowercase();
-    let next_status = match decision.as_str() {
-        "approve" | "approved" | "send" => "sent",
-        "reject" | "rejected" => "rejected",
-        _ => {
-            return Err((
+    let decision =
+        super::webauthn_api::normalize_email_decision(&body.decision).ok_or_else(|| {
+            (
                 StatusCode::BAD_REQUEST,
                 Json(json!({"error":"decision must be approve|reject"})),
-            ));
-        }
+            )
+        })?;
+    let next_status = match decision {
+        "approve" => "sent",
+        "reject" => "rejected",
+        _ => unreachable!("email decision was normalized"),
     };
+    let reason = super::work_package_governance::redact_text(
+        body.reason.as_deref().unwrap_or_default().trim(),
+    );
 
+    let company_id: Uuid =
+        sqlx::query_scalar("SELECT company_id FROM company_email_operator_queue WHERE id=$1")
+            .bind(item_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| db_err("decide_email_reply.company", &e))?
+            .ok_or_else(|| {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({"error":"email queue item not found"})),
+                )
+            })?;
+    admission.require_company(company_id)?;
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| db_err("decide_email_reply.begin", &e))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let existing = sqlx::query_as::<_, EmailOperatorQueueRow>(
             r#"SELECT id, company_id, connector_key, mailbox, thread_id, message_id, from_address, subject, body_text,
                       suggested_reply, suggested_by_agent, status, owner_decision, decided_by, decided_at, sent_at, metadata,
                       created_at::text, updated_at::text
-               FROM company_email_operator_queue WHERE id = $1 FOR UPDATE"#,
+               FROM company_email_operator_queue WHERE id = $1 AND company_id = $2 FOR UPDATE"#,
         )
         .bind(item_id)
+        .bind(company_id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| db_err("decide_email_reply_prefetch", &e))?;
@@ -3713,15 +4018,17 @@ async fn decide_email_reply(
             Json(json!({"error":"email queue item not found"})),
         ));
     };
-    let company_id = existing.company_id;
-    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
-        &mut tx,
-        company_id,
-        &headers,
-        super::work_package_governance::SCOPE_CONNECTORS,
-    )
-    .await?;
     if matches!(next_status, "sent") {
+        if existing
+            .suggested_reply
+            .as_deref()
+            .is_none_or(|draft| draft.trim().is_empty())
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({"error":"email approval requires a suggested reply"})),
+            ));
+        }
         if let Some(agent) = existing.suggested_by_agent.as_deref() {
             super::separate_verifier::require_distinct_verifier(
                 &actor,
@@ -3730,6 +4037,23 @@ async fn decide_email_reply(
             )?;
         }
     }
+    let approval_payload = super::webauthn_api::email_decision_signing_payload(
+        item_id,
+        decision,
+        &reason,
+        &existing.status,
+        existing.suggested_reply.as_deref(),
+        &existing.updated_at,
+    );
+    let webauthn_assertion = super::webauthn_api::verify_human_approval_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        body.webauthn_ceremony_id,
+        body.webauthn_response.as_ref(),
+        &approval_payload,
+    )
+    .await?;
 
     let row = sqlx::query_as::<_, EmailOperatorQueueRow>(
         r#"UPDATE company_email_operator_queue
@@ -3746,10 +4070,10 @@ async fn decide_email_reply(
                      created_at::text, updated_at::text"#,
     )
     .bind(item_id)
-    .bind(&decision)
+    .bind(decision)
     .bind(&actor)
     .bind(next_status)
-    .bind(body.reason.as_deref())
+    .bind(&reason)
     .bind(company_id)
     .fetch_optional(&mut *tx)
     .await
@@ -3767,7 +4091,15 @@ async fn decide_email_reply(
         "email_reply_decided",
         "email_operator_item",
         &item_id.to_string(),
-        json!({"decision": decision, "status": next_status}),
+        json!({
+            "decision":decision,
+            "status":next_status,
+            "reason":reason,
+            "approval_payload":approval_payload,
+            "webauthn":webauthn_assertion
+                .as_ref()
+                .map(super::webauthn_api::assertion_receipt_evidence),
+        }),
         &governance,
     )
     .await?;
@@ -3798,7 +4130,7 @@ async fn get_operator_inbox(
     .unwrap_or(inferred_profile_row(pool, company_id).await?);
 
     let tasks = sqlx::query_as::<_, OperatorInboxTaskRow>(
-        r#"SELECT id, title, state, priority, requires_human, created_at::text
+        r#"SELECT id, title, state, priority, requires_human, status_reason, created_at::text
            FROM tasks
            WHERE company_id = $1
              AND state NOT IN ('done','closed','cancelled')
@@ -3863,6 +4195,7 @@ async fn get_operator_inbox(
             "state": t.state,
             "priority": t.priority,
             "requires_human": t.requires_human,
+            "status_reason": t.status_reason,
             "created_at": t.created_at
         }));
     }
@@ -3875,6 +4208,9 @@ async fn get_operator_inbox(
             "priority": if e.suggested_reply.is_some() { 8 } else { 5 },
             "mailbox": e.mailbox,
             "from_address": e.from_address,
+            "body_text": e.body_text,
+            "suggested_reply": e.suggested_reply,
+            "suggested_by_agent": e.suggested_by_agent,
             "created_at": e.created_at
         }));
     }
@@ -3962,7 +4298,7 @@ async fn put_thread_session(
         super::work_package_governance::SCOPE_WORKSPACE_FILES,
     )
     .await?;
-    let (actor, _) = super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -3993,6 +4329,20 @@ async fn put_thread_session(
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("put_thread_session", &e))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "thread_session_upserted",
+        "shared_thread_session",
+        &row.id.to_string(),
+        json!({
+            "session_key": row.session_key,
+            "is_active": row.is_active,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit()
         .await
         .map_err(|e| db_err("put_thread_session_commit", &e))?;
@@ -4002,6 +4352,8 @@ async fn put_thread_session(
 async fn post_join_thread_session(
     State(st): State<ConsoleState>,
     Path((company_id, session_key)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<JoinThreadSessionBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -4019,6 +4371,20 @@ async fn post_join_thread_session(
         .begin()
         .await
         .map_err(|e| db_err("join_thread_session_begin", &e))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
     let row = sqlx::query_as::<_, SharedThreadSessionRow>(
         r#"SELECT id, company_id, session_key, title, participants, state, is_active, created_by,
                   created_at::text, updated_at::text
@@ -4066,6 +4432,17 @@ async fn post_join_thread_session(
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("join_thread_session_update", &e))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "thread_session_joined",
+        "shared_thread_session",
+        &row.id.to_string(),
+        json!({"participant": participant, "session_key": row.session_key}),
+        &governance,
+    )
+    .await?;
     tx.commit()
         .await
         .map_err(|e| db_err("join_thread_session_commit", &e))?;

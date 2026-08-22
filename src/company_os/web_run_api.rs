@@ -34,7 +34,7 @@ use crate::tools::web_run::SearchCommands;
 use crate::tools::web_run_governed::{GovernedWebRun, GovernedWebRunError};
 use crate::tools::web_run_transport::WebRunClient;
 
-use super::work_package_governance::{resolve_admin_principal_tx, resolve_principal_tx};
+use super::work_package_governance::resolve_principal_read_only_tx;
 use super::{no_db, verify_company};
 
 type ApiError = (StatusCode, Json<Value>);
@@ -190,8 +190,14 @@ async fn resolve_agent_actor(
     claimed: Option<&str>,
 ) -> Result<String, ApiError> {
     let mut tx = pool.begin().await.map_err(internal)?;
-    let (actor, _auth) =
-        resolve_principal_tx(&mut tx, company_id, headers, claimed.unwrap_or(""), "agent").await?;
+    let (actor, _auth) = resolve_principal_read_only_tx(
+        &mut tx,
+        company_id,
+        headers,
+        claimed.unwrap_or(""),
+        "agent",
+    )
+    .await?;
     tx.commit().await.map_err(internal)?;
     Ok(actor)
 }
@@ -237,18 +243,21 @@ async fn configure_egress_policy(
     // Granting third-party egress consent is an operator decision: require an
     // authenticated active owner/admin, exactly like capacity policy.
     let mut tx = pool.begin().await.map_err(internal)?;
-    let (actor, _auth) = resolve_admin_principal_tx(
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (actor, _auth) = super::http_governance::require_policy_admin_tx(
         &mut tx,
         company_id,
         &headers,
         body.actor.as_deref().unwrap_or(""),
-        "operator",
     )
     .await?;
-    tx.commit().await.map_err(internal)?;
-
-    let receipt_id = super::web_run_egress::configure_policy(
-        pool,
+    let receipt_id = super::web_run_egress::configure_policy_tx(
+        &mut tx,
         company_id,
         body.conversation_egress_consent,
         &body.allowed_domains,
@@ -261,6 +270,7 @@ async fn configure_egress_policy(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    tx.commit().await.map_err(internal)?;
     let policy = super::web_run_egress::load_policy(pool, company_id)
         .await
         .map_err(internal)?;

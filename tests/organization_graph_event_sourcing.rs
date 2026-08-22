@@ -66,7 +66,7 @@ async fn seed_graph(pool: &PgPool, company_id: Uuid) -> (Uuid, Uuid, Uuid, Uuid)
     .fetch_one(pool)
     .await
     .expect("squad");
-    let squad_member_id: Uuid = sqlx::query_scalar(
+    let _squad_member_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_agent_squad_members(
                company_id,squad_id,member_agent_id,member_ref,role,routing_weight
            ) VALUES($1,$2,$3,'member-ref','implementer',70)

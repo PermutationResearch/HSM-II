@@ -13,6 +13,7 @@ import {
   readBoundedBody,
   readBoundedUtf8Body,
 } from "@/app/lib/integration-import";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,8 +41,9 @@ const HOP_BY_HOP = new Set([
 function controlV2RequestCompany(pathSegments: string[], body: Uint8Array | null): string | null {
   if (!CONTROL_V2_PATHS.has(pathSegments.join("/")) || !body) return null;
   try {
-    const parsed = JSON.parse(new TextDecoder().decode(body)) as { company_id?: unknown };
-    return normalizeCompanyId(typeof parsed.company_id === "string" ? parsed.company_id : null);
+    const parsed = JSON.parse(new TextDecoder().decode(body));
+    const object = isRecordValue(parsed) ? parsed : {};
+    return normalizeCompanyId(isStringValue(object.company_id) ? object.company_id : null);
   } catch {
     return null;
   }
@@ -102,7 +104,7 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
     redirect: "manual",
   };
   if (req.method !== "GET" && req.method !== "HEAD") {
-    init.body = forwardedBody;
+    init.body = forwardedBody ? new Uint8Array(forwardedBody).buffer : null;
   }
   let res: Response;
   const abort = new AbortController();
@@ -161,12 +163,13 @@ async function resolveTaskCompanyId(taskId: string): Promise<string | null> {
     if (!result.ok) return null;
     const body = (() => {
       try {
-        return JSON.parse(result.text) as { company_id?: unknown };
+        const parsed = JSON.parse(result.text);
+        return isRecordValue(parsed) ? parsed : null;
       } catch {
         return null;
       }
     })();
-    return normalizeCompanyId(typeof body?.company_id === "string" ? body.company_id : null);
+    return normalizeCompanyId(isStringValue(body?.company_id) ? body.company_id : null);
   } catch {
     return null;
   }

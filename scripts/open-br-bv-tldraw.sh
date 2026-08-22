@@ -3,7 +3,7 @@ set -euo pipefail
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 app_path='/Applications/tldraw offline.app'
-fallback_doc="$repo_root/.codex/visualizations/2026/07/22/019f8868-abf6-7ea3-959a-c08abe413ba6/br-bv-ledger-map.tldraw"
+fallback_doc="${CODEX_HOME:-$HOME/.codex}/visualizations/2026/07/22/019f8868-abf6-7ea3-959a-c08abe413ba6/br-bv-ledger-map.tldraw"
 server_json='/Users/cno/Library/Application Support/tldraw/server.json'
 payload_generator="$repo_root/scripts/generate-br-bv-tldraw-payload.mjs"
 company_sync="$repo_root/scripts/sync-br-bv-company-os.mjs"

@@ -63,10 +63,13 @@ export const HOSTS: Record<string, HostDefinition> = {
     label: "Codex Desktop",
     binaries: [
       "/Applications/Codex.app/Contents/MacOS/Codex",
+      "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT",
       `${process.env.HOME ?? ""}/Applications/Codex.app/Contents/MacOS/Codex`,
+      `${process.env.HOME ?? ""}/Applications/ChatGPT.app/Contents/MacOS/ChatGPT`,
     ],
     defaultPort: 9334,
-    hint: "Codex Desktop is not installed in /Applications on this machine.",
+    hint:
+      "Codex Desktop was not found as Codex.app or ChatGPT.app in /Applications or ~/Applications.",
   },
   cursor: {
     key: "cursor",

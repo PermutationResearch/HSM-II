@@ -10,56 +10,52 @@ import { Input } from "@/app/components/ui/input";
 import { Label } from "@/app/components/ui/label";
 import { Textarea } from "@/app/components/ui/textarea";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
+import { companyScopedRunHref } from "@/app/lib/company-scoped-routes";
 import { companyOsUrl } from "@/app/lib/company-api-url";
+import { asObject } from "@/app/lib/runtime-contract";
+import { isStringValue, type JsonValue } from "@/app/lib/json-value";
 import { useOperatorDictation } from "@/app/lib/use-operator-dictation";
 import {
   VOICE_ACTION_LABELS,
+  VOICE_INTENT_ACTIONS,
   VOICE_MUTATION_FIREWALL_COPY,
   buildVoiceEvidenceNote,
   buildVoiceTaskSpecification,
   titleFromVoiceIntent,
+  isVoiceIntentAction,
   type VoiceIntentAction,
   type VoiceIntentEvidence,
 } from "@/app/lib/voice-to-verified-task";
 
 type SubmitState = "idle" | "listening" | "cleaning" | "ready" | "submitting" | "succeeded" | "failed";
 
-function readError(json: unknown, fallback: string) {
-  if (json && typeof json === "object" && "error" in json) {
-    const error = (json as { error?: unknown }).error;
-    if (typeof error === "string" && error.trim()) return error;
-  }
-  return fallback;
+function readError(json: JsonValue, fallback: string): string {
+  const error = asObject(json)?.error;
+  return isStringValue(error) && error.trim() ? error : fallback;
 }
 
-function taskIdFromResponse(json: unknown): string | null {
-  const task = json && typeof json === "object" ? (json as { task?: unknown }).task : null;
-  if (task && typeof task === "object") {
-    const id = (task as { id?: unknown }).id;
-    if (typeof id === "string") return id;
-  }
-  return null;
+function taskIdFromResponse(json: JsonValue): string | null {
+  const id = asObject(asObject(json)?.task)?.id;
+  return isStringValue(id) && id.trim() ? id : null;
 }
 
-function runIdFromResponse(json: unknown): string | null {
-  if (!json || typeof json !== "object") return null;
-  const obj = json as Record<string, unknown>;
+function runIdFromResponse(json: JsonValue): string | null {
+  const obj = asObject(json);
+  if (!obj) return null;
   for (const key of ["run_id", "runId", "id"]) {
-    if (typeof obj[key] === "string") return obj[key] as string;
+    if (isStringValue(obj[key]) && obj[key].trim()) return obj[key];
   }
-  const run = obj.run;
-  if (run && typeof run === "object" && typeof (run as { id?: unknown }).id === "string") {
-    return (run as { id: string }).id;
-  }
-  return null;
+  const runId = asObject(obj.run)?.id;
+  return isStringValue(runId) && runId.trim() ? runId : null;
 }
 
-async function readJson(res: Response) {
+async function readJson(res: Response): Promise<JsonValue> {
   return res.json().catch(() => ({}));
 }
 
 export function VoiceToVerifiedTaskPanel() {
-  const { apiBase, companyId, refreshWorkspace } = useWorkspace();
+  const { apiBase, companyId, companies, refreshWorkspace } = useWorkspace();
+  const companySlug = companies.find((company) => company.id === companyId)?.slug;
   const [rawTranscript, setRawTranscript] = useState("");
   const [cleanedTranscript, setCleanedTranscript] = useState("");
   const [cleanupProvider, setCleanupProvider] = useState("manual");
@@ -325,10 +321,12 @@ export function VoiceToVerifiedTaskPanel() {
               <select
                 id="voice-action"
                 value={action}
-                onChange={(event) => setAction(event.target.value as VoiceIntentAction)}
+                onChange={(event) => {
+                  if (isVoiceIntentAction(event.target.value)) setAction(event.target.value);
+                }}
                 className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                {(Object.keys(VOICE_ACTION_LABELS) as VoiceIntentAction[]).map((key) => (
+                {VOICE_INTENT_ACTIONS.map((key) => (
                   <option key={key} value={key}>
                     {VOICE_ACTION_LABELS[key]}
                   </option>
@@ -408,8 +406,8 @@ export function VoiceToVerifiedTaskPanel() {
                 Created task {createdTaskId.slice(0, 8)}
               </Link>
             )}
-            {createdRunId && (
-              <Link className="text-primary underline-offset-4 hover:underline" href={`/workspace/runs/${createdRunId}`}>
+            {createdRunId && companySlug && (
+              <Link className="text-primary underline-offset-4 hover:underline" href={companyScopedRunHref(companySlug, createdRunId)}>
                 Open run {createdRunId.slice(0, 8)}
               </Link>
             )}

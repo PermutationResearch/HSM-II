@@ -8,6 +8,8 @@ export type IntegrationSurfaceKind =
   | "rss"
   | "browser";
 
+import type { JsonObject } from "./json-value";
+
 export type IntegrationBasis = "declared" | "detected" | "discovered" | "seeded" | "catalog";
 export type IntegrationAuthKind = "api_key" | "oauth2" | "bearer" | "basic" | "none";
 export type IntegrationRiskLevel = "low" | "medium" | "high";
@@ -78,7 +80,7 @@ export type IntegrationDiscoveryDocument = {
     riskLevel: IntegrationRiskLevel;
   };
   installPlan: Array<{ step: string; why: string; target?: string }>;
-  receipts: Array<{ type: string; summary: string; payload?: Record<string, unknown> }>;
+  receipts: Array<{ type: string; summary: string; payload?: JsonObject }>;
   companyOsFit: {
     connectorAccount: string;
     toolCatalog: string;

@@ -186,7 +186,7 @@ impl Tool for FirecrawlScrapeTool {
         let endpoint = match validate_outbound_url(&endpoint) {
             Ok(url) => url,
             Err(e) => {
-                return ToolOutput::error(format!("Firecrawl base blocked by SSRF guard: {e}"))
+                return ToolOutput::error(format!("Firecrawl base blocked by SSRF guard: {e}"));
             }
         };
         info!(base = %self.base, %url, "Firecrawl scrape");

@@ -21,6 +21,11 @@ import {
   preparePassportDraft,
   startPassport,
 } from "./passport.js";
+import {
+  assertCompanyOsMcpToolScopeSatisfied,
+  parseCompanyOsMcpToolScope,
+} from "./tool-scope.js";
+import { recordMcpCallAudit } from "./mcp-call-audit.js";
 
 loadCompanyOsAuthFiles();
 
@@ -34,6 +39,8 @@ const server = new McpServer(
 
 const client = new CompanyOsMcpClient();
 const tools = createCompanyOsToolHandlers(client);
+const toolScope = parseCompanyOsMcpToolScope(process.env.HSM_COMPANY_OS_MCP_TOOLS);
+const registeredTools = new Set<string>();
 
 function result(value: unknown) {
   return {
@@ -65,14 +72,17 @@ function tool<I extends z.ZodRawShape>(
   schema: I,
   handler: (input: any) => Promise<unknown> | unknown,
 ) {
+  if (toolScope !== null && !toolScope.has(name)) return;
   const callback = (async (input: unknown) => {
     try {
+      recordMcpCallAudit(name);
       return result(await handler(input));
     } catch (error) {
       return errorResult(error);
     }
   }) as never;
   server.tool(name, description, schema, callback);
+  registeredTools.add(name);
 }
 
 const companyId = z
@@ -85,6 +95,136 @@ const confirm = z
   .describe("Set true only after explicit operator approval for mutating or approval-sensitive calls.");
 
 tool("company_os_health", "Check Company OS API and database health.", {}, () => tools.company_os_health());
+
+tool(
+  "company_os_runtime_control",
+  "Send one authenticated, idempotent typed control to an admitted agent run. Read-only context/MCP status controls complete when supported; provider-bound effects return an explicit typed refusal until their executor is wired.",
+  {
+    company_id: companyId,
+    run_id: z.string().uuid(),
+    operation: z.enum([
+      "interrupt",
+      "cancel_queued_input",
+      "permission_response",
+      "permission_preview",
+      "set_model",
+      "inspect_context",
+      "rewind_preview",
+      "rewind_apply",
+      "stop_task",
+      "mcp_status",
+      "mcp_reconnect",
+      "mcp_toggle",
+      "elicitation_response",
+    ]),
+    idempotency_key: z.string().min(1).max(256),
+    request_id: z.string().uuid().optional(),
+    key_id: z.string().min(1).max(256).optional(),
+    proof: z.string().min(1).max(1024).optional(),
+    issued_at_ms: z.number().int().optional(),
+    expires_at_ms: z.number().int().optional(),
+    payload: z.record(z.unknown()).optional(),
+    confirm,
+  },
+  (input) =>
+    tools.company_os_runtime_control({
+      ...input,
+      payload: (input.payload ?? {}) as JsonObject,
+    }),
+);
+
+tool(
+  "company_os_mcp_connectors",
+  "List redacted Company OS MCP connector lifecycle state, capabilities, resources, prompts, and OAuth status.",
+  { company_id: companyId },
+  (input) => tools.company_os_mcp_connectors(input),
+);
+
+tool(
+  "company_os_mcp_connector",
+  "Read one redacted Company OS MCP connector projection.",
+  { company_id: companyId, connector_id: z.string().min(1).max(256) },
+  (input) => tools.company_os_mcp_connector(input),
+);
+
+tool(
+  "company_os_mcp_resources",
+  "Read the redacted resources exposed by one Company OS MCP connector.",
+  { company_id: companyId, connector_id: z.string().min(1).max(256) },
+  (input) => tools.company_os_mcp_resources(input),
+);
+
+tool(
+  "company_os_mcp_prompts",
+  "Read the redacted prompts exposed by one Company OS MCP connector.",
+  { company_id: companyId, connector_id: z.string().min(1).max(256) },
+  (input) => tools.company_os_mcp_prompts(input),
+);
+
+tool(
+  "company_os_mcp_lifecycle",
+  "Enable, disable, begin OAuth, or request a reconnect for a governed MCP connector. Reconnect returns an explicit typed refusal when no live transport is attached.",
+  {
+    company_id: companyId,
+    connector_id: z.string().min(1).max(256),
+    action: z.enum(["enable", "disable", "reconnect", "oauth_begin"]),
+    idempotency_key: z.string().min(1).max(256).optional(),
+    response: z.record(z.unknown()).optional(),
+    confirm,
+  },
+  (input) =>
+    tools.company_os_mcp_lifecycle({
+      ...input,
+      response: input.response as JsonObject | undefined,
+    }),
+);
+
+tool(
+  "company_os_mcp_elicitation",
+  "Submit a bounded, governed response to a pending MCP elicitation without exposing connector credentials.",
+  {
+    company_id: companyId,
+    connector_id: z.string().min(1).max(256),
+    idempotency_key: z.string().min(1).max(256).optional(),
+    response: z.record(z.unknown()).optional(),
+    confirm,
+  },
+  (input) =>
+    tools.company_os_mcp_elicitation({
+      ...input,
+      response: input.response as JsonObject | undefined,
+    }),
+);
+
+tool(
+  "company_os_operator_vocabulary",
+  "Read the server-authored Phase 7 operator vocabulary and the current authority disposition of each verb.",
+  {},
+  () => tools.company_os_operator_vocabulary(),
+);
+
+tool(
+  "company_os_operator_utilities",
+  "Read the server-authored doctor/status/usage/cost/MCP/context/stats utility map and its canonical evidence routes.",
+  {},
+  () => tools.company_os_operator_utilities(),
+);
+
+tool(
+  "company_os_operator_utility",
+  "Run one read-only Company OS operator utility (doctor, status, usage, cost, MCP, context, or stats) against the canonical server projection.",
+  {
+    company_id: companyId,
+    utility: z.enum(["doctor", "status", "usage", "cost", "mcp", "context", "stats"]),
+    run_id: z.string().uuid().optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+  },
+  (input) => tools.company_os_operator_utility(input),
+);
+
+tool("company_os_list_companies", "List Company OS companies visible to this API token.", {}, () =>
+  tools.company_os_list_companies(),
+);
 
 tool(
   "company_passport_start",
@@ -156,10 +296,6 @@ tool(
   },
 );
 
-tool("company_os_list_companies", "List Company OS companies visible to this API token.", {}, () =>
-  tools.company_os_list_companies(),
-);
-
 tool(
   "company_os_get_company",
   "Get one Company OS workspace by company_id.",
@@ -200,6 +336,46 @@ tool(
 );
 
 tool(
+  "company_os_append_task_evidence",
+  "Record a verified operation outcome in the canonical task trail after independently re-reading affected state or immutable events. Use only for the Record phase, never as a substitute for Verify. Requires confirm=true in strict approval mode.",
+  {
+    company_id: companyId,
+    task_id: z.string().uuid().describe("Canonical task UUID resolved during the Identify phase."),
+    summary: z.string().min(1).max(8_000).describe("Bounded outcome summary; secrets are redacted again by Company OS."),
+    operation_id: z.string().min(1).max(500).describe("Stable correlation or idempotency identity for the operation being evidenced."),
+    verification: z
+      .record(z.unknown())
+      .refine((value) => JSON.stringify(value).length <= 16_000, "verification evidence must be at most 16,000 JSON characters")
+      .describe("Bounded post-action readback evidence, such as resulting state, event sequence, or immutable receipt IDs."),
+    actor: z.string().min(1).max(160).optional(),
+    confirm,
+  },
+  (input) =>
+    tools.company_os_append_task_evidence({
+      ...input,
+      verification: input.verification as JsonObject,
+    }),
+);
+
+tool(
+  "company_os_create_task",
+  "Create an idempotent governed Company OS task. Requires confirm=true in strict approval mode.",
+  {
+    company_id: companyId,
+    title: z.string().min(1).max(500),
+    specification: z.string().max(32_000).optional(),
+    owner_persona: z.string().max(240).optional(),
+    priority: z.number().int().min(0).max(1000).optional(),
+    capability_refs: z.array(z.union([z.string(), z.record(z.unknown())])).max(64).optional(),
+    source: z.string().max(120).optional(),
+    source_ref: z.string().max(500).optional(),
+    dedupe_keys: z.array(z.string().min(1).max(500)).max(32).optional(),
+    confirm,
+  },
+  (input) => tools.company_os_create_task(input as Parameters<typeof tools.company_os_create_task>[0]),
+);
+
+tool(
   "company_os_list_agent_runs",
   "List Company OS agent runs, including native session, lease generation, heartbeat, expiry, and recovery count.",
   {
@@ -213,10 +389,163 @@ tool(
 );
 
 tool(
+  "company_os_ps",
+  "Smithers-inspired short alias for the server-authoritative Company OS run list.",
+  {
+    company_id: companyId,
+    task_id: z.string().uuid().optional(),
+    status: z.string().optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+    offset: z.number().int().min(0).max(100_000).optional(),
+  },
+  (input) => tools.company_os_ps(input),
+);
+
+tool(
   "company_os_get_agent_run",
   "Get one Company OS agent run with lease/recovery projection and feedback timeline.",
   { company_id: companyId, run_id: z.string().uuid() },
   (input) => tools.company_os_get_agent_run(input),
+);
+
+tool(
+  "company_os_run_story",
+  "Read one bounded server-authoritative run story: the shared inspect/what/timeline evidence for frames, events, approvals, waits, spend, snapshots, rewind points, forks, blockers, conclusions, and legal next actions.",
+  { company_id: companyId, run_id: z.string().uuid() },
+  (input) => tools.company_os_run_story(input),
+);
+
+for (const [name, description, handler] of [
+  ["company_os_inspect", "Smithers-inspired inspect alias for the server-authoritative run story.", tools.company_os_inspect],
+  ["company_os_what", "Smithers-inspired what alias for the server-authoritative run story.", tools.company_os_what],
+  ["company_os_why", "Smithers-inspired why alias for the server-authoritative run story and its blocker evidence.", tools.company_os_why],
+] as const) {
+  tool(name, description, { company_id: companyId, run_id: z.string().uuid() }, (input) => handler(input));
+}
+
+tool(
+  "company_os_workflow_frame_timeline",
+  "Read the ordered workflow-frame timeline for one run, including checkpoint and fork-lineage evidence.",
+  { company_id: companyId, run_id: z.string().uuid() },
+  (input) => tools.company_os_workflow_frame_timeline(input),
+);
+
+tool(
+  "company_os_timeline",
+  "Smithers-inspired timeline alias for the ordered workflow-frame evidence of one run.",
+  { company_id: companyId, run_id: z.string().uuid() },
+  (input) => tools.company_os_timeline(input),
+);
+
+tool(
+  "company_os_workflow_frame_diff",
+  "Compare two frames from one run using the server-authoritative structured output and broker workspace digests.",
+  {
+    company_id: companyId,
+    run_id: z.string().uuid(),
+    from_frame_id: z.string().uuid(),
+    to_frame_id: z.string().uuid(),
+  },
+  (input) => tools.company_os_workflow_frame_diff(input),
+);
+
+tool(
+  "company_os_diff",
+  "Smithers-inspired diff alias for the server-authoritative frame comparison.",
+  {
+    company_id: companyId,
+    run_id: z.string().uuid(),
+    from_frame_id: z.string().uuid(),
+    to_frame_id: z.string().uuid(),
+  },
+  (input) => tools.company_os_diff(input),
+);
+
+tool(
+  "company_os_workflow_frame_operation_preview",
+  "Preview a governed rewind, fork, or replay from one frame. This is read-only: the server returns allowed/refusals and state effects without mutating history or executing work.",
+  {
+    company_id: companyId,
+    run_id: z.string().uuid(),
+    frame_id: z.string().uuid(),
+    operation: z.enum(["rewind", "fork", "replay"]),
+  },
+  (input) => tools.company_os_workflow_frame_operation_preview(input),
+);
+
+tool(
+  "company_os_preview",
+  "Smithers-inspired preview alias for a governed rewind, fork, or replay operation; this remains read-only.",
+  {
+    company_id: companyId,
+    run_id: z.string().uuid(),
+    frame_id: z.string().uuid(),
+    operation: z.enum(["rewind", "fork", "replay"]),
+  },
+  (input) => tools.company_os_preview(input),
+);
+
+for (const [name, operation] of [
+  ["company_os_rewind", "rewind"],
+  ["company_os_replay", "replay"],
+] as const) {
+  tool(
+    name,
+    `Smithers-inspired ${operation} alias; returns the server-authoritative read-only frame-operation preview and never mutates history.`,
+    { company_id: companyId, run_id: z.string().uuid(), frame_id: z.string().uuid() },
+    (input) =>
+      operation === "rewind"
+        ? tools.company_os_rewind(input)
+        : tools.company_os_replay(input),
+  );
+}
+
+tool(
+  "company_os_steer",
+  "Deliver bounded guidance to a live run through the canonical governed steer route. Requires confirm=true and an authenticated principal; refusal means no guidance was delivered.",
+  {
+    company_id: companyId,
+    run_id: z.string().uuid(),
+    text: z.string().trim().min(1).max(16_384),
+    confirm,
+  },
+  (input) => tools.company_os_steer(input),
+);
+
+tool(
+  "company_os_prepare_successor_fork",
+  "Prepare recoverable successor branches from an exact terminal workflow frame. Requires confirm=true; the Company OS API authenticates the actor and owns idempotency, workspace, and branch evidence.",
+  {
+    company_id: companyId,
+    run_id: z.string().uuid(),
+    frame_id: z.string().uuid(),
+    source_checkpoint_id: z.string().uuid(),
+    branches: z
+      .array(
+        z.object({
+          label: z.string().min(1).max(128),
+          workspace_slug: z.string().min(1).max(256),
+          budget_scope: z.string().min(1).max(256),
+        }),
+      )
+      .min(2)
+      .max(16),
+    confirm,
+  },
+  (input) => tools.company_os_prepare_successor_fork(input as Parameters<typeof tools.company_os_prepare_successor_fork>[0]),
+);
+
+tool(
+  "company_os_select_run_fork_winner",
+  "Select one settled run-fork winner through the authenticated Gate. Requires confirm=true; the API recomputes branch settlement and spend evidence and archives losers atomically.",
+  {
+    company_id: companyId,
+    fork_id: z.string().uuid(),
+    winner_branch_id: z.string().uuid(),
+    rationale: z.string().min(1).max(1000),
+    confirm,
+  },
+  (input) => tools.company_os_select_run_fork_winner(input as Parameters<typeof tools.company_os_select_run_fork_winner>[0]),
 );
 
 tool(
@@ -548,5 +877,6 @@ tool(
   (input) => tools.company_os_list_run_events(input),
 );
 
+assertCompanyOsMcpToolScopeSatisfied(toolScope, registeredTools);
 const transport = new StdioServerTransport();
 await server.connect(transport);

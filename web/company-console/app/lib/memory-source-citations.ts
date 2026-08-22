@@ -1,5 +1,12 @@
 /** Parsed document / memory sources for NotebookLM-style citation chips in agent chat. */
 
+import {
+  isRecordValue,
+  isStringValue,
+  type JsonObject,
+  type JsonValue,
+} from "./json-value";
+
 export type MemorySourceCitation = {
   id: string;
   title: string;
@@ -8,8 +15,8 @@ export type MemorySourceCitation = {
   chunkLabel?: string;
 };
 
-function asRecord(v: unknown): Record<string, unknown> | null {
-  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+function asRecord(v: JsonValue): JsonObject | null {
+  return isRecordValue(v) ? v : null;
 }
 
 function pickExcerpt(body: string, summary?: string | null): string {
@@ -18,19 +25,26 @@ function pickExcerpt(body: string, summary?: string | null): string {
   return `${raw.slice(0, 217)}…`;
 }
 
-function entryToCitation(row: Record<string, unknown>): MemorySourceCitation | null {
-  const id = typeof row.id === "string" ? row.id : null;
-  const title = typeof row.title === "string" ? row.title.trim() : "";
-  const body = typeof row.body === "string" ? row.body : "";
+function entryToCitation(row: JsonObject): MemorySourceCitation | null {
+  const id = isStringValue(row.id) ? row.id : null;
+  const title = isStringValue(row.title) ? row.title.trim() : "";
+  const body = isStringValue(row.body) ? row.body : "";
   if (!id || (!title && !body)) return null;
   return {
     id,
     title: title || "Untitled source",
-    excerpt: pickExcerpt(body, typeof row.summary_l1 === "string" ? row.summary_l1 : row.summary_l0 as string),
+    excerpt: pickExcerpt(
+      body,
+      isStringValue(row.summary_l1)
+        ? row.summary_l1
+        : isStringValue(row.summary_l0)
+          ? row.summary_l0
+          : null,
+    ),
   };
 }
 
-function parseEntriesBlock(block: unknown): MemorySourceCitation[] {
+function parseEntriesBlock(block: JsonValue): MemorySourceCitation[] {
   const o = asRecord(block);
   if (!o) return [];
   const entries = Array.isArray(o.entries) ? o.entries : [];
@@ -42,7 +56,7 @@ function parseEntriesBlock(block: unknown): MemorySourceCitation[] {
   return out;
 }
 
-function parseRetrievalMatches(block: unknown): MemorySourceCitation[] {
+function parseRetrievalMatches(block: JsonValue): MemorySourceCitation[] {
   const o = asRecord(block);
   if (!o) return [];
   const matches = Array.isArray(o.matches) ? o.matches : [];
@@ -50,19 +64,18 @@ function parseRetrievalMatches(block: unknown): MemorySourceCitation[] {
   for (const m of matches) {
     const row = asRecord(m);
     if (!row) continue;
-    const id =
-      typeof row.id === "string" ? row.id : `match-${out.length}`;
+    const id = isStringValue(row.id) ? row.id : `match-${out.length}`;
     const chunks = Array.isArray(row.supporting_chunks) ? row.supporting_chunks : [];
     const first = asRecord(chunks[0]);
-    const text = typeof first?.text === "string" ? first.text : "";
+    const text = isStringValue(first?.text) ? first.text : "";
     const label =
-      typeof first?.source_label === "string"
+      isStringValue(first?.source_label)
         ? first.source_label
-        : typeof first?.modality === "string"
+        : isStringValue(first?.modality)
           ? first.modality
           : undefined;
     const matchedVia = Array.isArray(row.matched_via)
-      ? row.matched_via.filter((x): x is string => typeof x === "string")
+      ? row.matched_via.filter(isStringValue)
       : undefined;
     out.push({
       id,
@@ -79,7 +92,7 @@ function parseRetrievalMatches(block: unknown): MemorySourceCitation[] {
 export function parseMemorySearchCitations(message: string | undefined | null): MemorySourceCitation[] {
   const raw = (message ?? "").trim();
   if (!raw) return [];
-  let parsed: unknown;
+  let parsed: JsonValue;
   try {
     parsed = JSON.parse(raw);
   } catch {

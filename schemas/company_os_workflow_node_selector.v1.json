@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm.local/schemas/company_os_workflow_node_selector.v1.json",
+  "title": "Company OS workflow node selector v1",
+  "description": "Provider-neutral request, adapter registry snapshot, and auditable resolution. Resolution grants no execution authority.",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/adapter" },
+    { "$ref": "#/$defs/resolution" }
+  ],
+  "$defs": {
+    "identity": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[^\\r\\n]+$"
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nodeId", "nodeKind", "executionPolicy"],
+      "properties": {
+        "nodeId": { "$ref": "#/$defs/identity" },
+        "nodeKind": {
+          "enum": ["sequence", "task", "parallel", "loop", "approval", "review", "wait"]
+        },
+        "executionPolicy": {
+          "$ref": "company_os_workflow_definition.v2.json#/$defs/executionPolicy"
+        }
+      }
+    },
+    "adapter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adapterId", "adapterClass", "profiles", "available", "priority"],
+      "properties": {
+        "adapterId": { "$ref": "#/$defs/identity" },
+        "adapterClass": { "$ref": "#/$defs/identity" },
+        "aliases": { "type": "array", "maxItems": 1024, "items": { "$ref": "#/$defs/identity" } },
+        "profiles": { "type": "array", "maxItems": 1024, "items": { "$ref": "#/$defs/identity" } },
+        "available": { "type": "boolean" },
+        "priority": { "type": "integer", "minimum": 0, "maximum": 65535 }
+      }
+    },
+    "resolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema", "version", "nodeId", "nodeKind", "requestedProfile",
+        "selectedAdapter", "selectedAdapterClass", "selectedProfile",
+        "fallbackApplied", "rationale"
+      ],
+      "properties": {
+        "schema": { "const": "hsm.company_os.workflow_node_selector.v1" },
+        "version": { "const": 1 },
+        "nodeId": { "$ref": "#/$defs/identity" },
+        "nodeKind": {
+          "enum": ["sequence", "task", "parallel", "loop", "approval", "review", "wait"]
+        },
+        "requestedProfile": { "$ref": "#/$defs/identity" },
+        "selectedAdapter": { "$ref": "#/$defs/identity" },
+        "selectedAdapterClass": { "$ref": "#/$defs/identity" },
+        "selectedProfile": { "$ref": "#/$defs/identity" },
+        "fallbackApplied": { "type": "boolean" },
+        "rationale": { "type": "string", "minLength": 1, "maxLength": 4096 }
+      }
+    }
+  }
+}

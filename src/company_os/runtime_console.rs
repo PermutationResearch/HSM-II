@@ -57,7 +57,7 @@ fn env_present(key: &str) -> bool {
 
 fn optional_lane_status(id: &str) -> (&'static str, &'static str) {
     match id {
-        "native_react" => ("default", "Core Company OS path"),
+        "hsm_native_worker" => ("default", "Core Company OS path"),
         "rlm_repl"
             if env_flag_enabled("HSM_EXECUTOR")
                 || std::env::var("HSM_CONSOLE_CODE_AGENT").ok().as_deref() == Some("rlm_repl") =>
@@ -120,6 +120,11 @@ fn optional_lane_status(id: &str) -> (&'static str, &'static str) {
             "Experimental SGLang/Nemotron lane configured",
         ),
         "sglang" => ("off", "Experimental model lane is disabled"),
+        "vllm" if env_present("HSM_VLLM_BASE_URL") => (
+            "enabled",
+            "vLLM OpenAI-compatible inference lane configured",
+        ),
+        "vllm" => ("off", "Opt-in with HSM_AGENT_CHAT_PROVIDER=vllm"),
         "opencode" if env_flag_enabled("HSM_OPENCODE_ESCALATION") => {
             ("enabled", "OpenCode escalation is active")
         }
@@ -163,7 +168,7 @@ fn optional_lane_status(id: &str) -> (&'static str, &'static str) {
 
 fn optional_lanes_json() -> Vec<Value> {
     [
-        ("native_react", "Native ReAct", "Default worker"),
+        ("hsm_native_worker", "HSM native worker", "Default worker"),
         ("rlm_repl", "RLM REPL", "Optional code executor"),
         ("claude_ax", "Claude/Ax", "Optional sidecar harness"),
         ("openrouter", "OpenRouter", "Optional cloud models"),
@@ -179,6 +184,7 @@ fn optional_lanes_json() -> Vec<Value> {
         ),
         ("harbor", "Harbor", "Optional verifier"),
         ("sglang", "SGLang/Nemotron", "Experimental model lane"),
+        ("vllm", "vLLM", "Cache-aware local inference lane"),
         ("opencode", "OpenCode", "Optional escalation"),
         (
             "asupersync",

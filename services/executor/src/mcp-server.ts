@@ -17,14 +17,20 @@ import {
   parseExecutorHttpResponse,
   type ExecutorToolResultPayload,
 } from './mcp-response.js';
+import { recordVendorMcpEvidence, vendorMcpCorrelationFromEnv } from './mcp-run-evidence.js';
 
 const EXECUTOR_URL = (process.env['HSM_EXECUTOR_URL'] ?? 'http://127.0.0.1:3849').replace(
   /\/$/,
   '',
 );
 const EXECUTOR_CONTROL_TOKEN = process.env['HSM_EXECUTOR_CONTROL_TOKEN']?.trim() ?? '';
+const VENDOR_MCP_CORRELATION = vendorMcpCorrelationFromEnv();
 
-async function callExecutor(path: string, body: unknown): Promise<unknown> {
+async function callExecutor(
+  path: string,
+  body: unknown,
+  mcpTool: 'execute' | 'resume',
+): Promise<ExecutorToolResultPayload> {
   if (!EXECUTOR_CONTROL_TOKEN) {
     throw new Error('HSM_EXECUTOR_CONTROL_TOKEN is not configured');
   }
@@ -37,7 +43,9 @@ async function callExecutor(path: string, body: unknown): Promise<unknown> {
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(120_000), // 2 min max per tool call
   });
-  return parseExecutorHttpResponse(res);
+  const result = await parseExecutorHttpResponse(res) as ExecutorToolResultPayload;
+  await recordVendorMcpEvidence(VENDOR_MCP_CORRELATION, mcpTool, result);
+  return result;
 }
 
 const server = new McpServer({
@@ -71,7 +79,7 @@ On error returns:   { status: "error", error }`,
     timeout: z.number().optional().describe('Timeout in milliseconds (default 30000)'),
   },
   async ({ code, cwd, timeout }) => {
-    const result = await callExecutor('/execute', { code, cwd, timeout }) as ExecutorToolResultPayload;
+    const result = await callExecutor('/execute', { code, cwd, timeout }, 'execute');
     const formatted = formatExecutorToolResult(result);
 
     return {
@@ -103,7 +111,7 @@ waiting_for_interaction result.`,
       executionId,
       action,
       content: content ? JSON.parse(content) : undefined,
-    }) as ExecutorToolResultPayload;
+    }, 'resume');
     const formatted = formatExecutorToolResult(result);
 
     return {

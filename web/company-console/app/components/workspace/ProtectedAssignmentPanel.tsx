@@ -6,119 +6,84 @@ import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { Label } from "@/app/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/app/components/ui/select";
-
-type Grant = {
-  id: string;
-  principal: string;
-  scope: string;
-  action: string;
-  protectedWork: string;
-};
+import { useWorkspace } from "@/app/context/WorkspaceContext";
+import { useDelegations, useGovernanceMutations } from "@/app/lib/governance-admin";
+import {
+  TASK_MUTATION_SCOPE,
+  taskAuthorityDecision,
+} from "@/app/lib/durable-workspace-surfaces";
 
 export function ProtectedAssignmentPanel() {
-  const [principal, setPrincipal] = useState("operator:owner");
-  const [scope, setScope] = useState("company");
-  const [action, setAction] = useState("assign_protected_task");
-  const [protectedWork, setProtectedWork] = useState("production-change");
-  const [grants, setGrants] = useState<Grant[]>([
-    {
-      id: "grant-owner",
-      principal: "operator:owner",
-      scope: "company",
-      action: "assign_protected_task",
-      protectedWork: "production-change",
-    },
-  ]);
-
-  const preview = useMemo(
-    () => ({
-      principal,
-      grant: `${scope}:${action}`,
-      protectedWork,
-      decision: grants.some((grant) => grant.principal === principal && grant.action === action && grant.protectedWork === protectedWork)
-        ? "allowed"
-        : "requires_human",
-    }),
-    [action, grants, principal, protectedWork, scope],
+  const { apiBase, companyId } = useWorkspace();
+  const [grantor, setGrantor] = useState("operator:owner");
+  const [principal, setPrincipal] = useState("");
+  const [expiresInHours, setExpiresInHours] = useState("168");
+  const delegations = useDelegations(apiBase, companyId);
+  const actions = useGovernanceMutations(apiBase, companyId, { principal: grantor.trim() });
+  const taskDelegations = (delegations.data ?? []).filter(
+    (delegation) => delegation.action_scope === TASK_MUTATION_SCOPE,
   );
 
+  const preview = useMemo(() => ({
+    principal: principal.trim() || "unselected",
+    actionScope: TASK_MUTATION_SCOPE,
+    authority: "broad task mutation authority",
+    decision: taskAuthorityDecision(taskDelegations, principal),
+  }), [principal, taskDelegations]);
+
   function addGrant() {
-    setGrants((prev) => [{ id: crypto.randomUUID(), principal, scope, action, protectedWork }, ...prev]);
+    if (!companyId || !grantor.trim() || !principal.trim()) return;
+    actions.grantDelegation.mutate({
+      grantor: grantor.trim(),
+      grantee: principal.trim(),
+      actionScope: TASK_MUTATION_SCOPE,
+      expiresInHours: Math.max(1, Number.parseInt(expiresInHours, 10) || 1),
+    });
   }
+
+  const error = delegations.error ?? actions.grantDelegation.error;
 
   return (
     <div className="space-y-6">
       <div className="space-y-2 border-b border-admin-border pb-4">
         <p className="pc-page-eyebrow">Governance</p>
-        <h1 className="pc-page-title">Protected assignment</h1>
+        <h1 className="pc-page-title">Protected task authority</h1>
         <p className="pc-page-desc">
-          Principal/grant-backed controls for who or what can assign protected work, with explicit preview before a task moves.
+          This durable delegation grants broad task mutation authority. It is not an assignment-only permission or an assignment-topology preview.
         </p>
       </div>
 
+          {!companyId ? <p className="text-sm text-muted-foreground">Select a company to administer protected task authority.</p> : null}
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
         <section className="rounded-xl border border-admin-border bg-card p-4">
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-2">
-              <Label>Principal</Label>
-              <Input value={principal} onChange={(e) => setPrincipal(e.target.value)} />
-            </div>
-            <div className="space-y-2">
-              <Label>Protected work class</Label>
-              <Input value={protectedWork} onChange={(e) => setProtectedWork(e.target.value)} />
-            </div>
-            <div className="space-y-2">
-              <Label>Grant scope</Label>
-              <Select value={scope} onValueChange={setScope}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="company">Company</SelectItem>
-                  <SelectItem value="project">Project</SelectItem>
-                  <SelectItem value="agent">Agent</SelectItem>
-                  <SelectItem value="routine">Routine</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-2">
-              <Label>Action</Label>
-              <Select value={action} onValueChange={setAction}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="assign_protected_task">Assign protected task</SelectItem>
-                  <SelectItem value="release_budgeted_task">Release budgeted task</SelectItem>
-                  <SelectItem value="override_verifier">Override verifier</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+            <div className="space-y-2"><Label>Grantor</Label><Input value={grantor} onChange={(e) => setGrantor(e.target.value)} placeholder="active owner or admin" /></div>
+            <div className="space-y-2"><Label>Task principal</Label><Input value={principal} onChange={(e) => setPrincipal(e.target.value)} placeholder="active agent or binding" /></div>
+            <div className="space-y-2"><Label>Action scope</Label><Input value={TASK_MUTATION_SCOPE} readOnly /></div>
+            <div className="space-y-2"><Label>Expires in hours</Label><Input type="number" min="1" value={expiresInHours} onChange={(e) => setExpiresInHours(e.target.value)} /></div>
           </div>
-          <Button onClick={addGrant} className="mt-4 gap-2">
+          <Button onClick={addGrant} disabled={!companyId || !grantor.trim() || !principal.trim() || actions.grantDelegation.isPending} className="mt-4 gap-2">
             <UserCheck className="size-4" />
-            Add grant
+            {actions.grantDelegation.isPending ? "Granting…" : "Grant task authority"}
           </Button>
+          {error ? <p role="alert" className="mt-3 text-sm text-red-400">{error instanceof Error ? error.message : String(error)}</p> : null}
         </section>
 
         <aside className="space-y-4">
           <div className="rounded-xl border border-admin-border bg-card p-4">
-            <div className="mb-3 flex items-center gap-2">
-              <LockKeyhole className="size-4 text-primary" />
-              <h2 className="text-sm font-semibold">Assignment preview</h2>
-            </div>
+            <div className="mb-3 flex items-center gap-2"><LockKeyhole className="size-4 text-primary" /><h2 className="text-sm font-semibold">Authority preview</h2></div>
             <pre className="overflow-auto rounded-lg bg-muted p-3 text-xs">{JSON.stringify(preview, null, 2)}</pre>
           </div>
           <div className="rounded-xl border border-admin-border bg-card p-4">
-            <div className="mb-3 flex items-center gap-2">
-              <ShieldCheck className="size-4 text-primary" />
-              <h2 className="text-sm font-semibold">Active grants</h2>
-            </div>
+            <div className="mb-3 flex items-center gap-2"><ShieldCheck className="size-4 text-primary" /><h2 className="text-sm font-semibold">Task delegations</h2></div>
             <div className="space-y-2">
-              {grants.map((grant) => (
-                <div key={grant.id} className="rounded-lg border border-admin-border p-3 text-sm">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium">{grant.principal}</span>
-                    <Badge variant="outline">{grant.scope}</Badge>
-                  </div>
-                  <p className="mt-1 text-xs text-muted-foreground">{grant.action} · {grant.protectedWork}</p>
+              {delegations.isLoading ? <p className="text-sm text-muted-foreground">Loading delegation ledger…</p> : null}
+              {!delegations.isLoading && taskDelegations.length === 0 ? <p className="text-sm text-muted-foreground">No durable broad task-authority grants.</p> : null}
+              {taskDelegations.map((delegation) => (
+                <div key={delegation.id} className="rounded-lg border border-admin-border p-3 text-sm">
+                  <div className="flex flex-wrap items-center gap-2"><span className="font-medium">{delegation.grantor} → {delegation.grantee}</span><Badge variant="outline">{delegation.effective ? delegation.status : "ineffective"}</Badge></div>
+                  <p className="mt-1 font-mono text-[10px] text-muted-foreground">{delegation.action_scope}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">Expires {delegation.expires_at ?? "unknown"}</p>
                 </div>
               ))}
             </div>

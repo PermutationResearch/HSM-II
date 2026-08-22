@@ -2,6 +2,8 @@
 
 import { ChevronRight } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { isJsonValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonValue } from "@/app/lib/json-value";
 
 import type { CoAgentRow } from "./CompanyAgentsPanel";
 
@@ -39,13 +41,32 @@ function normalizeSkillRef(raw: string): string {
   return value.replace(/^skills\//i, "").replace(/\/SKILL\.md$/i, "").replace(/\/+$/g, "").trim();
 }
 
-function parsePaperclipSkills(cfg: unknown): string[] {
-  if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return [];
-  const paperclip = (cfg as Record<string, unknown>).paperclip;
-  if (!paperclip || typeof paperclip !== "object" || Array.isArray(paperclip)) return [];
-  const skills = (paperclip as Record<string, unknown>).skills;
+function parsePaperclipSkills(cfg: JsonValue | null | undefined): string[] {
+  if (!isRecordValue(cfg)) return [];
+  const paperclip = isRecordValue(cfg.paperclip) ? cfg.paperclip : null;
+  const skills = paperclip?.skills;
   if (!Array.isArray(skills)) return [];
-  return [...new Set(skills.filter((value): value is string => typeof value === "string").map(normalizeSkillRef).filter(Boolean))];
+  return [...new Set(skills.filter(isStringValue).map(normalizeSkillRef).filter(Boolean))];
+}
+
+function readJsonValue(response: Response): Promise<JsonValue | null> {
+  return response.json().catch(() => null);
+}
+
+function parseSkillTemplate(value: JsonValue): CompanySkillTemplate | null {
+  if (!isRecordValue(value) || !isStringValue(value.id) || !isStringValue(value.slug) || !isStringValue(value.name)) {
+    return null;
+  }
+  return {
+    id: value.id,
+    slug: value.slug,
+    name: value.name,
+    description: isStringValue(value.description) ? value.description : "",
+    body: isStringValue(value.body) ? value.body : "",
+    skill_path: isStringValue(value.skill_path) ? value.skill_path : "",
+    source: isStringValue(value.source) ? value.source : "",
+    updated_at: isStringValue(value.updated_at) ? value.updated_at : "",
+  };
 }
 
 function parseCapabilitiesSkills(capabilities: string | null | undefined): string[] {
@@ -71,12 +92,13 @@ export function CompanyAgentSkillsPanel({ api, companyId, agents, setCoErr, onOp
       setLoading(true);
       try {
         const r = await fetch(`${api}/api/company/companies/${companyId}/skills`);
-        const j = (await r.json()) as { skills?: CompanySkillTemplate[]; error?: string };
+        const payload = await readJsonValue(r);
+        const j = isRecordValue(payload) ? payload : null;
         if (!r.ok) {
-          throw new Error(j.error ?? r.statusText);
+          throw new Error(isStringValue(j?.error) ? j.error : r.statusText);
         }
         if (!cancelled) {
-          setSkills(Array.isArray(j.skills) ? j.skills : []);
+          setSkills(Array.isArray(j?.skills) ? j.skills.map(parseSkillTemplate).filter((skill): skill is CompanySkillTemplate => skill !== null) : []);
         }
       } catch (e) {
         if (!cancelled) {
@@ -102,7 +124,7 @@ export function CompanyAgentSkillsPanel({ api, companyId, agents, setCoErr, onOp
 
   const bindings = useMemo<AgentSkillBinding[]>(() => {
     return agents.map((agent) => {
-      const importedRefs = parsePaperclipSkills(agent.adapter_config);
+      const importedRefs = parsePaperclipSkills(isJsonValue(agent.adapter_config) ? agent.adapter_config : null);
       const fallbackRefs = importedRefs.length === 0 ? parseCapabilitiesSkills(agent.capabilities) : [];
       const refs = importedRefs.length > 0 ? importedRefs : fallbackRefs;
       const matched: CompanySkillTemplate[] = [];

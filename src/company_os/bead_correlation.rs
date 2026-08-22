@@ -177,8 +177,10 @@ pub async fn link_bead_to_task(
     created_by: &str,
 ) -> Result<(BeadCorrelation, bool), CorrelationError> {
     let mut tx = begin_correlation_transaction(pool, company_id).await?;
-    let outcome =
-        link_bead_to_task_tx(&mut tx, company_id, bead_id, task_id, provenance, created_by).await?;
+    let outcome = link_bead_to_task_tx(
+        &mut tx, company_id, bead_id, task_id, provenance, created_by,
+    )
+    .await?;
     tx.commit().await?;
     Ok(outcome)
 }
@@ -755,10 +757,15 @@ async fn post_complete(
     set_tenant_context_tx(&mut tx, company_id)
         .await
         .map_err(|error| correlation_error(CorrelationError::from(error)))?;
-    let (row, stamped) =
-        stamp_completion_tx(&mut tx, company_id, body.bead_id.trim(), body.run_id, &actor)
-            .await
-            .map_err(correlation_error)?;
+    let (row, stamped) = stamp_completion_tx(
+        &mut tx,
+        company_id,
+        body.bead_id.trim(),
+        body.run_id,
+        &actor,
+    )
+    .await
+    .map_err(correlation_error)?;
     tx.commit().await.map_err(internal)?;
     Ok((
         if stamped {

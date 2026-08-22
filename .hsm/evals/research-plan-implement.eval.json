@@ -1,0 +1,14 @@
+{
+  "schema": "hsm.company_os.workflow_recipe_eval.v1",
+  "recipe": "research-plan-implement",
+  "workflowSource": ".hsm/workflows/research-plan-implement.workflow.md",
+  "cases": [
+    {
+      "name": "reviewed plan waits for declared inputs",
+      "inputs": { "question": "what should change", "deliveryGoal": "ship the reviewed change" },
+      "expectedNodeIds": ["research-delivery", "research", "repository-evidence", "external-evidence", "risk-evidence", "plan", "plan-review", "required-inputs", "implement", "validate"],
+      "expectedReceipts": ["research_evidence", "independent_review", "wait_signal", "implementation", "validation"],
+      "refusals": ["implement_before_wait_signal", "success_without_plan_review"]
+    }
+  ]
+}

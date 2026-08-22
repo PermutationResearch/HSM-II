@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 
 /** Proxy [companies.sh](https://companies.sh/) open directory JSON (avoids browser CORS),
@@ -21,6 +22,21 @@ type CatalogItem = {
   founded?: string;
 };
 
+type LocalCompany = { slug: string; display_name: string; hsmii_home?: string };
+
+function isCatalogItem(value: JsonValue): value is CatalogItem {
+  return (
+    isRecordValue(value) &&
+    isStringValue(value.slug) &&
+    isStringValue(value.name) &&
+    isStringValue(value.repo)
+  );
+}
+
+function isLocalCompany(value: JsonValue): value is LocalCompany {
+  return isRecordValue(value) && isStringValue(value.slug) && isStringValue(value.display_name);
+}
+
 export async function GET(req: NextRequest) {
   if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
   /* ── 1. Fetch the public companies.sh directory ── */
@@ -31,7 +47,11 @@ export async function GET(req: NextRequest) {
     });
     if (r.ok) {
       const data = await r.json();
-      catalogItems = Array.isArray(data) ? data : (data as { items?: CatalogItem[] }).items ?? [];
+      catalogItems = Array.isArray(data)
+        ? data.filter(isCatalogItem)
+        : isRecordValue(data) && Array.isArray(data.items)
+          ? data.items.filter(isCatalogItem)
+          : [];
     }
   } catch {
     /* catalog unavailable — continue with local-only */
@@ -43,8 +63,11 @@ export async function GET(req: NextRequest) {
       headers: { Accept: "application/json" },
     });
     if (r.ok) {
-      const data = (await r.json()) as { companies?: { slug: string; display_name: string; hsmii_home?: string }[] };
-      const localCompanies = data.companies ?? [];
+      const data = await r.json();
+      const localCompanies =
+        isRecordValue(data) && Array.isArray(data.companies)
+          ? data.companies.filter(isLocalCompany)
+          : [];
 
       /* Build a set of slugs already in the catalog */
       const existingSlugs = new Set(catalogItems.map((i) => i.slug.toLowerCase()));

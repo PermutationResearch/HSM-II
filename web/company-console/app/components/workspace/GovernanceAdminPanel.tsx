@@ -14,6 +14,8 @@ import {
 } from "@/app/components/workspace/governance-admin-controls";
 import {
   useDelegations,
+  useDelegationExpiryAlerts,
+  useDelegationExpiryWarningWindows,
   useGovernanceMutations,
   useGovernancePolicy,
   usePrincipalTokens,
@@ -60,6 +62,8 @@ export function GovernanceAdminPanel() {
   const policy = useGovernancePolicy(apiBase, companyId);
   const tokens = usePrincipalTokens(apiBase, companyId);
   const delegations = useDelegations(apiBase, companyId);
+  const expiryAlerts = useDelegationExpiryAlerts(apiBase, companyId);
+  const warningWindows = useDelegationExpiryWarningWindows(apiBase, companyId);
   const [adminPrincipal, setAdminPrincipal] = useState("");
   const [adminToken, setAdminToken] = useState("");
   const actions = useGovernanceMutations(apiBase, companyId, { principal: adminPrincipal.trim() });
@@ -74,6 +78,7 @@ export function GovernanceAdminPanel() {
   const [grantee, setGrantee] = useState("");
   const [scope, setScope] = useState(SCOPES[0]);
   const [delegationHours, setDelegationHours] = useState("168");
+  const [warningHours, setWarningHours] = useState("24");
   const [revealedToken, setRevealedToken] = useState<{ token: string; principal: string } | null>(null);
 
   useEffect(() => {
@@ -124,6 +129,16 @@ export function GovernanceAdminPanel() {
       ? "Principal token required because a usable owner/admin credential already exists."
       : null;
   const bootstrapMismatch = activeTokenCount === 0 && principal.trim() !== adminPrincipal.trim();
+  const policyOptions: ReadonlyArray<readonly [
+    string,
+    string,
+    boolean,
+    (value: boolean) => void,
+    string | undefined,
+  ]> = [
+    ["Enforce scoped delegation", "Reject work-package actions without a matching active grant.", enforceDelegation, setEnforceDelegation, policy.data?.delegation_source],
+    ["Require principal tokens", "Reject shared-bearer actions that do not identify an authenticated principal.", requireToken, setRequireToken, policy.data?.principal_token_source],
+  ];
   const installPrincipalSessionToken = async (principalToken: string) => {
     setPrincipalSessionError(null);
     const response = await fetch("/api/governance-session", {
@@ -132,6 +147,7 @@ export function GovernanceAdminPanel() {
       body: JSON.stringify({ principalToken, companyId }),
     });
     if (!response.ok) {
+      // SAFETY: the governance-session route returns the documented optional string error on a rejected session activation.
       const body = await response.json().catch(() => ({})) as { error?: string };
       setPrincipalSessionError(body.error ?? "Could not activate principal session");
       return;
@@ -174,17 +190,34 @@ export function GovernanceAdminPanel() {
           {principalSessionError ? <p role="alert" className="text-xs text-red-400 sm:col-span-2">{principalSessionError}</p> : null}
         </div>
       </section>
+      <section aria-labelledby="delegation-expiry-alerts-heading" className="grid gap-6 lg:grid-cols-[15rem_1fr]">
+        <div><LockKeyhole className="mb-3 size-5 text-primary" aria-hidden /><h2 id="delegation-expiry-alerts-heading" className="font-semibold">Expiry warnings</h2><p className="mt-2 text-xs leading-5 text-muted-foreground">Append-only warnings emitted by the supervised delegation sweep.</p></div>
+        <div className="border border-[color:var(--apple-separator)] px-4">
+          {expiryAlerts.isLoading ? <p className="py-5 text-sm text-muted-foreground">Loading expiry warnings…</p> : null}
+          {!expiryAlerts.isLoading && !(expiryAlerts.data?.length) ? <p className="py-5 text-sm text-muted-foreground">No approaching delegation expiries.</p> : null}
+          {(expiryAlerts.data ?? []).map((alert) => <div key={alert.id} className="grid gap-1 border-b border-[color:var(--apple-separator)] py-4 last:border-b-0"><div className="flex flex-wrap items-center gap-2 text-sm"><span className="font-medium">{alert.grantor} → {alert.grantee}</span><span className={alert.actionable ? "text-amber-300" : "text-muted-foreground"}>{alert.actionable ? "expires soon" : "historical / no longer actionable"}</span></div><p className="font-mono text-[10px] text-muted-foreground">{alert.action_scope} · {alert.remaining_seconds}s remaining at {dateLabel(alert.as_of)} · expires {dateLabel(alert.expires_at)}</p></div>)}
+          {expiryAlerts.hasNextPage ? <Button type="button" variant="outline" className="my-4" disabled={expiryAlerts.isFetchingNextPage} onClick={() => void expiryAlerts.fetchNextPage()}>{expiryAlerts.isFetchingNextPage ? "Loading…" : "Load more warnings"}</Button> : null}
+        </div>
+      </section>
+      <section aria-labelledby="delegation-expiry-warning-windows-heading" className="grid gap-6 lg:grid-cols-[15rem_1fr]">
+        <div><LockKeyhole className="mb-3 size-5 text-primary" aria-hidden /><h2 id="delegation-expiry-warning-windows-heading" className="font-semibold">Warning windows</h2><p className="mt-2 text-xs leading-5 text-muted-foreground">Owner/admin-controlled thresholds used by the supervised expiry sweep. The default is 24 hours.</p></div>
+        <div className="space-y-4">
+          <form className="grid gap-3 sm:grid-cols-[10rem_auto]" onSubmit={(event) => { event.preventDefault(); actions.updateDelegationExpiryWarningWindow.mutate({ thresholdSeconds: Math.max(1, Number.parseInt(warningHours, 10) || 24) * 3600, enabled: true }); }}>
+            <div><Label htmlFor="warning-hours">Hours before expiry</Label><Input id="warning-hours" type="number" min="1" max="720" value={warningHours} onChange={(e) => setWarningHours(e.target.value)} /></div>
+            <Button className="self-end" type="submit" disabled={actions.updateDelegationExpiryWarningWindow.isPending || authorityBlocked}>Add warning window</Button>
+          </form>
+          <ErrorLine error={warningWindows.error ?? actions.updateDelegationExpiryWarningWindow.error} />
+          <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">{(warningWindows.data?.windows ?? []).map((window) => <span key={window.threshold_seconds} className="inline-flex items-center gap-2 border border-[color:var(--apple-separator)] px-2 py-1">{Math.round(window.threshold_seconds / 3600)}h {window.threshold_seconds === 86400 ? <span className="text-emerald-300">default</span> : <button type="button" className="text-amber-300" disabled={actions.updateDelegationExpiryWarningWindow.isPending || authorityBlocked} onClick={() => actions.updateDelegationExpiryWarningWindow.mutate({ thresholdSeconds: window.threshold_seconds, enabled: false })}>Remove</button>}</span>)}</div>
+        </div>
+      </section>
 
       <section aria-labelledby="policy-heading" className="grid gap-6 border-b border-[color:var(--apple-separator)] pb-10 lg:grid-cols-[15rem_1fr]">
         <div><LockKeyhole className="mb-3 size-5 text-primary" aria-hidden /><h2 id="policy-heading" className="font-semibold">Enforcement policy</h2><p className="mt-2 text-xs leading-5 text-muted-foreground">Changes are governed actions and apply to this company.</p></div>
         <div className="space-y-5">
-          {[
-            ["Enforce scoped delegation", "Reject work-package actions without a matching active grant.", enforceDelegation, setEnforceDelegation, policy.data?.delegation_source],
-            ["Require principal tokens", "Reject shared-bearer actions that do not identify an authenticated principal.", requireToken, setRequireToken, policy.data?.principal_token_source],
-          ].map(([label, detail, checked, setter, source]) => (
+          {policyOptions.map(([label, detail, checked, setter, source]) => (
             <label key={String(label)} className="flex cursor-pointer items-start justify-between gap-5 border-b border-[color:var(--apple-sidebar-border)] pb-4 last:border-0">
               <span><span className="block text-sm font-medium">{String(label)}</span><span className="mt-1 block text-xs leading-5 text-muted-foreground">{String(detail)}</span><span className="mt-1 block font-mono text-[10px] text-muted-foreground">Effective source: {String(source ?? "default")}</span></span>
-              <input type="checkbox" className="mt-1 size-4 accent-primary" checked={Boolean(checked)} onChange={(event) => { setPolicyDirty(true); (setter as (value: boolean) => void)(event.target.checked); }} />
+              <input type="checkbox" className="mt-1 size-4 accent-primary" checked={checked} onChange={(event) => { setPolicyDirty(true); setter(event.target.checked); }} />
             </label>
           ))}
           {policy.isLoading ? <p className="text-xs text-muted-foreground">Loading policy…</p> : null}

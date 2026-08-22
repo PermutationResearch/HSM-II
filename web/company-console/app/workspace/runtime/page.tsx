@@ -8,9 +8,10 @@ import { RuntimeDashboardPanel } from "@/app/components/console/RuntimeDashboard
 export default function WorkspaceRuntimePage() {
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-[22px] font-semibold tracking-tight text-white">System health</h1>
-        <p className="mt-1 text-[13px] text-[#636366]">
+      <div className="border-b border-border pb-4">
+        <p className="pc-page-eyebrow">Spend &amp; system</p>
+        <h1 className="pc-page-title">System health</h1>
+        <p className="pc-page-desc">
           Local services, queues, and recent errors for operators who need to diagnose the stack.
         </p>
       </div>

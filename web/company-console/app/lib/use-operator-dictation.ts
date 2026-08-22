@@ -1,12 +1,41 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isBooleanValue, isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
 
 type DictationResult = {
   transcript: string;
   rawTranscript?: string;
   cleaned?: boolean;
   sttProvider?: string;
+};
+
+type DictationResponse = {
+  transcript?: string;
+  rawTranscript?: string;
+  cleaned?: boolean;
+  sttProvider?: string;
+  error?: string;
+};
+
+function parseDictationResponse(value: JsonValue): DictationResponse {
+  if (!isRecordValue(value)) return {};
+  return {
+    transcript: isStringValue(value.transcript) ? value.transcript : undefined,
+    rawTranscript: isStringValue(value.rawTranscript) ? value.rawTranscript : undefined,
+    cleaned: isBooleanValue(value.cleaned) ? value.cleaned : undefined,
+    sttProvider: isStringValue(value.sttProvider) ? value.sttProvider : undefined,
+    error: isStringValue(value.error) ? value.error : undefined,
+  };
+}
+
+type DictationJsonRequest = {
+  companyId: string;
+  transcript: string;
+  persona?: string;
+  taskTitle?: string;
+  context?: string;
+  destination: string;
 };
 
 /** Minimal Web Speech API surface (DOM lib types vary by TS target). */
@@ -44,11 +73,12 @@ type UseOperatorDictationOptions = {
 };
 
 function speechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null {
-  if (typeof window === "undefined") return null;
-  const w = window as Window & {
+  // SAFETY: the browser speech constructors are optional vendor extensions absent from lib.dom.
+  const w = globalThis.window as (Window & {
     SpeechRecognition?: new () => BrowserSpeechRecognition;
     webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
-  };
+  }) | undefined;
+  if (!w) return null;
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
@@ -70,7 +100,7 @@ export function useOperatorDictation(options: UseOperatorDictationOptions) {
   );
 
   const postDictation = useCallback(
-    async (body: FormData | Record<string, unknown>): Promise<DictationResult | null> => {
+    async (body: FormData | DictationJsonRequest): Promise<DictationResult | null> => {
       const init: RequestInit =
         body instanceof FormData
           ? { method: "POST", body }
@@ -81,11 +111,11 @@ export function useOperatorDictation(options: UseOperatorDictationOptions) {
             };
 
       const res = await fetch("/api/operator-dictation", init);
-      const json = (await res.json().catch(() => ({}))) as DictationResult & { error?: string };
+      const json = parseDictationResponse(await res.json().catch(() => ({})));
       if (!res.ok) {
         throw new Error(json.error ?? `Dictation failed (${res.status})`);
       }
-      return json;
+      return json.transcript ? { ...json, transcript: json.transcript } : null;
     },
     [],
   );

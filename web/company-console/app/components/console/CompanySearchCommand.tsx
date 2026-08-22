@@ -10,6 +10,7 @@ import {
   FolderKanban,
   GitBranch,
   Landmark,
+  MessageSquare,
   Network,
   PlugZap,
   Search,
@@ -33,24 +34,27 @@ import { cn } from "@/app/lib/utils";
 
 const RECENT_SEARCHES_KEY = "company-os-recent-searches";
 
-const KIND_ICON: Record<CompanySearchKind, LucideIcon> = {
+const KIND_ICON = {
   task: FolderKanban,
   agent: Bot,
   project: GitBranch,
   goal: Sparkles,
   memory: Network,
   workspace_file: FileText,
+  document: FileText,
   agent_run: Activity,
   activity: Clock,
+  comment: MessageSquare,
   connector: PlugZap,
   route: Search,
   recent: Clock,
-};
+} satisfies Record<CompanySearchKind, LucideIcon>;
 
 function readRecentSearches(): string[] {
-  if (typeof window === "undefined") return [];
+  const storage = globalThis.window?.localStorage;
+  if (!storage) return [];
   try {
-    const parsed = JSON.parse(window.localStorage.getItem(RECENT_SEARCHES_KEY) ?? "[]");
+    const parsed = JSON.parse(storage.getItem(RECENT_SEARCHES_KEY) ?? "[]");
     return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string").slice(0, 6) : [];
   } catch {
     return [];
@@ -59,9 +63,10 @@ function readRecentSearches(): string[] {
 
 function writeRecentSearch(query: string) {
   const q = query.trim();
-  if (!q || typeof window === "undefined") return;
+  const storage = globalThis.window?.localStorage;
+  if (!q || !storage) return;
   const next = [q, ...readRecentSearches().filter((item) => item.toLowerCase() !== q.toLowerCase())].slice(0, 6);
-  window.localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next));
+  storage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next));
 }
 
 function resultSubtitle(result: CompanySearchResult): string {
@@ -88,9 +93,10 @@ export function CompanySearchCommand({ open, onOpenChange }: { open: boolean; on
       try {
         const params = new URLSearchParams({ companyId, q: query, limit: "30" });
         const res = await fetch(`/api/company-search?${params.toString()}`, { signal: controller.signal });
+        // SAFETY: the company-search route owns the optional results array consumed by this command palette.
         const json = (await res.json().catch(() => ({}))) as { results?: CompanySearchResult[] };
         setResults(Array.isArray(json.results) ? json.results : []);
-      } catch (error) {
+      } catch {
         if (!controller.signal.aborted) setResults([]);
       } finally {
         if (!controller.signal.aborted) setLoading(false);

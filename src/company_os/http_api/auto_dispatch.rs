@@ -129,8 +129,13 @@ pub(super) async fn claim_auto_dispatch(
                  )
                RETURNING id, company_id
            ), created_run AS (
-               INSERT INTO agent_runs(company_id, task_id, external_system, status)
-               SELECT company_id, id, 'hsm_auto', 'running' FROM claimed
+               INSERT INTO agent_runs(company_id, task_id, external_system, status, meta)
+               SELECT company_id, id, 'hsm_auto', 'running',
+                      jsonb_build_object(
+                          'runtime_composition_schema', $4::text,
+                          'runtime_composition_digest', $5::text
+                      )
+               FROM claimed
                RETURNING id, company_id, task_id
            )
            INSERT INTO governance_events
@@ -145,6 +150,8 @@ pub(super) async fn claim_auto_dispatch(
         .bind(task_id)
         .bind(company_id)
         .bind(&requested_agent)
+        .bind(crate::company_os::runtime_composition::SCHEMA)
+        .bind(crate::company_os::runtime_composition::current().digest)
         .fetch_optional(&mut *tx)
         .await?;
     let Some(run_id) = run_id else {

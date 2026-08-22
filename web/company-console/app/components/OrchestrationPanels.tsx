@@ -1,6 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import {
+  isJsonNumber,
+  isJsonObject,
+  isJsonString,
+  type JsonObject,
+  type JsonValue,
+} from "@/app/lib/json-value";
 import { Panel } from "./Panel";
 import { StatusChip } from "./StatusChip";
 
@@ -63,6 +70,101 @@ type GoLiveItem = {
   completed_by?: string | null;
 };
 
+async function responseObject(response: Response): Promise<JsonObject> {
+  const payload: JsonValue = await response.json().catch(() => ({}));
+  return isJsonObject(payload) ? payload : {};
+}
+
+function responseError(payload: JsonObject, fallback: string): string {
+  return isJsonString(payload.error) ? payload.error : fallback;
+}
+
+function optionalText(value: JsonValue | undefined): string | null | undefined {
+  return value === null || value === undefined || isJsonString(value) ? value : undefined;
+}
+
+function parseRows<Row>(
+  value: JsonValue | undefined,
+  parse: (item: JsonValue) => Row | null,
+): Row[] {
+  return Array.isArray(value)
+    ? value.map(parse).filter((item): item is Row => item !== null)
+    : [];
+}
+
+function parseSpawnRule(value: JsonValue): SpawnRule | null {
+  if (!isJsonObject(value) || !isJsonString(value.id) || !isJsonString(value.trigger_state)) return null;
+  if (!isJsonNumber(value.max_subtasks) || !isJsonString(value.subagent_persona)) return null;
+  return {
+    id: value.id,
+    trigger_state: value.trigger_state,
+    title_pattern: optionalText(value.title_pattern),
+    owner_persona: optionalText(value.owner_persona),
+    max_subtasks: value.max_subtasks,
+    subagent_persona: value.subagent_persona,
+    active: value.active === true,
+  };
+}
+
+function parseHandoff(value: JsonValue): Handoff | null {
+  if (!isJsonObject(value)) return null;
+  const { id, task_id: taskId, from_agent: fromAgent, to_agent: toAgent, status, created_at: createdAt } = value;
+  if (!isJsonString(id) || !isJsonString(taskId) || !isJsonString(fromAgent)) return null;
+  if (!isJsonString(toAgent) || !isJsonString(status) || !isJsonString(createdAt)) return null;
+  return {
+    id,
+    task_id: taskId,
+    from_agent: fromAgent,
+    to_agent: toAgent,
+    status,
+    notes: optionalText(value.notes),
+    created_at: createdAt,
+  };
+}
+
+function parseImprovementRun(value: JsonValue): ImprovementRun | null {
+  if (!isJsonObject(value)) return null;
+  const { id, title, scope, status, created_at: createdAt } = value;
+  if (!isJsonString(id) || !isJsonString(title) || !isJsonString(scope)) return null;
+  if (!isJsonString(status) || !isJsonString(createdAt)) return null;
+  return {
+    id,
+    title,
+    scope,
+    status,
+    decision_reason: optionalText(value.decision_reason),
+    created_at: createdAt,
+  };
+}
+
+function parseContractVersion(value: JsonValue): ContractVersion | null {
+  if (!isJsonObject(value)) return null;
+  const { id, contract_id: contractId, version, status } = value;
+  if (!isJsonString(id) || !isJsonString(contractId) || !isJsonString(version) || !isJsonString(status)) return null;
+  return { id, contract_id: contractId, version, status };
+}
+
+function parseConnectorPreset(value: JsonValue): ConnectorPreset | null {
+  if (!isJsonObject(value)) return null;
+  const { id, vertical, connector_provider: connectorProvider } = value;
+  if (!isJsonString(id) || !isJsonString(vertical) || !isJsonString(connectorProvider)) return null;
+  return { id, vertical, connector_provider: connectorProvider };
+}
+
+function parseGoLiveItem(value: JsonValue): GoLiveItem | null {
+  if (!isJsonObject(value)) return null;
+  const { id, item_key: itemKey, item_label: itemLabel } = value;
+  if (!isJsonString(id) || !isJsonString(itemKey) || !isJsonString(itemLabel)) return null;
+  return {
+    id,
+    item_key: itemKey,
+    item_label: itemLabel,
+    required: value.required === true,
+    completed: value.completed === true,
+    completed_by: optionalText(value.completed_by),
+  };
+}
+
 export function OrchestrationPanels({
   api,
   companyId,
@@ -120,18 +222,18 @@ export function OrchestrationPanels({
 
   async function loadRules() {
     const r = await fetch(`${api}/api/company/companies/${companyId}/spawn-rules`);
-    const j = (await r.json()) as { rules?: SpawnRule[]; error?: string };
-    if (!r.ok) throw new Error(j.error ?? `spawn-rules ${r.status}`);
-    setRules(j.rules ?? []);
+    const j = await responseObject(r);
+    if (!r.ok) throw new Error(responseError(j, `spawn-rules ${r.status}`));
+    setRules(parseRows(j.rules, parseSpawnRule));
   }
 
   async function loadHandoffs() {
     const all = await Promise.all(
       tasks.map(async (t) => {
         const r = await fetch(`${api}/api/company/companies/${companyId}/tasks/${t.id}/handoffs`);
-        const j = (await r.json()) as { handoffs?: Handoff[]; error?: string };
-        if (!r.ok) throw new Error(j.error ?? `handoffs ${r.status}`);
-        return j.handoffs ?? [];
+        const j = await responseObject(r);
+        if (!r.ok) throw new Error(responseError(j, `handoffs ${r.status}`));
+        return parseRows(j.handoffs, parseHandoff);
       })
     );
     setHandoffs(all.flat().filter((h) => h.status === "pending_review"));
@@ -139,30 +241,30 @@ export function OrchestrationPanels({
 
   async function loadRuns() {
     const r = await fetch(`${api}/api/company/companies/${companyId}/improvement-runs`);
-    const j = (await r.json()) as { runs?: ImprovementRun[]; error?: string };
-    if (!r.ok) throw new Error(j.error ?? `improvement-runs ${r.status}`);
-    setRuns(j.runs ?? []);
+    const j = await responseObject(r);
+    if (!r.ok) throw new Error(responseError(j, `improvement-runs ${r.status}`));
+    setRuns(parseRows(j.runs, parseImprovementRun));
   }
 
   async function loadContractVersions() {
     const r = await fetch(`${api}/api/company/contracts/versions`);
-    const j = (await r.json()) as { versions?: ContractVersion[]; error?: string };
-    if (!r.ok) throw new Error(j.error ?? `contracts/versions ${r.status}`);
-    setContractVersions(j.versions ?? []);
+    const j = await responseObject(r);
+    if (!r.ok) throw new Error(responseError(j, `contracts/versions ${r.status}`));
+    setContractVersions(parseRows(j.versions, parseContractVersion));
   }
 
   async function loadConnectorPresets() {
     const r = await fetch(`${api}/api/company/connectors/presets`);
-    const j = (await r.json()) as { presets?: ConnectorPreset[]; error?: string };
-    if (!r.ok) throw new Error(j.error ?? `connectors/presets ${r.status}`);
-    setConnectorPresets(j.presets ?? []);
+    const j = await responseObject(r);
+    if (!r.ok) throw new Error(responseError(j, `connectors/presets ${r.status}`));
+    setConnectorPresets(parseRows(j.presets, parseConnectorPreset));
   }
 
   async function loadGoLive() {
     const r = await fetch(`${api}/api/company/companies/${companyId}/go-live-checklist`);
-    const j = (await r.json()) as { checklist?: GoLiveItem[]; error?: string };
-    if (!r.ok) throw new Error(j.error ?? `go-live-checklist ${r.status}`);
-    setGoLive(j.checklist ?? []);
+    const j = await responseObject(r);
+    if (!r.ok) throw new Error(responseError(j, `go-live-checklist ${r.status}`));
+    setGoLive(parseRows(j.checklist, parseGoLiveItem));
   }
 
   async function refreshAll() {
@@ -210,8 +312,8 @@ export function OrchestrationPanels({
                       body: JSON.stringify({ actor: "admin_ui" }),
                     }
                   );
-                  const j = await r.json();
-                  if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                  const j = await responseObject(r);
+                  if (!r.ok) throw new Error(responseError(j, r.statusText));
                   await loadCompanyOs();
                   await refreshAll();
                 } catch (e) {
@@ -257,8 +359,8 @@ export function OrchestrationPanels({
                     review_contract: { reviewer_role: "admin", checks: ["quality", "risk"] },
                   }),
                 });
-                const j = await r.json();
-                if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                const j = await responseObject(r);
+                if (!r.ok) throw new Error(responseError(j, r.statusText));
                 setRulePattern("");
                 setRuleOwner("");
                 await refreshAll();
@@ -311,8 +413,8 @@ export function OrchestrationPanels({
                           notes: handoffNotes[h.id] ?? "",
                         }),
                       });
-                      const j = await r.json();
-                      if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                      const j = await responseObject(r);
+                      if (!r.ok) throw new Error(responseError(j, r.statusText));
                       await refreshAll();
                     } catch (e) {
                       setCoErr(e instanceof Error ? e.message : String(e));
@@ -336,8 +438,8 @@ export function OrchestrationPanels({
                           notes: handoffNotes[h.id] ?? "",
                         }),
                       });
-                      const j = await r.json();
-                      if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                      const j = await responseObject(r);
+                      if (!r.ok) throw new Error(responseError(j, r.statusText));
                       await refreshAll();
                     } catch (e) {
                       setCoErr(e instanceof Error ? e.message : String(e));
@@ -372,8 +474,8 @@ export function OrchestrationPanels({
                     gate_contract: { min_eval_samples: 20, max_regression_pct: 3 },
                   }),
                 });
-                const j = await r.json();
-                if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                const j = await responseObject(r);
+                if (!r.ok) throw new Error(responseError(j, r.statusText));
                 setRunTitle("");
                 setRunScope("");
                 await refreshAll();
@@ -404,8 +506,8 @@ export function OrchestrationPanels({
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ decision: "promote", actor: "admin_ui", reason: "meets gates" }),
                       });
-                      const j = await res.json();
-                      if (!res.ok) throw new Error((j as { error?: string }).error ?? res.statusText);
+                      const j = await responseObject(res);
+                      if (!res.ok) throw new Error(responseError(j, res.statusText));
                       await refreshAll();
                     } catch (e) {
                       setCoErr(e instanceof Error ? e.message : String(e));
@@ -425,8 +527,8 @@ export function OrchestrationPanels({
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ decision: "revert", actor: "admin_ui", reason: "regression risk" }),
                       });
-                      const j = await res.json();
-                      if (!res.ok) throw new Error((j as { error?: string }).error ?? res.statusText);
+                      const j = await responseObject(res);
+                      if (!res.ok) throw new Error(responseError(j, res.statusText));
                       await refreshAll();
                     } catch (e) {
                       setCoErr(e instanceof Error ? e.message : String(e));
@@ -472,9 +574,9 @@ export function OrchestrationPanels({
                     transcript: diagTranscript,
                   }),
                 });
-                const j = (await r.json()) as { unsatisfied_required_gates?: string[]; error?: string };
-                if (!r.ok) throw new Error(j.error ?? r.statusText);
-                setDiagMissing(j.unsatisfied_required_gates ?? []);
+                const j = await responseObject(r);
+                if (!r.ok) throw new Error(responseError(j, r.statusText));
+                setDiagMissing(Array.isArray(j.unsatisfied_required_gates) ? j.unsatisfied_required_gates.filter(isJsonString) : []);
               } catch (e) {
                 setCoErr(e instanceof Error ? e.message : String(e));
               }
@@ -519,8 +621,8 @@ export function OrchestrationPanels({
                     schema: {},
                   }),
                 });
-                const j = await r.json();
-                if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                const j = await responseObject(r);
+                if (!r.ok) throw new Error(responseError(j, r.statusText));
                 setNewContractId("");
                 await loadContractVersions();
               } catch (e) {
@@ -547,8 +649,8 @@ export function OrchestrationPanels({
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ status: "deprecated" }),
                       });
-                      const j = await r.json();
-                      if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                      const j = await responseObject(r);
+                      if (!r.ok) throw new Error(responseError(j, r.statusText));
                       await loadContractVersions();
                     } catch (e) {
                       setCoErr(e instanceof Error ? e.message : String(e));
@@ -568,8 +670,8 @@ export function OrchestrationPanels({
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ status: "sunset" }),
                       });
-                      const j = await r.json();
-                      if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                      const j = await responseObject(r);
+                      if (!r.ok) throw new Error(responseError(j, r.statusText));
                       await loadContractVersions();
                     } catch (e) {
                       setCoErr(e instanceof Error ? e.message : String(e));
@@ -604,8 +706,8 @@ export function OrchestrationPanels({
                     blocked_actions: ["delete_all"],
                   }),
                 });
-                const j = await r.json();
-                if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                const j = await responseObject(r);
+                if (!r.ok) throw new Error(responseError(j, r.statusText));
                 await loadConnectorPresets();
               } catch (e) {
                 setCoErr(e instanceof Error ? e.message : String(e));
@@ -646,8 +748,8 @@ export function OrchestrationPanels({
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({ vertical: seedVertical, actor: "admin_ui" }),
                 });
-                const j = await r.json();
-                if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                const j = await responseObject(r);
+                if (!r.ok) throw new Error(responseError(j, r.statusText));
                 await loadGoLive();
               } catch (e) {
                 setCoErr(e instanceof Error ? e.message : String(e));
@@ -685,8 +787,8 @@ export function OrchestrationPanels({
                     required: true,
                   }),
                 });
-                const j = await r.json();
-                if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                const j = await responseObject(r);
+                if (!r.ok) throw new Error(responseError(j, r.statusText));
                 setGoLiveKey("");
                 setGoLiveLabel("");
                 await loadGoLive();
@@ -718,8 +820,8 @@ export function OrchestrationPanels({
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ actor: "admin_ui" }),
                       });
-                      const j = await r.json();
-                      if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                      const j = await responseObject(r);
+                      if (!r.ok) throw new Error(responseError(j, r.statusText));
                       await loadGoLive();
                     } catch (e) {
                       setCoErr(e instanceof Error ? e.message : String(e));
@@ -737,4 +839,3 @@ export function OrchestrationPanels({
     </div>
   );
 }
-

@@ -279,6 +279,10 @@ impl Default for BashTool {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::items_after_test_module,
+    reason = "bash result-contract tests stay beside formatting helpers while additional tool implementations follow"
+)]
 mod bash_tool_tests {
     use super::{BashTool, FindTool, GrepTool};
 

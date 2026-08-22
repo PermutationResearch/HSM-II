@@ -2,15 +2,9 @@ import fs from "fs";
 import path from "path";
 import { NextRequest, NextResponse } from "next/server";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 export const runtime = "nodejs";
-
-type Body = {
-  title?: string;
-  summary?: string;
-  contact?: string;
-  link?: string;
-};
 
 /**
  * When HSM_COMPANY_PACK_SUBMISSIONS_DIR is set, appends one JSON line per idea for operators to review.
@@ -19,14 +13,15 @@ type Body = {
 export async function POST(req: NextRequest) {
   if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
   try {
-    const body = (await req.json()) as Body;
-    const title = typeof body.title === "string" ? body.title.trim() : "";
-    const summary = typeof body.summary === "string" ? body.summary.trim() : "";
+    const raw = await req.json();
+    const body = isRecordValue(raw) ? raw : {};
+    const title = isStringValue(body.title) ? body.title.trim() : "";
+    const summary = isStringValue(body.summary) ? body.summary.trim() : "";
     if (!title || !summary) {
       return NextResponse.json({ error: "Title and summary are required." }, { status: 400 });
     }
-    const contact = typeof body.contact === "string" ? body.contact.trim() : "";
-    const link = typeof body.link === "string" ? body.link.trim() : "";
+    const contact = isStringValue(body.contact) ? body.contact.trim() : "";
+    const link = isStringValue(body.link) ? body.link.trim() : "";
 
     const dir = process.env.HSM_COMPANY_PACK_SUBMISSIONS_DIR?.trim();
     if (!dir) {

@@ -9,6 +9,18 @@ async fn write_pending_lane_trace(
     task_id: Uuid,
     run_id: Uuid,
 ) -> Uuid {
+    let skill_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_skills(
+               company_id, slug, name, description, body, skill_path, source
+           ) VALUES ($1, 'settlement-derived-skill', 'Settlement derived skill',
+                     'fixture skill', 'Use the captured settlement evidence.',
+                     'tests/settlement-derived-skill/SKILL.md', 'test')
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .expect("seed trace snapshot skill");
     let mut writer = TraceWriter::new(
         pool.clone(),
         company_id,
@@ -18,7 +30,10 @@ async fn write_pending_lane_trace(
         "derive only after exact settlement",
         json!({"source":"settlement-derivation-test"}),
         Some(SkillSnapshotAtRun {
+            skill_id,
             slug: "settlement-derived-skill".into(),
+            version: "test-v1".into(),
+            content_sha256: "test-content-sha256".into(),
             body_hash: "snapshot-body-hash".into(),
             body_excerpt: "snapshot body excerpt".into(),
         }),

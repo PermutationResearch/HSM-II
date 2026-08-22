@@ -8,14 +8,14 @@
 
 use chrono::Utc;
 use hsm_api_contract::extension::{CapabilityToken, ExtensionEffect, ExtensionResourceScope};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
 use sqlx::types::Json as SqlxJson;
+use sqlx::PgPool;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-use super::extension_host::{CapabilityRequest, HostPolicy, admit_request, cap_response};
+use super::extension_host::{admit_request, cap_response, CapabilityRequest, HostPolicy};
 use crate::tools::{ToolCall, ToolRegistry};
 
 const TOOL_CAPABILITY: &str = "tool:invoke";
@@ -35,6 +35,7 @@ pub enum ExtensionDispatchError {
     Db(sqlx::Error),
     Artifact(super::extension_artifacts::ExtensionArtifactError),
     Effect(super::extension_effects::ExtensionEffectError),
+    Policy(super::extension_policy::ExtensionPolicyProjectionError),
     State(super::extension_state::ExtensionStateError),
     Refused(String),
     Unsupported(String),
@@ -48,6 +49,7 @@ impl std::fmt::Display for ExtensionDispatchError {
             Self::Db(error) => write!(f, "extension dispatch database error: {error}"),
             Self::Artifact(error) => write!(f, "extension artifact dispatch failed: {error}"),
             Self::Effect(error) => write!(f, "extension effect dispatch failed: {error}"),
+            Self::Policy(error) => write!(f, "extension policy dispatch failed: {error}"),
             Self::State(error) => write!(f, "extension state dispatch failed: {error}"),
             Self::Refused(reason) => write!(f, "extension dispatch refused: {reason}"),
             Self::Unsupported(capability) => {
@@ -91,6 +93,22 @@ impl From<super::extension_effects::ExtensionEffectError> for ExtensionDispatchE
     }
 }
 
+impl From<super::extension_policy::ExtensionPolicyProjectionError> for ExtensionDispatchError {
+    fn from(error: super::extension_policy::ExtensionPolicyProjectionError) -> Self {
+        match error {
+            super::extension_policy::ExtensionPolicyProjectionError::Db(error) => Self::Db(error),
+            super::extension_policy::ExtensionPolicyProjectionError::ApprovalRequired(required) => {
+                Self::Policy(
+                    super::extension_policy::ExtensionPolicyProjectionError::ApprovalRequired(
+                        required,
+                    ),
+                )
+            }
+            other => Self::Policy(other),
+        }
+    }
+}
+
 impl From<super::extension_state::ExtensionStateError> for ExtensionDispatchError {
     fn from(error: super::extension_state::ExtensionStateError) -> Self {
         match error {
@@ -100,26 +118,30 @@ impl From<super::extension_state::ExtensionStateError> for ExtensionDispatchErro
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExtensionToolDispatch {
     pub success: bool,
     pub response: String,
     pub truncated: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExtensionHttpDispatch {
     pub status: u16,
     pub response: String,
     pub truncated: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExtensionGovernanceDispatch {
     pub event_id: Uuid,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExtensionSessionDispatch {
     pub response: String,
     pub truncated: bool,
@@ -1679,13 +1701,15 @@ pub async fn dispatch_effect_prepare_with_token(
     context: super::extension_trust::CapabilityTokenContext,
     extension_row_id: Uuid,
     token: &CapabilityToken,
+    policy_authorization_id: Uuid,
     effect: ExtensionEffect,
 ) -> Result<super::extension_effects::ExtensionEffectOperation, ExtensionDispatchError> {
-    super::extension_effects::prepare_effect_operation(
+    super::extension_effects::prepare_effect_operation_with_authorization(
         pool,
         context,
         extension_row_id,
         token,
+        policy_authorization_id,
         effect,
     )
     .await
@@ -1753,17 +1777,17 @@ mod tests {
     use super::*;
     use crate::company_os::dialogue_store::DialogueStore;
     use crate::company_os::extension_trust::{
-        TrustedSigner, canonical_manifest_bytes, canonical_manifest_hash, grant_capabilities,
-        register_extension, transition_extension,
+        canonical_manifest_bytes, canonical_manifest_hash, grant_capabilities, register_extension,
+        transition_extension, TrustedSigner,
     };
     use crate::tools::{Tool, ToolAnnotations, ToolOutput, ToolPermissionContext};
     use async_trait::async_trait;
-    use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
     use ed25519_dalek::{Signer, SigningKey};
-    use hsm_core::CompanyId;
     use hsm_core::dialogue_event::{
         DialogueEvent, DialogueEventId, DialogueEventPayload, ThreadId,
     };
+    use hsm_core::CompanyId;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -2042,18 +2066,16 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(
-            configure_run_tool_quota(
-                &pool,
-                company_id,
-                staged.id,
-                staged.generation_epoch,
-                run_id,
-                1,
-            )
-            .await
-            .is_err()
-        );
+        assert!(configure_run_tool_quota(
+            &pool,
+            company_id,
+            staged.id,
+            staged.generation_epoch,
+            run_id,
+            1,
+        )
+        .await
+        .is_err());
 
         grant_capabilities(
             &pool,
@@ -2118,32 +2140,28 @@ mod tests {
             tool_name: tool_name.to_string(),
             arguments: json!({"secret": "RAW_ARGUMENT_MUST_NOT_ENTER_RECEIPTS"}),
         };
-        assert!(
-            dispatch_tool_request(
-                &pool,
-                &mut registry,
-                company_id,
-                trusted.id,
-                trusted.generation_epoch - 1,
-                run_id,
-                call("extension_probe"),
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            dispatch_tool_request(
-                &pool,
-                &mut registry,
-                company_id,
-                trusted.id,
-                trusted.generation_epoch,
-                run_id,
-                call("not_granted"),
-            )
-            .await
-            .is_err()
-        );
+        assert!(dispatch_tool_request(
+            &pool,
+            &mut registry,
+            company_id,
+            trusted.id,
+            trusted.generation_epoch - 1,
+            run_id,
+            call("extension_probe"),
+        )
+        .await
+        .is_err());
+        assert!(dispatch_tool_request(
+            &pool,
+            &mut registry,
+            company_id,
+            trusted.id,
+            trusted.generation_epoch,
+            run_id,
+            call("not_granted"),
+        )
+        .await
+        .is_err());
         assert_eq!(executions.load(Ordering::SeqCst), 0);
 
         let dispatched = dispatch_tool_request(
@@ -2160,19 +2178,17 @@ mod tests {
         assert!(dispatched.success, "{dispatched:?}");
         assert_eq!(dispatched.response, "probe-ok");
         assert_eq!(executions.load(Ordering::SeqCst), 1);
-        assert!(
-            dispatch_tool_request(
-                &pool,
-                &mut registry,
-                company_id,
-                trusted.id,
-                trusted.generation_epoch,
-                run_id,
-                call("extension_probe"),
-            )
-            .await
-            .is_err()
-        );
+        assert!(dispatch_tool_request(
+            &pool,
+            &mut registry,
+            company_id,
+            trusted.id,
+            trusted.generation_epoch,
+            run_id,
+            call("extension_probe"),
+        )
+        .await
+        .is_err());
         assert_eq!(executions.load(Ordering::SeqCst), 1);
 
         configure_run_tool_quota(
@@ -2193,19 +2209,17 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        assert!(
-            dispatch_tool_request(
-                &pool,
-                &mut registry,
-                company_id,
-                trusted.id,
-                trusted.generation_epoch,
-                run_id,
-                call("extension_probe"),
-            )
-            .await
-            .is_err()
-        );
+        assert!(dispatch_tool_request(
+            &pool,
+            &mut registry,
+            company_id,
+            trusted.id,
+            trusted.generation_epoch,
+            run_id,
+            call("extension_probe"),
+        )
+        .await
+        .is_err());
         assert_eq!(executions.load(Ordering::SeqCst), 1);
 
         let receipts: Vec<Value> = sqlx::query_scalar(
@@ -2442,24 +2456,25 @@ mod tests {
         assert!(dispatched.success, "{dispatched:?}");
         assert_eq!(executions.load(Ordering::SeqCst), 1);
 
-        let observed = parameters.lock().unwrap();
-        assert_eq!(observed.len(), 1);
-        let params = observed.first().unwrap();
-        assert_eq!(params.get("image"), Some(&json!(EXTENSION_SANDBOX_IMAGE)));
-        assert_eq!(params.get("network"), Some(&json!(false)));
-        assert_eq!(params.get("read_only"), Some(&json!(true)));
-        assert_eq!(
-            params.get("timeout_ms"),
-            Some(&json!(EXTENSION_SANDBOX_TIMEOUT_MS))
-        );
-        assert_eq!(
-            params.get("max_output_bytes"),
-            Some(&json!(EXTENSION_SANDBOX_MAX_OUTPUT_BYTES))
-        );
-        assert!(params.get("command").is_none());
-        assert!(params.get("env").is_none());
-        assert!(params.get("env_allowlist").is_none());
-        drop(observed);
+        {
+            let observed = parameters.lock().unwrap();
+            assert_eq!(observed.len(), 1);
+            let params = observed.first().unwrap();
+            assert_eq!(params.get("image"), Some(&json!(EXTENSION_SANDBOX_IMAGE)));
+            assert_eq!(params.get("network"), Some(&json!(false)));
+            assert_eq!(params.get("read_only"), Some(&json!(true)));
+            assert_eq!(
+                params.get("timeout_ms"),
+                Some(&json!(EXTENSION_SANDBOX_TIMEOUT_MS))
+            );
+            assert_eq!(
+                params.get("max_output_bytes"),
+                Some(&json!(EXTENSION_SANDBOX_MAX_OUTPUT_BYTES))
+            );
+            assert!(params.get("command").is_none());
+            assert!(params.get("env").is_none());
+            assert!(params.get("env_allowlist").is_none());
+        }
 
         let exhausted = dispatch_exec_request(
             &pool,
@@ -2673,11 +2688,9 @@ mod tests {
         assert!(!read.truncated);
         assert!(read.response.contains("DIALOGUE_RECENT_ONE"));
         assert!(read.response.contains("DIALOGUE_RECENT_TWO"));
-        assert!(
-            !read
-                .response
-                .contains("DIALOGUE_OLD_MUST_BE_OUTSIDE_WINDOW")
-        );
+        assert!(!read
+            .response
+            .contains("DIALOGUE_OLD_MUST_BE_OUTSIDE_WINDOW"));
 
         let exhausted = dispatch_session_request(
             &pool,

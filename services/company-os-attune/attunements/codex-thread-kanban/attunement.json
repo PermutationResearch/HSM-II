@@ -1,0 +1,11 @@
+{
+  "name": "codex-thread-kanban",
+  "description": "A local Kanban layer for Codex threads, with persistent status, drag/drop, native opening, and live sidebar discovery.",
+  "requiresCompanyOs": false,
+  "match": {
+    "urlIncludes": ["app://-/index.html"],
+    "urlExcludes": ["initialRoute=%2Favatar-overlay"]
+  },
+  "styles": ["style.css"],
+  "scripts": ["main.js"]
+}

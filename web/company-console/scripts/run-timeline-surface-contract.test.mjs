@@ -10,7 +10,7 @@ function read(path) {
 }
 
 const CHART = "app/components/console/RunTimelineChart.tsx";
-const RUN_DETAIL = "app/components/console/VerifiedRunTimeline.tsx";
+const RUN_DETAIL = "app/components/console/RunStoryEvidenceRail.tsx";
 const RUNS_INDEX = "app/workspace/runs/page.tsx";
 
 /**
@@ -96,22 +96,13 @@ test("the chart is presentation only and takes no run authority", () => {
   });
 });
 
-test("the run detail view renders the Gantt and discloses the page limit", () => {
+test("the run story evidence rail renders the Gantt and discloses server truncation", () => {
   const source = read(RUN_DETAIL);
 
   assert.match(source, /import \{ RunGanttChart \}/);
   assert.match(source, /<RunGanttChart/);
-  assert.match(source, /RUN_EVENT_PAGE_LIMIT/);
-  assert.match(
-    source,
-    /truncatedAtLimit=\{verified\.events\.length >= RUN_EVENT_PAGE_LIMIT\}/,
-    "a full page of events must be disclosed as possibly partial",
-  );
-  assert.match(
-    source,
-    /execution-events\?limit=\$\{RUN_EVENT_PAGE_LIMIT\}/,
-    "the fetch limit and the disclosure threshold must be the same constant",
-  );
+  assert.match(source, /truncatedAtLimit=\{window\?\.truncated \?\? false\}/);
+  assert.match(source, /\{window\?\.returned \?\? events\.length\}\/\{window\?\.total \?\? events\.length\}/);
 });
 
 test("the runs index renders the cross-run grid with its own degraded state", () => {

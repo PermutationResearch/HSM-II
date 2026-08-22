@@ -11,7 +11,7 @@
 //! and only then completes the successor publication.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -27,9 +27,9 @@ use crate::{
     company_os::{
         governed_diff_review::{GovernedAnnotation, ReviewProvenance, ReviewScope},
         review_annotation_store::{
-            acknowledge_annotation_delivery, deliver_annotation, get_annotation,
-            list_annotations_for_artifact, persist_artifact_annotation, submit_annotation,
-            AnnotationDelivery, AnnotationLifecycle, StoredAnnotation,
+            acknowledge_annotation_delivery_tx, deliver_annotation, get_annotation,
+            get_annotation_tx, list_annotations_for_artifact, persist_artifact_annotation,
+            submit_annotation, AnnotationDelivery, AnnotationLifecycle, StoredAnnotation,
         },
         review_manifest::parse_diff_manifest,
         vcs_backend::ChangedFileProof,
@@ -571,6 +571,50 @@ async fn require_tasks_principal_and_artifact(
     Ok((principal, artifact))
 }
 
+/// Short handler-owned admission for annotation writes. The annotation store
+/// keeps its own artifact/idempotency transactions; this seam moves the
+/// canonical company lock and principal/delegation recheck out of the central
+/// middleware connection before those transactions begin.
+async fn admit_review_annotation_mutation(
+    state: &ConsoleState,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
+    company_id: Uuid,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let pool = state.company_db.as_ref().ok_or_else(|| {
+        artifact_annotation_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "company database not configured",
+        )
+    })?;
+    admission.require_company(company_id)?;
+    let mut tx = pool.begin().await.map_err(|error| {
+        artifact_annotation_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("review annotation admission failed: {error}"),
+        )
+    })?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        admission.company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        headers,
+        admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    tx.commit().await.map_err(|error| {
+        artifact_annotation_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("review annotation admission commit failed: {error}"),
+        )
+    })
+}
+
 async fn require_company_principal(
     pool: &PgPool,
     headers: &HeaderMap,
@@ -710,6 +754,7 @@ async fn create_review_artifact_annotation_http(
     State(state): State<ConsoleState>,
     Path((company_id, task_id, run_id, artifact_id)): Path<(Uuid, Uuid, Uuid, Uuid)>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(request): Json<CreateArtifactAnnotationRequest>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let pool = state.company_db.as_ref().ok_or_else(|| {
@@ -718,6 +763,7 @@ async fn create_review_artifact_annotation_http(
             "company database not configured",
         )
     })?;
+    admit_review_annotation_mutation(&state, &headers, &admission, company_id).await?;
     let (principal, artifact) = require_tasks_principal_and_artifact(
         pool,
         &headers,
@@ -844,6 +890,7 @@ async fn deliver_review_artifact_annotation_http(
         Uuid,
     )>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(request): Json<DeliverArtifactAnnotationRequest>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let pool = state.company_db.as_ref().ok_or_else(|| {
@@ -852,6 +899,7 @@ async fn deliver_review_artifact_annotation_http(
             "company database not configured",
         )
     })?;
+    admit_review_annotation_mutation(&state, &headers, &admission, company_id).await?;
     let (principal, _) = require_tasks_principal_and_artifact(
         pool,
         &headers,
@@ -982,6 +1030,7 @@ async fn acknowledge_review_annotation_http(
     State(state): State<ConsoleState>,
     Path((company_id, annotation_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = state.company_db.as_ref().ok_or_else(|| {
         artifact_annotation_error(
@@ -989,25 +1038,40 @@ async fn acknowledge_review_annotation_http(
             "company database not configured",
         )
     })?;
-    let principal = require_company_principal(pool, &headers, company_id).await?;
-    let acknowledged = acknowledge_annotation_delivery(pool, company_id, annotation_id, &principal)
-        .await
-        .map_err(|error| {
-            let message = error.to_string();
-            artifact_annotation_error(
-                if message.contains("only the intended") {
-                    StatusCode::FORBIDDEN
-                } else if message.contains("not been delivered") {
-                    StatusCode::CONFLICT
-                } else if message.contains("not found") {
-                    StatusCode::NOT_FOUND
-                } else {
-                    StatusCode::INTERNAL_SERVER_ERROR
-                },
-                message,
-            )
-        })?;
-    let annotation = get_annotation(pool, company_id, annotation_id)
+    admission.require_company(company_id)?;
+    let mut tx = pool.begin().await.map_err(|error| {
+        artifact_annotation_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("review annotation acknowledgement failed to begin: {error}"),
+        )
+    })?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
+    let (principal, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        SCOPE_TASKS,
+    )
+    .await?;
+    let acknowledged =
+        acknowledge_annotation_delivery_tx(&mut tx, company_id, annotation_id, &principal)
+            .await
+            .map_err(|error| {
+                let message = error.to_string();
+                artifact_annotation_error(
+                    if message.contains("only the intended") {
+                        StatusCode::FORBIDDEN
+                    } else if message.contains("not been delivered") {
+                        StatusCode::CONFLICT
+                    } else if message.contains("not found") {
+                        StatusCode::NOT_FOUND
+                    } else {
+                        StatusCode::INTERNAL_SERVER_ERROR
+                    },
+                    message,
+                )
+            })?;
+    let annotation = get_annotation_tx(&mut tx, company_id, annotation_id)
         .await
         .map_err(|error| {
             artifact_annotation_error(
@@ -1018,6 +1082,26 @@ async fn acknowledge_review_annotation_http(
         .ok_or_else(|| {
             artifact_annotation_error(StatusCode::NOT_FOUND, "review annotation not found")
         })?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &principal,
+        "review_annotation_acknowledged",
+        "review_annotation",
+        &annotation_id.to_string(),
+        json!({
+            "acknowledged": acknowledged,
+            "principal": &principal,
+        }),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(|error| {
+        artifact_annotation_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("review annotation acknowledgement was ambiguous: {error}"),
+        )
+    })?;
     Ok(Json(json!({
         "acknowledged": acknowledged,
         "annotation": annotation_json(&annotation),
@@ -1872,6 +1956,13 @@ mod tests {
 
         let ack_uri = format!("{resolver_uri}/ack");
         let outsider_ack = router()
+            .layer(Extension(
+                super::super::http_api::VerifiedMutationAdmission {
+                    company_id,
+                    actor: outsider.to_string(),
+                    platform_authority: false,
+                },
+            ))
             .with_state(state.clone())
             .oneshot(
                 Request::builder()
@@ -1888,6 +1979,13 @@ mod tests {
             .unwrap();
         assert_eq!(outsider_ack.status(), StatusCode::FORBIDDEN);
         let acknowledged = router()
+            .layer(Extension(
+                super::super::http_api::VerifiedMutationAdmission {
+                    company_id,
+                    actor: recipient.to_string(),
+                    platform_authority: false,
+                },
+            ))
             .with_state(state.clone())
             .oneshot(
                 Request::builder()

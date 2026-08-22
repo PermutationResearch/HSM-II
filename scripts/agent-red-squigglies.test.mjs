@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -31,6 +31,33 @@ function runRedSquigglies(evidencePath) {
       AGENT_BROWSER_HARNESS_EVIDENCE: evidencePath,
     },
   });
+}
+
+function runBeadsRedSquigglies(doctorChecks, verifierStatus = 0) {
+  const dir = mkdtempSync(resolve(tmpdir(), "agent-red-squigglies-beads-"));
+  const fakeBr = resolve(dir, "br");
+  const fakeVerifier = resolve(dir, "verify-ranking");
+  writeFileSync(
+    fakeBr,
+    `#!/usr/bin/env bash\nprintf '%s\\n' '${JSON.stringify({ ok: false, checks: doctorChecks })}'\n`,
+  );
+  chmodSync(fakeBr, 0o700);
+  writeFileSync(fakeVerifier, `#!/usr/bin/env bash\nexit ${verifierStatus}\n`);
+  chmodSync(fakeVerifier, 0o700);
+  try {
+    return execFileSync("bash", [SCRIPT], {
+      cwd: REPO,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        AGENT_RED_SQUIGGLES_CHANGED_FILES: ".beads/issues.jsonl",
+        HSM_RED_SQUIGGLES_BR: fakeBr,
+        HSM_BEADS_RANKING_VERIFIER: fakeVerifier,
+      },
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 function writeEvidence(path, overrides = {}) {
@@ -85,6 +112,44 @@ test("red-squigglies rejects incomplete browser harness evidence", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("red-squigglies accepts legacy dependency warnings when live ranking agrees", () => {
+  const output = runBeadsRedSquigglies([
+    { name: "dep.dead_closed_blocking_edges", status: "warn" },
+    { name: "dep.fully_unblocked_open", status: "warn" },
+  ]);
+
+  assert.match(output, /PASS/);
+});
+
+test("red-squigglies warns when dependency evidence and ranking disagree", () => {
+  const output = runBeadsRedSquigglies([
+    { name: "dep.dead_closed_blocking_edges", status: "warn" },
+    { name: "dep.fully_unblocked_open", status: "warn" },
+  ], 1);
+
+  assert.match(output, /verify-beads-ranking-consistency\.mjs/);
+  assert.match(output, /1 warning/);
+});
+
+test("red-squigglies keeps merge-anchor warnings actionable", () => {
+  const output = runBeadsRedSquigglies([
+    { name: "base_jsonl.missing_post_flush", status: "warn" },
+  ]);
+
+  assert.match(output, /node scripts\/br-governed\.mjs repair --json/);
+  assert.match(output, /1 warning/);
+});
+
+test("red-squigglies accepts a governed Beads ledger postcondition", () => {
+  const output = runBeadsRedSquigglies([
+    { name: "dep.dead_closed_blocking_edges", status: "ok" },
+    { name: "dep.fully_unblocked_open", status: "ok" },
+    { name: "base_jsonl.missing_post_flush", status: "ok" },
+  ]);
+
+  assert.match(output, /PASS/);
 });
 
 test("NUL byte in a changed text file squiggles (hsm-invariant-grep-ratchets-sqeo)", () => {

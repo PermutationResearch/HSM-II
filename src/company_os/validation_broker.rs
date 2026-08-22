@@ -1453,9 +1453,7 @@ mod tests {
 
     #[test]
     fn validation_request_fingerprint_matches_canonical_json_golden_digest() {
-        const CANONICAL_JSON_FIXTURE: &str = concat!(
-            r#"{"schema_version":"validation-request/v1","validation_kind":"rust-test","argv":["cargo","test","--lib"],"command_class":"test","cwd":"/workspace/hsm","git_head":"0123456789abcdef","workspace_fingerprint":"workspace-sha256","dependency_fingerprint":"dependencies-sha256","toolchain_fingerprint":"toolchain-sha256","feature_flags":["postgres","runtime"],"environment":{"CARGO_INCREMENTAL":"0","RUST_BACKTRACE":"1"},"policy_fingerprint":"policy-sha256","validator_version":"validator/v1","external_snapshot_fingerprints":{"schema-registry":"registry-sha256","tool-catalog":"catalog-sha256"},"artifact_schema":"test-report/v1","artifact_hash":"artifact-sha256"}"#,
-        );
+        const CANONICAL_JSON_FIXTURE: &str = r#"{"schema_version":"validation-request/v1","validation_kind":"rust-test","argv":["cargo","test","--lib"],"command_class":"test","cwd":"/workspace/hsm","git_head":"0123456789abcdef","workspace_fingerprint":"workspace-sha256","dependency_fingerprint":"dependencies-sha256","toolchain_fingerprint":"toolchain-sha256","feature_flags":["postgres","runtime"],"environment":{"CARGO_INCREMENTAL":"0","RUST_BACKTRACE":"1"},"policy_fingerprint":"policy-sha256","validator_version":"validator/v1","external_snapshot_fingerprints":{"schema-registry":"registry-sha256","tool-catalog":"catalog-sha256"},"artifact_schema":"test-report/v1","artifact_hash":"artifact-sha256"}"#;
         const EXPECTED_DIGEST: &str =
             "31405f77e1e63aa5a45af7bd87847e6f7b9186ca63f456326c1f573399427cc8";
 

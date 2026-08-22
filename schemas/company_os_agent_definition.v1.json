@@ -36,6 +36,7 @@
     },
     "tools": {
       "type": "array",
+      "maxItems": 40,
       "items": {
         "type": "object",
         "additionalProperties": true,
@@ -72,6 +73,7 @@
           },
           "tools": {
             "type": "array",
+            "maxItems": 40,
             "items": { "type": "string" }
           }
         }

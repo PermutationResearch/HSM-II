@@ -10,11 +10,22 @@ import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type {
   AgentChatRunRequest,
+  AgentChatRunReceipt,
   AgentChatSessionRecord,
   AgentChatTurnSummary,
   ConsoleNdjsonLine,
+  HostModelBinding,
   StigNote,
 } from './types.js';
+import {
+  bindingReceiptFields,
+  validateHostModelBinding,
+} from './host-model-binding.js';
+
+// Keep this export parallel to services/claude-harness so callers can validate
+// a binding before constructing a request, without importing an implementation
+// helper directly.
+export { validateHostModelBinding } from './host-model-binding.js';
 
 const SESSION_DIR = resolve(
   process.env['HSM_AGENT_CHAT_HARNESS_SESSION_DIR']?.trim() || '.hsmii/agent-chat-harness-sessions',
@@ -326,12 +337,57 @@ export function summarizeTurn(lines: ConsoleNdjsonLine[], elapsedMs: number): Ag
   };
 }
 
+function numberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function buildRunReceipt(binding: HostModelBinding, lines: ConsoleNdjsonLine[]): AgentChatRunReceipt {
+  let promptTokens: number | null = null;
+  let completionTokens: number | null = null;
+  let totalTokens: number | null = null;
+  let costUsd: number | null = null;
+  for (const line of lines) {
+    const candidate =
+      line.type === 'usage'
+        ? line
+        : line.type === 'runtime'
+          ? line.payload
+          : undefined;
+    if (!candidate || typeof candidate !== 'object') continue;
+    const usage = (candidate as Record<string, unknown>)['usage'];
+    const usageObject =
+      usage && typeof usage === 'object'
+        ? (usage as Record<string, unknown>)
+        : (candidate as Record<string, unknown>);
+    promptTokens ??= numberOrNull(usageObject['prompt_tokens'] ?? usageObject['input_tokens']);
+    completionTokens ??= numberOrNull(usageObject['completion_tokens'] ?? usageObject['output_tokens']);
+    totalTokens ??= numberOrNull(usageObject['total_tokens']);
+    costUsd ??= numberOrNull(
+      (candidate as Record<string, unknown>)['cost_usd'] ??
+        (candidate as Record<string, unknown>)['total_cost_usd'],
+    );
+  }
+  const fields = bindingReceiptFields(binding);
+  return {
+    schema: 'hsm.company_os.agent_chat_run_receipt.v1',
+    host_model_binding: binding,
+    ...fields,
+    usage: {
+      prompt_tokens: promptTokens,
+      completion_tokens: completionTokens,
+      total_tokens: totalTokens,
+    },
+    cost_usd: costUsd,
+  };
+}
+
 // ─── Core runner ──────────────────────────────────────────────────────────────
 
 export async function streamAgentChatRun(
   req: AgentChatRunRequest,
   onLine: (line: string) => void | Promise<void>,
 ): Promise<AgentChatSessionRecord> {
+  validateHostModelBinding(req.host_model_binding);
   const webBase = (req.web_base_url ?? DEFAULT_WEB).replace(/\/+$/, '');
   const url = `${webBase}/api/agent-chat-reply/stream`;
   const notes = buildNotes(req);
@@ -343,6 +399,7 @@ export async function streamAgentChatRun(
     role: req.role,
     notes,
     forceWorkerDispatch: req.force_worker_dispatch === true,
+    host_model_binding: req.host_model_binding,
   };
 
   const timeoutMs = req.timeout_ms ?? DEFAULT_TIMEOUT_MS;
@@ -416,10 +473,12 @@ export async function streamAgentChatRun(
     company_id: req.company_id,
     task_id: req.task_id,
     persona: req.persona,
+    host_model_binding: req.host_model_binding,
     updated_at: new Date().toISOString(),
     elapsed_ms: elapsedMs,
     raw_lines: rawLines,
     summary,
+    run_receipt: buildRunReceipt(req.host_model_binding, parsed),
     ...(fetchError ? { fetch_error: fetchError } : {}),
   };
 

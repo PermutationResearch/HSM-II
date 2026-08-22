@@ -4,7 +4,7 @@ Canonical Company OS chat model: **`openai/gpt-oss-120b:free`** via OpenRouter. 
 
 | Integration | Role | HSM-II action | Env (primary) |
 |-------------|------|---------------|---------------|
-| **native ReAct** | HSM-II in-process ReAct worker (`native_hermes` backend token) | **Default** one-command Company OS worker | `HSM_CONSOLE_CODE_AGENT=native_hermes`, `HSM_EXECUTOR=0` |
+| **HSM native worker** | HSM-II in-process ReAct worker (`hsm_native_worker`) | **Default** one-command Company OS worker | `HSM_CONSOLE_CODE_AGENT=hsm_native_worker`, `HSM_EXECUTOR=0` |
 | **rlm_repl** | Executor REPL + `tools.call` (Codex-class) | Optional console worker for repo-intel + coding | `HSM_CONSOLE_CODE_AGENT=rlm_repl`, `HSM_EXECUTOR=1` |
 | **smol_code** | Meta-harness Python code agent | Scored eval / `smoke-code` only — **not** console dispatch | `HSM_META_HARNESS_EXECUTE=smol_code` |
 | **OpenCode** | External coding CLI | Escalation when worker times out or no tool evidence | `HSM_OPENCODE_ESCALATION=1` |
@@ -24,20 +24,20 @@ flowchart TB
   Console["Company Console agent-chat"]
   Repl["execute-worker rlm_repl"]
   Rlm["executor REPL + tools.call"]
-  Hermes["execute-worker native ReAct"]
+  Native["execute-worker HSM native worker"]
   Smol["smol_code_turn.py meta-harness only"]
   CG["codegraph"]
   GF["graphify"]
   OC["OpenCode CLI"]
   OpenRouter["OpenRouter openai/gpt-oss-120b:free"]
-  Console -->|default| Hermes
+  Console -->|default| Native
   Console -.->|optional repo-intel/coding lane| Repl
   Repl --> Rlm
-  Hermes --> Rlm
+  Native --> Rlm
   CG -.->|prefix| Console
   GF -.->|prefix| Console
   Repl --> Ollama
-  Hermes --> Ollama
+  Native --> Ollama
   Smol --> Rlm
   Smol --> Ollama
   Console -.->|timeout| OC

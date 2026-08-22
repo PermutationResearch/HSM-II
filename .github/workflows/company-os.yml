@@ -13,6 +13,11 @@ on:
       - "compose/**"
       - "deploy/company-os/**"
       - "docker-compose.company-os.yml"
+      - "docker-compose.build.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - "native/**"
       - "docs/company-os/**"
       - "config/company-os-harness-constitution.json"
       - "config/company-os-instruction-line-baseline.json"
@@ -33,6 +38,9 @@ on:
       - "src/rlm_v2/**"
       - "src/tools/**"
       - "web/company-console/**"
+      - "web/company-console-desktop/**"
+      - "scripts/check-committed-tree-compiles.sh"
+      - "scripts/company-os-ci-coverage-contract.test.mjs"
   pull_request:
     paths:
       - "**/AGENTS.md"
@@ -43,6 +51,11 @@ on:
       - "compose/**"
       - "deploy/company-os/**"
       - "docker-compose.company-os.yml"
+      - "docker-compose.build.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - "native/**"
       - "docs/company-os/**"
       - "config/company-os-harness-constitution.json"
       - "config/company-os-instruction-line-baseline.json"
@@ -63,6 +76,9 @@ on:
       - "src/rlm_v2/**"
       - "src/tools/**"
       - "web/company-console/**"
+      - "web/company-console-desktop/**"
+      - "scripts/check-committed-tree-compiles.sh"
+      - "scripts/company-os-ci-coverage-contract.test.mjs"
   workflow_dispatch:
 
 # One live run per ref: rapid successive pushes from concurrent agent sessions
@@ -86,7 +102,9 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: web/company-console/package-lock.json
+          cache-dependency-path: |
+            web/company-console/package-lock.json
+            web/company-console-desktop/package-lock.json
       - name: Vendored upstream integrity
         run: bash scripts/check-vendored-nanocodex.sh
       - name: Run-status terminality authority
@@ -120,20 +138,44 @@ jobs:
         run: bash scripts/check-pinned-reads.sh
       - name: Pinned reads self-tests
         run: node --test scripts/check-pinned-reads.test.mjs
+      # The architecture map (web/company-console/architecture) measures itself from
+      # the tree: counts and coverage live in a generated file, and every source
+      # file in architecture.config.json's scope must be claimed by exactly one
+      # module. This gate fails when code moved and the map was not re-synced —
+      # run `node scripts/architecture-sync.mjs` to refresh it. Pure function of
+      # the tree, no database, no network.
+      - name: Architecture map drift
+        run: node scripts/architecture-sync.mjs --check
+      - name: Agent run admission composition audit
+        run: node scripts/company-os-run-admission-audit.mjs --check
+      - name: Agent run admission composition audit self-tests
+        run: node --test scripts/company-os-run-admission-audit.test.mjs
+      - name: Capability graph drift
+        run: node --test scripts/company-os-capability-graph.test.mjs
       - name: Lease heartbeat HOT eligibility
         run: bash scripts/check-lease-hot-eligibility.sh
       - name: Scheduled-workflow liveness alarm self-tests
         run: node --test scripts/check-scheduled-workflow-liveness.test.mjs
+      - name: Production proof contracts
+        run: node --test scripts/company-os-production-proofs.test.mjs
+      - name: PostgreSQL pool capacity admission
+        run: bash scripts/company-os-pool-capacity-check.sh
       - name: Infrastructure contracts
         run: bash scripts/company-os-infra-contracts.sh
+      - name: Workspace metadata
+        run: cargo metadata --no-deps --format-version 1
+      - name: Rust workspace compile (all packages and targets)
+        run: bash scripts/cargo-reliable.sh check --workspace --all-targets --locked
+      - name: Explicit native package compile
+        run: bash scripts/cargo-reliable.sh check -p company_os_native --all-targets --locked
+      - name: CI coverage contracts
+        run: node --test scripts/company-os-ci-coverage-contract.test.mjs
       - name: Harness constitution
         run: node scripts/company-os-harness-constitution.mjs
       - name: Harness constitution tests
         run: node --test scripts/company-os-harness-constitution.test.mjs
       - name: Truth manifest
         run: bash scripts/company-os-truth.sh
-      - name: Compose configuration
-        run: docker compose -f docker-compose.company-os.yml config --quiet
       - name: Company OS routes
         run: bash scripts/cargo-reliable.sh test -p hyper-stigmergy --test company_os_routes
       - name: Company Console dependencies
@@ -141,8 +183,22 @@ jobs:
         run: npm ci
       - name: Company Console typecheck
         run: npx tsc -p web/company-console/tsconfig.json --noEmit
+      - name: Company Console production build
+        working-directory: web/company-console
+        run: npm run build
       - name: Company Console policy tests
-        run: node --test web/company-console/scripts/*.test.mjs
+        working-directory: web/company-console
+        # Use the package-owned runner: several policy tests import TypeScript
+        # modules and require Node's strip-types loader.  Invoking the wildcard
+        # with plain `node --test` makes the workflow deterministically red
+        # before any product assertion runs.
+        run: npm test
+      - name: Company Console Desktop dependencies
+        working-directory: web/company-console-desktop
+        run: npm ci
+      - name: Company Console Desktop compile
+        working-directory: web/company-console-desktop
+        run: npm run compile
 
   postgres-sacred-loops:
     runs-on: ubuntu-latest
@@ -171,6 +227,8 @@ jobs:
         run: bash scripts/cargo-reliable.sh test --lib harness_constitution
       - name: Postgres-backed sacred loops and migrations
         run: bash scripts/company-os-sacred-loops.sh
+      - name: WebAuthn human approval integration test
+        run: bash scripts/cargo-reliable.sh test -p hyper-stigmergy --test webauthn_human_approval --locked
       # Bead hsm-hmd. Must run after migrations, and must be a LIVE assertion:
       # a missing runtime grant is invisible to the Rust suite because
       # sqlx::test owns the tables it creates. Fails closed on any public table

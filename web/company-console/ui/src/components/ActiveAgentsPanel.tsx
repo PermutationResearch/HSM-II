@@ -4,7 +4,7 @@ import type { HsmTask } from "../hooks/useHsmCompanyDashboard";
 import { cn, relativeTime } from "../lib/utils";
 
 function formatTaskKey(t: HsmTask, issueKeyPrefix: string | null | undefined): string {
-  if (typeof t.display_number === "number") {
+  if (t.display_number != null) {
     return `${(issueKeyPrefix ?? "HSM").toUpperCase()}-${t.display_number}`;
   }
   return `HSM-${t.id.slice(0, 8)}`;
@@ -210,7 +210,7 @@ function AgentRunCard({
     task.title.slice(0, 120) ||
     "—";
   const logTail = (task.run?.log_tail ?? "").trim();
-  const toolCalls = typeof task.run?.tool_calls === "number" ? task.run.tool_calls : 0;
+  const toolCalls = task.run?.tool_calls ?? 0;
   const finishedAt = task.run?.finished_at ?? null;
   const formatRelative = (iso: string) => (nowMs > 0 ? relativeTime(iso, nowMs) : "recently");
   const shell = cn(

@@ -13,6 +13,7 @@ import {
   type NodeChange,
   type NodeMouseHandler,
 } from "@xyflow/react";
+import { isBooleanValue, isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 export type BeadsFlowNode = {
   id: string;
@@ -41,16 +42,16 @@ const STORAGE_KEY = "company-os-beads-flow-positions";
 
 function attrString(node: BeadsFlowNode, key: string): string | undefined {
   const value = node.attributes?.[key];
-  if (typeof value === "string" && value.trim()) return value.trim();
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  if (typeof value === "boolean") return String(value);
+  if (isStringValue(value) && value.trim()) return value.trim();
+  if (isNumberValue(value) && Number.isFinite(value)) return String(value);
+  if (isBooleanValue(value)) return String(value);
   return undefined;
 }
 
 function attrNumber(node: BeadsFlowNode, key: string): number {
   const value = node.attributes?.[key];
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim()) {
+  if (isNumberValue(value) && Number.isFinite(value)) return value;
+  if (isStringValue(value) && value.trim()) {
     const parsed = Number(value);
     if (Number.isFinite(parsed)) return parsed;
   }
@@ -76,10 +77,17 @@ function statusBackground(status?: string): string {
 }
 
 function savedPositions(): Record<string, { x: number; y: number }> {
-  if (typeof window === "undefined") return {};
+  const browserWindow = globalThis.window;
+  if (!browserWindow) return {};
   try {
-    const parsed = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}");
-    return parsed && typeof parsed === "object" ? parsed : {};
+    const parsed = JSON.parse(browserWindow.localStorage.getItem(STORAGE_KEY) ?? "{}");
+    if (!isRecordValue(parsed)) return {};
+    return Object.fromEntries(
+      Object.entries(parsed).flatMap(([id, value]) => {
+        if (!isRecordValue(value) || !isNumberValue(value.x) || !isNumberValue(value.y)) return [];
+        return [[id, { x: value.x, y: value.y }]];
+      }),
+    );
   } catch {
     return {};
   }
@@ -201,14 +209,15 @@ export function BeadsFlowGraph({
   const handleNodesChange = useCallback(
     (changes: NodeChange[]) => {
       onNodesChange(changes);
-      if (typeof window === "undefined") return;
+      const browserWindow = globalThis.window;
+      if (!browserWindow) return;
       const nextPositions = { ...savedPositions() };
       for (const change of changes) {
         if (change.type === "position" && change.position) {
           nextPositions[change.id] = change.position;
         }
       }
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextPositions));
+      browserWindow.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextPositions));
     },
     [onNodesChange],
   );
@@ -228,7 +237,7 @@ export function BeadsFlowGraph({
   );
 
   const resetLayout = useCallback(() => {
-    if (typeof window !== "undefined") window.localStorage.removeItem(STORAGE_KEY);
+    if (globalThis.window) globalThis.window.localStorage.removeItem(STORAGE_KEY);
     setNodes(buildFlowNodes(inputNodes, sizeMetric));
   }, [inputNodes, setNodes, sizeMetric]);
 

@@ -57,13 +57,11 @@ export async function handleConversationalTurn(params: {
     lastOperatorText,
     agentRegistryId,
     chatBackend,
-    promptPolicyOptions,
   } = params;
   if (!chatBackend) {
     await write({
       type: "error",
-      message:
-        "No agent chat backend configured for Next.js. Set HSM_AGENT_CHAT_PROVIDER=ollama with OLLAMA_URL/OLLAMA_MODEL for local chat, or OPENROUTER_API_KEY for OpenRouter.",
+      message: "Company OS runtime chat is unavailable; retry after the authenticated API is healthy.",
     });
     return;
   }
@@ -96,7 +94,9 @@ export async function handleConversationalTurn(params: {
           )
         : Promise.resolve(null),
     ]);
+    // SAFETY: these two objects come from their endpoint-owned JSON response contracts; only optional text fields are read.
     const addon = (taskCtxData as { combined_system_addon?: string } | null)?.combined_system_addon ?? "";
+    // SAFETY: the operator-thread endpoint returns an object with an optional compact_digest string.
     const compactDigest = (threadData as { compact_digest?: string } | null)?.compact_digest ?? "";
     // Thin mode: dramatically tighten enrichment caps so the model has headroom
     const addonCap   = thin ? 600  : 2800;
@@ -235,7 +235,7 @@ export async function handleConversationalTurn(params: {
             reply,
             evidence: corpus,
           }).catch((error) => {
-            logBestEffortFailure("temporal grounding verification fallback", error);
+            logBestEffortFailure("temporal grounding verification fallback", error instanceof Error ? error : String(error));
             return true;
           });
           if (!supported) {

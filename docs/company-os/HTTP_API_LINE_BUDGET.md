@@ -18,8 +18,8 @@ Company OS routes should not live in a single 8k-line `http_api.rs`. Target: **`
 ## Extraction queue (priority)
 
 1. **`http_worker.rs`** — `execute-worker`, `run-telemetry`, Ralph loop (~1.8k lines)
-2. **`http_companies.rs`** — companies, skills, DRI, paperclip (~1.7k lines)
-3. **`http_ops.rs`** — ops overview, intelligence summary, spend (~1.1k lines)
+2. **`http_companies.rs`** — companies, skills, DRI, paperclip, company chat
+3. **`http_ops.rs`** — admission, automation, ops, intelligence, spend
 4. **`http_onboarding.rs`**, **`http_agent_chat.rs`**, move **`automation_tick`** to `automation_worker.rs`
 
 ## CI gate
@@ -28,7 +28,7 @@ Company OS routes should not live in a single 8k-line `http_api.rs`. Target: **`
 bash scripts/check-http-api-line-budget.sh
 ```
 
-Default cap: **500** lines. Override staging cap: `HSM_HTTP_API_LINE_BUDGET=8000` (warn-only above 500 until extraction completes).
+Default cap: **500** lines. Exceeding the configured cap is always a failure; CI runs the gate and its self-test. `HSM_HTTP_API_LINE_BUDGET` is available only for testing a stricter cap, not for a warn-only staging mode.
 
 ## Shared symbols
 

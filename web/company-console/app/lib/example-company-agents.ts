@@ -5,6 +5,8 @@
  * - **SOP demos** — `owner_persona` / checkout names referenced in `sop-examples*.ts`
  */
 
+import type { JsonObject } from "./json-value";
+
 export type ExampleWorkforceAgentSource = "paperclip" | "hermes" | "sop";
 
 export type ExampleWorkforceAgentPreset = {
@@ -14,7 +16,7 @@ export type ExampleWorkforceAgentPreset = {
   capabilities?: string;
   briefing?: string;
   adapter_type?: string;
-  adapter_config?: Record<string, unknown>;
+  adapter_config?: JsonObject;
   source: ExampleWorkforceAgentSource;
 };
 

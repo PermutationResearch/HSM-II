@@ -3,7 +3,7 @@
 Smolagents-inspired CodeAgent turn for meta-harness (Ollama / local 4B friendly).
 
 The model writes Python that calls Company OS tools via rlm-tools HTTP bridge
-(same registry as native_hermes, without ReAct JSON per step).
+(same registry as hsm_native_worker, without ReAct JSON per step).
 
 Env:
   HSM_META_HARNESS_EXECUTE=smol_code   (via evaluate_turn.py)

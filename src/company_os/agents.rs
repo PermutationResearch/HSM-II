@@ -20,7 +20,7 @@ use super::company_memory::{fetch_agent_memory_addon, fetch_shared_memory_addon}
 use super::company_memory_hybrid::HybridSearchOptions;
 use super::markdown_toc::heading_outline;
 use super::memory_engine::build_memory_context_addon;
-use super::reputation::{query_reputation, record_reputation_event};
+use super::reputation_v1::{query, record_event, ReputationSubject};
 use super::workspace_files::list_agent_markdown_instructions;
 use super::{db_err, no_db};
 
@@ -316,6 +316,43 @@ fn merge_roster_skill_refs(adapter_config: &Value, capabilities: &Option<String>
         }
     }
     out
+}
+
+/// Merge the operator-selected skill refs into the Paperclip namespace while
+/// preserving every other adapter setting server-side. The desktop never
+/// receives or round-trips adapter configuration, which may contain secrets.
+fn adapter_config_with_skill_refs(
+    adapter_config: &Value,
+    skill_refs: &[String],
+) -> Result<Value, &'static str> {
+    if skill_refs.len() > 256 {
+        return Err("skill_refs may contain at most 256 entries");
+    }
+    let mut normalized = Vec::with_capacity(skill_refs.len());
+    let mut seen = HashSet::new();
+    for raw in skill_refs {
+        let skill_ref = raw.trim();
+        if skill_ref.is_empty() {
+            continue;
+        }
+        if skill_ref.len() > 192 || skill_ref.chars().any(char::is_control) {
+            return Err("skill_refs entries must be 1-192 printable characters");
+        }
+        if seen.insert(skill_ref.to_ascii_lowercase()) {
+            normalized.push(skill_ref.to_owned());
+        }
+    }
+
+    let mut merged = adapter_config.clone();
+    let root = merged
+        .as_object_mut()
+        .ok_or("adapter_config must be an object to assign skills")?;
+    let paperclip = root.entry("paperclip").or_insert_with(|| json!({}));
+    let paperclip = paperclip
+        .as_object_mut()
+        .ok_or("adapter_config.paperclip must be an object to assign skills")?;
+    paperclip.insert("skills".to_owned(), json!(normalized));
+    Ok(merged)
 }
 
 /// Paperclip roster + `company_skills` + Markdown instruction files discoverable on disk.
@@ -792,6 +829,10 @@ pub struct PatchAgentBody {
     pub adapter_type: Option<Value>,
     #[serde(default)]
     pub adapter_config: Option<Value>,
+    /// Narrow, merge-safe skill assignment surface. The handler updates only
+    /// `adapter_config.paperclip.skills`; all other adapter fields stay intact.
+    #[serde(default)]
+    pub skill_refs: Option<Vec<String>>,
     #[serde(default)]
     pub budget_monthly_cents: Option<Value>,
     #[serde(default)]
@@ -982,6 +1023,12 @@ async fn patch_agent(
     if let Some(v) = body.adapter_config.clone() {
         adapter_config = SqlxJson(v);
     }
+    if let Some(skill_refs) = body.skill_refs.as_deref() {
+        adapter_config = SqlxJson(
+            adapter_config_with_skill_refs(&adapter_config.0, skill_refs)
+                .map_err(|message| (StatusCode::BAD_REQUEST, Json(json!({ "error": message }))))?,
+        );
+    }
 
     let mut status = current.status.clone();
     if let Some(s) = &body.status {
@@ -1016,9 +1063,29 @@ async fn patch_agent(
         }
     }
 
+    if role != current.role && matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin") {
+        let actor_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin')",
+        )
+        .bind(company_id)
+        .bind(&actor)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| db_err("patch company agent authority", error))?;
+        sqlx::query_scalar::<_, String>("SELECT company_agent_role_set($1,$2,$3,$4)")
+            .bind(company_id)
+            .bind(actor_id)
+            .bind(agent_id)
+            .bind(&role)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| db_err("patch company agent authority", error))?;
+    }
+
     let row = sqlx::query_as::<_, CompanyAgentRow>(
         r#"UPDATE company_agents SET
-             role = $3, title = $4, capabilities = $5, reports_to = $6,
+             role = CASE WHEN $13 THEN role ELSE $3 END,
+             title = $4, capabilities = $5, reports_to = $6,
              adapter_type = $7, adapter_config = $8::jsonb,
              budget_monthly_cents = $9, briefing = $10, status = $11, sort_order = $12,
              updated_at = now()
@@ -1039,6 +1106,7 @@ async fn patch_agent(
     .bind(&briefing)
     .bind(&status)
     .bind(sort_order)
+    .bind(role != current.role && matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin"))
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
@@ -1062,6 +1130,8 @@ async fn patch_agent(
             "previous_status": &current.status,
             "status": &row.status,
             "reports_to": row.reports_to,
+            "skill_refs_changed": body.skill_refs.is_some(),
+            "skill_ref_count": body.skill_refs.as_ref().map(Vec::len),
         }),
         &governance,
     )
@@ -1159,6 +1229,39 @@ async fn delete_agent(
         StatusCode::OK,
         Json(json!({ "deleted": true, "agent_id": agent_id })),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::adapter_config_with_skill_refs;
+    use serde_json::json;
+
+    #[test]
+    fn skill_assignment_preserves_private_adapter_configuration() {
+        let original = json!({
+            "mode": "external",
+            "token_ref": "secret://company/adapter",
+            "paperclip": {
+                "agent_dir": "agents/builder",
+                "skills": ["old-skill"]
+            }
+        });
+        let merged = adapter_config_with_skill_refs(
+            &original,
+            &[" research ".into(), "Research".into(), "writing".into()],
+        )
+        .unwrap();
+
+        assert_eq!(merged["token_ref"], original["token_ref"]);
+        assert_eq!(
+            merged["paperclip"]["agent_dir"],
+            original["paperclip"]["agent_dir"]
+        );
+        assert_eq!(
+            merged["paperclip"]["skills"],
+            json!(["research", "writing"])
+        );
+    }
 }
 
 #[derive(Serialize)]
@@ -1532,27 +1635,26 @@ async fn get_task_llm_context(
             })?;
     let hsmii_home_for_task = hsmii_home.clone();
     let task_memory_query = task_memory_query_text(&t);
-    let reputation_query = format!(
-        "task:{} owner:{} checkout:{} title:{}",
-        task_id,
-        t.owner_persona.as_deref().unwrap_or("unassigned"),
-        t.checked_out_by.as_deref().unwrap_or("none"),
-        t.title
-    );
-    let reputation_score = query_reputation(&reputation_query).await;
-    record_reputation_event(
-        Some(pool),
-        Some(t.company_id),
-        Some(task_id),
-        None,
-        t.owner_persona.as_deref().or(t.checked_out_by.as_deref()),
-        "task",
-        &task_id.to_string(),
-        "query",
-        Some(&reputation_score),
-        json!({ "surface": "llm_context" }),
-    )
-    .await;
+    let reputation_agent = t.checked_out_by.as_deref().or(t.owner_persona.as_deref());
+    let reputation_score =
+        match reputation_agent.and_then(|agent| ReputationSubject::agent(t.company_id, agent)) {
+            Some(subject) => {
+                let decision = query(&subject).await;
+                record_event(
+                    Some(pool),
+                    Some(t.company_id),
+                    Some(task_id),
+                    None,
+                    reputation_agent,
+                    "query",
+                    &decision,
+                    json!({ "surface": "llm_context", "task_id": task_id }),
+                )
+                .await;
+                Some(decision)
+            }
+            None => None,
+        };
 
     let mut shared_opts = HybridSearchOptions::for_scope("shared", Uuid::nil());
     shared_opts.latest_only = true;
@@ -1739,7 +1841,9 @@ async fn get_task_llm_context(
 
     let shared_memory_addon_bytes = shared_mem_addon.len();
     task_addon.push('\n');
-    task_addon.push_str(&reputation_score.markdown_block());
+    if let Some(reputation_score) = &reputation_score {
+        task_addon.push_str(&reputation_score.markdown_block());
+    }
 
     let task_context_addon_bytes = task_addon.len();
     let combined_system_addon = format!(
@@ -2242,16 +2346,18 @@ mod authority_lifecycle_tests {
             .unwrap();
         blocker.commit().await.unwrap();
 
-        promote
-            .await
-            .unwrap()
-            .expect("an authorized promotion must survive a concurrent revocation of an unrelated agent");
+        let _ = promote.await.unwrap().expect(
+            "an authorized promotion must survive a concurrent revocation of an unrelated agent",
+        );
         let target_role: String = sqlx::query_scalar("SELECT role FROM company_agents WHERE id=$1")
             .bind(target_id)
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(target_role, "admin", "the authorized change did not persist");
+        assert_eq!(
+            target_role, "admin",
+            "the authorized change did not persist"
+        );
 
         // -- SAFETY: revoking THE ACTOR must refuse the change it was racing --
         // The converse of the clause. Without it, "remains functional" could be
@@ -2293,11 +2399,13 @@ mod authority_lifecycle_tests {
 
         // 'target' is an active admin by now, so the owner is not the last
         // authority and this revocation is itself permitted.
-        sqlx::query("UPDATE company_agents SET status='inactive' WHERE company_id=$1 AND name='owner'")
-            .bind(company_id)
-            .execute(&mut *blocker)
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE company_agents SET status='inactive' WHERE company_id=$1 AND name='owner'",
+        )
+        .bind(company_id)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
         blocker.commit().await.unwrap();
 
         let status = demote

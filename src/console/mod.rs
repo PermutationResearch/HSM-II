@@ -19,7 +19,6 @@ use std::sync::{
 };
 use tokio::sync::{Mutex, Notify, Semaphore};
 use tower_http::cors::CorsLayer;
-use tracing::error;
 
 use crate::architecture_blueprint::embedded_blueprint;
 use crate::harness::{
@@ -28,7 +27,6 @@ use crate::harness::{
 use crate::llm::client::LlmClient;
 use crate::personal::agent_memory_pipeline::list_memory_markdown_files;
 use crate::personal::autodream;
-use crate::personal::EnhancedPersonalAgent;
 use sqlx::PgPool;
 
 const EMAIL_DRAFT_MAX_BYTES: usize = 256 * 1024;
@@ -117,11 +115,6 @@ pub struct ConsoleState {
     pub company_db_read_only: Option<PgPool>,
     /// When set, `POST …/sync/paperclip-goals` and `…/sync/paperclip-dris` can read from this layer without a JSON body.
     pub paperclip: Option<Arc<Mutex<crate::paperclip::IntelligenceLayer>>>,
-    /// Lazy-loaded agent for `/api/console/email-draft` (first request may take several seconds).
-    draft_agent: Arc<Mutex<Option<EnhancedPersonalAgent>>>,
-    /// Singleton agent for `/api/company/…/agent-chat`. Initialised on first use and reused
-    /// across requests; `chat_history` is replaced per-thread so context is always correct.
-    pub company_chat_agent: Arc<Mutex<Option<EnhancedPersonalAgent>>>,
     /// Limits concurrent `EnhancedPersonalAgent::initialize` calls in the execute-worker path
     /// so many simultaneous task dispatches don't all hit disk at once.
     pub worker_init_sem: Arc<tokio::sync::Semaphore>,
@@ -153,8 +146,6 @@ impl ConsoleState {
             company_db_reconciliation,
             company_db_read_only,
             paperclip: None,
-            draft_agent: Arc::new(Mutex::new(None)),
-            company_chat_agent: Arc::new(Mutex::new(None)),
             worker_init_sem: Arc::new(tokio::sync::Semaphore::new(1)),
             llm_gateway_run_sem: Arc::new(Semaphore::new(Self::llm_gateway_permits())),
             runtime_shutdown: RuntimeShutdown::default(),
@@ -177,8 +168,6 @@ impl ConsoleState {
             company_db_reconciliation,
             company_db_read_only,
             paperclip: Some(layer),
-            draft_agent: Arc::new(Mutex::new(None)),
-            company_chat_agent: Arc::new(Mutex::new(None)),
             worker_init_sem: Arc::new(tokio::sync::Semaphore::new(1)),
             llm_gateway_run_sem: Arc::new(Semaphore::new(Self::llm_gateway_permits())),
             runtime_shutdown: RuntimeShutdown::default(),
@@ -209,8 +198,6 @@ impl ConsoleState {
             company_db_reconciliation,
             company_db_read_only,
             paperclip: Some(layer),
-            draft_agent: Arc::new(Mutex::new(None)),
-            company_chat_agent: Arc::new(Mutex::new(None)),
             worker_init_sem: Arc::new(tokio::sync::Semaphore::new(1)),
             llm_gateway_run_sem: Arc::new(Semaphore::new(Self::llm_gateway_permits())),
             runtime_shutdown: RuntimeShutdown::default(),
@@ -1106,21 +1093,21 @@ async fn post_email_draft(
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
 
-    let mut slot = st.draft_agent.lock().await;
-    if slot.is_none() {
-        match EnhancedPersonalAgent::initialize(&st.home).await {
-            Ok(agent) => *slot = Some(agent),
-            Err(e) => {
-                error!(target: "hsm_console", "EnhancedPersonalAgent::initialize failed: {e}");
-                return Err(StatusCode::INTERNAL_SERVER_ERROR);
-            }
-        }
-    }
-
-    let agent = slot.as_mut().expect("just set");
-    match agent
-        .draft_email_reply_with_options(text, body.simple)
-        .await
+    let home = st.home.clone();
+    let prompt = text.to_owned();
+    let runtime_prompt = prompt.clone();
+    let simple = body.simple;
+    let session_id = format!("console-email-draft-{}", uuid::Uuid::new_v4());
+    match crate::company_os::native_runtime_adapter::run_managed_model_turn(
+        hsm_agent_runtime::RuntimeSurface::Console,
+        &session_id,
+        &runtime_prompt,
+        async move {
+            let mut agent = crate::personal::EnhancedPersonalAgent::initialize(&home).await?;
+            agent.draft_email_reply_with_options(&prompt, simple).await
+        },
+    )
+    .await
     {
         Ok(draft) => Ok(Json(json!({
             "ok": true,
@@ -1154,31 +1141,43 @@ async fn post_anti_sycophancy(
         ));
     }
 
-    let llm = LlmClient::new().map_err(|e| {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "ok": false,
-                "error": format!("LLM unavailable: {e}"),
-            })),
-        )
-    })?;
-
     let mut cfg = AntiSycophancyConfig::default();
     if let Some(m) = body.max_rounds {
         cfg.max_rounds = m.clamp(1, 6);
     }
 
-    let run = run_anti_sycophancy_loop(
-        Arc::new(llm),
-        cfg,
-        um,
-        body.context.as_deref(),
-        dr,
-        &body.seed_directives,
+    let prompt = um.to_owned();
+    let runtime_prompt = prompt.clone();
+    let draft = dr.to_owned();
+    let context = body.context.clone();
+    let directives = body.seed_directives.clone();
+    let session_id = format!("console-anti-sycophancy-{}", uuid::Uuid::new_v4());
+    let serialized = crate::company_os::native_runtime_adapter::run_managed_model_turn(
+        hsm_agent_runtime::RuntimeSurface::Console,
+        &session_id,
+        &runtime_prompt,
+        async move {
+            let llm = LlmClient::new()?;
+            let run = run_anti_sycophancy_loop(
+                Arc::new(llm),
+                cfg,
+                &prompt,
+                context.as_deref(),
+                &draft,
+                &directives,
+            )
+            .await?;
+            Ok(serde_json::to_string(&run)?)
+        },
     )
     .await
     .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+    })?;
+    let run: Value = serde_json::from_str(&serialized).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "ok": false, "error": e.to_string() })),
@@ -1193,6 +1192,20 @@ async fn post_anti_sycophancy(
 
 async fn post_council_socratic(
     Json(body): Json<CouncilSocraticBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    use crate::control_loop_metrics::{Phase, PhaseOutcome, PhaseTimer};
+    let timer = PhaseTimer::start(Phase::Frame);
+    let result = post_council_socratic_inner(body).await;
+    timer.finish(if result.is_ok() {
+        PhaseOutcome::Ok
+    } else {
+        PhaseOutcome::Failed
+    });
+    result
+}
+
+async fn post_council_socratic_inner(
+    body: CouncilSocraticBody,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let prop = body.proposition.trim();
     if prop.is_empty() {
@@ -1211,16 +1224,6 @@ async fn post_council_socratic(
         ));
     }
 
-    let llm = LlmClient::new().map_err(|e| {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "ok": false,
-                "error": format!("LLM unavailable: {e}"),
-            })),
-        )
-    })?;
-
     let mut anti_cfg = AntiSycophancyConfig::default();
     if let Some(m) = body.anti_sycophancy_max_rounds {
         anti_cfg.max_rounds = m.clamp(1, 6);
@@ -1233,17 +1236,39 @@ async fn post_council_socratic(
         .filter(|s| !s.is_empty())
         .collect();
 
-    let run = run_council_socratic_with_anti_sycophancy(
-        Arc::new(llm),
-        anti_cfg,
-        prop,
-        body.context.as_deref(),
-        &roles,
-        body.council_rounds,
-        &body.seed_directives,
+    let prompt = prop.to_owned();
+    let runtime_prompt = prompt.clone();
+    let context = body.context.clone();
+    let directives = body.seed_directives.clone();
+    let council_rounds = body.council_rounds;
+    let session_id = format!("console-council-socratic-{}", uuid::Uuid::new_v4());
+    let serialized = crate::company_os::native_runtime_adapter::run_managed_model_turn(
+        hsm_agent_runtime::RuntimeSurface::Console,
+        &session_id,
+        &runtime_prompt,
+        async move {
+            let llm = LlmClient::new()?;
+            let run = run_council_socratic_with_anti_sycophancy(
+                Arc::new(llm),
+                anti_cfg,
+                &prompt,
+                context.as_deref(),
+                &roles,
+                council_rounds,
+                &directives,
+            )
+            .await?;
+            Ok(serde_json::to_string(&run)?)
+        },
     )
     .await
     .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+    })?;
+    let run: Value = serde_json::from_str(&serialized).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "ok": false, "error": e.to_string() })),

@@ -1,6 +1,6 @@
 {
   "source": "plans/UNIFIED-MASTER-REVIEW.md A8",
-  "binary_count": 50,
+  "binary_count": 51,
   "target_count": 9,
   "targets": [
     "canonical",
@@ -128,6 +128,11 @@
       "file": "hsm_daemon_credential.rs",
       "target": "ops",
       "notes": "Provision daemon service identities."
+    },
+    {
+      "file": "hsm_extension_stdio.rs",
+      "target": "api",
+      "notes": "Capability-scoped extension lifecycle stdio adapter; keep host policy and ledger authority outside the extension process."
     },
     {
       "file": "hsm_diagnostic.rs",

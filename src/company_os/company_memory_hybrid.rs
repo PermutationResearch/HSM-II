@@ -25,9 +25,7 @@ use super::memory_communities::{
 use super::memory_ppr::{
     personalized_pagerank, PprConfig, PprEdge, PprNode, PprSeed, RelationType, TenantGraph,
 };
-use super::memory_retrieval::{
-    text_for_embedding_l0_l1, RetrievalPath, RetrievalSurface,
-};
+use super::memory_retrieval::{text_for_embedding_l0_l1, RetrievalPath, RetrievalSurface};
 use super::work_package_governance::redact_secret_text;
 
 const RRF_K: f64 = 60.0;

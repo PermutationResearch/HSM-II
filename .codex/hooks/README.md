@@ -1,0 +1,69 @@
+# Company OS governed tool hooks
+
+`company_os_governance_hook.py` is a thin pre/post adapter. It classifies tool
+effects and sends bounded, redacted intent metadata to Company OS; it does not
+compute authority. In enforce mode, only a ledger-backed Company OS response
+can admit a mutation or cost-incurring action.
+
+## Modes
+
+- `audit` (default outside a governed Company OS task): run the existing trauma
+  guard and report unavailable or incomplete governance as warnings.
+- `enforce`: deny governed pre-tool calls when configuration, Company OS, the
+  admission receipt, budget admission, required verifier receipt, or VCS broker
+  lane is missing. A missing post-tool ledger receipt exits non-zero and stops
+  the agent loop for repair.
+- `off`: disable the Company OS adapter. The pre-hook still evaluates active
+  trauma rules before returning.
+
+If any Company OS identity/task context variable is present and no explicit
+mode is set, the hook selects `enforce` and fails closed. This prevents a
+partially configured governed agent from silently degrading to audit mode.
+
+Set these variables in the agent runtime, never in tracked files:
+
+```text
+HSM_COMPANY_OS_HOOK_MODE=enforce
+HSM_CONSOLE_URL=http://127.0.0.1:3847
+HSM_COMPANY_ID=<company UUID>
+HSM_TASK_ID=<task UUID>
+HSM_TASK_LEASE_ID=<active lease identity, when issued>
+HSM_PRINCIPAL_TOKEN=<principal bearer>
+HSM_COMPANY_API_BEARER_TOKEN=<transport bearer>
+```
+
+The default protocol endpoints are:
+
+```text
+POST /api/company/companies/{company_id}/agent-hooks/admission
+POST /api/company/companies/{company_id}/agent-hooks/receipts
+```
+
+They can be overridden with `HSM_COMPANY_OS_HOOK_ADMISSION_URL` and
+`HSM_COMPANY_OS_HOOK_RECEIPT_URL` for a local authority adapter. The admission
+response must include `allowed:true` and `admission_id`; cost-incurring calls
+also require `budget.allowed:true`; VCS calls require
+`execution_lane:"vcs_broker"`; high-stakes calls require a separate verifier
+receipt. The receipt response must include `recorded:true` and `receipt_id`.
+Failures must return `repair:true`; the second consecutive failure must also
+carry `escalation_reason`. A failure must also return the company-scoped
+`context_recovery_path`; the post-hook fetches that Postgres-backed overview
+and injects a redacted, bounded repair context into the next agent step.
+
+The hook sends input/result digests and a redacted, 2 KiB input summary. It does
+not send raw tool results or put principal/transport bearers in JSON. Hook input
+and response bodies are capped at 1 MiB. Trauma files use bounded regular-file
+reads with `O_NOFOLLOW` where supported.
+
+## Security boundary
+
+This repository-local hook is defense in depth, not the root authority boundary:
+an agent that can rewrite its own hook configuration can bypass it. Company OS
+must still enforce principal, delegation, lease, budget, verifier, and mutation
+legality transactionally in Postgres, and VCS authority must remain inside the
+dedicated broker. Promotion should ratchet the hook/config digests and run the
+focused test below.
+
+```bash
+python3 -m unittest discover -s .codex/hooks -p 'test_*.py'
+```

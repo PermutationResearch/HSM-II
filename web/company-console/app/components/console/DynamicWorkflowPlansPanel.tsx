@@ -5,16 +5,19 @@ import { GitBranch, Play, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/app/components/ui/button";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
+import { isRecordValue } from "@/app/lib/json-value";
+import type { JsonObject, JsonValue } from "@/app/lib/json-value";
 import {
   createCompanyTaskFromPlan,
   listMemoryArtifacts,
   type MemoryRow,
 } from "@/app/lib/power-features-client";
 
-function parsePlanBody(body?: string): Record<string, unknown> | null {
+function parsePlanBody(body?: string): JsonObject | null {
   if (!body?.trim()) return null;
   try {
-    const parsed = JSON.parse(body) as Record<string, unknown>;
+    const parsed: JsonValue = JSON.parse(body);
+    if (!isRecordValue(parsed)) return null;
     if (parsed.artifact_kind === "workflow_plan" || parsed.schema?.toString().includes("dynamic_workflow")) {
       return parsed;
     }
@@ -24,7 +27,7 @@ function parsePlanBody(body?: string): Record<string, unknown> | null {
   return null;
 }
 
-function buildSamplePlan(goal: string, pattern: string): Record<string, unknown> {
+function buildSamplePlan(goal: string, pattern: string): JsonObject {
   const items = goal
     .split(/[,;\n]/)
     .map((s) => s.trim())
@@ -52,7 +55,7 @@ export function DynamicWorkflowPlansPanel() {
   const qc = useQueryClient();
   const [goal, setGoal] = useState("Verify sacred loops pass; capture snapshot; promote if green");
   const [pattern, setPattern] = useState("sequential_verify");
-  const [draftPlan, setDraftPlan] = useState<Record<string, unknown> | null>(null);
+  const [draftPlan, setDraftPlan] = useState<JsonObject | null>(null);
 
   const { data, isLoading, refetch } = useQuery({
     queryKey: ["power", "workflow-plans", apiBase, companyId],
@@ -65,7 +68,7 @@ export function DynamicWorkflowPlansPanel() {
   });
 
   const runMut = useMutation({
-    mutationFn: async (plan: Record<string, unknown>) => {
+    mutationFn: async (plan: JsonObject) => {
       const title = `Run plan: ${String(plan.pattern ?? "workflow")}`;
       const body = [
         "## Dynamic workflow plan",
@@ -81,7 +84,7 @@ export function DynamicWorkflowPlansPanel() {
   });
 
   const saveMut = useMutation({
-    mutationFn: async (plan: Record<string, unknown>) => {
+    mutationFn: async (plan: JsonObject) => {
       const res = await fetch(`${apiBase}/api/company/companies/${companyId}/memory`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

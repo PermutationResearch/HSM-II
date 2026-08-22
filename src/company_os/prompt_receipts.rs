@@ -3,6 +3,8 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
 
+use super::host_model_binding::HostModelBinding;
+
 const FILE_SET_DOMAIN: &[u8] = b"company-os/instruction-file-set/v1\0";
 const RECEIPT_BINDING_DOMAIN: &[u8] = b"company-os/effective-prompt-receipt/v1\0";
 const AGENT_CHAT_INPUT_DOMAIN: &[u8] = b"company-os/agent-chat-input/v1\0";
@@ -205,23 +207,38 @@ pub(crate) async fn start_agent_chat_run(
     actor: &str,
     message: &str,
     ordered_history: &[(String, String)],
+    host_model_binding: &HostModelBinding,
 ) -> Result<EffectivePromptReceipt, sqlx::Error> {
+    host_model_binding.validate_for_event().map_err(|error| {
+        sqlx::Error::Protocol(format!("host model binding is invalid: {error}"))
+    })?;
     let receipt = agent_chat_receipt(message, ordered_history)
         .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
     let receipt_json =
         serde_json::to_value(&receipt).map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+    let binding_json = serde_json::to_value(host_model_binding)
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     let inserted: uuid::Uuid = sqlx::query_scalar(
         r#"INSERT INTO agent_runs(id,company_id,external_system,status,meta)
            VALUES(
                $1,$2,'operator-chat','running',
                jsonb_build_object(
-                   'execution_mode','llm_simulated',
+                   'execution_mode','unattended',
                    'task_lifecycle_authority','none',
                    'result_classification','observational_nonterminal',
                    'thread_id',$3::text,
                    'actor',$4::text,
-                   'effective_prompt_receipt',$5::jsonb
+                   'effective_prompt_receipt',$5::jsonb,
+                   'runtime_composition_schema',$6::text,
+                   'runtime_composition_digest',$7::text,
+                   'host_model_binding',$8::jsonb,
+                   'provider',$9::text,
+                   'model',$10::text,
+                   'requested_model',$11::text,
+                   'effective_model',$12::text,
+                   'model_source',$13::text,
+                   'fallback_reason',$14::text
                )
            )
            RETURNING id"#,
@@ -231,6 +248,15 @@ pub(crate) async fn start_agent_chat_run(
     .bind(thread_id)
     .bind(actor)
     .bind(receipt_json)
+    .bind(super::runtime_composition::SCHEMA)
+    .bind(super::runtime_composition::current().digest)
+    .bind(binding_json)
+    .bind(&host_model_binding.provider)
+    .bind(&host_model_binding.effective_model)
+    .bind(host_model_binding.requested_model.as_deref())
+    .bind(&host_model_binding.effective_model)
+    .bind(&host_model_binding.source)
+    .bind(host_model_binding.fallback_reason.as_deref())
     .fetch_one(&mut *tx)
     .await?;
     if inserted != run_id {
@@ -275,6 +301,11 @@ pub(crate) async fn settle_agent_chat_run(
 mod tests {
     use super::*;
     use sha2::Digest;
+
+    fn test_host_model_binding() -> HostModelBinding {
+        HostModelBinding::company_adopted_fallback("ollama/qwen2.5:1.5b")
+            .expect("static test fallback binding")
+    }
 
     fn file(path: &str, content: &[u8]) -> InstructionFile {
         InstructionFile::new(path, content)
@@ -336,11 +367,9 @@ mod tests {
             file("./agents//cto/AGENTS.md", b"second"),
         ])
         .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("duplicate normalized instruction path")
-        );
+        assert!(error
+            .to_string()
+            .contains("duplicate normalized instruction path"));
     }
 
     #[test]
@@ -372,25 +401,19 @@ mod tests {
     fn receipt_validation_fails_closed_on_prompt_or_component_mismatch() {
         let files = [file("AGENTS.md", b"rules")];
         let receipt = EffectivePromptReceipt::new("agent_chat", b"exact prompt", &files).unwrap();
-        assert!(
-            receipt
-                .validate("agent_chat", b"changed prompt", &files)
-                .is_err()
-        );
-        assert!(
-            receipt
-                .validate(
-                    "agent_chat",
-                    b"exact prompt",
-                    &[file("AGENTS.md", b"changed rules")],
-                )
-                .is_err()
-        );
-        assert!(
-            receipt
-                .validate("native_worker", b"exact prompt", &files)
-                .is_err()
-        );
+        assert!(receipt
+            .validate("agent_chat", b"changed prompt", &files)
+            .is_err());
+        assert!(receipt
+            .validate(
+                "agent_chat",
+                b"exact prompt",
+                &[file("AGENTS.md", b"changed rules")],
+            )
+            .is_err());
+        assert!(receipt
+            .validate("native_worker", b"exact prompt", &files)
+            .is_err());
     }
 
     #[test]
@@ -455,6 +478,7 @@ mod tests {
             "operator",
             "current secret",
             &history,
+            &test_host_model_binding(),
         )
         .await
         .unwrap();
@@ -474,9 +498,14 @@ mod tests {
         .unwrap();
         assert_eq!(external_system, "operator-chat");
         assert_eq!(status, "running");
+        assert_eq!(meta.0["execution_mode"], "unattended");
         assert_eq!(
             meta.0["effective_prompt_receipt"],
             serde_json::to_value(expected).unwrap()
+        );
+        assert_eq!(
+            meta.0[super::super::host_model_binding::HOST_MODEL_BINDING_META_KEY],
+            serde_json::to_value(test_host_model_binding()).unwrap()
         );
         assert_eq!(meta.0["thread_id"], thread_id.to_string());
         assert!(!meta.0.to_string().contains("current secret"));
@@ -530,6 +559,7 @@ mod tests {
             "operator",
             "message",
             &[],
+            &test_host_model_binding(),
         )
         .await
         .unwrap();

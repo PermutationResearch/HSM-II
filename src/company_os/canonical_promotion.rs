@@ -886,15 +886,19 @@ async fn list_canonical_promotions(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::items_after_test_module,
+    reason = "governance tests stay beside the canonical-promotion route while supporting production helpers follow"
+)]
 mod governance_tests {
     use super::*;
     use std::sync::{Arc, Barrier};
 
-    fn repo_env_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| std::sync::Mutex::new(()))
+    async fn repo_env_lock() -> tokio::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
             .lock()
-            .unwrap()
+            .await
     }
 
     #[test]
@@ -1215,7 +1219,7 @@ mod governance_tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn git_failure_leaves_a_durable_reconcilable_promotion_state(pool: sqlx::PgPool) {
-        let _env = repo_env_lock();
+        let _env = repo_env_lock().await;
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug,display_name) VALUES ('canonical-reconcile','Canonical reconcile') RETURNING id",
         )

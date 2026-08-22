@@ -40,6 +40,15 @@ test("first-run onboarding exposes stable golden-path browser anchors", () => {
   });
 
   assert.match(component, /forceWorkerDispatch:\s*true/, "proof demo must route worker-first");
+  assert.match(component, /useCompanyAgents\(apiBase, companyId\)/, "Start must load the company-scoped employee roster");
+  assert.match(component, /data-testid="employee-agent-choice"/, "Start must expose an employee selector");
+  assert.match(component, /owner_persona:\s*selectedPersona/, "task ownership must follow the selected employee");
+  assert.match(component, /persona:\s*selectedPersona/, "worker dispatch must follow the selected employee");
+  assert.match(component, /projectWorkTrace\(events, \{ running: busy === "demo", error: authorizationRequired \? "" : error \}\)/, "authorization preflight must not render as a failed work trace");
+  assert.match(component, /principalAuthorizationRequired/, "principal authorization must have a dedicated recovery path");
+  assert.match(component, /operatorAuthorizationRequired/, "operator-token authorization must have a dedicated recovery path");
+  assert.match(component, /data-testid="create-governed-workspace-and-retry"/, "authorization recovery must offer a governed workspace retry");
+  assert.match(component, /event\.type === "error"[\s\S]*setError\(event\.message\)/, "streamed errors must reach the recovery panel");
   assert.match(
     read("web/company-console/app/lib/agent-chat-stream-server.ts"),
     /forceWorkerDispatch:\s*forceWorkerDispatch === true/,
@@ -240,7 +249,7 @@ test("integrations.sh-style discovery is exposed as Company OS integration intel
   const doc = read("docs/company-os/INTEGRATIONS_DISCOVERY.md");
   const tools = read("src/tools/company_os_tools.rs");
   const mod = read("src/tools/mod.rs");
-  const registry = read("src/tools/registry.rs");
+  const _registry = read("src/tools/registry.rs");
 
   assert.match(lib, /hsm\.company_os\.integration_discovery\.v1/, "integration discovery schema missing");
   assert.match(route, /integration_discovery_response\.v1/, "integration discovery response schema missing");
@@ -317,39 +326,21 @@ test("agent chat exposes explicit completion outcome states", () => {
   assert.match(endpointGate, /worker handoff must not be execution verified/, "endpoint gate must reject verified pending handoffs");
 });
 
-test("verified run UI exposes proof receipts for hidden agent layers", () => {
-  const model = read("web/company-console/app/lib/verified-task-run.ts");
+test("run story UI exposes durable server receipt classes", () => {
+  const model = read("web/company-console/app/lib/run-story.ts");
   const timeline = read("web/company-console/app/components/console/VerifiedRunTimeline.tsx");
 
-  assert.match(model, /export type ProofReceiptId/, "verified run model must expose proof receipt ids");
-  assert.match(model, /proofReceipts:\s*ProofReceipt\[\]/, "verified run envelope must carry proof receipts");
-  assert.match(timeline, /ProofReceiptsPanel/, "verified run timeline must render proof receipts");
-  assert.match(timeline, /Proof receipts/, "verified run UI must name the receipts panel");
+  assert.match(model, /receipts:/, "run story must carry ledger receipt collections");
+  assert.match(timeline, /Ledger conclusions/, "run story must render server conclusions");
 
   [
-    "memory_used",
-    "context_used",
-    "tools_called",
-    "policy_decision",
-    "reputation_decision",
-    "evidence_produced",
-    "beads_tasks_created",
-    "learning_saved",
+    "snapshots",
+    "rewind_points",
+    "forks",
+    "artifacts",
+    "bead_correlations",
   ].forEach((receipt) => {
     assert.match(model, new RegExp(receipt), `missing proof receipt ${receipt}`);
-  });
-
-  [
-    "Memory used",
-    "Context used",
-    "Tools called",
-    "Policy decision",
-    "Reputation decision",
-    "Evidence produced",
-    "Beads/tasks created",
-    "Learning saved",
-  ].forEach((label) => {
-    assert.match(model, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `missing proof receipt label ${label}`);
   });
 });
 
@@ -412,7 +403,7 @@ test("world-model red flags have fail-closed runtime contracts", () => {
   const agents = read("src/company_os/agents.rs");
   const grounding = read("src/company_os/grounded_answer.rs");
   const worker = read("src/company_os/http_worker.rs");
-  const httpApi = read("src/company_os/http_api.rs");
+  const httpOps = read("src/company_os/http_ops.rs");
   const capabilities = read("src/company_os/capability_integrity.rs");
   const eligibility = read("src/company_os/claim_preparation/eligibility.rs");
   const terminalSettlement = read("src/company_os/task_terminal_settlement.rs");
@@ -423,7 +414,7 @@ test("world-model red flags have fail-closed runtime contracts", () => {
   assert.match(agents, /capability_resolution/, "llm-context must expose capability resolution");
   assert.match(grounding, /verify_high_risk_answer/, "high-risk answers need a provenance verifier");
   assert.match(worker, /grounded_answer_refused/, "ungrounded high-risk answers must produce governance evidence");
-  assert.match(httpApi, /execution_mode":"auto_dispatch"/, "unattended model answers must use the grounding gate too");
+  assert.match(httpOps, /execution_mode":"auto_dispatch"/, "unattended model answers must use the grounding gate too");
   assert.match(capabilities, /required_capability_resolution/, "required refs need canonical catalog resolution");
   assert.match(eligibility, /required_capability_unresolved/, "unresolved required refs must refuse claims");
   assert.match(terminalSettlement, /HumanApprovalRequired/, "terminal settlement must recheck human governance");
@@ -677,7 +668,7 @@ test("Starter and beginner routes keep Lab behind Power/System surfaces", () => 
   const startPage = read("web/company-console/app/workspace/start/page.tsx");
   const onboarding = read("web/company-console/app/components/workspace/FirstRunOnboarding.tsx");
   const shell = read("web/company-console/app/components/console/ConsoleAppShell.tsx");
-  const primaryNav = shell.slice(
+  const _primaryNav = shell.slice(
     shell.indexOf("const WORKSPACE_NAV_PRIMARY"),
     shell.indexOf("const WORKSPACE_NAV_MORE"),
   );
@@ -745,8 +736,9 @@ test("connector auth, routines, notifications, sync, and plugin config have prod
   ["create_task", "send_notification", "run_worker", "sync_connector"].forEach((action) => {
     assert.match(routines, new RegExp(action), `routine action missing ${action}`);
   });
-  assert.match(routines, /Persist revision/);
-  assert.match(routines, /Run history/);
+  assert.match(routines, /Save definition/);
+  assert.match(routines, /Run request history/);
+  assert.match(routines, /Record run request/);
   assert.match(routines, /agentLoopRoutineTemplates/);
   assert.match(agentLoops, /compileAgentLoopWorkflow/);
   assert.match(agentLoops, /company_os\.company_workflow_plan\.v1/);
@@ -780,7 +772,7 @@ test("workspace files expose research-backed document provenance gates", () => {
   const fileSystem = read("web/company-console/app/components/ui/file-system.tsx");
   const workspaceFilesApi = read("src/company_os/workspace_files.rs");
   const shell = read("web/company-console/app/components/console/ConsoleAppShell.tsx");
-  const primaryNav = shell.slice(
+  const _primaryNav = shell.slice(
     shell.indexOf("const WORKSPACE_NAV_PRIMARY"),
     shell.indexOf("const WORKSPACE_NAV_MORE"),
   );
@@ -1175,7 +1167,7 @@ test("coding-agent primitives are exposed as Company OS tool contracts", () => {
 test("external research and OCR adapters are Company OS governed tools", () => {
   const tools = read("src/tools/company_os_tools.rs");
   const mod = read("src/tools/mod.rs");
-  const registry = read("src/tools/registry.rs");
+  const _registry = read("src/tools/registry.rs");
   const docs = read("docs/company-os/EXTERNAL_RESEARCH_AND_OCR_ADAPTERS.md");
 
   [

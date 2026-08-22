@@ -1,4 +1,7 @@
 import type { SopExampleDocument, SopPhase } from "./sop-examples-types";
+import type { JsonValue } from "./json-value";
+
+type JsonRequestBody = { [key: string]: JsonValue | undefined };
 
 const GOV_ACTOR = "sop_reference_ui";
 
@@ -50,13 +53,14 @@ type TaskCreateRes = { task?: { id: string }; error?: string };
 async function postTask(
   apiBase: string,
   companyId: string,
-  body: Record<string, unknown>
+  body: JsonRequestBody
 ): Promise<string> {
   const r = await fetch(`${apiBase}/api/company/companies/${companyId}/tasks`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+  // SAFETY: the task creation route returns the documented `{ task?: { id }, error? }` envelope.
   const j = (await r.json()) as TaskCreateRes;
   if (!r.ok) throw new Error(j.error ?? `create task ${r.status}`);
   const id = j.task?.id;
@@ -67,13 +71,14 @@ async function postTask(
 async function postGov(
   apiBase: string,
   companyId: string,
-  body: Record<string, unknown>
+  body: JsonRequestBody
 ): Promise<void> {
   const r = await fetch(`${apiBase}/api/company/companies/${companyId}/governance/events`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+  // SAFETY: the governance route exposes only an optional string error in this response path.
   const j = (await r.json()) as { error?: string };
   if (!r.ok) throw new Error(j.error ?? `governance ${r.status}`);
 }

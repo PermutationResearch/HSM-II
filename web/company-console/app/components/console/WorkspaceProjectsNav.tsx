@@ -7,6 +7,7 @@ import { Bot, ChevronDown, LayoutList } from "lucide-react";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { useCompanyAgents, useCompanyProjects } from "@/app/lib/hsm-queries";
 import { cn } from "@/app/lib/utils";
+import { companyScopedAgentHref } from "@/app/lib/company-scoped-routes";
 
 const PROJECT_DOT = ["#a78bfa", "#60a5fa", "#34d399", "#f97316", "#818cf8", "#fb7185"];
 
@@ -23,15 +24,16 @@ function WorkspaceProjectsNavBody() {
   const pathname = usePathname() ?? "";
   const searchParams = useSearchParams();
   const selectedProject = searchParams.get("project") ?? "";
-  const { apiBase, companyId } = useWorkspace();
+  const { apiBase, companyId, companies } = useWorkspace();
+  const companySlug = companies.find((company) => company.id === companyId)?.slug;
   const { data: projectsRaw = [], isLoading: projLoading, isError: projError } = useCompanyProjects(
     apiBase,
     companyId,
   );
   const { data: agentsRaw = [], isLoading: agLoading } = useCompanyAgents(apiBase, companyId);
 
-  const [projectsOpen, setProjectsOpen] = useState(true);
-  const [agentsOpen, setAgentsOpen] = useState(true);
+  const [projectsOpen, setProjectsOpen] = useState(false);
+  const [agentsOpen, setAgentsOpen] = useState(false);
 
   const projects = useMemo(
     () =>
@@ -54,7 +56,7 @@ function WorkspaceProjectsNavBody() {
     [agentsRaw],
   );
 
-  if (!companyId) return null;
+  if (!companyId || !companySlug) return null;
 
   return (
     <>
@@ -70,7 +72,7 @@ function WorkspaceProjectsNavBody() {
         <div className="mb-2 space-y-0.5">
           <Link
             href="/workspace/issues"
-            title="All issues for this company"
+            title="All tasks for this company"
             className={cn(
               "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors duration-[130ms]",
               pathname.startsWith("/workspace/issues") && !selectedProject
@@ -79,7 +81,7 @@ function WorkspaceProjectsNavBody() {
             )}
           >
             <LayoutList className="h-3.5 w-3.5 shrink-0 opacity-60" strokeWidth={1.5} />
-            <span className="min-w-0 flex-1 truncate">All issues</span>
+            <span className="min-w-0 flex-1 truncate">All tasks</span>
           </Link>
           {projLoading ? (
             <p className="px-2.5 py-1 text-[12px] text-[#636366]">Loading…</p>
@@ -123,7 +125,7 @@ function WorkspaceProjectsNavBody() {
         title="Open an agent’s Workspace tab: task ids, pack files, and work history"
         onClick={() => setAgentsOpen((o) => !o)}
       >
-        <span>Agent workspaces</span>
+        <span>Agents</span>
         <ChevronDown className={cn("h-3 w-3 opacity-60 transition-transform duration-200", agentsOpen && "rotate-180")} />
       </button>
       {agentsOpen ? (
@@ -136,9 +138,9 @@ function WorkspaceProjectsNavBody() {
             </p>
           ) : (
             agents.map((a) => {
-              const href = `/workspace/agents/${a.id}?tab=workspace`;
+              const href = companyScopedAgentHref(companySlug, a.id, "tab=workspace");
               const onAgent =
-                pathname.match(/^\/workspace\/agents\/([0-9a-fA-F-]{36})\/?$/i)?.[1] === a.id;
+                pathname.match(/^\/workspace\/companies\/[^/]+\/agents\/([0-9a-fA-F-]{36})\/?$/i)?.[1] === a.id;
               const tab = searchParams.get("tab") ?? "workspace";
               const active = onAgent && tab === "workspace";
               const label = a.title?.trim() || humanizeAgentTitle(a.name);

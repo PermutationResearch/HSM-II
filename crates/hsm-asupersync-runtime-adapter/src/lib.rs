@@ -14,7 +14,7 @@
 #![cfg(feature = "runtime")]
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -242,6 +242,115 @@ pub struct AsupersyncWorkerRegion {
     deadline_thread: Option<JoinHandle<()>>,
 }
 
+/// Cooperative cancellation shared by all futures in an owned candidate
+/// workload. The futures themselves execute on Asupersync; the small atomic
+/// token is the canonical operation's cancellation boundary and keeps the
+/// workload independent from Tokio.
+#[derive(Debug, Clone)]
+pub struct OwnedCancellation {
+    requested: Arc<AtomicBool>,
+}
+
+impl OwnedCancellation {
+    #[must_use]
+    pub fn is_requested(&self) -> bool {
+        self.requested.load(Ordering::Acquire)
+    }
+
+    pub fn request_cancel(&self) {
+        self.requested.store(true, Ordering::Release);
+    }
+}
+
+/// A candidate-owned task group. Unlike `AsupersyncWorkerRegion`, which is a
+/// lifecycle bridge for an external executor, this type creates and owns the
+/// measured futures on the upstream Asupersync scheduler itself. It is kept
+/// deliberately small so the benchmark can use it without changing the
+/// production Tokio default.
+pub struct OwnedTaskGroup<T = ()> {
+    runtime: Runtime,
+    cancellation: OwnedCancellation,
+    completion_tx: Option<Sender<Result<T, String>>>,
+    completion_rx: Receiver<Result<T, String>>,
+    task_count: usize,
+}
+
+impl<T: Send + 'static> OwnedTaskGroup<T> {
+    /// Create an empty owned workload group on a real Asupersync runtime.
+    pub fn new() -> Result<Self, String> {
+        let runtime = RuntimeBuilder::new()
+            .worker_threads(1)
+            .thread_name_prefix("hsm-asupersync-owned-workload")
+            .build()
+            .map_err(|error| format!("build owned workload runtime: {error}"))?;
+        let (completion_tx, completion_rx) = mpsc::channel();
+        Ok(Self {
+            runtime,
+            cancellation: OwnedCancellation {
+                requested: Arc::new(AtomicBool::new(false)),
+            },
+            completion_tx: Some(completion_tx),
+            completion_rx,
+            task_count: 0,
+        })
+    }
+
+    /// Spawn one future owned by this group's Asupersync runtime.
+    pub fn spawn<F, Fut>(&mut self, future: F) -> Result<(), String>
+    where
+        F: FnOnce(Cx, OwnedCancellation) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, String>> + Send + 'static,
+    {
+        let completion_tx = self
+            .completion_tx
+            .as_ref()
+            .expect("owned task group completion channel is open")
+            .clone();
+        let cancellation = self.cancellation.clone();
+        self.runtime
+            .handle()
+            .try_spawn_with_cx(move |cx| async move {
+                let result = future(cx, cancellation).await;
+                let _ = completion_tx.send(result);
+            })
+            .map_err(|error| format!("spawn owned workload task: {error}"))?;
+        self.task_count += 1;
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn cancellation(&self) -> OwnedCancellation {
+        self.cancellation.clone()
+    }
+
+    /// Wait for every owned task and require the upstream runtime to quiesce.
+    pub fn join(mut self, timeout: Duration) -> Result<Vec<T>, String> {
+        drop(self.completion_tx.take());
+        let mut first_error = None;
+        let mut outputs = Vec::with_capacity(self.task_count);
+        for _ in 0..self.task_count {
+            let result = self
+                .completion_rx
+                .recv_timeout(timeout)
+                .map_err(|error| format!("owned workload did not complete: {error}"))?;
+            match result {
+                Ok(output) => outputs.push(output),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        let deadline = Instant::now() + timeout;
+        while !self.runtime.is_quiescent() && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        if !self.runtime.is_quiescent() {
+            return Err("owned workload runtime did not become quiescent".to_string());
+        }
+        first_error.map_or(Ok(outputs), Err)
+    }
+}
+
 impl AsupersyncWorkerRegion {
     pub fn open() -> Result<Self, String> {
         Self::open_with_admission(default_admission_pool(), REGISTRATION_TIMEOUT, None)
@@ -409,6 +518,40 @@ impl Drop for AsupersyncWorkerRegion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_task_group_runs_and_drains_real_asupersync_work() {
+        let completed = Arc::new(AtomicBool::new(false));
+        let mut group = OwnedTaskGroup::<()>::new().expect("create owned group");
+        let completed_for_task = Arc::clone(&completed);
+        group
+            .spawn(move |_cx, cancellation| async move {
+                while !cancellation.is_requested() {
+                    asupersync::runtime::yield_now().await;
+                }
+                completed_for_task.store(true, Ordering::Release);
+                Ok(())
+            })
+            .expect("spawn owned task");
+        std::thread::sleep(Duration::from_millis(5));
+        group.cancellation().request_cancel();
+        group
+            .join(Duration::from_secs(2))
+            .expect("drain owned task");
+        assert!(completed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn owned_task_group_propagates_task_errors_without_hiding_them() {
+        let mut group = OwnedTaskGroup::<()>::new().expect("create owned group");
+        group
+            .spawn(|_cx, _cancellation| async { Err("owned workload failed".to_string()) })
+            .expect("spawn owned task");
+        let error = group
+            .join(Duration::from_secs(2))
+            .expect_err("error must surface");
+        assert_eq!(error, "owned workload failed");
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn real_cx_cancellation_waits_for_external_cleanup_before_finalize() {

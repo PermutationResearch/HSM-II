@@ -30,6 +30,24 @@ test("unrelated upstream proxies never receive browser credentials", () => {
   }
 });
 
+test("production operator authentication has a same-origin HttpOnly session flow", () => {
+  const auth = read("app/lib/auth.ts");
+  const session = read("app/api/operator-session/route.ts");
+  const login = read("app/operator-login/page.tsx");
+
+  assert.match(auth, /verifyOperatorCandidate/);
+  assert.match(session, /sameOrigin/);
+  assert.match(session, /x-forwarded-host/);
+  assert.match(session, /parsedOrigin\.host === requestHost/);
+  assert.match(session, /httpOnly:\s*true/);
+  assert.match(session, /sameSite:\s*["']strict["']/);
+  assert.match(session, /req\.nextUrl\.protocol === ["']https:["']/);
+  assert.doesNotMatch(session, /NEXT_PUBLIC.*OPERATOR/i);
+  assert.match(login, /type="password"/);
+  assert.match(login, /credentials:\s*["']same-origin["']/);
+  assert.doesNotMatch(login, /localStorage|sessionStorage/);
+});
+
 test("privileged company proxy keeps the destination inside its route prefix", () => {
   assert.equal(
     buildScopedUpstreamUrl("http://127.0.0.1:3847", "/api/company", ["companies", "abc", "tasks"], "?limit=2"),

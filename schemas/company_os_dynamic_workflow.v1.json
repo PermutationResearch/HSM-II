@@ -47,7 +47,7 @@
     "runtime": {
       "type": "object",
       "properties": {
-        "default_lane": { "const": "native_react" },
+        "default_lane": { "const": "hsm_native_worker" },
         "asupersync_status": { "type": "string" },
         "snapshot_tool": { "const": "company_snapshot_session_run" },
         "session_tool": { "const": "company_workspace_session_run" }

@@ -88,9 +88,7 @@ fn extract_join_patterns(queries: &[String]) -> Vec<QueryPattern> {
                     // Extract ON clause for join keys
                     if let Some(on_pos) = upper[pos + 4..].find("ON") {
                         let on_clause = &query[pos + 4 + on_pos + 2..];
-                        let on_end = on_clause
-                            .find(['\n', ')', ';'])
-                            .unwrap_or(on_clause.len());
+                        let on_end = on_clause.find(['\n', ')', ';']).unwrap_or(on_clause.len());
                         let join_key = on_clause[..on_end].trim().to_string();
                         if !entry.1.contains(&join_key) {
                             entry.1.push(join_key);
@@ -228,11 +226,7 @@ fn extract_tables_from_query(query: &str) -> Vec<String> {
         let table_str = after_from[..end].trim();
         // Split by comma for multiple tables
         for table in table_str.split(',') {
-            let table = table
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .to_string();
+            let table = table.split_whitespace().next().unwrap_or("").to_string();
             if !table.is_empty()
                 && !table.to_uppercase().starts_with("WHERE")
                 && !table.to_uppercase().starts_with("GROUP")

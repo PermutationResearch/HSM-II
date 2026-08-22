@@ -11,12 +11,14 @@ import { useCallback, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { companyOsUrl } from "@/app/lib/company-api-url";
+import { isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonObject, JsonValue } from "@/app/lib/json-value";
 
 type ThreadEvent = {
   event_id: string;
   parent_id?: string | null;
   sequence: number;
-  payload?: { type?: string } & Record<string, unknown>;
+  payload?: JsonObject;
 };
 
 type ThreadResponse = {
@@ -28,17 +30,65 @@ type ThreadResponse = {
   window: ThreadEvent[];
 };
 
+function readJsonValue(response: Response): Promise<JsonValue | null> {
+  return response.json().catch(() => null);
+}
+
+function parseThreadEvent(value: JsonValue): ThreadEvent {
+  if (!isRecordValue(value) || !isStringValue(value.event_id) || !isNumberValue(value.sequence)) {
+    throw new Error("dialogue response contained an invalid event");
+  }
+  const parentId = value.parent_id === null || isStringValue(value.parent_id) ? value.parent_id : undefined;
+  return {
+    event_id: value.event_id,
+    parent_id: parentId,
+    sequence: value.sequence,
+    payload: isRecordValue(value.payload) ? value.payload : undefined,
+  };
+}
+
+function parseThreadResponse(value: JsonValue | null): ThreadResponse {
+  if (
+    !isRecordValue(value) ||
+    !isStringValue(value.session_id) ||
+    !isNumberValue(value.event_count) ||
+    !isNumberValue(value.active_branch_len) ||
+    !Array.isArray(value.window)
+  ) {
+    throw new Error("dialogue response was malformed");
+  }
+  const forkProvenance = isRecordValue(value.fork_provenance)
+    ? {
+        source_session_id: isStringValue(value.fork_provenance.source_session_id)
+          ? value.fork_provenance.source_session_id
+          : undefined,
+        forked_at_event: isStringValue(value.fork_provenance.forked_at_event)
+          ? value.fork_provenance.forked_at_event
+          : undefined,
+      }
+    : null;
+  return {
+    session_id: value.session_id,
+    event_count: value.event_count,
+    active_branch_len: value.active_branch_len,
+    active_leaf_id: value.active_leaf_id === null || isStringValue(value.active_leaf_id) ? value.active_leaf_id : null,
+    fork_provenance: forkProvenance,
+    window: value.window.map(parseThreadEvent),
+  };
+}
+
 async function fetchThread(url: string): Promise<ThreadResponse> {
   const res = await fetch(url, { cache: "no-store" });
-  const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new Error(String(json.error ?? res.statusText));
-  return json as unknown as ThreadResponse;
+  const json = await readJsonValue(res);
+  const body = isRecordValue(json) ? json : null;
+  if (!res.ok) throw new Error(String(body?.error ?? res.statusText));
+  return parseThreadResponse(json);
 }
 
 function eventLabel(event: ThreadEvent): string {
   const type = event.payload?.type ?? "event";
-  const text = typeof event.payload?.text === "string" ? event.payload.text : null;
-  return text ? `${type}: ${text.slice(0, 80)}` : type;
+  const text = isStringValue(event.payload?.text) ? event.payload.text : null;
+  return text ? `${String(type)}: ${text.slice(0, 80)}` : String(type);
 }
 
 export function DialogueThreadViewer({ sessionId }: { sessionId: string }) {
@@ -59,7 +109,7 @@ export function DialogueThreadViewer({ sessionId }: { sessionId: string }) {
   });
 
   const runMutation = useCallback(
-    async (path: string, body: Record<string, unknown>, label: string) => {
+    async (path: string, body: JsonObject, label: string) => {
       setActionState(null);
       try {
         const res = await fetch(companyOsUrl(apiBase, `${base}/${path}`), {
@@ -67,9 +117,10 @@ export function DialogueThreadViewer({ sessionId }: { sessionId: string }) {
           headers: { "content-type": "application/json" },
           body: JSON.stringify(body),
         });
-        const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-        if (!res.ok) throw new Error(String(json.error ?? res.statusText));
-        setActionState({ ok: true, message: `${label} ok — receipt ${String(json.receipt_id ?? "").slice(0, 8)}` });
+        const response = await readJsonValue(res);
+        const json = isRecordValue(response) ? response : null;
+        if (!res.ok) throw new Error(String(json?.error ?? res.statusText));
+        setActionState({ ok: true, message: `${label} ok — receipt ${String(json?.receipt_id ?? "").slice(0, 8)}` });
         await thread.refetch();
       } catch (err) {
         setActionState({ ok: false, message: err instanceof Error ? err.message : `${label} failed` });

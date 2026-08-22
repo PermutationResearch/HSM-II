@@ -39,7 +39,9 @@ export function AttentionsDreamsPanel() {
   const att = useAttentions(apiBase, companyId);
   const dreams = useDreams(apiBase, companyId);
 
+  // SAFETY: the intelligence attentions endpoint owns the task rows consumed by this panel.
   const tasks = (att.data?.tasks ?? []) as Array<{ id: string; title: string; state: string }>;
+  // SAFETY: the intelligence dreams endpoint owns the dream rows consumed by this panel.
   const dreamRows = (dreams.data?.dreams ?? []) as Array<{
     id: string;
     title?: string;

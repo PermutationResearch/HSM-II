@@ -30,16 +30,137 @@ impl Drop for SupervisorHealthGuard {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct SupervisionPolicy {
+    kind: &'static str,
+    heartbeat_timeout_seconds: Option<u64>,
+    progress_timeout_seconds: Option<u64>,
+    required: bool,
+}
+
+impl SupervisionPolicy {
+    pub fn periodic(expected_interval: Duration) -> Self {
+        let timeout_seconds = expected_interval.as_secs().saturating_mul(2).max(30);
+        Self {
+            kind: "periodic",
+            heartbeat_timeout_seconds: Some(timeout_seconds),
+            progress_timeout_seconds: Some(timeout_seconds),
+            required: true,
+        }
+    }
+
+    pub fn event_driven() -> Self {
+        Self {
+            kind: "event_driven",
+            heartbeat_timeout_seconds: None,
+            progress_timeout_seconds: None,
+            required: true,
+        }
+    }
+
+    fn external() -> Self {
+        Self {
+            kind: "external",
+            heartbeat_timeout_seconds: Some(600),
+            progress_timeout_seconds: Some(600),
+            required: true,
+        }
+    }
+}
+
+impl Default for SupervisionPolicy {
+    fn default() -> Self {
+        Self::periodic(Duration::from_secs(300))
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct WorkerProgress {
+    progress_marker: &'static str,
+    task_id: Option<uuid::Uuid>,
+    run_id: Option<uuid::Uuid>,
+    attempt: Option<u64>,
+    checkpoint_id: Option<uuid::Uuid>,
+    source_trace_id: Option<uuid::Uuid>,
+    event_cursor: Option<i64>,
+}
+
+impl WorkerProgress {
+    /// Start a bounded progress observation. Markers are static reason codes,
+    /// never caller-supplied summaries, because health is publicly readable.
+    pub fn new(progress_marker: &'static str) -> Self {
+        Self {
+            progress_marker,
+            task_id: None,
+            run_id: None,
+            attempt: None,
+            checkpoint_id: None,
+            source_trace_id: None,
+            event_cursor: None,
+        }
+    }
+
+    pub fn task(mut self, task_id: uuid::Uuid) -> Self {
+        self.task_id = Some(task_id);
+        self
+    }
+
+    pub fn run(mut self, run_id: uuid::Uuid) -> Self {
+        self.run_id = Some(run_id);
+        self
+    }
+
+    pub fn attempt(mut self, attempt: u64) -> Self {
+        self.attempt = Some(attempt);
+        self
+    }
+
+    pub fn durable_checkpoint(mut self, checkpoint_id: uuid::Uuid) -> Self {
+        self.checkpoint_id = Some(checkpoint_id);
+        self
+    }
+
+    pub fn related_trace(mut self, source_trace_id: uuid::Uuid) -> Self {
+        self.source_trace_id = Some(source_trace_id);
+        self
+    }
+
+    pub fn event_cursor(mut self, event_cursor: i64) -> Self {
+        self.event_cursor = Some(event_cursor);
+        self
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
 struct WorkerHealth {
     state: String,
+    #[serde(skip)]
+    policy: SupervisionPolicy,
+    #[serde(skip)]
+    generation: u64,
     restart_count: u64,
     registered_at: DateTime<Utc>,
     last_started_at: DateTime<Utc>,
     last_heartbeat_at: Option<DateTime<Utc>>,
+    #[serde(skip)]
+    last_success_at: Option<DateTime<Utc>>,
+    #[serde(skip)]
+    last_failure_at: Option<DateTime<Utc>>,
     last_exit_at: Option<DateTime<Utc>>,
     last_exit: Option<String>,
     last_error: Option<String>,
     external_instance_id: Option<String>,
+    #[serde(skip)]
+    successful_ticks: u64,
+    #[serde(skip)]
+    failed_ticks: u64,
+    #[serde(skip)]
+    consecutive_failures: u64,
+    #[serde(skip)]
+    current_backoff_seconds: u64,
+    #[serde(skip)]
+    next_restart_at: Option<DateTime<Utc>>,
+    #[serde(skip)]
+    last_execution: Option<WorkerProgress>,
     /// Ticks entered because a wake arrived (see [`wait_for_work`]).
     wakes_by_notify: u64,
     /// Ticks entered because the backstop interval elapsed with no wake.
@@ -65,18 +186,32 @@ fn with_worker(name: &str, update: impl FnOnce(&mut WorkerHealth)) {
         .entry(name.to_string())
         .or_insert_with(|| WorkerHealth {
             state: "starting".into(),
+            policy: SupervisionPolicy::default(),
+            generation: 1,
             restart_count: 0,
             registered_at: now,
             last_started_at: now,
             last_heartbeat_at: None,
+            last_success_at: None,
+            last_failure_at: None,
             last_exit_at: None,
             last_exit: None,
             last_error: None,
             external_instance_id: None,
+            successful_ticks: 0,
+            failed_ticks: 0,
+            consecutive_failures: 0,
+            current_backoff_seconds: 0,
+            next_restart_at: None,
+            last_execution: None,
             wakes_by_notify: 0,
             wakes_by_backstop: 0,
         });
     update(worker);
+}
+
+pub fn configure_supervision(name: &str, policy: SupervisionPolicy) {
+    with_worker(name, |worker| worker.policy = policy);
 }
 
 /// Per-worker wake handles, kept out of [`WorkerHealth`] so that projection
@@ -129,6 +264,7 @@ pub fn wake(name: &str) {
 /// from a stalled queue into added latency, and it is why lengthening these
 /// intervals is a separate decision from introducing the wake.
 pub async fn wait_for_work(name: &'static str, backstop: Duration) -> WakeReason {
+    configure_supervision(name, SupervisionPolicy::periodic(backstop));
     let handle = wake_handle(name);
     let reason = tokio::select! {
         () = handle.notified() => WakeReason::Notified,
@@ -151,12 +287,14 @@ pub async fn wait_for_work(name: &'static str, backstop: Duration) -> WakeReason
 pub fn external_heartbeat(name: &str, instance_id: &str, error: Option<&str>) {
     let now = Utc::now();
     with_worker(name, |worker| {
+        worker.policy = SupervisionPolicy::external();
         if worker
             .external_instance_id
             .as_deref()
             .is_some_and(|known| known != instance_id)
         {
             worker.restart_count = worker.restart_count.saturating_add(1);
+            worker.generation = worker.generation.saturating_add(1);
             worker.last_exit_at = Some(now);
             worker.last_exit = Some("external worker instance replaced".into());
             worker.last_started_at = now;
@@ -170,21 +308,51 @@ pub fn external_heartbeat(name: &str, instance_id: &str, error: Option<&str>) {
         }
         .into();
         worker.last_error = error.map(ToOwned::to_owned);
+        if error.is_some() {
+            worker.last_failure_at = Some(now);
+            worker.failed_ticks = worker.failed_ticks.saturating_add(1);
+            worker.consecutive_failures = worker.consecutive_failures.saturating_add(1);
+        } else {
+            worker.last_success_at = Some(now);
+            worker.successful_ticks = worker.successful_ticks.saturating_add(1);
+            worker.consecutive_failures = 0;
+        }
     });
 }
 
 pub fn heartbeat(name: &str) {
     with_worker(name, |worker| {
+        let now = Utc::now();
         worker.state = "running".into();
-        worker.last_heartbeat_at = Some(Utc::now());
+        worker.last_heartbeat_at = Some(now);
+        worker.last_success_at = Some(now);
+        worker.successful_ticks = worker.successful_ticks.saturating_add(1);
+        worker.consecutive_failures = 0;
         worker.last_error = None;
+    });
+}
+
+pub fn heartbeat_with_progress(name: &str, progress: WorkerProgress) {
+    with_worker(name, |worker| {
+        let now = Utc::now();
+        worker.state = "running".into();
+        worker.last_heartbeat_at = Some(now);
+        worker.last_success_at = Some(now);
+        worker.successful_ticks = worker.successful_ticks.saturating_add(1);
+        worker.consecutive_failures = 0;
+        worker.last_error = None;
+        worker.last_execution = Some(progress);
     });
 }
 
 pub fn tick_failed(name: &str, error: impl std::fmt::Display) {
     with_worker(name, |worker| {
+        let now = Utc::now();
         worker.state = "degraded".into();
-        worker.last_heartbeat_at = Some(Utc::now());
+        worker.last_heartbeat_at = Some(now);
+        worker.last_failure_at = Some(now);
+        worker.failed_ticks = worker.failed_ticks.saturating_add(1);
+        worker.consecutive_failures = worker.consecutive_failures.saturating_add(1);
         worker.last_error = Some(error.to_string());
     });
 }
@@ -193,21 +361,216 @@ pub fn health_json() -> Value {
     let workers = registry()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let now = Utc::now();
+    let observed_at = Utc::now();
     let values = workers
         .iter()
         .map(|(name, health)| {
-            let stale = health
+            let stale = health.last_heartbeat_at.is_some_and(|heartbeat| {
+                health
+                    .policy
+                    .heartbeat_timeout_seconds
+                    .is_some_and(|timeout| {
+                        observed_at
+                            .signed_duration_since(heartbeat)
+                            .num_seconds()
+                            >= i64::try_from(timeout).unwrap_or(i64::MAX)
+                    })
+            });
+            let liveness_status = if health.state == "stopped" {
+                "stopped"
+            } else if stale {
+                "stale"
+            } else if health.last_heartbeat_at.is_some() {
+                "alive"
+            } else {
+                "starting"
+            };
+            let ready = health.state == "running" && !stale;
+            let readiness_reason = if ready {
+                Value::Null
+            } else if stale {
+                json!("heartbeat_expired")
+            } else {
+                json!(match health.state.as_str() {
+                    "degraded" => "failed_tick",
+                    "stopped" => "supervisor_stopped",
+                    "restarting" => "restart_backoff",
+                    "starting" => "startup_incomplete",
+                    _ => "state_not_ready",
+                })
+            };
+            let progress_stalled = health.last_success_at.is_some_and(|last_success| {
+                health
+                    .policy
+                    .progress_timeout_seconds
+                    .is_some_and(|timeout| {
+                        observed_at
+                            .signed_duration_since(last_success)
+                            .num_seconds()
+                            >= i64::try_from(timeout).unwrap_or(i64::MAX)
+                    })
+            });
+            let progress_status = if progress_stalled {
+                "stalled"
+            } else if health.consecutive_failures > 0 {
+                "failing"
+            } else if health.last_success_at.is_some() {
+                "progressing"
+            } else {
+                "pending"
+            };
+            let heartbeat_expires_at = health
                 .last_heartbeat_at
-                .is_some_and(|heartbeat| now.signed_duration_since(heartbeat).num_minutes() >= 10);
-            (name.clone(), json!({"health":health,"stale":stale}))
+                .zip(health.policy.heartbeat_timeout_seconds)
+                .and_then(|(heartbeat, timeout)| {
+                    chrono::Duration::try_seconds(i64::try_from(timeout).ok()?)
+                        .map(|duration| heartbeat + duration)
+                });
+            (
+                name.clone(),
+                json!({
+                    "identity": {
+                        "logical_worker_id": name,
+                        "instance_id": health.external_instance_id,
+                        "supervisor_id": "company-os-process",
+                        "parent_worker_id": null,
+                        "generation": health.generation,
+                        "kind": if health.external_instance_id.is_some() { "external" } else { "in_process" },
+                        "desired_state": "running",
+                        "observed_state": health.state
+                    },
+                    "liveness": {
+                        "status": liveness_status,
+                        "last_heartbeat_at": health.last_heartbeat_at,
+                        "heartbeat_timeout_seconds": health.policy.heartbeat_timeout_seconds,
+                        "expires_at": heartbeat_expires_at,
+                        "expired": stale
+                    },
+                    "readiness": {
+                        "ready": ready,
+                        "reason": readiness_reason
+                    },
+                    "progress": {
+                        "status": progress_status,
+                        "last_success_at": health.last_success_at,
+                        "last_failure_at": health.last_failure_at,
+                        "successful_ticks": health.successful_ticks,
+                        "failed_ticks": health.failed_ticks,
+                        "consecutive_failures": health.consecutive_failures,
+                        "stalled": progress_stalled,
+                        "progress_timeout_seconds": health.policy.progress_timeout_seconds
+                    },
+                    "recovery": {
+                        "restart_count": health.restart_count,
+                        "consecutive_failures": health.consecutive_failures,
+                        "current_backoff_seconds": health.current_backoff_seconds,
+                        "next_restart_at": health.next_restart_at,
+                        "max_backoff_seconds": 30,
+                        "circuit_breaker": {
+                            "supported": false,
+                            "state": "unsupported"
+                        }
+                    },
+                    "capabilities": {
+                        "fenced_lease": false,
+                        "durable_checkpoint": health.last_execution.as_ref().is_some_and(|execution| execution.checkpoint_id.is_some()),
+                        "source_trace_reference": health.last_execution.as_ref().is_some_and(|execution| execution.source_trace_id.is_some()),
+                        "trace_context": false,
+                        "resource_budgets": false,
+                        "dependency_health": false,
+                        "slo_evaluation": false
+                    },
+                    "execution": health.last_execution.as_ref().map(|execution| json!({
+                        "semantics": "last_observed_progress",
+                        "progress_marker": execution.progress_marker,
+                        "task_id": execution.task_id,
+                        "run_id": execution.run_id,
+                        "attempt": execution.attempt,
+                        "checkpoint_id": execution.checkpoint_id,
+                        "source_trace_id": execution.source_trace_id,
+                        "event_cursor": execution.event_cursor
+                    })),
+                    "policy": health.policy,
+                    "health": health,
+                    "stale": stale
+                }),
+            )
         })
         .collect::<serde_json::Map<_, _>>();
+    let mut aggregate_status = if values.is_empty() {
+        "unhealthy"
+    } else {
+        "healthy"
+    };
+    let mut failing_workers = Vec::new();
+    let mut reasons = Vec::new();
+    if values.is_empty() {
+        reasons.push(json!({
+            "code": "no_workers_registered",
+            "message": "no supervised workers are registered"
+        }));
+    }
+    for (name, value) in &values {
+        let state = value["health"]["state"].as_str().unwrap_or("unknown");
+        let stale = value["stale"].as_bool().unwrap_or(true);
+        let reason = if stale {
+            aggregate_status = "unhealthy";
+            Some((
+                "worker_stale",
+                "worker heartbeat exceeded its policy deadline",
+            ))
+        } else {
+            match state {
+                "running" => None,
+                "degraded" => {
+                    if aggregate_status == "healthy" {
+                        aggregate_status = "degraded";
+                    }
+                    Some(("worker_degraded", "worker reported a failed tick"))
+                }
+                "starting" => {
+                    if aggregate_status == "healthy" {
+                        aggregate_status = "degraded";
+                    }
+                    Some(("worker_starting", "worker has not completed startup"))
+                }
+                "restarting" => {
+                    if aggregate_status == "healthy" {
+                        aggregate_status = "degraded";
+                    }
+                    Some(("worker_restarting", "worker is waiting to restart"))
+                }
+                "stopped" => {
+                    aggregate_status = "unhealthy";
+                    Some(("worker_stopped", "worker supervisor is stopped"))
+                }
+                _ => {
+                    aggregate_status = "unhealthy";
+                    Some(("worker_state_unknown", "worker state is not recognized"))
+                }
+            }
+        };
+        if let Some((code, message)) = reason {
+            failing_workers.push(name.clone());
+            reasons.push(json!({
+                "code": code,
+                "worker_id": name,
+                "message": message
+            }));
+        }
+    }
     json!({
-        "schema":"hsm.worker_supervision.v1",
-        "healthy":!values.is_empty() && values.values().all(|value| {
-            value["health"]["state"] == "running" && value["stale"] == false
-        }),
+        "schema":"hsm.worker_supervision.v2",
+        "observed_at":observed_at,
+        "status":aggregate_status,
+        "healthy":aggregate_status == "healthy",
+        "policy":{
+            "schema":"hsm.worker_supervision.policy.v1",
+            "default_heartbeat_timeout_seconds":600,
+            "full_history":"referenced_not_embedded"
+        },
+        "failing_workers":failing_workers,
+        "reasons":reasons,
         "registered_worker_count":values.len(),
         "workers":values,
     })
@@ -233,6 +596,8 @@ where
                     "restarting".into()
                 };
                 worker.last_started_at = Utc::now();
+                worker.current_backoff_seconds = 0;
+                worker.next_restart_at = None;
             });
             let started = std::time::Instant::now();
             // Poll the worker inside its owner rather than spawning a nested
@@ -243,18 +608,24 @@ where
                 Ok(()) => "worker loop returned unexpectedly".to_string(),
                 Err(_) => "worker loop panicked".to_string(),
             };
-            with_worker(name, |worker| {
-                worker.state = "restarting".into();
-                worker.restart_count = worker.restart_count.saturating_add(1);
-                worker.last_exit_at = Some(Utc::now());
-                worker.last_exit = Some(exit.clone());
-            });
             let stable_run = started.elapsed() >= Duration::from_secs(30);
             let restart_delay = if stable_run {
                 Duration::from_secs(1)
             } else {
                 backoff
             };
+            with_worker(name, |worker| {
+                let now = Utc::now();
+                worker.state = "restarting".into();
+                worker.restart_count = worker.restart_count.saturating_add(1);
+                worker.generation = worker.generation.saturating_add(1);
+                worker.last_exit_at = Some(now);
+                worker.last_exit = Some(exit.clone());
+                worker.current_backoff_seconds = restart_delay.as_secs();
+                worker.next_restart_at = chrono::Duration::from_std(restart_delay)
+                    .ok()
+                    .map(|delay| now + delay);
+            });
             tracing::error!(target: "hsm.worker_supervisor", worker=name, %exit, stable_run, backoff_seconds=restart_delay.as_secs(), "background worker exited; restarting");
             tokio::time::sleep(restart_delay).await;
             backoff = if stable_run {
@@ -362,14 +733,16 @@ mod tests {
     #[tokio::test]
     async fn degraded_tick_is_visible_and_a_heartbeat_recovers_health() {
         tick_failed("supervisor-degraded-test", "injected failure");
+        tick_failed("supervisor-degraded-test", "injected failure repeated");
         let degraded = health_json();
+        assert_eq!(degraded["healthy"], false);
         assert_eq!(
             degraded["workers"]["supervisor-degraded-test"]["health"]["state"],
             "degraded"
         );
         assert_eq!(
             degraded["workers"]["supervisor-degraded-test"]["health"]["last_error"],
-            "injected failure"
+            "injected failure repeated"
         );
 
         heartbeat("supervisor-degraded-test");
@@ -379,6 +752,135 @@ mod tests {
             "running"
         );
         assert!(recovered["workers"]["supervisor-degraded-test"]["health"]["last_error"].is_null());
+    }
+
+    #[test]
+    fn health_projection_explains_aggregate_verdict_with_stable_policy() {
+        let name = "supervisor-contract-degraded-test";
+        tick_failed(name, "contract failure");
+
+        let health = health_json();
+
+        assert_eq!(health["schema"], "hsm.worker_supervision.v2");
+        assert!(health["observed_at"].is_string());
+        assert_ne!(health["status"], "healthy");
+        assert_eq!(health["healthy"], false);
+        assert_eq!(
+            health["policy"]["schema"],
+            "hsm.worker_supervision.policy.v1"
+        );
+        assert_eq!(health["policy"]["default_heartbeat_timeout_seconds"], 600);
+        assert!(health["failing_workers"]
+            .as_array()
+            .is_some_and(|workers| workers.iter().any(|worker| worker == name)));
+        assert!(health["reasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.iter().any(|reason| reason
+                == &json!({
+                    "code": "worker_degraded",
+                    "worker_id": name,
+                    "message": "worker reported a failed tick"
+                }))));
+        assert!(health["workers"][name]["health"].is_object());
+    }
+
+    #[test]
+    fn health_projection_separates_worker_operational_signals() {
+        let name = "supervisor-contract-signals-test";
+        tick_failed(name, "first failure");
+        tick_failed(name, "second failure");
+
+        let worker = health_json()["workers"][name].clone();
+
+        assert_eq!(worker["identity"]["logical_worker_id"], name);
+        assert_eq!(worker["identity"]["supervisor_id"], "company-os-process");
+        assert_eq!(worker["identity"]["generation"], 1);
+        assert_eq!(worker["liveness"]["status"], "alive");
+        assert_eq!(worker["liveness"]["heartbeat_timeout_seconds"], 600);
+        assert_eq!(worker["liveness"]["expired"], false);
+        assert_eq!(worker["readiness"]["ready"], false);
+        assert_eq!(worker["readiness"]["reason"], "failed_tick");
+        assert_eq!(worker["progress"]["successful_ticks"], 0);
+        assert_eq!(worker["progress"]["failed_ticks"], 2);
+        assert_eq!(worker["progress"]["consecutive_failures"], 2);
+        assert!(worker["progress"]["last_failure_at"].is_string());
+        assert_eq!(worker["recovery"]["restart_count"], 0);
+        assert_eq!(worker["recovery"]["max_backoff_seconds"], 30);
+        assert_eq!(worker["recovery"]["circuit_breaker"]["supported"], false);
+        assert_eq!(worker["capabilities"]["fenced_lease"], false);
+        assert_eq!(worker["capabilities"]["durable_checkpoint"], false);
+        assert_eq!(worker["capabilities"]["trace_context"], false);
+        assert_eq!(worker["health"]["last_error"], "second failure");
+        assert_eq!(worker["stale"], false);
+    }
+
+    #[test]
+    fn health_projection_publishes_worker_specific_deadlines() {
+        let periodic_name = "supervisor-contract-hourly-test";
+        configure_supervision(
+            periodic_name,
+            SupervisionPolicy::periodic(Duration::from_secs(60 * 60)),
+        );
+        heartbeat(periodic_name);
+        let event_name = "supervisor-contract-event-test";
+        configure_supervision(event_name, SupervisionPolicy::event_driven());
+
+        let health = health_json();
+        let periodic = &health["workers"][periodic_name];
+        let event = &health["workers"][event_name];
+
+        assert_eq!(periodic["policy"]["kind"], "periodic");
+        assert_eq!(periodic["policy"]["heartbeat_timeout_seconds"], 7200);
+        assert_eq!(periodic["policy"]["progress_timeout_seconds"], 7200);
+        assert_eq!(periodic["liveness"]["heartbeat_timeout_seconds"], 7200);
+        assert_eq!(periodic["stale"], false);
+        assert_eq!(event["policy"]["kind"], "event_driven");
+        assert!(event["policy"]["heartbeat_timeout_seconds"].is_null());
+        assert!(event["liveness"]["heartbeat_timeout_seconds"].is_null());
+        assert_eq!(event["stale"], false);
+    }
+
+    #[test]
+    fn progress_heartbeat_exposes_typed_execution_references() {
+        let name = "supervisor-contract-progress-test";
+        let task_id = uuid::Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
+        let run_id = uuid::Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap();
+        let checkpoint_id = uuid::Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap();
+        let source_trace_id =
+            uuid::Uuid::parse_str("44444444-4444-4444-8444-444444444444").unwrap();
+        heartbeat_with_progress(
+            name,
+            WorkerProgress::new("wait_condition_evaluated")
+                .task(task_id)
+                .run(run_id)
+                .attempt(3)
+                .durable_checkpoint(checkpoint_id)
+                .related_trace(source_trace_id)
+                .event_cursor(17),
+        );
+
+        let worker = health_json()["workers"][name].clone();
+
+        assert_eq!(
+            worker["execution"]["progress_marker"],
+            "wait_condition_evaluated"
+        );
+        assert_eq!(worker["execution"]["task_id"], task_id.to_string());
+        assert_eq!(worker["execution"]["run_id"], run_id.to_string());
+        assert_eq!(worker["execution"]["attempt"], 3);
+        assert_eq!(
+            worker["execution"]["checkpoint_id"],
+            checkpoint_id.to_string()
+        );
+        assert_eq!(
+            worker["execution"]["source_trace_id"],
+            source_trace_id.to_string()
+        );
+        assert_eq!(worker["execution"]["event_cursor"], 17);
+        assert_eq!(worker["capabilities"]["durable_checkpoint"], true);
+        assert_eq!(worker["capabilities"]["source_trace_reference"], true);
+        assert_eq!(worker["capabilities"]["trace_context"], false);
+        assert_eq!(worker["capabilities"]["fenced_lease"], false);
     }
 
     #[tokio::test]

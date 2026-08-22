@@ -2,6 +2,8 @@ import { asArray, asObject, type AgentRunRecord } from "@/app/lib/runtime-contra
 import { RunOutputCompressor, type CompressedRunOutput } from "@/app/lib/run-output-compressor";
 import type { CompanyWorkflowPlan } from "@/app/lib/agent-loop-routines";
 import { buildHarnessFlightRecord, type HarnessFlightRecord, type HarnessTrace } from "@/app/lib/harness-repair";
+import { isNumberValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonObject, JsonValue } from "@/app/lib/json-value";
 
 export type { CompressedRunOutput };
 
@@ -85,7 +87,7 @@ export type RunExecutionEventRecord = {
   phase?: string | null;
   tool_name?: string | null;
   error_code?: string | null;
-  payload?: Record<string, unknown> | null;
+  payload?: JsonObject | null;
   // Wire fields the API has always returned (see ListedRunExecutionEventRow in
   // src/company_os/run_execution_events.rs) but the console never declared.
   // The time-proportional run view (hsm-airflow-primitives-nwy.4) needs them.
@@ -130,21 +132,23 @@ const REQUIRED_EVIDENCE: VerifiedEvidenceKind[] = [
   "final_summary",
 ];
 
-function text(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? value.trim() : null;
+type RunBoundaryValue = JsonValue | undefined;
+
+function text(value: RunBoundaryValue): string | null {
+  return isStringValue(value) && value.trim() ? value.trim() : null;
 }
 
-function numberValue(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) return Number(value);
+function numberValue(value: RunBoundaryValue): number | null {
+  if (isNumberValue(value) && Number.isFinite(value)) return value;
+  if (isStringValue(value) && value.trim() && Number.isFinite(Number(value))) return Number(value);
   return null;
 }
 
-function truthy(value: unknown): boolean {
+function truthy(value: RunBoundaryValue): boolean {
   return value === true || value === "true";
 }
 
-function eventPayloads(events: RunExecutionEventRecord[]): Record<string, unknown>[] {
+function eventPayloads(events: RunExecutionEventRecord[]): JsonObject[] {
   return events.map((event) => asObject(event.payload) ?? {});
 }
 
@@ -152,15 +156,15 @@ function hasEvent(events: RunExecutionEventRecord[], pattern: RegExp): boolean {
   return events.some((event) => pattern.test(String(event.event_type ?? "")) || pattern.test(String(event.phase ?? "")));
 }
 
-function hasPayloadKey(payloads: Record<string, unknown>[], key: string): boolean {
+function hasPayloadKey(payloads: JsonObject[], key: string): boolean {
   return payloads.some((payload) => payload[key] != null);
 }
 
-function hasAnyPayloadKey(payloads: Record<string, unknown>[], keys: string[]): boolean {
+function hasAnyPayloadKey(payloads: JsonObject[], keys: string[]): boolean {
   return payloads.some((payload) => keys.some((key) => payload[key] != null));
 }
 
-function hasAnyObjectKey(obj: Record<string, unknown> | null | undefined, keys: string[]): boolean {
+function hasAnyObjectKey(obj: JsonObject | null | undefined, keys: string[]): boolean {
   return !!obj && keys.some((key) => obj[key] != null);
 }
 
@@ -181,7 +185,7 @@ function eventCount(events: RunExecutionEventRecord[], pattern: RegExp): number 
   return events.filter((event) => pattern.test(String(event.event_type ?? "")) || pattern.test(String(event.phase ?? ""))).length;
 }
 
-function payloadCount(payloads: Record<string, unknown>[], keys: string[]): number {
+function payloadCount(payloads: JsonObject[], keys: string[]): number {
   return payloads.filter((payload) => keys.some((key) => payload[key] != null)).length;
 }
 
@@ -192,7 +196,7 @@ function toolNamesFromEvents(events: RunExecutionEventRecord[], limit = 5): stri
   );
 }
 
-function statusFromRun(run: AgentRunRecord, meta: Record<string, unknown>): VerifiedRunStatus {
+function statusFromRun(run: AgentRunRecord, meta: JsonObject): VerifiedRunStatus {
   const explicit = text(meta.verified_run_status);
   if (
     explicit === "queued" ||
@@ -214,7 +218,7 @@ function statusFromRun(run: AgentRunRecord, meta: Record<string, unknown>): Veri
   return "queued";
 }
 
-function mutationProposalsFromMeta(meta: Record<string, unknown>): VerifiedMutationProposal[] {
+function mutationProposalsFromMeta(meta: JsonObject): VerifiedMutationProposal[] {
   const proposals = asArray(meta.mutation_proposals);
   return proposals.flatMap((item, index) => {
     const proposal = asObject(item);
@@ -242,7 +246,7 @@ function mutationProposalsFromMeta(meta: Record<string, unknown>): VerifiedMutat
   });
 }
 
-function firstNumber(...values: unknown[]): number | null {
+function firstNumber(...values: RunBoundaryValue[]): number | null {
   for (const value of values) {
     const parsed = numberValue(value);
     if (parsed != null) return parsed;
@@ -250,7 +254,7 @@ function firstNumber(...values: unknown[]): number | null {
   return null;
 }
 
-function firstText(...values: unknown[]): string | null {
+function firstText(...values: RunBoundaryValue[]): string | null {
   for (const value of values) {
     const parsed = text(value);
     if (parsed) return parsed;
@@ -258,7 +262,7 @@ function firstText(...values: unknown[]): string | null {
   return null;
 }
 
-function tokenCountFromPayloads(payloads: Record<string, unknown>[]): number | null {
+function tokenCountFromPayloads(payloads: JsonObject[]): number | null {
   for (const payload of payloads) {
     const usage = asObject(payload.usage) ?? asObject(payload.token_usage);
     const total = firstNumber(payload.total_tokens, usage?.total_tokens, usage?.totalTokens);
@@ -268,10 +272,10 @@ function tokenCountFromPayloads(payloads: Record<string, unknown>[]): number | n
 }
 
 function buildContextBudget(
-  turnPlan: Record<string, unknown> | null | undefined,
-  grade: Record<string, unknown> | null | undefined,
+  turnPlan: JsonObject | null | undefined,
+  grade: JsonObject | null | undefined,
   events: RunExecutionEventRecord[],
-  payloads: Record<string, unknown>[],
+  payloads: JsonObject[],
 ): VerifiedContextBudget {
   const budget = asObject(turnPlan?.context_budget) ?? {};
   const maxContextChars = firstNumber(budget.maxContextChars, budget.max_context_chars, budget.context_chars);
@@ -310,9 +314,9 @@ function buildContextBudget(
 
 function buildProviderCostBadges(
   run: AgentRunRecord,
-  meta: Record<string, unknown>,
-  turnPlan: Record<string, unknown> | null | undefined,
-  payloads: Record<string, unknown>[],
+  meta: JsonObject,
+  turnPlan: JsonObject | null | undefined,
+  payloads: JsonObject[],
 ): ProviderCostBadge[] {
   const usage = asObject(meta.token_usage) ?? asObject(meta.usage) ?? {};
   const provider = firstText(meta.provider, meta.llm_provider, turnPlan?.provider, payloads[0]?.provider);
@@ -360,17 +364,17 @@ function buildProviderCostBadges(
   ];
 }
 
-function isHarnessTrace(value: unknown): value is HarnessTrace {
+function isHarnessTrace(value: RunBoundaryValue): value is HarnessTrace {
   const object = asObject(value);
   return (
     !!object &&
-    typeof object.promptMode === "string" &&
-    typeof object.channel === "string" &&
+    isStringValue(object.promptMode) &&
+    isStringValue(object.channel) &&
     Array.isArray(object.toolEvents) &&
-    typeof object.approvalState === "string" &&
+    isStringValue(object.approvalState) &&
     Array.isArray(object.validatorFailures) &&
-    typeof object.repairAttempts === "number" &&
-    typeof object.finalOutcome === "string"
+    isNumberValue(object.repairAttempts) &&
+    isStringValue(object.finalOutcome)
   );
 }
 
@@ -384,13 +388,13 @@ function harnessFlightRecordsFromEvents(events: RunExecutionEventRecord[]): Harn
   });
 }
 
-function isCompanyWorkflowPlan(value: unknown): value is CompanyWorkflowPlan {
+function isCompanyWorkflowPlan(value: RunBoundaryValue): value is CompanyWorkflowPlan {
   const object = asObject(value);
   return (
     !!object &&
     object.schema === "company_os.company_workflow_plan.v1" &&
-    typeof object.routineId === "string" &&
-    typeof object.title === "string" &&
+    isStringValue(object.routineId) &&
+    isStringValue(object.title) &&
     Array.isArray(object.phases)
   );
 }
@@ -407,12 +411,12 @@ function workflowPlansFromEvents(events: RunExecutionEventRecord[]): CompanyWork
 
 function buildProofReceipts(params: {
   run: AgentRunRecord;
-  meta: Record<string, unknown>;
-  payloads: Record<string, unknown>[];
+  meta: JsonObject;
+  payloads: JsonObject[];
   events: RunExecutionEventRecord[];
-  turnPlan: Record<string, unknown> | null;
-  grade: Record<string, unknown> | null;
-  artifacts: Record<string, unknown> | null;
+  turnPlan: JsonObject | null;
+  grade: JsonObject | null;
+  artifacts: JsonObject | null;
   evidence: VerifiedEvidenceItem[];
   contextBudget: VerifiedContextBudget;
   expensiveRetryGate: { required: boolean; approved: boolean; reason: string };

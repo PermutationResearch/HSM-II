@@ -436,7 +436,7 @@ async fn executor_sync(
         super::work_package_governance::SCOPE_CONNECTORS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -594,6 +594,26 @@ async fn executor_sync(
         tools_synced,
         skipped_namespaces,
     };
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "executor_connectors_synced",
+        "company",
+        &company_id.to_string(),
+        json!({
+            "executor_url": &result.executor_url,
+            "tool_count": result.tool_count,
+            "namespaces_found": &result.namespaces_found,
+            "connectors_upserted": &result.connectors_upserted,
+            "accounts_upserted": &result.accounts_upserted,
+            "tools_synced": result.tools_synced,
+            "skipped_namespaces": &result.skipped_namespaces,
+        }),
+        &governance,
+    )
+    .await?;
 
     tx.commit().await.map_err(|e| {
         (

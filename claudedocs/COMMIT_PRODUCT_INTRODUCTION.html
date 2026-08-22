@@ -1,0 +1,1157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Company OS — Product Introduction for Commit</title>
+<meta name="description" content="HSM-II Company OS: the governed execution layer between an AI agent and the company that deploys it. Product introduction prepared for Commit.">
+<style>
+/* ─────────────────────────────────────────────────────────────
+   Tokens — light is the default ground; dark redefines tokens only.
+   ───────────────────────────────────────────────────────────── */
+:root {
+  --paper:      #fbfbfa;
+  --paper-sunk: #f3f3f1;
+  --paper-card: #ffffff;
+  --ink:        #16191d;
+  --ink-soft:   #33383f;
+  --muted:      #5b636e;
+  --faint:      #868d96;
+  --rule:       #dfe1de;
+  --rule-soft:  #ebece9;
+
+  --verified:      #12564f;
+  --verified-bg:   #e6efec;
+  --verified-edge: #b9d2cb;
+
+  --gap:      #9a6a1a;
+  --gap-bg:   #f6eedd;
+  --gap-edge: #e0cda4;
+
+  --accent: var(--verified);
+
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, "Times New Roman", serif;
+  --sans:  -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono:  ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+  --col: 68ch;
+  --rail: 10rem;
+  --gutter: 2.5rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper:      #101315;
+    --paper-sunk: #171b1e;
+    --paper-card: #181c1f;
+    --ink:        #e7e8e5;
+    --ink-soft:   #cdd0cd;
+    --muted:      #99a0a4;
+    --faint:      #767d82;
+    --rule:       #2a2f33;
+    --rule-soft:  #21262a;
+
+    --verified:      #57ab9c;
+    --verified-bg:   #16292a;
+    --verified-edge: #2c4d4b;
+
+    --gap:      #d9a441;
+    --gap-bg:   #2a2318;
+    --gap-edge: #4c3f24;
+  }
+}
+
+:root[data-theme="dark"] {
+  --paper:      #101315;
+  --paper-sunk: #171b1e;
+  --paper-card: #181c1f;
+  --ink:        #e7e8e5;
+  --ink-soft:   #cdd0cd;
+  --muted:      #99a0a4;
+  --faint:      #767d82;
+  --rule:       #2a2f33;
+  --rule-soft:  #21262a;
+
+  --verified:      #57ab9c;
+  --verified-bg:   #16292a;
+  --verified-edge: #2c4d4b;
+
+  --gap:      #d9a441;
+  --gap-bg:   #2a2318;
+  --gap-edge: #4c3f24;
+}
+
+:root[data-theme="light"] {
+  --paper:      #fbfbfa;
+  --paper-sunk: #f3f3f1;
+  --paper-card: #ffffff;
+  --ink:        #16191d;
+  --ink-soft:   #33383f;
+  --muted:      #5b636e;
+  --faint:      #868d96;
+  --rule:       #dfe1de;
+  --rule-soft:  #ebece9;
+
+  --verified:      #12564f;
+  --verified-bg:   #e6efec;
+  --verified-edge: #b9d2cb;
+
+  --gap:      #9a6a1a;
+  --gap-bg:   #f6eedd;
+  --gap-edge: #e0cda4;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Base
+   ───────────────────────────────────────────────────────────── */
+* { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--serif);
+  font-size: 17.5px;
+  line-height: 1.62;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+.page {
+  max-width: calc(var(--col) + var(--rail) + var(--gutter) + 4rem);
+  margin: 0 auto;
+  padding: 0 2rem 7rem;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Theme toggle
+   ───────────────────────────────────────────────────────────── */
+.themebar {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 1.25rem;
+}
+
+.toggle {
+  font-family: var(--sans);
+  font-size: 0.68rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  padding: 0.4rem 0.85rem;
+  cursor: pointer;
+}
+
+.toggle:hover { color: var(--ink); border-color: var(--faint); }
+
+/* ─────────────────────────────────────────────────────────────
+   Masthead — a cover sheet, not a hero
+   ───────────────────────────────────────────────────────────── */
+.masthead {
+  padding: 2.5rem 0 2.25rem;
+  border-bottom: 2px solid var(--ink);
+}
+
+.eyebrow {
+  font-family: var(--sans);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin: 0 0 1.1rem;
+}
+
+.masthead h1 {
+  font-family: var(--serif);
+  font-size: clamp(2.4rem, 6vw, 3.6rem);
+  font-weight: 400;
+  line-height: 1.06;
+  letter-spacing: -0.018em;
+  text-wrap: balance;
+  margin: 0 0 0.9rem;
+}
+
+.masthead .standfirst {
+  font-size: 1.2rem;
+  line-height: 1.5;
+  color: var(--ink-soft);
+  max-width: 58ch;
+  margin: 0 0 2.25rem;
+  text-wrap: pretty;
+}
+
+.docmeta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: 1.35rem 2rem;
+  padding-top: 0.25rem;
+}
+
+.docmeta dt {
+  font-family: var(--sans);
+  font-size: 0.64rem;
+  font-weight: 600;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--faint);
+  margin: 0 0 0.35rem;
+}
+
+.docmeta dd {
+  font-family: var(--sans);
+  font-size: 0.9rem;
+  line-height: 1.35;
+  color: var(--ink);
+  margin: 0;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Section scaffold — margin rail carries numbers + side notes
+   ───────────────────────────────────────────────────────────── */
+.sec {
+  display: grid;
+  grid-template-columns: var(--rail) minmax(0, var(--col));
+  column-gap: var(--gutter);
+  padding: 3.25rem 0 0;
+  align-items: start;
+}
+
+.sec > .rail { grid-column: 1; }
+.sec > .body { grid-column: 2; min-width: 0; }
+
+.secnum {
+  font-family: var(--sans);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+  padding-top: 0.55rem;
+  border-top: 2px solid var(--accent);
+  display: block;
+}
+
+.sidenote {
+  font-family: var(--sans);
+  font-size: 0.76rem;
+  line-height: 1.5;
+  color: var(--faint);
+  margin-top: 0.85rem;
+  text-wrap: pretty;
+}
+
+.sec h2 {
+  font-family: var(--serif);
+  font-size: clamp(1.6rem, 3.4vw, 2.05rem);
+  font-weight: 400;
+  line-height: 1.16;
+  letter-spacing: -0.012em;
+  text-wrap: balance;
+  margin: 0 0 1.25rem;
+  padding-top: 0.1rem;
+}
+
+.sec h3 {
+  font-family: var(--sans);
+  font-size: 0.95rem;
+  font-weight: 650;
+  letter-spacing: -0.005em;
+  color: var(--ink);
+  margin: 2.1rem 0 0.7rem;
+}
+
+.body > p { margin: 0 0 1.1rem; text-wrap: pretty; }
+.body > p:last-child { margin-bottom: 0; }
+
+strong { font-weight: 600; color: var(--ink); }
+
+code, .mono {
+  font-family: var(--mono);
+  font-size: 0.855em;
+  background: var(--paper-sunk);
+  border: 1px solid var(--rule-soft);
+  border-radius: 3px;
+  padding: 0.1em 0.34em;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Lists
+   ───────────────────────────────────────────────────────────── */
+.body ul, .body ol { margin: 0 0 1.15rem; padding-left: 1.35rem; }
+.body li { margin-bottom: 0.5rem; text-wrap: pretty; }
+.body li::marker { color: var(--faint); }
+
+ul.plain { list-style: none; padding-left: 0; }
+
+ul.ticked { list-style: none; padding-left: 0; }
+ul.ticked li {
+  position: relative;
+  padding-left: 1.5rem;
+  margin-bottom: 0.62rem;
+}
+ul.ticked li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.62em;
+  width: 0.62rem;
+  height: 0.62rem;
+  border: 1.5px solid var(--verified);
+  border-radius: 2px;
+  background: var(--verified-bg);
+}
+
+ul.gapped { list-style: none; padding-left: 0; }
+ul.gapped li {
+  position: relative;
+  padding-left: 1.5rem;
+  margin-bottom: 0.62rem;
+}
+ul.gapped li::before {
+  content: "";
+  position: absolute;
+  left: 0.05rem;
+  top: 0.72em;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 999px;
+  border: 1.5px solid var(--gap);
+  background: transparent;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Pull statement
+   ───────────────────────────────────────────────────────────── */
+.pull {
+  font-size: 1.32rem;
+  line-height: 1.42;
+  color: var(--ink);
+  border-left: 3px solid var(--accent);
+  padding: 0.15rem 0 0.15rem 1.4rem;
+  margin: 0 0 1.5rem;
+  text-wrap: pretty;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Callout
+   ───────────────────────────────────────────────────────────── */
+.callout {
+  background: var(--paper-card);
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--accent);
+  border-radius: 3px;
+  padding: 1.15rem 1.35rem;
+  margin: 1.6rem 0;
+}
+
+.callout.warn { border-left-color: var(--gap); background: var(--gap-bg); border-color: var(--gap-edge); }
+
+.callout > p { margin: 0 0 0.75rem; }
+.callout > p:last-child { margin-bottom: 0; }
+.callout > ul { margin-bottom: 0; }
+
+.callout-label {
+  display: block;
+  font-family: var(--sans);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: 0.6rem;
+}
+
+.callout.warn .callout-label { color: var(--gap); }
+
+/* ─────────────────────────────────────────────────────────────
+   Tables
+   ───────────────────────────────────────────────────────────── */
+.tablewrap {
+  overflow-x: auto;
+  margin: 1.4rem 0 1.6rem;
+  border-top: 1.5px solid var(--ink);
+  border-bottom: 1.5px solid var(--ink);
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--sans);
+  font-size: 0.865rem;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+thead th {
+  text-align: left;
+  font-weight: 650;
+  font-size: 0.66rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 0.7rem 0.85rem;
+  border-bottom: 1px solid var(--rule);
+  white-space: nowrap;
+}
+
+tbody td {
+  padding: 0.72rem 0.85rem;
+  border-bottom: 1px solid var(--rule-soft);
+  vertical-align: top;
+  color: var(--ink-soft);
+}
+
+tbody tr:last-child td { border-bottom: none; }
+
+tbody th {
+  text-align: left;
+  font-weight: 600;
+  padding: 0.72rem 0.85rem;
+  border-bottom: 1px solid var(--rule-soft);
+  vertical-align: top;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+tbody tr:last-child th { border-bottom: none; }
+
+td.now { color: var(--muted); }
+td.target { color: var(--verified); font-weight: 600; }
+
+/* ─────────────────────────────────────────────────────────────
+   Metric strip
+   ───────────────────────────────────────────────────────────── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+  gap: 1px;
+  background: var(--rule);
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  overflow: hidden;
+  margin: 1.5rem 0 1.8rem;
+}
+
+.metric {
+  background: var(--paper-card);
+  padding: 1rem 1rem 1.05rem;
+}
+
+.metric .num {
+  display: block;
+  font-family: var(--sans);
+  font-size: 1.42rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  line-height: 1.1;
+}
+
+.metric .lbl {
+  display: block;
+  font-family: var(--sans);
+  font-size: 0.68rem;
+  line-height: 1.35;
+  color: var(--faint);
+  margin-top: 0.4rem;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Capability blocks
+   ───────────────────────────────────────────────────────────── */
+.caps { display: grid; gap: 1px; background: var(--rule); border: 1px solid var(--rule); border-radius: 3px; overflow: hidden; margin: 1.5rem 0 1.7rem; }
+.cap { background: var(--paper-card); padding: 1.15rem 1.3rem 1.25rem; }
+.cap h4 {
+  font-family: var(--sans);
+  font-size: 0.82rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--accent);
+  margin: 0 0 0.5rem;
+}
+.cap p { margin: 0; font-size: 0.97rem; line-height: 1.55; color: var(--ink-soft); text-wrap: pretty; }
+
+/* ─────────────────────────────────────────────────────────────
+   Numbered argument blocks (§7, §9)
+   ───────────────────────────────────────────────────────────── */
+.args { list-style: none; padding: 0; margin: 1.5rem 0 1.2rem; counter-reset: arg; }
+.args > li {
+  counter-increment: arg;
+  position: relative;
+  padding-left: 2.6rem;
+  margin-bottom: 1.35rem;
+}
+.args > li::before {
+  content: counter(arg);
+  position: absolute;
+  left: 0;
+  top: 0.12em;
+  width: 1.7rem;
+  height: 1.7rem;
+  display: grid;
+  place-items: center;
+  font-family: var(--sans);
+  font-size: 0.74rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  border: 1.5px solid var(--verified-edge);
+  background: var(--verified-bg);
+  border-radius: 999px;
+}
+.args h4 {
+  font-family: var(--sans);
+  font-size: 0.9rem;
+  font-weight: 650;
+  margin: 0 0 0.4rem;
+  color: var(--ink);
+}
+.args p { margin: 0; color: var(--ink-soft); text-wrap: pretty; }
+
+/* ─────────────────────────────────────────────────────────────
+   Phased build plan (§8)
+   ───────────────────────────────────────────────────────────── */
+.phases { display: grid; gap: 1.05rem; margin: 1.5rem 0 1.2rem; }
+.phase {
+  display: grid;
+  grid-template-columns: 5.2rem minmax(0, 1fr);
+  gap: 1.1rem;
+  padding-top: 0.95rem;
+  border-top: 1px solid var(--rule);
+}
+.phase:first-child { border-top: 1.5px solid var(--ink); }
+.phase .tag {
+  font-family: var(--sans);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--accent);
+  padding-top: 0.2rem;
+}
+.phase h4 { font-family: var(--sans); font-size: 0.92rem; font-weight: 650; margin: 0 0 0.4rem; color: var(--ink); }
+.phase p { margin: 0; font-size: 0.97rem; color: var(--ink-soft); text-wrap: pretty; }
+
+/* ─────────────────────────────────────────────────────────────
+   Loop diagram
+   ───────────────────────────────────────────────────────────── */
+.diagram {
+  overflow-x: auto;
+  margin: 1.6rem 0 1.2rem;
+  padding: 1.4rem 1.2rem 1rem;
+  background: var(--paper-card);
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+}
+.diagram svg { display: block; width: 100%; min-width: 560px; height: auto; }
+.dg-node { fill: var(--verified-bg); stroke: var(--verified-edge); stroke-width: 1.5; }
+.dg-label { fill: var(--verified); font-family: var(--sans); font-size: 15px; font-weight: 650; letter-spacing: 0.02em; }
+.dg-arrow { stroke: var(--faint); stroke-width: 1.5; fill: none; }
+.dg-return { stroke: var(--gap); stroke-width: 1.5; fill: none; stroke-dasharray: 5 4; }
+.dg-return-label { fill: var(--gap); font-family: var(--sans); font-size: 12px; font-weight: 650; letter-spacing: 0.1em; text-transform: uppercase; }
+.dg-cap { fill: var(--faint); font-family: var(--sans); font-size: 11px; letter-spacing: 0.09em; }
+.diagram figcaption {
+  font-family: var(--sans);
+  font-size: 0.74rem;
+  color: var(--faint);
+  margin-top: 0.9rem;
+  text-align: left;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Q&A
+   ───────────────────────────────────────────────────────────── */
+.qa { margin: 1.4rem 0 0; }
+.qa-item { border-top: 1px solid var(--rule); padding: 1.15rem 0 0.3rem; }
+.qa-item:first-child { border-top: 1.5px solid var(--ink); }
+.qa-q {
+  font-family: var(--sans);
+  font-size: 0.9rem;
+  font-weight: 650;
+  color: var(--ink);
+  margin: 0 0 0.5rem;
+}
+.qa-a { margin: 0 0 0.9rem; color: var(--ink-soft); text-wrap: pretty; }
+
+/* ─────────────────────────────────────────────────────────────
+   Chips
+   ───────────────────────────────────────────────────────────── */
+.chip {
+  display: inline-block;
+  font-family: var(--sans);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  vertical-align: 0.12em;
+  white-space: nowrap;
+}
+.chip.ok  { color: var(--verified); background: var(--verified-bg); border: 1px solid var(--verified-edge); }
+.chip.gap { color: var(--gap); background: var(--gap-bg); border: 1px solid var(--gap-edge); }
+
+/* ─────────────────────────────────────────────────────────────
+   Divider + footer
+   ───────────────────────────────────────────────────────────── */
+.appendix-break {
+  grid-column: 1 / -1;
+  margin: 4rem 0 0;
+  border: 0;
+  border-top: 2px solid var(--ink);
+}
+
+.docfoot {
+  display: grid;
+  grid-template-columns: var(--rail) minmax(0, var(--col));
+  column-gap: var(--gutter);
+  margin-top: 4rem;
+  padding-top: 1.1rem;
+  border-top: 1px solid var(--rule);
+}
+.docfoot p {
+  grid-column: 2;
+  font-family: var(--sans);
+  font-size: 0.74rem;
+  color: var(--faint);
+  margin: 0;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Narrow screens — rail collapses above the heading
+   ───────────────────────────────────────────────────────────── */
+@media (max-width: 860px) {
+  :root { --gutter: 0rem; }
+  body { font-size: 16.5px; }
+  .page { padding: 0 1.25rem 4rem; }
+  .sec, .docfoot { grid-template-columns: minmax(0, 1fr); }
+  .sec > .rail, .sec > .body, .docfoot p { grid-column: 1; }
+  .sec > .rail { margin-bottom: 1.1rem; }
+  .secnum { display: inline-block; }
+  .sidenote { margin-top: 0.6rem; max-width: 46ch; }
+  .phase { grid-template-columns: minmax(0, 1fr); gap: 0.4rem; }
+  .args > li { padding-left: 2.35rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Print — force the light ground, drop the chrome
+   ───────────────────────────────────────────────────────────── */
+@media print {
+  :root {
+    --paper: #ffffff; --paper-sunk: #f4f4f2; --paper-card: #ffffff;
+    --ink: #000000; --ink-soft: #1c1c1c; --muted: #444; --faint: #666;
+    --rule: #c9c9c6; --rule-soft: #e2e2df;
+    --verified: #0d443e; --verified-bg: #eef4f2; --verified-edge: #b9d2cb;
+    --gap: #7a5312; --gap-bg: #f8f2e5; --gap-edge: #ddcaa2;
+  }
+  body { font-size: 10.5pt; line-height: 1.5; }
+  .themebar { display: none; }
+  .page { max-width: none; padding: 0; }
+  .sec { padding-top: 1.6rem; break-inside: avoid-page; }
+  .tablewrap, .callout, .metrics, .diagram, .caps, .phase, .qa-item { break-inside: avoid; }
+  h2, h3, h4 { break-after: avoid; }
+  .masthead { padding-top: 0; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="themebar">
+    <button class="toggle" id="themeToggle" type="button" aria-label="Switch colour theme">Theme</button>
+  </div>
+
+  <!-- ══════════════════════════ MASTHEAD ══════════════════════════ -->
+  <header class="masthead">
+    <p class="eyebrow">Product Introduction · Prepared for Commit</p>
+    <h1>Company&nbsp;OS</h1>
+    <p class="standfirst">The operational layer between an AI agent and the company that deploys it — controlling what the agent sees, when it must ask a human, what gets recorded, and how each completed task makes the next one cheaper.</p>
+    <dl class="docmeta">
+      <div><dt>Company</dt><dd>Permutation Research</dd></div>
+      <div><dt>Product</dt><dd>HSM-II Company OS</dd></div>
+      <div><dt>Date</dt><dd>6 August 2026</dd></div>
+      <div><dt>Stage</dt><dd>Working prototype · self-assessed TRL&nbsp;6</dd></div>
+      <div><dt>Revenue</dt><dd>Pre-revenue · self-hosted only</dd></div>
+    </dl>
+  </header>
+
+  <!-- ══════════════════════════ SUMMARY ══════════════════════════ -->
+  <section class="sec">
+    <div class="rail">
+      <span class="secnum">Summary</span>
+    </div>
+    <div class="body">
+      <p class="pull">Teams can build an AI agent that demos well in a week. Almost none can keep it in production for six months.</p>
+
+      <p>The failure is not the model. It is that nobody built the operating environment around it: no policy for what context the agent sees, no model of when it is allowed to act on its own, no audit trail when something goes wrong, and no mechanism for the system to get better instead of repeating the same mistakes.</p>
+
+      <p>We built that environment. It is a Postgres-backed control plane in Rust that runs every unit of agent work through the same five-phase loop — <strong>Signal → Frame → Execute → Gate → Compound</strong> — where a <em>different</em> agent verifies the work before anything ships, spend is capped per agent, every approval and escalation is written to an immutable ledger, and successful executions are distilled into versioned skills that later runs inherit.</p>
+
+      <p>It is deliberately model-agnostic. The intelligence lives in the OS — the skill library, the governance log, the learned human-in-the-loop patterns — not in any model. Switching from a local Llama to Claude to <strong>Amazon Bedrock</strong> is a configuration change, and everything the system has accumulated carries over.</p>
+
+      <div class="callout">
+        <span class="callout-label">What we need from Commit</span>
+        <p>The product runs today only as a self-hosted stack a customer installs themselves. To sell it we need a hosted, multi-tenant, compliance-credible environment — and that is an AWS build. Detail in sections 7 through 9.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════ §1 PROBLEM ══════════════════════════ -->
+  <section class="sec">
+    <div class="rail">
+      <span class="secnum">01</span>
+      <p class="sidenote">Documented, not anecdotal — the sourcing is third-party and current.</p>
+    </div>
+    <div class="body">
+      <h2>The problem we are solving</h2>
+
+      <h3>The pattern</h3>
+      <p>A team spends three to six months building an agent workflow. It demos beautifully. They deploy it. Within 90 days:</p>
+      <ul>
+        <li>the agent surfaces stale context — a superseded compliance rule, a deprecated API field, a resolved ticket — and presents it as current;</li>
+        <li>it takes a consequential action (a payment, a commit, a customer-facing reply) that should have paused for a human, and does not ask;</li>
+        <li>every new tool the team wants to connect turns into an adapter sprint;</li>
+        <li>when something goes wrong, there is no record of <em>why</em> the agent decided what it decided.</li>
+      </ul>
+      <p>They do not fix it. They pull the agent and go back to doing the work manually.</p>
+
+      <h3>Why it keeps happening</h3>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th scope="col">What is missing</th><th scope="col">What breaks</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">No context policy</th><td>Memory grows without bound → output quality degrades</td></tr>
+            <tr><th scope="row">No trust model</th><td>The agent either asks about everything or acts on things it should not</td></tr>
+            <tr><th scope="row">No governance log</th><td>Post-incident review is impossible; so is compliance sign-off</td></tr>
+            <tr><th scope="row">No compounding mechanism</th><td>Run #50 costs exactly what run #1 cost, and repeats its mistakes</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>McKinsey's <em>State of AI</em> (November 2025, n=1,993 across 105 countries) found <strong>62% of organizations piloting AI agents but only 23% actually scaling them</strong>. Gartner measured the median prototype-to-production time for AI at <strong>eight months</strong>, with fewer than half of projects ever arriving.</p>
+
+      <h3>The insight</h3>
+      <p>The teams still running agents at month six all built — deliberately or by accident — a thin operational layer around them. They did not build a better agent. They built the <strong>OS around the agent</strong>. Nobody sells that OS as a product.</p>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════ §2 WHAT ══════════════════════════ -->
+  <section class="sec">
+    <div class="rail">
+      <span class="secnum">02</span>
+      <p class="sidenote">A control plane, not an agent framework. Customers keep the agents they already have.</p>
+    </div>
+    <div class="body">
+      <h2>What we are building</h2>
+      <p>Company OS governs agents rather than replacing them. Existing agents call into it. Four capabilities, which only work as one system:</p>
+
+      <div class="caps">
+        <div class="cap">
+          <h4>Context governance</h4>
+          <p>What the agent sees is decided by policy — role, workflow phase, task — not by similarity search alone. The same compliance document is foregrounded during <code>reviewing</code> and discarded during <code>executing</code>. Retrieval by policy, with similarity as a component rather than the whole strategy.</p>
+        </div>
+        <div class="cap">
+          <h4>Earned autonomy</h4>
+          <p>High-risk actions pause for approval. Every approval and override is recorded. After a consistent pattern of approvals on an identical decision shape, the action's mode moves from <em>ask</em> to <em>auto</em> — the agent earned that autonomy, and the ledger shows exactly how. The edge case it has never seen still pauses.</p>
+        </div>
+        <div class="cap">
+          <h4>Governance ledger</h4>
+          <p>Every approval, escalation, phase failure, and spend event is written to an append-only Postgres ledger, enforced at the database level rather than by application convention. The Gate phase requires a <em>different</em> agent than the one that did the work to sign off; nothing ships with an open approval.</p>
+        </div>
+        <div class="cap">
+          <h4>Compounding skill library</h4>
+          <p>Successful traces are harvested, distilled into named and versioned skills, gated by a consensus jury, and made available to every agent in the company. Skills are content-hashed and lock-filed, so a mutated skill must pass the Gate again before reuse. The tenth compliance review costs a fraction of the first.</p>
+        </div>
+      </div>
+
+      <p>The four reinforce each other: the skill library improves execution → better execution produces cleaner governance data → cleaner governance data improves the policy layer → better policies produce higher-quality traces for the skill library to distill.</p>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════ §3 GOAL ══════════════════════════ -->
+  <section class="sec">
+    <div class="rail">
+      <span class="secnum">03</span>
+      <p class="sidenote">Stated as measurable deltas so the 12-month claim can be checked against us.</p>
+    </div>
+    <div class="body">
+      <h2>The goal</h2>
+
+      <p><strong>Near-term (12 months): make agent deployments survive contact with production, and make that survival auditable.</strong></p>
+
+      <p>Concretely, a customer should be able to point their existing agents at Company OS and get four things they do not have today: a defensible answer to "why did the agent do that?", a declining human-approval burden they can watch fall in a chart, a hard spend ceiling per agent, and a system whose cost-per-task decreases with volume instead of staying flat.</p>
+
+      <p><strong>Longer-term: be the operational substrate for agent deployments the way Postgres is the substrate for application state.</strong> Model-agnostic by design, so it survives every model generation instead of being invalidated by one.</p>
+
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th scope="col"></th><th scope="col">Today</th><th scope="col">12-month target</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Deployment model</th><td class="now">Self-hosted only; operator installs it</td><td class="target">Hosted multi-tenant on AWS + customer-VPC option</td></tr>
+            <tr><th scope="row">Paying customers</th><td class="now">0</td><td class="target">First design-partner cohort converted, with pilot KPI evidence</td></tr>
+            <tr><th scope="row">External-reality proof gaps</th><td class="now">4 open rows in our own ledger</td><td class="target">0</td></tr>
+            <tr><th scope="row">Compliance posture</th><td class="now">Production-readiness contract defined</td><td class="target">SOC 2 Type I path underway</td></tr>
+            <tr><th scope="row">Model providers</th><td class="now">Local · Anthropic · OpenAI · OpenRouter</td><td class="target">+ Amazon Bedrock as a first-class governed provider</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════ §4 HOW ══════════════════════════ -->
+  <section class="sec">
+    <div class="rail">
+      <span class="secnum">04</span>
+      <p class="sidenote">The loop is the product. Every unit of work runs it — task, goal, scheduled heartbeat, inbound message.</p>
+    </div>
+    <div class="body">
+      <h2>How it works</h2>
+
+      <figure class="diagram">
+        <svg viewBox="0 0 760 150" role="img" aria-label="The five-phase control loop: Signal, Frame, Execute, Gate, Compound, with a dashed Repair path returning from the end of the loop back to the start.">
+          <defs>
+            <marker id="ah" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+              <path d="M0,0 L7,3.5 L0,7 z" fill="currentColor"/>
+            </marker>
+          </defs>
+
+          <g class="dg-node">
+            <rect x="10"  y="10" width="126" height="46" rx="4"/>
+            <rect x="160" y="10" width="126" height="46" rx="4"/>
+            <rect x="310" y="10" width="126" height="46" rx="4"/>
+            <rect x="460" y="10" width="126" height="46" rx="4"/>
+            <rect x="610" y="10" width="126" height="46" rx="4"/>
+          </g>
+
+          <g class="dg-label" text-anchor="middle">
+            <text x="73"  y="39">Signal</text>
+            <text x="223" y="39">Frame</text>
+            <text x="373" y="39">Execute</text>
+            <text x="523" y="39">Gate</text>
+            <text x="673" y="39">Compound</text>
+          </g>
+
+          <g class="dg-arrow" color="#868d96">
+            <line x1="140" y1="33" x2="154" y2="33" marker-end="url(#ah)"/>
+            <line x1="290" y1="33" x2="304" y2="33" marker-end="url(#ah)"/>
+            <line x1="440" y1="33" x2="454" y2="33" marker-end="url(#ah)"/>
+            <line x1="590" y1="33" x2="604" y2="33" marker-end="url(#ah)"/>
+          </g>
+
+          <path class="dg-return" d="M673 56 V 104 H 73 V 62" marker-end="url(#ah)" color="#9a6a1a"/>
+          <text class="dg-return-label" x="373" y="99" text-anchor="middle">Repair</text>
+          <text class="dg-cap" x="373" y="132" text-anchor="middle">Two consecutive failures escalate to governance automatically</text>
+        </svg>
+        <figcaption>Every phase has a hard exit condition. A phase that cannot meet it does not advance — it repairs.</figcaption>
+      </figure>
+
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th scope="col">Phase</th><th scope="col">What happens</th><th scope="col">Hard exit condition</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Signal</th><td>Work enters; a directly responsible individual is assigned; duplicates rejected</td><td>Task has an owner, no duplicate open</td></tr>
+            <tr><th scope="row">Frame</th><td>A Council of agents challenges the approach <em>before</em> any work starts</td><td>Framing artifact exists; complexity assessed</td></tr>
+            <tr><th scope="row">Execute</th><td>Workers run in isolated git worktrees; spend tracked per agent against a budget</td><td>Deliverable produced, spend within budget</td></tr>
+            <tr><th scope="row">Gate</th><td>A <strong>different</strong> agent verifies; nothing ships with open approvals</td><td>Verifier signed off</td></tr>
+            <tr><th scope="row">Compound</th><td>Successful traces promoted to durable memory and versioned skills</td><td>Skill upserted; task closed</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout">
+        <span class="callout-label">The design decision that makes this work</span>
+        <p>Context lives in Postgres, not in the agent's context window. An agent that crashes, restarts, or has its window flushed re-enters by reading one endpoint returning the full operational picture — open governance events, recent task trail, spend against budget, heartbeat state. Nothing is assumed to survive between runs.</p>
+        <p>This is our answer to context decay, and it is why the system tolerates cheap models: the intelligence is in the substrate.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════ §5 TODAY ══════════════════════════ -->
+  <section class="sec">
+    <div class="rail">
+      <span class="secnum">05</span>
+      <p class="sidenote">Deliberately conservative. Everything here is in the repository and verifiable.</p>
+    </div>
+    <div class="body">
+      <h2>What actually exists today</h2>
+
+      <div class="metrics">
+        <div class="metric"><span class="num">~530K</span><span class="lbl">lines of Rust, tests included</span></div>
+        <div class="metric"><span class="num">16</span><span class="lbl">crates</span></div>
+        <div class="metric"><span class="num">2,407</span><span class="lbl">Rust test functions</span></div>
+        <div class="metric"><span class="num">221</span><span class="lbl">Postgres migrations</span></div>
+        <div class="metric"><span class="num">336</span><span class="lbl">first-party console TS files</span></div>
+      </div>
+
+      <p>Plus a Next.js operator console and a one-command local bring-up: <code>bash scripts/company-os-up.sh</code>.</p>
+
+      <h3>Working end to end <span class="chip ok">Verified</span></h3>
+      <ul class="ticked">
+        <li>Multi-tenant Postgres control plane with company isolation, role-separated database credentials, and append-only event ledgers enforced by database triggers</li>
+        <li>The full five-phase loop with separate-verifier enforcement on handoffs, promotions, email approvals, eval review, and self-improvement application</li>
+        <li>Human-in-the-loop pause / approve / override with recorded outcomes, and mode transitions driven by that record</li>
+        <li>Per-agent and per-role spend tracking with hard-stop enforcement at task checkout</li>
+        <li>Trace capture → skill distillation → consensus gate → promotion, running on a timer</li>
+        <li>An evaluation and regression harness: a policy change that would lower the quality rate is blocked before it applies</li>
+        <li>Model routing across local Ollama, Anthropic, OpenAI, and OpenRouter with automatic failover</li>
+        <li>An MCP server exposing the control plane to external agent clients</li>
+        <li>Docker Compose deployment (Postgres + API)</li>
+      </ul>
+
+      <h3>Benchmark evidence</h3>
+      <p><strong>Long-memory suite</strong> — 25 tasks, 2026-04-06, committed report. Baseline answer accuracy <strong>0.56 → 1.00</strong> with the full stack; stale-fact suppression <strong>0.92 → 1.00</strong>; explanation grounding <strong>0.76 → 1.00</strong>. This is the clearest measurement of what the memory and context layer actually buys.</p>
+
+      <p><strong>YC-Bench</strong> — an external agentic business simulation. 186 runs across 18 company configurations, same model and same seeds, varying only the governance context loaded. All 18 configurations returned a positive average; the spread between best and worst was <strong>$354K on a $200K starting balance — attributable entirely to context quality, not model capability</strong>. Total compute cost: <strong>$0</strong>, on a free-tier model. Reproducible with a single command in the repo.</p>
+
+      <div class="callout warn">
+        <span class="callout-label">Honest gaps, tracked mechanically</span>
+        <p>We keep a <em>Reality Proof Ledger</em> — a machine-enforced record of code that is built and tested but has never been run against the real external system it targets, with an enforced cap of two slices before one real call is required. Four rows are currently open, and one of them is an AWS row (section 7). We would rather show you that ledger than have you find it.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════ §6 GAPS ══════════════════════════ -->
+  <section class="sec">
+    <div class="rail">
+      <span class="secnum">06</span>
+      <p class="sidenote">Stated plainly, because it is precisely what we are asking for help with.</p>
+    </div>
+    <div class="body">
+      <h2>What does not exist yet <span class="chip gap">Gap</span></h2>
+      <ul class="gapped">
+        <li><strong>No hosted environment.</strong> Today a customer installs it themselves. There is a Fly.io stub in <code>deploy/</code> and nothing else. This is the single largest blocker to a first paying customer.</li>
+        <li><strong>No billing or metering.</strong> Usage is tracked internally but there is no path from usage to an invoice.</li>
+        <li><strong>No self-serve identity.</strong> No signup, no OAuth, no workspace invites, no password reset.</li>
+        <li><strong>Multi-tenancy hardening incomplete.</strong> Row-level security exists, but per-tenant isolation is not finished to a standard we would defend in an enterprise security review.</li>
+        <li><strong>No compliance certification.</strong> We have a written production-readiness contract that keeps production writes in shadow mode by default and blocks deletes, bulk updates, payments, and customer email sends until an explicit mutation policy exists — but no SOC 2.</li>
+        <li><strong>No production SLA evidence, and no named customer pilot with KPI data.</strong> We claim TRL 6 and deliberately do not claim more.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════ §7 WHY AWS ══════════════════════════ -->
+  <section class="sec">
+    <div class="rail">
+      <span class="secnum">07</span>
+      <p class="sidenote">Not a generic credits ask. Three structural reasons AWS is the correct platform for this specific product.</p>
+    </div>
+    <div class="body">
+      <h2>Why AWS, specifically</h2>
+
+      <ol class="args">
+        <li>
+          <h4>The compliance argument is our sales argument</h4>
+          <p>Our core promise is governed, auditable agent execution a regulated buyer can defend. Many of those buyers cannot route operational workflow data through a third-party AI service. Running Company OS inside the customer's own AWS account — with <strong>Bedrock</strong> for inference, <strong>KMS</strong> for credential encryption, <strong>Aurora PostgreSQL</strong> for the ledger, and audit provenance the customer owns — converts our hardest objection into our strongest feature. No other cloud gives us that packaging with equivalent enterprise procurement reach.</p>
+        </li>
+        <li>
+          <h4>Bedrock fits our architecture without a rewrite</h4>
+          <p>Company OS is model-agnostic by construction: the skill library, governance log, and learned approval patterns live in the OS, so a provider is a configuration parameter. Adding Bedrock is a provider adapter, not an architectural change — and it gives our enterprise tier an inference path where data never leaves the customer's VPC. We already evaluated Bedrock's asynchronous inference API and documented the findings.</p>
+        </li>
+        <li>
+          <h4>One AWS item is shovel-ready right now</h4>
+          <p>We built and contract-tested a durable recovery broker on <strong>AWS Step Functions</strong> (Standard workflows, <code>bedrock:invokeModel</code> integration, bounded output schema). It has never been run, for one narrow reason: no state machine is deployed to point it at. The credentials are configured; the target is not. This is a days-of-work item that closes a row in our own proof ledger, and it is representative of the class of blockers Commit is positioned to remove.</p>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════ §8 BUILD PLAN ══════════════════════════ -->
+  <section class="sec">
+    <div class="rail">
+      <span class="secnum">08</span>
+      <p class="sidenote">Ordered by what unblocks revenue soonest, not by what is most interesting to build.</p>
+    </div>
+    <div class="body">
+      <h2>What the funding and technical support would build</h2>
+
+      <div class="phases">
+        <div class="phase">
+          <span class="tag">Phase 1</span>
+          <div>
+            <h4>Hosted environment — the blocker</h4>
+            <p>ECS Fargate or EKS for the <code>hsm_console</code> API and worker fleet. Aurora PostgreSQL Serverless v2 for the control-plane ledger with point-in-time restore and a verified restore drill. S3 for trace, artifact, and evidence-pack storage — today these are JSONL files on local disk, which does not survive a real deployment. Secrets Manager and KMS for the just-in-time credential model. CloudWatch plus OpenTelemetry for the observability and incident-response evidence an enterprise buyer asks for. <strong>Outcome: a customer can sign up and use the product without us installing it.</strong></p>
+          </div>
+        </div>
+        <div class="phase">
+          <span class="tag">Phase 2</span>
+          <div>
+            <h4>Bedrock as a first-class governed provider</h4>
+            <p>A Bedrock adapter behind the existing provider abstraction, plus the enterprise deployment story: Company OS running in the customer's account, inference on Bedrock, ledger in their Aurora, nothing crossing their VPC boundary.</p>
+          </div>
+        </div>
+        <div class="phase">
+          <span class="tag">Phase 3</span>
+          <div>
+            <h4>Step Functions recovery broker, promoted</h4>
+            <p>Deploy the state machine, run one real recovery transcript, retire the ledger row, promote the broker from contract-tested to production.</p>
+          </div>
+        </div>
+        <div class="phase">
+          <span class="tag">Phase 4</span>
+          <div>
+            <h4>The compute that makes the product compound</h4>
+            <p>This is where credits are genuinely consumed rather than merely convenient. The evaluation harness and the skill-distillation loop are both compute-heavy and both run continuously: every candidate policy change is evaluated against a regression gate before it applies, and every successful trace is a distillation candidate. Today we throttle both to what a laptop and a free-tier model can absorb — which is why our benchmark evidence is 25 tasks and 186 simulation runs rather than an order of magnitude more. Sustained AWS compute converts our central technical claim from <em>demonstrated</em> to <em>measured at scale</em>.</p>
+          </div>
+        </div>
+        <div class="phase">
+          <span class="tag">Phase 5</span>
+          <div>
+            <h4>Multi-tenancy and compliance hardening</h4>
+            <p>Per-tenant isolation finished to enterprise standard, encrypted-at-rest tenant data via KMS, and the retention and incident-response evidence a SOC 2 Type I requires.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════ §9 TECHNICAL HELP ══════════════════════════ -->
+  <section class="sec">
+    <div class="rail">
+      <span class="secnum">09</span>
+      <p class="sidenote">The part money alone does not solve.</p>
+    </div>
+    <div class="body">
+      <h2>Where we most want technical help, not just credits</h2>
+
+      <ol class="args">
+        <li>
+          <h4>Multi-tenant isolation review</h4>
+          <p>We have row-level security and role-separated database credentials. We want an AWS solutions architect to tell us where a determined tenant gets out — before a customer's security team does.</p>
+        </li>
+        <li>
+          <h4>Aurora topology for an append-only ledger</h4>
+          <p>Our governance events are append-only by database trigger, and the write pattern is unusual. We want the right instance class, connection-pooling, and read-replica shape rather than our first guess.</p>
+        </li>
+        <li>
+          <h4>Bedrock integration patterns for governed inference</h4>
+          <p>Specifically the enterprise deployment shape: Company OS in the customer's account, and what that means for our own operational visibility when we can no longer see the workload.</p>
+        </li>
+        <li>
+          <h4>The Step Functions broker, reviewed by someone who has run one in anger</h4>
+          <p>Our contract is built from documentation. It has never met a real state machine, and we know what that gap is worth.</p>
+        </li>
+        <li>
+          <h4>A cost model we can price against</h4>
+          <p>Our unit economics claim rests on cost-per-decision. We would rather derive that from a real AWS bill under real load than from an estimate.</p>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════ §10 ASK ══════════════════════════ -->
+  <section class="sec">
+    <div class="rail">
+      <span class="secnum">10</span>
+    </div>
+    <div class="body">
+      <h2>The ask</h2>
+      <p class="pull">AWS credits sized to carry a hosted multi-tenant environment plus sustained evaluation compute through a design-partner cohort — and technical architecture support on the five items in section 9.</p>
+
+      <div class="callout">
+        <span class="callout-label">What we commit to in return, with dates</span>
+        <ul class="ticked">
+          <li>A hosted environment serving external users</li>
+          <li>The Step Functions row retired with a real recovery transcript</li>
+          <li>A Bedrock adapter in the shipped provider set</li>
+          <li>Pilot KPI evidence from named design partners — the evidence that moves us from TRL 6 to a defensible TRL 7 claim</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <hr class="appendix-break">
+
+  <!-- ══════════════════════════ APPENDIX A ══════════════════════════ -->
+  <section class="sec">
+    <div class="rail">
+      <span class="secnum">Appendix A</span>
+    </div>
+    <div class="body">
+      <h2>Anticipated questions</h2>
+
+      <div class="qa">
+        <div class="qa-item">
+          <p class="qa-q">Why won't AWS build this?</p>
+          <p class="qa-a">AWS will build agent infrastructure and will offer governance at cloud scale. What hyperscalers do not build is an <em>opinionated operational model</em> for how agent trust is earned and how skills compound, because that requires prescribing how customers structure their work. AWS sells primitives; we are a running system with opinions baked in, and the opinions are the product. We are complementary, not competitive — a workload that consumes Bedrock, Aurora, and Step Functions, and one whose enterprise pitch is <em>stay inside your AWS account</em>.</p>
+        </div>
+        <div class="qa-item">
+          <p class="qa-q">Why not LangChain, CrewAI, or Composio?</p>
+          <p class="qa-a">They are agent-composition frameworks and connector catalogs. We sit underneath: an existing LangChain agent calls Company OS and gets governance, context policy, earned autonomy, and a compounding skill library it did not have. We do not replace anyone's agent.</p>
+        </div>
+        <div class="qa-item">
+          <p class="qa-q">What is the defensibility?</p>
+          <p class="qa-a">The skill library and governance history are generated from a specific customer's operational patterns and cannot be reproduced without running that customer's workload. A competitor can copy the architecture; they cannot copy what is inside a live deployment. Migration cost rises with every completed task.</p>
+        </div>
+        <div class="qa-item">
+          <p class="qa-q">What if a model provider changes pricing or sunsets an API?</p>
+          <p class="qa-a">Nothing breaks. The system routes local models by default and treats cloud providers as configurable fallbacks. Everything accumulated — skills, governance log, approval patterns — is stored in the OS, not in any model. This is also why open-source model improvements are automatically product improvements for our customers, at no cost to them.</p>
+        </div>
+        <div class="qa-item">
+          <p class="qa-q">How do you handle credentials?</p>
+          <p class="qa-a">Never held in process memory. Just-in-time resolution from the vault or environment, one lookup per call, full audit trail, SSRF protection on outbound calls. On AWS this becomes Secrets Manager plus KMS.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════ APPENDIX B ══════════════════════════ -->
+  <section class="sec">
+    <div class="rail">
+      <span class="secnum">Appendix B</span>
+      <p class="sidenote">Internal note — resolve before this document is sent.</p>
+    </div>
+    <div class="body">
+      <h2>Claims to verify before submitting <span class="chip gap">Unverified</span></h2>
+
+      <div class="callout warn">
+        <span class="callout-label">Not used in the body above</span>
+        <p>The following appear in our existing investor deck. They are <strong>not</strong> used anywhere in this document, because they could not be verified against the repository. Confirm each with a preserved artifact before putting it in front of Commit:</p>
+        <ul class="gapped">
+          <li>"847 API operations ingested from a single spec in 3.2 seconds"</li>
+          <li>"3× reduction in human interruptions within 30 days"</li>
+          <li>"Zero credential leaks across 12,000+ tool executions"</li>
+          <li>"3 design partners in active integration; LOIs pending from 2 Series B+ companies"</li>
+        </ul>
+        <p>Everything cited in section 5 is backed by a committed file, a runnable script, or a published third-party report.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer class="docfoot">
+    <p>Permutation Research · HSM-II Company OS · Product introduction prepared for Commit · 6 August 2026</p>
+  </footer>
+
+</div>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var btn = document.getElementById('themeToggle');
+  btn.addEventListener('click', function () {
+    var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var current = root.getAttribute('data-theme') || (prefersDark ? 'dark' : 'light');
+    root.setAttribute('data-theme', current === 'dark' ? 'light' : 'dark');
+  });
+})();
+</script>
+</body>
+</html>

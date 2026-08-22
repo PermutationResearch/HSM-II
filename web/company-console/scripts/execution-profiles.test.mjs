@@ -39,7 +39,7 @@ test("previewAutoLaneLabel follows registry", () => {
 test("auto picks harness /run when healthy and canonical preferred", () => {
   const d = resolveAutoExecutionLane({
     registry: harnessUp,
-    fallbackBackend: "native_hermes",
+    fallbackBackend: "hsm_native_worker",
     harnessHealthy: true,
     executorHealthy: false,
     ralphIterationsFromPower: 0,
@@ -52,7 +52,7 @@ test("auto picks harness /run when healthy and canonical preferred", () => {
 test("auto falls back to native when harness down", () => {
   const d = resolveAutoExecutionLane({
     registry: harnessDown,
-    fallbackBackend: "native_hermes",
+    fallbackBackend: "hsm_native_worker",
     harnessHealthy: false,
     executorHealthy: false,
     ralphIterationsFromPower: 0,
@@ -93,7 +93,7 @@ test("resolveExecutionProfileDispatch honors explicit claude_lane", () => {
     profileId: "claude_lane",
     tier: "team_lead",
     registry: harnessUp,
-    fallbackBackend: "native_hermes",
+    fallbackBackend: "hsm_native_worker",
     harnessHealthy: true,
     canonicalRunPreferred: true,
   });
@@ -106,7 +106,7 @@ test("unavailable deep_code falls back via auto resolver", () => {
     profileId: "deep_code",
     tier: "team_lead",
     registry: harnessDown,
-    fallbackBackend: "native_hermes",
+    fallbackBackend: "hsm_native_worker",
     harnessHealthy: false,
     executorHealthy: false,
     canonicalRunPreferred: true,

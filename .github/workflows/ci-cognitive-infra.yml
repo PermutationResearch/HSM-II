@@ -34,6 +34,19 @@ jobs:
       - name: Clippy (deny warnings)
         run: cargo clippy --lib --bins --locked -- -D warnings
 
+  workspace-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Workspace metadata
+        run: cargo metadata --no-deps --format-version 1
+      - name: Rust workspace compile (all packages and targets)
+        run: bash scripts/cargo-reliable.sh check --workspace --all-targets --locked
+      - name: Explicit native package compile
+        run: bash scripts/cargo-reliable.sh check -p company_os_native --all-targets --locked
+
   lib-tests:
     runs-on: ubuntu-latest
     steps:
@@ -48,8 +61,24 @@ jobs:
         run: node scripts/shared-tree-doctor.mjs
       - name: Shared-tree doctor self-proof
         run: node --test scripts/shared-tree-doctor.test.mjs
+      # Guarded for the same reason as the three ledger gates below, and now for
+      # a sharper one: this contract enforces retirement DEADLINES, so it can go
+      # red on a calendar date with no code change at all. Unguarded and ordered
+      # first, a missed deadline would have suppressed `cargo test --lib`
+      # entirely — reproducing the exact 2026-08-06 failure the ordering fix
+      # below was written to prevent. The job still fails; the tests still run.
       - name: Runtime inventory and kernel dependency contract
+        if: ${{ !cancelled() }}
         run: node scripts/runtime-inventory-contract.mjs
+      - name: Runtime inventory contract self-proof
+        if: ${{ !cancelled() }}
+        run: node --test scripts/runtime-inventory-contract.test.mjs
+      - name: HTTP API 500-line ratchet
+        if: ${{ !cancelled() }}
+        run: bash scripts/check-http-api-line-budget.sh
+      - name: HTTP API line-budget self-proof
+        if: ${{ !cancelled() }}
+        run: node --test scripts/check-http-api-line-budget.test.mjs
       # The three ledger contracts below are documentation gates: they fail on a
       # stale line budget or an unaccounted removal row, neither of which says
       # anything about whether the code works. They ran BEFORE the test step and

@@ -13,6 +13,8 @@ import { Textarea } from "@/app/components/ui/textarea";
 import { Input } from "@/app/components/ui/input";
 import { useSelfImprovementSummary } from "@/app/lib/hsm-queries";
 import { formatRunExecutionLabel, parseRunExecution } from "@/app/lib/runtime-contract";
+import { companyScopedAgentHref, companyScopedRunHref } from "@/app/lib/company-scoped-routes";
+import { isNumberValue, isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 
 // ── API types ────────────────────────────────────────────────────────────────
 
@@ -27,7 +29,7 @@ type AgentRun = {
   started_at: string;
   finished_at: string | null;
   summary: string | null;
-  meta: Record<string, unknown>;
+  meta: JsonObject;
 };
 
 type FeedbackEvent = {
@@ -79,8 +81,8 @@ function fmtTs(ts: string | null): string {
 }
 
 function executionModeLabel(run: AgentRun): string {
-  const meta = run.meta && typeof run.meta === "object" ? (run.meta as Record<string, unknown>) : {};
-  const status = typeof run.status === "string" ? run.status : undefined;
+  const meta = isRecordValue(run.meta) ? run.meta : {};
+  const status = isStringValue(run.status) ? run.status : undefined;
   const runStatus =
     status === "success" ||
     status === "error" ||
@@ -96,54 +98,52 @@ function executionVerified(run: AgentRun): boolean {
   return run.meta?.execution_verified === true;
 }
 
-function parseRunArtifacts(meta: Record<string, unknown>): RunArtifactFile[] {
+function parseRunArtifacts(meta: JsonObject): RunArtifactFile[] {
   const ro = meta?.run_artifacts;
-  if (!ro || typeof ro !== "object") return [];
-  const touched = (ro as { touched_files?: unknown }).touched_files;
+  if (!isRecordValue(ro)) return [];
+  const touched = ro.touched_files;
   if (!Array.isArray(touched)) return [];
   const out: RunArtifactFile[] = [];
   for (const item of touched) {
-    if (!item || typeof item !== "object") continue;
-    const o = item as Record<string, unknown>;
-    const path = typeof o.path === "string" ? o.path.trim() : "";
+    if (!isRecordValue(item)) continue;
+    const o = item;
+    const path = isStringValue(o.path) ? o.path.trim() : "";
     if (!path) continue;
-    const tools = Array.isArray(o.tools) ? o.tools.filter((x): x is string => typeof x === "string") : [];
+    const tools = Array.isArray(o.tools) ? o.tools.filter((x: JsonValue): x is string => isStringValue(x)) : [];
     out.push({
       path,
-      call_count: typeof o.call_count === "number" ? o.call_count : 1,
+      call_count: isNumberValue(o.call_count) ? o.call_count : 1,
       tools,
-      last_tool: typeof o.last_tool === "string" ? o.last_tool : tools[tools.length - 1] ?? "tool",
-      before_snapshot: typeof o.before_snapshot === "string" ? o.before_snapshot : null,
-      after_snapshot: typeof o.after_snapshot === "string" ? o.after_snapshot : null,
-      updated_at: typeof o.updated_at === "string" ? o.updated_at : null,
+      last_tool: isStringValue(o.last_tool) ? o.last_tool : tools[tools.length - 1] ?? "tool",
+      before_snapshot: isStringValue(o.before_snapshot) ? o.before_snapshot : null,
+      after_snapshot: isStringValue(o.after_snapshot) ? o.after_snapshot : null,
+      updated_at: isStringValue(o.updated_at) ? o.updated_at : null,
     });
   }
   return out;
 }
 
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
+function asRecord(value: JsonValue | undefined): JsonObject {
+  return isRecordValue(value) ? value : {};
 }
 
-function metaString(meta: Record<string, unknown>, key: string): string | null {
+function metaString(meta: JsonObject, key: string): string | null {
   const value = meta[key];
-  return typeof value === "string" && value.trim() ? value.trim() : null;
+  return isStringValue(value) && value.trim() ? value.trim() : null;
 }
 
-function contractField(meta: Record<string, unknown>, key: string): Record<string, unknown> {
+function contractField(meta: JsonObject, key: string): JsonObject {
   return asRecord(meta[key]);
 }
 
-function runWorkMode(meta: Record<string, unknown>): string {
+function runWorkMode(meta: JsonObject): string {
   const plan = contractField(meta, "turn_plan");
-  return typeof plan.work_mode === "string" ? plan.work_mode : "unknown";
+  return isStringValue(plan.work_mode) ? plan.work_mode : "unknown";
 }
 
 function runTerminalOutcome(run: AgentRun): string {
   const grade = contractField(run.meta ?? {}, "artifact_grade");
-  if (typeof grade.terminal_outcome === "string" && grade.terminal_outcome) {
+  if (isStringValue(grade.terminal_outcome) && grade.terminal_outcome) {
     return grade.terminal_outcome;
   }
   if (run.status === "success") return "success";
@@ -152,7 +152,7 @@ function runTerminalOutcome(run: AgentRun): string {
   return run.status;
 }
 
-function runEvidenceArtifactState(meta: Record<string, unknown>): string {
+function runEvidenceArtifactState(meta: JsonObject): string {
   const grade = contractField(meta, "artifact_grade");
   if (grade.evidence_artifact_seen === true) return "artifact seen";
   const budget = contractField(contractField(meta, "turn_plan"), "context_budget");
@@ -173,7 +173,7 @@ function nextOperatorDecision(run: AgentRun): string {
   return "Inspect run details before making a decision.";
 }
 
-function gradeVariant(passed: unknown): "default" | "secondary" | "destructive" | "outline" {
+function gradeVariant(passed: JsonValue | undefined): "default" | "secondary" | "destructive" | "outline" {
   if (passed === true) return "default";
   if (passed === false) return "destructive";
   return "outline";
@@ -184,11 +184,13 @@ function gradeVariant(passed: unknown): "default" | "secondary" | "destructive" 
 function RunDetail({
   apiBase,
   companyId,
+  companySlug,
   run,
   onPromoted,
 }: {
   apiBase: string;
   companyId: string;
+  companySlug?: string;
   run: AgentRun;
   onPromoted: () => void;
 }) {
@@ -202,6 +204,7 @@ function RunDetail({
         `${apiBase}/api/company/companies/${companyId}/agent-runs/${run.id}`
       );
       if (!r.ok) throw new Error(`${r.status}`);
+      // SAFETY: the Company OS agent-run detail route owns this response contract.
       return r.json() as Promise<{ run: AgentRun; feedback: FeedbackEvent[] }>;
     },
     refetchInterval: run.status === "running" ? 8000 : false,
@@ -231,6 +234,7 @@ function RunDetail({
           }),
         }
       );
+      // SAFETY: feedback mutation responses use the Company OS error envelope.
       const j = (await r.json().catch(() => ({}))) as { error?: string };
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       return j;
@@ -255,6 +259,7 @@ function RunDetail({
           }),
         }
       );
+      // SAFETY: task-promotion mutation responses use the Company OS error envelope.
       const j = (await r.json().catch(() => ({}))) as { error?: string };
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       return j;
@@ -282,14 +287,14 @@ function RunDetail({
     metaString(meta, "owner_persona") ??
     (liveRun.company_agent_id ? `agent ${liveRun.company_agent_id.slice(0, 8)}…` : null);
   const recursiveReqPath =
-    typeof liveRun.meta?.recursive_requirements_path === "string"
+    isStringValue(liveRun.meta?.recursive_requirements_path)
       ? liveRun.meta.recursive_requirements_path
       : null;
   const recursiveRunPath =
-    typeof liveRun.meta?.recursive_run_path === "string" ? liveRun.meta.recursive_run_path : null;
+    isStringValue(liveRun.meta?.recursive_run_path) ? liveRun.meta.recursive_run_path : null;
   const recursiveHref =
-    recursiveReqPath && liveRun.company_agent_id
-      ? `/workspace/agents/${liveRun.company_agent_id}?tab=workspace&path=${encodeURIComponent(recursiveReqPath)}`
+    recursiveReqPath && liveRun.company_agent_id && companySlug
+      ? companyScopedAgentHref(companySlug, liveRun.company_agent_id, `tab=workspace&path=${encodeURIComponent(recursiveReqPath)}`)
       : null;
 
   return (
@@ -337,19 +342,19 @@ function RunDetail({
           <div className="rounded border border-admin-border/70 bg-black/20 p-2">
             <p className="text-[9px] uppercase text-muted-foreground">Intent / budget</p>
             <p className="mt-1 font-mono text-[10px] text-foreground">
-              {typeof turnPlan.operator_intent === "string" ? turnPlan.operator_intent : "unknown"}
+              {isStringValue(turnPlan.operator_intent) ? turnPlan.operator_intent : "unknown"}
             </p>
             <p className="mt-1 font-mono text-[9px] text-muted-foreground">
-              {typeof contextBudget.maxContextChars === "number" ? `${contextBudget.maxContextChars} chars` : "budget n/a"} ·{" "}
-              {typeof contextBudget.maxToolCalls === "number" ? `${contextBudget.maxToolCalls} tools` : "tools n/a"} ·{" "}
-              {typeof contextBudget.maxEvidenceItems === "number" ? `${contextBudget.maxEvidenceItems} evidence` : "evidence n/a"}
+              {isNumberValue(contextBudget.maxContextChars) ? `${contextBudget.maxContextChars} chars` : "budget n/a"} ·{" "}
+              {isNumberValue(contextBudget.maxToolCalls) ? `${contextBudget.maxToolCalls} tools` : "tools n/a"} ·{" "}
+              {isNumberValue(contextBudget.maxEvidenceItems) ? `${contextBudget.maxEvidenceItems} evidence` : "evidence n/a"}
             </p>
           </div>
           <div className="rounded border border-admin-border/70 bg-black/20 p-2">
             <p className="text-[9px] uppercase text-muted-foreground">Evidence / outcome</p>
             <p className="mt-1 font-mono text-[10px] text-foreground">{runEvidenceArtifactState(meta)}</p>
             <p className="mt-1 font-mono text-[9px] text-muted-foreground">
-              terminal {runTerminalOutcome(liveRun)} · {typeof grade.evidence_items === "number" ? `${grade.evidence_items} items` : "ungraded"}
+              terminal {runTerminalOutcome(liveRun)} · {isNumberValue(grade.evidence_items) ? `${grade.evidence_items} items` : "ungraded"}
             </p>
           </div>
           <div className="rounded border border-admin-border/70 bg-black/20 p-2">
@@ -363,9 +368,9 @@ function RunDetail({
             grade reasons: {grade.reasons.map(String).join(", ")}
           </p>
         ) : null}
-        {typeof promotionGate.observed_successes === "number" ? (
+        {isNumberValue(promotionGate.observed_successes) ? (
           <p className="mt-2 font-mono text-[9px] text-muted-foreground">
-            repeated successes: {promotionGate.observed_successes}/{typeof promotionGate.min_successes === "number" ? promotionGate.min_successes : 3}
+            repeated successes: {promotionGate.observed_successes}/{isNumberValue(promotionGate.min_successes) ? promotionGate.min_successes : 3}
           </p>
         ) : null}
       </div>
@@ -383,8 +388,8 @@ function RunDetail({
           <div className="space-y-2">
             {artifacts.map((a, idx) => {
               const openHref =
-                liveRun.company_agent_id != null
-                  ? `/workspace/agents/${liveRun.company_agent_id}?tab=workspace&path=${encodeURIComponent(a.path)}`
+                liveRun.company_agent_id != null && companySlug
+                  ? companyScopedAgentHref(companySlug, liveRun.company_agent_id, `tab=workspace&path=${encodeURIComponent(a.path)}`)
                   : null;
               const hasDiff = (a.before_snapshot?.length ?? 0) > 0 || (a.after_snapshot?.length ?? 0) > 0;
               const diffHref =
@@ -592,10 +597,12 @@ export function AgentRunsPanel({
   apiBase,
   companyId,
   agentId,
+  companySlug,
 }: {
   apiBase: string;
   companyId: string;
   agentId: string;
+  companySlug?: string;
 }) {
   const qc = useQueryClient();
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -610,6 +617,7 @@ export function AgentRunsPanel({
         `${apiBase}/api/company/companies/${companyId}/agent-runs?company_agent_id=${agentId}&limit=50`
       );
       if (!r.ok) throw new Error(`${r.status}`);
+      // SAFETY: the Company OS agent-runs route owns this response contract.
       return r.json() as Promise<{ runs: AgentRun[] }>;
     },
     refetchInterval: 20_000,
@@ -718,13 +726,15 @@ export function AgentRunsPanel({
                       <span className="block text-[9px] text-muted-foreground/80">
                         {executionModeLabel(run)}
                       </span>
-                      <Link
-                        href={`/workspace/runs/${run.id}`}
-                        className="mt-1 block text-[9px] text-primary underline-offset-4 hover:underline"
-                        onClick={(event) => event.stopPropagation()}
-                      >
-                        Verified run
-                      </Link>
+                      {companySlug ? (
+                        <Link
+                          href={companyScopedRunHref(companySlug, run.id)}
+                          className="mt-1 block text-[9px] text-primary underline-offset-4 hover:underline"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          Verified run
+                        </Link>
+                      ) : null}
                     </span>
                   </button>
 
@@ -734,6 +744,7 @@ export function AgentRunsPanel({
                       <RunDetail
                         apiBase={apiBase}
                         companyId={companyId}
+                        companySlug={companySlug}
                         run={run}
                         onPromoted={invalidateRuns}
                       />

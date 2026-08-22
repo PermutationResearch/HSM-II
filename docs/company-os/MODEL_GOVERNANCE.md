@@ -42,6 +42,34 @@ the portable "veteran" capability; models are interchangeable beneath it. Code:
   per-model cost is also queryable from `llm_gateway_events(model, cost_usd,
   total_tokens)` and can refresh those rows.
 
+## Host affinity — who actually generates the tokens
+
+Model choice and execution authority are separate:
+
+- In Codex or Claude companion mode, the connected host is the callable model
+  adapter. Company OS supplies governed tools and keeps native model execution
+  disabled; it must not redirect the turn through the server's provider order.
+- Zeron provider runs snapshot the selected provider/model during the existing
+  `agent-runs` admission. Company OS derives `model_source` itself:
+  `ledger_adopted` when it matches `company_active_model`, `host_named` for an
+  ordinary picker choice, or `host_default` when the admitted adapter retains
+  its own active selection. Callers cannot rewrite that snapshot with run
+  patches.
+- Direct Company OS ACP launches receive an immutable
+  `HSM_ACP_VERIFIED_HOST_MODEL_BINDING` handoff. Its `effective_model` is the
+  only authority; `HSM_ACP_VERIFIED_MODEL` and `--model` are optional
+  consistency assertions and a contradiction fails before provider startup.
+  A missing binding always refuses, including when an ambient or explicit
+  model name is present.
+- Unattended work has no callable Codex/Claude session merely because an MCP
+  client name is known. It must use an explicit company fallback/adopted model
+  whose provider adapter is configured, or remain queued/refused. Model
+  identity alone is never treated as a credential or callback.
+
+`model_source` is provenance, not evidence eligibility. Only parity-gated
+`ledger_adopted` output may become model-quality evidence; ordinary host-picked
+output can execute work but must not silently seed swap-parity measurements.
+
 ## How they compose
 
 `recommend-cost-effective` proposes the cheapest qualifying model → `adopt`
@@ -55,5 +83,51 @@ models.
 - Every internal receipt sets `origin='system'` (table defaults to `external`;
   see [[ATG_TASK_GRAPH]]).
 - High-impact model swaps are auditable: every verdict + adoption is a receipt.
+
+## HostModelBinding (P0 runtime contract)
+
+Every model-aware run admission carries an immutable
+`hsm.company_os.host_model_binding.v1` object in `agent_runs.meta`:
+
+- `provider`, `model`, and `effective_model` identify the selected adapter;
+- `source` is one of `codex_host`, `claude_host`, `zeron_selected`, or
+  `company_adopted_fallback`;
+- `attestation` is a non-secret authority/reference pair;
+- `fallback_policy` is `deny` for an attended host and `company_adopted` only
+  for the parity-gated Company fallback, with a required `fallback_reason`.
+
+Codex and Claude host bindings are accepted only with matching provider and
+attestation authorities. Zeron bindings preserve the provider selected in its
+OMP/pi/local/OpenRouter lane. A bare `model`, `provider`, or `model_source`
+field is rejected for worker/unattended admissions; it is not model authority.
+Attended hosts may attach the binding after run creation through the
+authenticated `POST …/agent-runs/:run_id/host-model-binding` handoff. The
+handoff is digest-bound to the run and host session; the first binding wins and
+subsequent contradictory handoffs fail closed.
+
+The authenticated `set_model` runtime control is a bounded request to the
+already-attending host for its **next turn**. It must carry the same host source
+and attestation authority as the current run; it never rewrites the immutable
+run binding. The host must admit the changed model as a new turn/run snapshot
+before Company OS will accept model-aware execution receipts for it.
+Run metadata patches strip the binding and its duplicated affinity fields, so a
+model change requires a new run/turn admission.
+
+Run execution receipts project requested/effective model, provider, source,
+fallback reason, token usage, cost, and the complete non-secret binding into
+typed columns plus the original payload. The versioned runtime event/control
+contracts live in `src/company_os/runtime_event.rs` and
+`src/company_os/runtime_control_protocol.rs`; unsupported controls must return
+a typed refusal rather than silently falling back.
+
+Rich events may be appended without downgrading through
+`POST …/agent-runs/:run_id/execution-events/v2`; the legacy execution-events
+route remains a compatibility projection. `inspect_context` and `mcp_status`
+and `permission_preview` are bounded read-only controls; permission previews
+return a server-computed input digest plus scope/source/reason/expiry and
+temporary/permanent provenance. Interrupt, queued-input cancellation, live
+model changes, rewind application, task stop, connector mutation, and
+elicitation effects remain explicitly refused until a provider-bound executor
+is present.
 
 [company_eval_runs]: ../../migrations/20260518000000__company_eval_runs.sql

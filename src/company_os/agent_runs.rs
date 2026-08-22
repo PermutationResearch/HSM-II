@@ -19,11 +19,14 @@ use super::next_task_display_number_tx;
 use super::no_db;
 use super::run_status::RunStatus;
 
-pub(super) mod feedback_learning;
+use super::host_model_binding::{
+    binding_matches_run, HostModelBinding, HOST_MODEL_BINDING_META_KEY,
+};
 use super::normalize_capability_refs;
 use super::self_improvement;
 use super::workspace_attachment_paths_json;
 use super::TaskRow;
+pub(super) mod feedback_learning;
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -60,9 +63,116 @@ struct AgentRunRow {
     meta: SqlxJson<Value>,
 }
 
+fn canonicalize_public_backend(value: &mut Value) {
+    if let Some(canonical) = value
+        .as_str()
+        .and_then(super::adapter_protocol::canonical_execution_backend)
+    {
+        *value = Value::String(canonical.to_string());
+    }
+}
+
+/// Canonicalize caller-declared model identity into server-derived provenance.
+///
+/// The caller may name a model, but it cannot assert why that model is trusted.
+/// Matching the active parity-gated company model is derived from the ledger;
+/// every other concrete host selection remains ordinary, non-evidence-bearing
+/// `host_named` affinity. A null/`default` sentinel delegates selection to the
+/// already-admitted host adapter and never authorizes process-global fallback.
+fn resolve_admitted_model_affinity(
+    meta: &mut Value,
+    active_company_model: Option<&str>,
+) -> Result<(), &'static str> {
+    let Some(object) = meta.as_object_mut() else {
+        return Err("agent run metadata must be an object");
+    };
+    if !object.contains_key("model") {
+        object.remove("model_source");
+        return Ok(());
+    }
+
+    let concrete_model = match object.get("model") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(model)) => {
+            let model = model.trim();
+            if model.is_empty() || model.eq_ignore_ascii_case("default") {
+                None
+            } else {
+                if model.len() > 256 || model.chars().any(char::is_whitespace) {
+                    return Err("model must be at most 256 non-whitespace characters");
+                }
+                Some(model.to_owned())
+            }
+        }
+        Some(_) => return Err("model must be a string or null"),
+    };
+
+    let source = match concrete_model.as_deref() {
+        Some(model) if active_company_model == Some(model) => "ledger_adopted",
+        Some(_) => "host_named",
+        None => "host_default",
+    };
+    object.insert(
+        "model".to_owned(),
+        concrete_model.map(Value::String).unwrap_or(Value::Null),
+    );
+    object.insert("model_source".to_owned(), Value::String(source.to_owned()));
+    Ok(())
+}
+
+fn sanitize_agent_run_meta_patch(meta: &Value) -> SqlxJson<Value> {
+    let mut value = meta.clone();
+    if let Some(object) = value.as_object_mut() {
+        object.remove("task_lifecycle_authority");
+        object.remove("result_classification");
+        // Provider turns may append receipts, but model affinity is an
+        // immutable admission snapshot. Changing it requires a new run.
+        object.remove("model");
+        object.remove("model_source");
+        object.remove("provider");
+        object.remove("requested_model");
+        object.remove("effective_model");
+        object.remove("fallback_reason");
+        object.remove(HOST_MODEL_BINDING_META_KEY);
+    }
+    SqlxJson(value)
+}
+
+fn model_affinity_declared(meta: &Value) -> bool {
+    [
+        "model",
+        "provider",
+        "model_source",
+        "requested_model",
+        "effective_model",
+        "fallback_reason",
+    ]
+    .iter()
+    .any(|key| meta.get(*key).is_some())
+}
+
+fn idempotent_binding_conflicts(incoming_meta: Option<&Value>, stored_meta: &Value) -> bool {
+    let incoming_binding = incoming_meta
+        .and_then(Value::as_object)
+        .and_then(|meta| meta.get(HOST_MODEL_BINDING_META_KEY));
+    let stored_binding = stored_meta.get(HOST_MODEL_BINDING_META_KEY);
+    incoming_binding.is_some() && incoming_binding != stored_binding
+}
+
 impl AgentRunRow {
     fn public_projection(mut self) -> Self {
         if let Some(meta) = self.meta.0.as_object_mut() {
+            if let Some(backend) = meta.get_mut("execution_backend") {
+                canonicalize_public_backend(backend);
+            }
+            if let Some(envelope) = meta
+                .get_mut("execution_envelope")
+                .and_then(Value::as_object_mut)
+            {
+                if let Some(backend) = envelope.get_mut("execution_backend") {
+                    canonicalize_public_backend(backend);
+                }
+            }
             if let Some(envelope) = meta.remove("execution_envelope") {
                 meta.insert(
                     "execution_envelope_evidence".into(),
@@ -79,12 +189,16 @@ impl AgentRunRow {
                         "high_risk": envelope.get("high_risk"),
                         "budget_agent_id": envelope.get("budget_agent_id"),
                         "approval_snapshot": envelope.get("approval_snapshot"),
+                        "workflow_definition_refs": envelope.get("workflow_definition_refs"),
                         "envelope_digest": meta.get("execution_envelope_digest"),
                         "redacted": true,
                     }),
                 );
             }
         }
+        // Composition evidence is server-owned and safe to expose: it is only
+        // a schema/digest pair, never the underlying provider credentials or
+        // prompt contents.
         if self.status != "settlement_pending" {
             return self;
         }
@@ -99,6 +213,16 @@ impl AgentRunRow {
             "execution_backend": source.and_then(|meta| meta.get("execution_backend")),
             "execution_envelope_evidence": source
                 .and_then(|meta| meta.get("execution_envelope_evidence")),
+            "runtime_composition_schema": source
+                .and_then(|meta| meta.get("runtime_composition_schema")),
+            "runtime_composition_digest": source
+                .and_then(|meta| meta.get("runtime_composition_digest")),
+            "provider": source.and_then(|meta| meta.get("provider")),
+            "model": source.and_then(|meta| meta.get("model")),
+            "model_source": source.and_then(|meta| meta.get("model_source")),
+            "requested_model": source.and_then(|meta| meta.get("requested_model")),
+            "effective_model": source.and_then(|meta| meta.get("effective_model")),
+            "host_model_binding": source.and_then(|meta| meta.get(HOST_MODEL_BINDING_META_KEY)),
             "external_close_required": true,
             "result_withheld_until_settlement": true,
         }));
@@ -254,12 +378,48 @@ fn normalize_feedback_kind(s: &str) -> Result<&'static str, &'static str> {
 fn normalize_execution_mode(s: &str) -> Result<&'static str, &'static str> {
     match s.trim().to_ascii_lowercase().as_str() {
         "worker" => Ok("worker"),
+        // Keep the explicit unattended spelling available to host adapters.
+        // Native scheduler rows still use `worker`, but an unattended caller
+        // must be distinguishable at admission so the company-adopted
+        // fallback policy can be enforced instead of inferred later.
+        "unattended" => Ok("unattended"),
         "llm_simulated" => Ok("llm_simulated"),
         "pending" => Ok("pending"),
         "smol_code" => Ok("smol_code"),
         "ax_gate" => Ok("ax_gate"),
-        _ => Err("execution_mode must be worker|llm_simulated|pending|smol_code|ax_gate"),
+        _ => {
+            Err("execution_mode must be worker|unattended|llm_simulated|pending|smol_code|ax_gate")
+        }
     }
+}
+
+fn host_external_system_requires_binding(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "codex"
+            | "codex_host"
+            | "codex_harness"
+            | "claude"
+            | "claude_host"
+            | "claude_cli"
+            | "claude_harness"
+            | "zeron"
+            | "zeron_host"
+            | "zeron_desktop"
+            | "zeron_harness"
+            | "omp"
+            | "pi"
+            | "subs"
+            | "subscription"
+            | "local"
+            | "ollama"
+            | "openrouter"
+            | "openai"
+            | "anthropic"
+            | "google"
+            | "gemini"
+            | "claude-code"
+    )
 }
 
 async fn ensure_task_in_company(
@@ -462,9 +622,11 @@ async fn list_agent_runs(
         sqlx::query_as::<_, RunLeaseProjection>(
             r#"SELECT run.id AS run_id,run.native_session_id,run.worker_lease_generation,
                       run.worker_lease_expires_at,run.worker_lease_heartbeat_at,
-                      (SELECT count(*)::bigint FROM run_execution_events event
-                       WHERE event.company_id=run.company_id AND event.run_id=run.id
-                         AND event.event_type='execution_recovered') AS recovery_count
+                      (SELECT count(*)::bigint FROM task_events event
+                       WHERE event.company_id=run.company_id
+                         AND event.task_id=run.task_id
+                         AND event.event_type='execution_recovered'
+                         AND event.payload->>'run_id'=run.id::text) AS recovery_count
                FROM agent_runs run
                WHERE run.company_id=$1 AND run.id=ANY($2)"#,
         )
@@ -573,6 +735,33 @@ async fn post_agent_run(
             )
         })?;
         if let Some(r) = existing {
+            // Idempotency must not become a way to smuggle a different model
+            // authority into an already-admitted run.  The first admission
+            // owns the immutable binding; a retry may omit metadata, but when
+            // it supplies a binding it has to reproduce that exact snapshot.
+            let incoming_meta = body.meta.as_ref();
+            let incoming_has_binding = incoming_meta
+                .and_then(Value::as_object)
+                .and_then(|meta| meta.get(HOST_MODEL_BINDING_META_KEY))
+                .is_some();
+            if incoming_meta.is_some_and(model_affinity_declared) && !incoming_has_binding {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": "host_model_binding_required",
+                        "message": "an idempotent retry cannot supply raw model metadata without its immutable host_model_binding",
+                    })),
+                ));
+            }
+            if idempotent_binding_conflicts(incoming_meta, &r.meta.0) {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "host_model_binding_immutable_conflict",
+                        "message": "the idempotent run already has a different immutable host model binding",
+                    })),
+                ));
+            }
             return Ok((
                 StatusCode::OK,
                 Json(json!({ "run": r.public_projection(), "idempotent": true })),
@@ -609,7 +798,11 @@ async fn post_agent_run(
             );
         }
     }
-    let meta = SqlxJson(meta_v);
+    // The server owns the effective runtime composition evidence.  A caller
+    // may supply arbitrary metadata, but it cannot choose the digest that is
+    // attached to a newly admitted run.
+    let composition = super::runtime_composition::current();
+    super::runtime_composition::attach_digest(&mut meta_v, &composition);
     let summary = body
         .summary
         .as_ref()
@@ -634,13 +827,77 @@ async fn post_agent_run(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, _) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
+    let binding_value = meta_v.get(HOST_MODEL_BINDING_META_KEY).cloned();
+    let model_affinity_declared = model_affinity_declared(&meta_v);
+    let active_company_model: Option<String> = if binding_value.is_some() || model_affinity_declared
+    {
+        sqlx::query_scalar("SELECT model_id FROM company_active_model WHERE company_id=$1")
+            .bind(company_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?
+    } else {
+        None
+    };
+    let binding_required = matches!(normalized_mode.as_str(), "worker" | "unattended")
+        || host_external_system_requires_binding(&ext_sys);
+    if let Some(value) = binding_value {
+        let binding =
+            HostModelBinding::parse(&value, active_company_model.as_deref()).map_err(|error| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": "host_model_authority_invalid",
+                        "message": error,
+                    })),
+                )
+            })?;
+        if !binding_matches_run(&binding, &ext_sys, &meta_v) {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "host_model_binding_run_mismatch",
+                    "message": "host model binding source contradicts the run external_system or execution mode",
+                })),
+            ));
+        }
+        if binding.source == super::host_model_binding::SOURCE_COMPANY_ADOPTED_FALLBACK
+            && !matches!(normalized_mode.as_str(), "worker" | "unattended")
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "company_fallback_requires_unattended_mode",
+                    "message": "a Company-adopted fallback is permitted only for unattended worker execution; attended host runs must hand off the host-selected model",
+                })),
+            ));
+        }
+        binding.attach_to_meta(&mut meta_v);
+    } else if model_affinity_declared || binding_required {
+        // A bare model/provider pair has no host authority and must not be
+        // mistaken for a trusted selection. Callers must send the immutable
+        // binding object, even when they are using a Company-adopted fallback.
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "host_model_binding_required",
+                "message": "execution requires a host_model_binding attestation; model/provider metadata alone is not authority",
+            })),
+        ));
+    }
+    let meta = SqlxJson(meta_v);
     let row = sqlx::query_as::<_, AgentRunRow>(
         r#"INSERT INTO agent_runs
            (company_id, task_id, company_agent_id, external_run_id, external_system, status, summary, meta)
@@ -656,6 +913,34 @@ async fn post_agent_run(
     .bind(summary)
     .bind(meta)
     .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    sqlx::query(
+        r#"INSERT INTO governance_events
+             (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, 'agent_run_created', 'agent_run', $3, $4, 'info', 'system')"#,
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .bind(row.id.to_string())
+    .bind(SqlxJson(json!({
+        "schema": "company_os.agent_run_created.v1",
+        "run_id": row.id,
+        "task_id": row.task_id,
+        "company_agent_id": row.company_agent_id,
+        "external_system": row.external_system.as_str(),
+        "external_run_id": row.external_run_id.as_deref(),
+        "provider": row.meta.0.get("provider"),
+        "model": row.meta.0.get("model"),
+        "model_source": row.meta.0.get("model_source"),
+        "host_model_binding": row.meta.0.get(HOST_MODEL_BINDING_META_KEY),
+    })))
+    .execute(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -720,9 +1005,11 @@ async fn get_agent_run(
     let lease = sqlx::query_as::<_, RunLeaseProjection>(
         r#"SELECT run.id AS run_id,run.native_session_id,run.worker_lease_generation,
                   run.worker_lease_expires_at,run.worker_lease_heartbeat_at,
-                  (SELECT count(*)::bigint FROM run_execution_events event
-                   WHERE event.company_id=run.company_id AND event.run_id=run.id
-                     AND event.event_type='execution_recovered') AS recovery_count
+                  (SELECT count(*)::bigint FROM task_events event
+                   WHERE event.company_id=run.company_id
+                     AND event.task_id=run.task_id
+                     AND event.event_type='execution_recovered'
+                     AND event.payload->>'run_id'=run.id::text) AS recovery_count
            FROM agent_runs run WHERE run.company_id=$1 AND run.id=$2"#,
     )
     .bind(company_id)
@@ -774,14 +1061,7 @@ async fn patch_agent_run(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let meta_upd = body.meta.as_ref().map(|meta| {
-        let mut value = meta.clone();
-        if let Some(object) = value.as_object_mut() {
-            object.remove("task_lifecycle_authority");
-            object.remove("result_classification");
-        }
-        SqlxJson(value)
-    });
+    let meta_upd = body.meta.as_ref().map(sanitize_agent_run_meta_patch);
     let finished = body.finished_at.unwrap_or(false);
     let requested_mutation =
         status_upd.is_some() || summary_upd.is_some() || meta_upd.is_some() || finished;
@@ -801,7 +1081,7 @@ async fn patch_agent_run(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, _) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -916,6 +1196,34 @@ async fn patch_agent_run(
             Json(json!({ "error": "run not found" })),
         ));
     };
+    sqlx::query(
+        r#"INSERT INTO governance_events
+             (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, 'agent_run_updated', 'agent_run', $3, $4, 'info', 'system')"#,
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .bind(row.id.to_string())
+    .bind(SqlxJson(json!({
+        "schema": "company_os.agent_run_updated.v1",
+        "run_id": row.id,
+        "status": row.status.as_str(),
+        "finished": finished,
+        "expected_status": expected_status.as_deref(),
+        "fields": {
+            "status": status_upd.is_some(),
+            "summary": summary_upd.is_some(),
+            "meta": meta_upd.is_some(),
+        },
+    })))
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
     tx.commit().await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1044,6 +1352,31 @@ async fn post_run_feedback(
                 )
             })?;
     }
+
+    sqlx::query(
+        r#"INSERT INTO governance_events
+             (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, 'run_feedback_recorded', 'agent_run', $3, $4, 'info', 'system')"#,
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .bind(run_id.to_string())
+    .bind(SqlxJson(json!({
+        "schema": "company_os.run_feedback_recorded.v1",
+        "run_id": run_id,
+        "feedback_event_id": feedback_id,
+        "step_index": body.step_index,
+        "step_external_id": body.step_external_id,
+        "kind": kind,
+    })))
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
 
     tx.commit().await.map_err(|e| {
         (
@@ -1329,6 +1662,129 @@ mod tests {
     }
 
     #[test]
+    fn unattended_execution_mode_is_admitted_for_explicit_fallback_policy() {
+        assert_eq!(normalize_execution_mode(" unattended "), Ok("unattended"));
+    }
+
+    #[test]
+    fn host_harness_aliases_require_an_immutable_binding() {
+        assert!(host_external_system_requires_binding("claude_harness"));
+        assert!(host_external_system_requires_binding("codex_host"));
+        assert!(host_external_system_requires_binding("zeron_desktop"));
+        assert!(!host_external_system_requires_binding("operator-chat"));
+    }
+
+    #[test]
+    fn admitted_model_affinity_is_server_derived_and_never_trusts_caller_source() {
+        let mut host_named = json!({
+            "runtime_surface": "zeron_desktop",
+            "provider": "omp",
+            "model": "openai-codex/gpt-5.5",
+            "model_source": "ledger_adopted"
+        });
+        resolve_admitted_model_affinity(&mut host_named, Some("anthropic/claude-opus-5"))
+            .expect("valid host selection");
+        assert_eq!(host_named["model_source"], "host_named");
+
+        let mut adopted = json!({
+            "runtime_surface": "zeron_desktop",
+            "provider": "omp",
+            "model": "anthropic/claude-opus-5",
+            "model_source": "host_named"
+        });
+        resolve_admitted_model_affinity(&mut adopted, Some("anthropic/claude-opus-5"))
+            .expect("active company model");
+        assert_eq!(adopted["model_source"], "ledger_adopted");
+
+        let mut host_default = json!({
+            "runtime_surface": "zeron_desktop",
+            "provider": "omp",
+            "model": null
+        });
+        resolve_admitted_model_affinity(&mut host_default, None).expect("host default sentinel");
+        assert_eq!(host_default["model_source"], "host_default");
+    }
+
+    #[test]
+    fn admitted_model_affinity_rejects_malformed_identity_without_exposing_credentials() {
+        let mut meta = json!({
+            "runtime_surface": "zeron_desktop",
+            "provider": "omp",
+            "model": "openai/gpt-5 secret",
+            "api_key": "must-not-appear"
+        });
+        let error = resolve_admitted_model_affinity(&mut meta, None)
+            .expect_err("whitespace-bearing model must be rejected");
+        assert_eq!(error, "model must be at most 256 non-whitespace characters");
+        assert!(!error.contains("must-not-appear"));
+    }
+
+    #[test]
+    fn run_patch_cannot_rewrite_the_admitted_model_affinity_snapshot() {
+        let sanitized = sanitize_agent_run_meta_patch(&json!({
+            "receipt": "turn_nonterminal",
+            "model": "other/model",
+            "model_source": "ledger_adopted"
+        }));
+        assert_eq!(sanitized.0["receipt"], "turn_nonterminal");
+        assert!(sanitized.0.get("model").is_none());
+        assert!(sanitized.0.get("model_source").is_none());
+    }
+
+    #[test]
+    fn every_model_affinity_field_requires_host_authority() {
+        for key in [
+            "model",
+            "provider",
+            "model_source",
+            "requested_model",
+            "effective_model",
+            "fallback_reason",
+        ] {
+            let mut meta = json!({});
+            meta.as_object_mut()
+                .expect("object metadata")
+                .insert(key.to_string(), json!("claimed"));
+            assert!(model_affinity_declared(&meta), "{key}");
+        }
+        assert!(!model_affinity_declared(
+            &json!({ "runtime_surface": "codex" })
+        ));
+    }
+
+    #[test]
+    fn idempotent_retries_reject_a_different_binding_but_allow_metadata_omission() {
+        let stored = json!({
+            "host_model_binding": {
+                "schema": "hsm.company_os.host_model_binding.v1",
+                "provider": "codex",
+                "model": "codex/gpt-5",
+            }
+        });
+        assert!(!idempotent_binding_conflicts(None, &stored));
+        assert!(!idempotent_binding_conflicts(
+            Some(&json!({
+                "host_model_binding": {
+                    "schema": "hsm.company_os.host_model_binding.v1",
+                    "provider": "codex",
+                    "model": "codex/gpt-5",
+                }
+            })),
+            &stored
+        ));
+        assert!(idempotent_binding_conflicts(
+            Some(&json!({
+                "host_model_binding": {
+                    "schema": "hsm.company_os.host_model_binding.v1",
+                    "provider": "claude",
+                    "model": "claude/opus",
+                }
+            })),
+            &stored
+        ));
+    }
+
+    #[test]
     fn settlement_pending_public_projection_masks_result_and_sensitive_metadata() {
         let run_id = Uuid::new_v4();
         let company_id = Uuid::new_v4();
@@ -1366,7 +1822,7 @@ mod tests {
         assert_eq!(projected.meta.0["execution_mode"], "worker");
         assert_eq!(projected.meta.0["task_lifecycle_authority"], "canonical");
         assert_eq!(projected.meta.0["dispatch_generation"], "generation-safe");
-        assert_eq!(projected.meta.0["execution_backend"], "native_hermes");
+        assert_eq!(projected.meta.0["execution_backend"], "hsm_native_worker");
         assert_eq!(projected.meta.0["external_close_required"], true);
         assert_eq!(projected.meta.0["result_withheld_until_settlement"], true);
         assert!(projected.meta.0.get("result_classification").is_none());
@@ -1444,7 +1900,7 @@ mod tests {
         assert_eq!(evidence["prompt_digest"], "sha256:prompt");
         assert_eq!(evidence["redacted"], true);
         assert!(evidence.get("prompt_raw").is_none());
-        assert!(projected.meta.0.to_string().find("secret").is_none());
+        assert!(!projected.meta.0.to_string().contains("secret"));
     }
 
     #[test]
@@ -1974,13 +2430,14 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            r#"INSERT INTO run_execution_events(
-                   run_id,company_id,task_id,event_seq,event_type,payload
-               ) VALUES($1,$2,$3,1,'execution_recovered','{}'::jsonb)"#,
+            r#"INSERT INTO task_events(
+                   task_id,company_id,event_type,actor,payload,seq
+               ) VALUES($2,$1,'execution_recovered','native-worker-reconciler',
+                        jsonb_build_object('run_id',$3::text),1)"#,
         )
-        .bind(run_id)
         .bind(company_id)
         .bind(task_id)
+        .bind(run_id)
         .execute(&pool)
         .await
         .unwrap();
@@ -2038,7 +2495,7 @@ mod tests {
         assert_eq!(run["meta"]["execution_mode"], "worker");
         assert_eq!(run["meta"]["task_lifecycle_authority"], "canonical");
         assert_eq!(run["meta"]["dispatch_generation"], "pending-generation");
-        assert_eq!(run["meta"]["execution_backend"], "native_hermes");
+        assert_eq!(run["meta"]["execution_backend"], "hsm_native_worker");
         assert_eq!(run["meta"]["external_close_required"], true);
         assert_eq!(run["meta"]["result_withheld_until_settlement"], true);
         assert!(run["meta"].get("result_classification").is_none());

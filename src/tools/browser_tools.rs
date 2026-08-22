@@ -4,18 +4,20 @@
 //! waits, session management, and structured JSON for reliable agent loops.
 //!
 //! **Session flow (Hermes-style):** `browser_navigate` creates or reuses a session and returns
-//! `session_id` in metadata and JSON. Subsequent `browser_*` calls may **omit** `session_id` to reuse
-//! the last session started in this process (single-flight agent). Prefer passing `session_id`
-//! explicitly when running parallel agents.
+//! `session_id` in metadata and JSON. Company OS callers pass it explicitly so
+//! sessions cannot bleed across concurrent runs. Legacy process-wide reuse is
+//! available only with `HSM_BROWSER_ALLOW_PROCESS_SESSION_REUSE=1`.
 
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
+use base64::Engine as _;
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::Value;
-use tracing::{error, info, warn};
+use sha2::{Digest, Sha256};
+use tracing::{error, info};
 
 use super::{object_schema, Tool, ToolOutput};
 use crate::tools::security::validate_outbound_url;
@@ -52,13 +54,19 @@ fn resolve_browser_session(params: &Value) -> Result<String, ToolOutput> {
     if let Some(s) = from_param {
         return Ok(s.to_string());
     }
-    if let Ok(g) = last_session_cell().lock() {
-        if let Some(ref id) = *g {
-            return Ok(id.clone());
+    if std::env::var("HSM_BROWSER_ALLOW_PROCESS_SESSION_REUSE")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
+        if let Ok(g) = last_session_cell().lock() {
+            if let Some(ref id) = *g {
+                return Ok(id.clone());
+            }
         }
     }
     Err(ToolOutput::error(
-        "session_id is required (or run browser_navigate first to set the default session)",
+        "session_id is required; use the id returned by browser_navigate for this run",
     ))
 }
 
@@ -120,6 +128,145 @@ fn json_string_for_js(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
 }
 
+const MAX_BROWSER_ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BROWSER_ARTIFACT_RESPONSE_BYTES: usize = 64 * 1024;
+
+fn browser_bool(params: &Value, key: &str) -> bool {
+    params
+        .get(key)
+        .and_then(|value| {
+            value.as_bool().or_else(|| {
+                value.as_str().map(|text| {
+                    matches!(
+                        text.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "on"
+                    )
+                })
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// Project a bounded browser payload into the governed Company OS blob index.
+///
+/// Browser tools remain usable without a Company OS runtime for compatibility,
+/// but an explicit `persist_artifact=true` request is fail-closed: a screenshot
+/// or extracted page body is not reported as durable until the authenticated
+/// blob-store route accepts it and returns its indexed artifact identity.
+async fn persist_browser_artifact(
+    params: &Value,
+    session_id: &str,
+    artifact_type: &str,
+    content_type: &str,
+    body: Option<&str>,
+    body_base64: Option<&str>,
+) -> Result<Value, String> {
+    if !browser_bool(params, "persist_artifact") {
+        return Ok(serde_json::json!({ "requested": false }));
+    }
+
+    let company_id =
+        crate::tools::company_os_tools::resolve_company_id_param(params).ok_or_else(|| {
+            "persist_artifact=true requires company_id or a bound Company OS scope".to_string()
+        })?;
+    let (payload, bytes) = if let Some(encoded) = body_base64 {
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|error| format!("browser artifact screenshot base64 is invalid: {error}"))?;
+        (
+            serde_json::json!({ "body": "", "body_base64": encoded }),
+            decoded,
+        )
+    } else {
+        let text = body.unwrap_or_default();
+        (
+            serde_json::json!({ "body": text }),
+            text.as_bytes().to_vec(),
+        )
+    };
+    if bytes.len() > MAX_BROWSER_ARTIFACT_BYTES {
+        return Err(format!(
+            "browser artifact exceeds {MAX_BROWSER_ARTIFACT_BYTES} bytes"
+        ));
+    }
+    let digest = format!("sha256:{:x}", Sha256::digest(&bytes));
+    let base = crate::tools::company_os_tools::company_api_base();
+    let request = serde_json::json!({
+        "company_id": company_id,
+        "task_id": params.get("task_id").cloned().unwrap_or(Value::Null),
+        "run_id": params.get("run_id").cloned().unwrap_or(Value::Null),
+        "trace_id": params.get("trace_id").cloned().unwrap_or(Value::Null),
+        "attempt_id": params.get("attempt_id").cloned().unwrap_or(Value::Null),
+        "label": params.get("artifact_label").cloned().unwrap_or_else(|| Value::String(artifact_type.to_string())),
+        "artifact_type": artifact_type,
+        "content_type": content_type,
+        "metadata": {
+            "source_tool": format!("browser_{artifact_type}"),
+            "browser_session_id": session_id,
+            "content_sha256": digest,
+            "bytes": bytes.len(),
+            "attempt_id": params.get("attempt_id").cloned().unwrap_or(Value::Null),
+        },
+        "persisted_by": "hsm_browser_tool_bridge",
+        "payload": payload,
+    });
+    let payload_object = request
+        .get("payload")
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| "browser artifact payload construction failed".to_string())?;
+    let mut request_object = request
+        .as_object()
+        .cloned()
+        .ok_or_else(|| "browser artifact request construction failed".to_string())?;
+    request_object.remove("payload");
+    request_object.extend(payload_object);
+
+    let client = Client::builder()
+        .timeout(Duration::from_secs(45))
+        .build()
+        .map_err(|error| format!("browser artifact client: {error}"))?;
+    let response = crate::tools::company_os_tools::apply_company_bearer(
+        client
+            .post(format!("{base}/api/company/blob-store"))
+            .json(&Value::Object(request_object)),
+    )
+    .send()
+    .await
+    .map_err(|error| format!("browser artifact upload: {error}"))?;
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .map_err(|error| format!("browser artifact response: {error}"))?;
+    let bounded = if text.len() > MAX_BROWSER_ARTIFACT_RESPONSE_BYTES {
+        format!(
+            "{}\n[truncated]",
+            &text[..MAX_BROWSER_ARTIFACT_RESPONSE_BYTES]
+        )
+    } else {
+        text
+    };
+    let parsed = serde_json::from_str::<Value>(&bounded)
+        .unwrap_or_else(|_| serde_json::json!({ "body": bounded }));
+    if !status.is_success() {
+        return Err(format!(
+            "Company OS blob-store returned HTTP {}: {}",
+            status.as_u16(),
+            parsed
+        ));
+    }
+    Ok(serde_json::json!({
+        "requested": true,
+        "persisted": true,
+        "artifact_id": parsed.get("artifact_id").cloned().unwrap_or(Value::Null),
+        "artifact_type": artifact_type,
+        "bytes": bytes.len(),
+        "content_sha256": digest,
+        "response": parsed,
+    }))
+}
+
 /// Browserbase API client
 pub struct BrowserbaseClient {
     client: Client,
@@ -138,7 +285,10 @@ impl BrowserbaseClient {
                     Client::new()
                 }),
             api_key: api_key.into(),
-            base_url: "https://www.browserbase.com/v1".to_string(),
+            base_url: std::env::var("HSM_BROWSERBASE_API_BASE")
+                .unwrap_or_else(|_| "https://www.browserbase.com/v1".to_string())
+                .trim_end_matches('/')
+                .to_string(),
         }
     }
 
@@ -255,7 +405,7 @@ impl BrowserbaseClient {
 
         if !response.status().is_success() {
             let error_text = response.text().await.unwrap_or_default();
-            warn!("Failed to close browser session: {}", error_text);
+            return Err(anyhow!("Failed to close browser session: {}", error_text));
         }
 
         Ok(())
@@ -757,6 +907,37 @@ impl Tool for BrowserScreenshotTool {
                 "true for full page, false for viewport (default false)",
                 false,
             ),
+            (
+                "persist_artifact",
+                "Persist this screenshot as a governed Company OS blob artifact (requires company_id or a bound scope)",
+                false,
+            ),
+            (
+                "company_id",
+                "Company OS company identity for artifact persistence",
+                false,
+            ),
+            (
+                "task_id",
+                "Company OS task identity for artifact persistence",
+                false,
+            ),
+            (
+                "run_id",
+                "Company OS run identity for artifact persistence",
+                false,
+            ),
+            (
+                "trace_id",
+                "Company OS trace identity for artifact persistence",
+                false,
+            ),
+            (
+                "attempt_id",
+                "Worker attempt identity stored in artifact metadata",
+                false,
+            ),
+            ("artifact_label", "Optional artifact label", false),
         ])
     }
 
@@ -850,6 +1031,23 @@ impl Tool for BrowserScreenshotTool {
                 let data = bb_screenshot_data(&response);
 
                 if let Some(base64_data) = data {
+                    let artifact_projection = match persist_browser_artifact(
+                        &params,
+                        &session_id,
+                        "browser_screenshot",
+                        "image/png",
+                        None,
+                        Some(&base64_data),
+                    )
+                    .await
+                    {
+                        Ok(projection) => projection,
+                        Err(error) => {
+                            return ToolOutput::error(format!(
+                                "Screenshot captured but durable artifact projection failed: {error}"
+                            ));
+                        }
+                    };
                     let summary = serde_json::json!({
                         "ok": true,
                         "session_id": session_id,
@@ -861,6 +1059,7 @@ impl Tool for BrowserScreenshotTool {
                         "session_id": session_id,
                         "format": "png",
                         "base64_data": base64_data,
+                        "artifact_projection": artifact_projection,
                     }))
                 } else {
                     ToolOutput::error("Screenshot data not found in response")
@@ -921,6 +1120,37 @@ impl Tool for BrowserGetTextTool {
                 "Max characters to return (default 12000, cap 50000)",
                 false,
             ),
+            (
+                "persist_artifact",
+                "Persist extracted text as a governed Company OS blob artifact",
+                false,
+            ),
+            (
+                "company_id",
+                "Company OS company identity for artifact persistence",
+                false,
+            ),
+            (
+                "task_id",
+                "Company OS task identity for artifact persistence",
+                false,
+            ),
+            (
+                "run_id",
+                "Company OS run identity for artifact persistence",
+                false,
+            ),
+            (
+                "trace_id",
+                "Company OS trace identity for artifact persistence",
+                false,
+            ),
+            (
+                "attempt_id",
+                "Worker attempt identity stored in artifact metadata",
+                false,
+            ),
+            ("artifact_label", "Optional artifact label", false),
         ])
     }
 
@@ -994,7 +1224,27 @@ impl Tool for BrowserGetTextTool {
                     "chars_total": total,
                     "text": body,
                 });
-                ToolOutput::success(payload.to_string())
+                let artifact_projection = match persist_browser_artifact(
+                    &params,
+                    &session_id,
+                    "browser_text",
+                    "text/plain; charset=utf-8",
+                    Some(&body),
+                    None,
+                )
+                .await
+                {
+                    Ok(projection) => projection,
+                    Err(error) => {
+                        return ToolOutput::error(format!(
+                            "Text extracted but durable artifact projection failed: {error}"
+                        ));
+                    }
+                };
+                ToolOutput::success(payload.to_string()).with_metadata(serde_json::json!({
+                    "session_id": session_id,
+                    "artifact_projection": artifact_projection,
+                }))
             }
             Err(e) => ToolOutput::error(format!("Get text failed: {}", e)),
         }
@@ -1235,5 +1485,250 @@ impl Tool for BrowserCloseTool {
 impl Default for BrowserCloseTool {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        body::{to_bytes, Body},
+        extract::State,
+        http::{Request, StatusCode},
+        response::{IntoResponse, Response},
+        routing::{any, post},
+        Json, Router,
+    };
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+    use tokio::net::TcpListener;
+
+    const SCREENSHOT_B64: &str = "aHNtLWZpeHR1cmUtc2NyZWVuc2hvdA==";
+
+    #[derive(Clone, Default)]
+    struct FakeBrowserState {
+        close_fail: Arc<Mutex<bool>>,
+        blob_requests: Arc<Mutex<Vec<Value>>>,
+    }
+
+    struct EnvGuard {
+        values: Vec<(&'static str, Option<String>)>,
+    }
+
+    impl EnvGuard {
+        fn set(values: &[(&'static str, &str)]) -> Self {
+            let previous = values
+                .iter()
+                .map(|(key, value)| {
+                    let old = std::env::var(key).ok();
+                    std::env::set_var(key, value);
+                    (*key, old)
+                })
+                .collect();
+            Self { values: previous }
+        }
+
+        fn remove(key: &'static str) -> Self {
+            let old = std::env::var(key).ok();
+            std::env::remove_var(key);
+            Self {
+                values: vec![(key, old)],
+            }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (key, value) in &self.values {
+                if let Some(value) = value {
+                    std::env::set_var(key, value);
+                } else {
+                    std::env::remove_var(key);
+                }
+            }
+        }
+    }
+
+    async fn fake_browser_http(
+        State(state): State<FakeBrowserState>,
+        request: Request<Body>,
+    ) -> Response {
+        let path = request.uri().path().to_string();
+        let method = request.method().clone();
+        let bytes = to_bytes(request.into_body(), 4 * 1024 * 1024)
+            .await
+            .expect("fake request body");
+        let body = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+
+        if method == axum::http::Method::POST && path == "/v1/sessions" {
+            return Json(json!({ "id": "fixture-session", "ws_url": "ws://fixture" }))
+                .into_response();
+        }
+        if method == axum::http::Method::POST && path.ends_with("/cdp") {
+            return match body
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+            {
+                "Page.captureScreenshot" => Json(json!({ "data": SCREENSHOT_B64 })).into_response(),
+                "Runtime.evaluate" => {
+                    let expression = body
+                        .pointer("/params/expression")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let value = if expression == "document.readyState" {
+                        json!("complete")
+                    } else if expression == "document.title" {
+                        json!("Fixture page")
+                    } else {
+                        json!(true)
+                    };
+                    Json(json!({ "result": { "value": value } })).into_response()
+                }
+                _ => Json(json!({})).into_response(),
+            };
+        }
+        if method == axum::http::Method::DELETE && path.starts_with("/v1/sessions/") {
+            if *state.close_fail.lock().expect("close flag") {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({ "error": "fixture close failure" })),
+                )
+                    .into_response();
+            }
+            return StatusCode::NO_CONTENT.into_response();
+        }
+        if method == axum::http::Method::POST && path == "/api/company/blob-store" {
+            state
+                .blob_requests
+                .lock()
+                .expect("blob requests")
+                .push(body.clone());
+            let encoded = body
+                .get("body_base64")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            assert_eq!(
+                encoded, SCREENSHOT_B64,
+                "browser screenshot must reach the blob boundary byte-for-byte"
+            );
+            assert_eq!(
+                body.get("company_id").and_then(Value::as_str),
+                Some("00000000-0000-0000-0000-000000000001")
+            );
+            assert_eq!(
+                body.get("task_id").and_then(Value::as_str),
+                Some("00000000-0000-0000-0000-000000000002")
+            );
+            assert_eq!(
+                body.get("run_id").and_then(Value::as_str),
+                Some("00000000-0000-0000-0000-000000000003")
+            );
+            return Json(json!({
+                "ok": true,
+                "artifact_id": "00000000-0000-0000-0000-000000000004",
+                "bytes": 24,
+                "artifact_type": "browser_screenshot"
+            }))
+            .into_response();
+        }
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "fixture route not found" })),
+        )
+            .into_response()
+    }
+
+    #[tokio::test]
+    async fn browser_artifact_projection_is_run_scoped_and_close_failures_are_visible() {
+        let state = FakeBrowserState::default();
+        let app = Router::new()
+            .route("/v1/sessions", post(fake_browser_http))
+            .route("/v1/sessions/:session_id/cdp", post(fake_browser_http))
+            .route("/v1/sessions/:session_id", any(fake_browser_http))
+            .route("/api/company/blob-store", post(fake_browser_http))
+            .with_state(state.clone());
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("fixture listener");
+        let address = listener.local_addr().expect("fixture address");
+        let server =
+            tokio::spawn(async move { axum::serve(listener, app).await.expect("fixture server") });
+        let base = format!("http://{address}");
+        let _env = EnvGuard::set(&[
+            ("BROWSERBASE_API_KEY", "fixture-browserbase-key"),
+            ("HSM_BROWSERBASE_API_BASE", &format!("{base}/v1")),
+            ("HSM_COMPANY_API_BASE", &base),
+            ("HSM_COMPANY_API_BEARER_TOKEN", "fixture-company-bearer"),
+        ]);
+        let _no_implicit_reuse = EnvGuard::remove("HSM_BROWSER_ALLOW_PROCESS_SESSION_REUSE");
+
+        let navigate = BrowserNavigateTool::new()
+            .execute(json!({ "url": "https://fixture.example/" }))
+            .await;
+        assert!(
+            navigate.success,
+            "navigation fixture failed: {:?}",
+            navigate.error
+        );
+        let navigation: Value = serde_json::from_str(&navigate.result).expect("navigation JSON");
+        let session_id = navigation
+            .get("session_id")
+            .and_then(Value::as_str)
+            .expect("session id");
+
+        let implicit_click = BrowserClickTool::new()
+            .execute(json!({ "selector": "#button" }))
+            .await;
+        assert!(
+            !implicit_click.success,
+            "session reuse must be explicit for an isolated run"
+        );
+
+        let screenshot = BrowserScreenshotTool::new()
+            .execute(json!({
+                "session_id": session_id,
+                "persist_artifact": true,
+                "company_id": "00000000-0000-0000-0000-000000000001",
+                "task_id": "00000000-0000-0000-0000-000000000002",
+                "run_id": "00000000-0000-0000-0000-000000000003",
+                "attempt_id": "attempt-fixture"
+            }))
+            .await;
+        assert!(
+            screenshot.success,
+            "screenshot fixture failed: {:?}",
+            screenshot.error
+        );
+        let metadata = screenshot.metadata.expect("screenshot metadata");
+        assert_eq!(
+            metadata
+                .pointer("/artifact_projection/persisted")
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            metadata
+                .pointer("/artifact_projection/artifact_id")
+                .and_then(Value::as_str),
+            Some("00000000-0000-0000-0000-000000000004")
+        );
+        assert_eq!(state.blob_requests.lock().expect("blob requests").len(), 1);
+
+        let close = BrowserCloseTool::new()
+            .execute(json!({ "session_id": session_id }))
+            .await;
+        assert!(close.success, "close fixture failed: {:?}", close.error);
+        *state.close_fail.lock().expect("close flag") = true;
+        let close_failure = BrowserCloseTool::new()
+            .execute(json!({ "session_id": session_id }))
+            .await;
+        assert!(!close_failure.success);
+        assert!(close_failure
+            .error
+            .unwrap_or_default()
+            .contains("fixture close failure"));
+
+        server.abort();
     }
 }

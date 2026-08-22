@@ -37,6 +37,7 @@ pub const MATERIAL_IMPROVEMENT_FRACTION: f64 = 0.05;
 #[derive(Debug, Clone, PartialEq)]
 struct ScenarioView {
     name: String,
+    workload_identity: Option<String>,
     passed: bool,
     p99_ns: Option<u64>,
 }
@@ -51,6 +52,10 @@ fn scenario_views(evidence: &Value) -> Vec<ScenarioView> {
                 .filter_map(|scenario| {
                     Some(ScenarioView {
                         name: scenario.get("name")?.as_str()?.to_owned(),
+                        workload_identity: scenario
+                            .get("workload_identity")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
                         passed: scenario
                             .get("passed")
                             .and_then(Value::as_bool)
@@ -269,9 +274,9 @@ fn validate_evidence_pair(baseline: &Value, candidate: &Value) -> Vec<String> {
         ("candidate", candidate, "asupersync-candidate"),
     ] {
         if evidence.get("schema").and_then(Value::as_str)
-            != Some("hsm.runtime_baseline_evidence.v3")
+            != Some("hsm.runtime_baseline_evidence.v4")
         {
-            errors.push(format!("{label} schema is not v3"));
+            errors.push(format!("{label} schema is not v4"));
         }
         if evidence.get("runtime").and_then(Value::as_str) != Some(expected_runtime) {
             errors.push(format!("{label} runtime is not {expected_runtime}"));
@@ -288,6 +293,22 @@ fn validate_evidence_pair(baseline: &Value, candidate: &Value) -> Vec<String> {
         }
         if scenario_views(evidence).is_empty() {
             errors.push(format!("{label} contains no scenarios"));
+        }
+    }
+
+    let baseline_scenarios = scenario_views(baseline);
+    let candidate_scenarios = scenario_views(candidate);
+    for baseline_scenario in &baseline_scenarios {
+        let candidate_identity = candidate_scenarios
+            .iter()
+            .find(|candidate| candidate.name == baseline_scenario.name)
+            .and_then(|candidate| candidate.workload_identity.as_deref());
+        let baseline_identity = baseline_scenario.workload_identity.as_deref();
+        if baseline_identity.is_none_or(str::is_empty) || baseline_identity != candidate_identity {
+            errors.push(format!(
+                "scenario {} workload identity differs or is missing",
+                baseline_scenario.name
+            ));
         }
     }
 
@@ -369,7 +390,7 @@ mod tests {
 
     fn evidence(runtime: &str, scenarios: Vec<(&str, bool, u64)>, max_resident: u64) -> Value {
         json!({
-            "schema": "hsm.runtime_baseline_evidence.v3",
+            "schema": "hsm.runtime_baseline_evidence.v4",
             "runtime": runtime,
             "target": "aarch64-macos",
             "package_version": "0.1.0",
@@ -384,6 +405,7 @@ mod tests {
                 .into_iter()
                 .map(|(name, passed, p99)| json!({
                     "name": name,
+                    "workload_identity": crate::harness::runtime_baseline::scenario_workload_identity(name),
                     "passed": passed,
                     "latency": { "p99_ns": p99 },
                 }))
@@ -527,6 +549,34 @@ mod tests {
     }
 
     #[test]
+    fn memory_comparison_uses_runtime_growth_not_candidate_image_size() {
+        let mut baseline = evidence(
+            "tokio-stable",
+            vec![("backpressure", true, 1_000_000)],
+            8_000_000,
+        );
+        baseline["scenario_memory"]["backpressure"]["p99_growth_bytes"] = json!(2_000_000);
+
+        let mut candidate = evidence(
+            "asupersync-candidate",
+            vec![("backpressure", true, 24_000_000)],
+            24_000_000,
+        );
+        candidate["scenario_memory"]["backpressure"]["p99_growth_bytes"] = json!(1_000_000);
+
+        let verdict = evaluate_promotion(&baseline, &candidate);
+        assert!(
+            verdict.recommend_promotion,
+            "fixed candidate image size must not hide a runtime-growth win: {:?}",
+            verdict.blocking_reasons
+        );
+        assert!(verdict
+            .material_improvements
+            .iter()
+            .any(|improvement| improvement.contains("resident memory growth")));
+    }
+
+    #[test]
     fn a_new_passing_cancellation_scenario_is_a_material_gain() {
         let baseline = evidence("tokio-stable", vec![("drain", true, 1_000_000)], 10_000_000);
         let candidate = evidence(
@@ -586,5 +636,30 @@ mod tests {
             .evidence_errors
             .iter()
             .any(|error| error.contains("host_fingerprint")));
+    }
+
+    #[test]
+    fn mismatched_scenario_workload_identity_fails_closed() {
+        let mut baseline = evidence(
+            "tokio-stable",
+            vec![("cancellation_tree_propagation", true, 1_000_000)],
+            10_000_000,
+        );
+        let mut candidate = evidence(
+            "asupersync-candidate",
+            vec![("cancellation_tree_propagation", true, 100_000)],
+            10_000_000,
+        );
+        baseline["scenarios"][0]["workload_identity"] =
+            json!("company-os.external-task-tree-cancellation.v1");
+        candidate["scenarios"][0]["workload_identity"] =
+            json!("asupersync.lab-region-tree-cancellation.v1");
+
+        let verdict = evaluate_promotion(&baseline, &candidate);
+        assert!(!verdict.recommend_promotion);
+        assert!(verdict
+            .evidence_errors
+            .iter()
+            .any(|error| error.contains("workload identity")));
     }
 }

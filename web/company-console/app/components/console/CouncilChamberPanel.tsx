@@ -8,6 +8,7 @@ import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { useCompanyAgents } from "@/app/lib/hsm-queries";
 import { cn } from "@/app/lib/utils";
 import type { HsmCompanyAgentRow } from "@/app/lib/hsm-api-types";
+import { isJsonValue, isNumberValue, isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 
 /* ─── Types ───────────────────────────────────────────────────────────── */
 
@@ -47,18 +48,35 @@ function historyStorageKey(companyId: string | null | undefined): string {
 }
 
 function loadHistoryFromStorage(companyId: string | null | undefined): CouncilHistoryEntry[] {
-  if (typeof window === "undefined") return [];
+  if (!globalThis.window) return [];
   try {
     const raw = sessionStorage.getItem(historyStorageKey(companyId));
     if (!raw) return [];
-    return JSON.parse(raw) as CouncilHistoryEntry[];
+    const parsed = JSON.parse(raw);
+    if (!isJsonValue(parsed) || !Array.isArray(parsed)) return [];
+    return parsed.flatMap((value) => {
+      const object = isRecordValue(value) ? value : null;
+      if (!object || !isStringValue(object.at) || !isStringValue(object.query) || !isStringValue(object.consensus)) {
+        return [];
+      }
+      if (!Array.isArray(object.turns)) return [];
+      const turns = object.turns.flatMap((turn: JsonValue) => {
+        const entry = isRecordValue(turn) ? turn : null;
+        if (!entry || !isStringValue(entry.agent) || !isNumberValue(entry.round) || !isStringValue(entry.content)) {
+          return [];
+        }
+        return [{ agent: entry.agent, round: entry.round, content: entry.content }];
+      });
+      if (turns.length !== object.turns.length) return [];
+      return [{ at: object.at, query: object.query, turns, consensus: object.consensus }];
+    });
   } catch {
     return [];
   }
 }
 
 function persistHistory(companyId: string | null | undefined, entries: CouncilHistoryEntry[]): void {
-  if (typeof window === "undefined") return;
+  if (!globalThis.window) return;
   try {
     const trimmed = entries.slice(-COUNCIL_HISTORY_MAX_ENTRIES);
     sessionStorage.setItem(historyStorageKey(companyId), JSON.stringify(trimmed));
@@ -382,27 +400,29 @@ export function CouncilChamberPanel() {
         for (const line of lines) {
           const trimmed = line.trim();
           if (!trimmed) continue;
-          let ev: Record<string, unknown>;
+          let ev: JsonObject;
           try {
-            ev = JSON.parse(trimmed) as Record<string, unknown>;
+            const parsed = JSON.parse(trimmed);
+            if (!isJsonValue(parsed) || !isRecordValue(parsed)) continue;
+            ev = parsed;
           } catch {
             continue;
           }
 
-          const type = ev.type as string;
+          const type = isStringValue(ev.type) ? ev.type : "";
 
           if (type === "turn_start") {
-            const agent = ev.agent as string;
-            const role = (ev.role as string) ?? "";
-            const round = (ev.round as number) ?? 0;
+            const agent = isStringValue(ev.agent) ? ev.agent : "";
+            const role = isStringValue(ev.role) ? ev.role : "";
+            const round = isNumberValue(ev.round) ? ev.round : 0;
             setActiveAgent(agent);
             setTurns((prev) => [
               ...prev,
               { agent, role, round, live: "", content: null },
             ]);
           } else if (type === "token") {
-            const agent = ev.agent as string;
-            const delta = (ev.delta as string) ?? "";
+            const agent = isStringValue(ev.agent) ? ev.agent : "";
+            const delta = isStringValue(ev.delta) ? ev.delta : "";
             if (agent === "council") {
               setConsensus((prev) =>
                 prev ? { ...prev, live: prev.live + delta } : { live: delta, content: null },
@@ -417,9 +437,9 @@ export function CouncilChamberPanel() {
               );
             }
           } else if (type === "turn_done") {
-            const agent = ev.agent as string;
-            const content = (ev.content as string) ?? "";
-            const round = typeof ev.round === "number" ? ev.round : 0;
+            const agent = isStringValue(ev.agent) ? ev.agent : "";
+            const content = isStringValue(ev.content) ? ev.content : "";
+            const round = isNumberValue(ev.round) ? ev.round : 0;
             setTurns((prev) =>
               prev.map((t) =>
                 t.agent === agent && t.content === null ? { ...t, content } : t,
@@ -431,7 +451,7 @@ export function CouncilChamberPanel() {
             setActiveAgent("council");
             setConsensus({ live: "", content: null });
           } else if (type === "done") {
-            const consensusText = (ev.consensus as string) ?? "";
+            const consensusText = isStringValue(ev.consensus) ? ev.consensus : "";
             setConsensus({ live: consensusText, content: consensusText });
             setActiveAgent(null);
             setStatus("done");
@@ -478,12 +498,12 @@ export function CouncilChamberPanel() {
               }).catch(() => {});
             }
           } else if (type === "error") {
-            throw new Error((ev.message as string) ?? "Council error");
+            throw new Error(isStringValue(ev.message) ? ev.message : "Council error");
           }
         }
       }
     } catch (e) {
-      if ((e as Error).name === "AbortError") return;
+      if (e instanceof Error && e.name === "AbortError") return;
       setError(e instanceof Error ? e.message : String(e));
       setStatus("error");
     } finally {

@@ -24,14 +24,14 @@ test("waiting is preserved and never projected as a running execution phase", ()
       { execution_backend: "rlm_repl", execution_phase: "running" },
       "waiting",
     ),
-    { backend: "rlm", phase: "done", mode: "worker" },
+    { backend: "rlm_repl", phase: "done", mode: "worker" },
   );
   assert.deepEqual(
     parseRunExecution(
       { execution_backend: "native_hermes", execution_phase: "running" },
       "waiting",
     ),
-    { backend: "native", phase: "done", mode: "worker" },
+    { backend: "hsm_native_worker", phase: "done", mode: "worker" },
   );
 });
 

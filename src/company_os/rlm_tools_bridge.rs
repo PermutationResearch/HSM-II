@@ -317,6 +317,9 @@ fn build_rlm_registry(
 ) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     register_all_tools(&mut registry);
+    if let Some(principal) = principal {
+        registry.set_principal_scope_enforcement(principal.enforces_scopes());
+    }
     if let (Some(pool), Some(principal), Some(scope)) = (pool, principal, scope) {
         registry.register(Arc::new(
             crate::tools::agent_channel_tool::AgentChannelTool::new_scoped(
@@ -607,16 +610,28 @@ async fn dispatch_bridge_tool(
     if *revocation.borrow() {
         return Ok(rlm_mcp_error("RLM bridge capability was revoked").0);
     }
-    let execution = crate::harness::with_tool_workspace_root(
-        capability.workspace_root,
-        registry.execute(ToolCall {
-            name: name.to_string(),
-            parameters: params,
-            call_id,
-            harness_run: None,
-            idempotency_key: None,
-        }),
-    );
+    let principal = capability
+        .principal
+        .as_ref()
+        .map(crate::tools::agent_channel_tool::AttestedAgentPrincipal::principal_ref);
+    let execution = async move {
+        let dispatch = crate::harness::with_tool_workspace_root(
+            capability.workspace_root,
+            registry.execute(ToolCall {
+                name: name.to_string(),
+                parameters: params,
+                call_id,
+                harness_run: None,
+                idempotency_key: None,
+            }),
+        );
+        if let Some(principal) = principal {
+            crate::tools::company_os_tools::with_company_tool_principal(Some(principal), dispatch)
+                .await
+        } else {
+            dispatch.await
+        }
+    };
     tokio::pin!(execution);
     let result = tokio::select! {
         biased;

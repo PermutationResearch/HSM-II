@@ -46,6 +46,7 @@ crates/hsm-api-contract/src/extension.rs; the machine-readable contracts are:
 - schemas/hsm_extension_negotiation.v1.json
 - schemas/hsm_extension_lifecycle.v1.json
 - schemas/hsm_extension_provider_resolution.v1.json
+- schemas/hsm_extension_telemetry.v1.json
 
 ## What is unified
 
@@ -272,6 +273,24 @@ Reconciliation-required errors are explicitly non-blind-retryable. An unknown
 external outcome is a state requiring lookup or operator reconciliation, not an
 automatic second side effect.
 
+Extension outcome telemetry uses `hsm.extension.telemetry.v1`. It is a closed,
+host-recorded envelope rather than an arbitrary extension payload. Every event
+binds company, task/run, invocation, extension version, capability, effect,
+routing mode, attempt and sequence. It records latency, cost, retries, human
+interventions, terminal status, optional fixed-point quality, and verifier
+status. Proprietary context, trajectories, corrections, and verifier evidence
+are stored only as SHA-256 digests; the contract has no raw payload, header,
+credential, prompt, or secret field. The append-only tenant-RLS ledger is
+`company_extension_telemetry`. Appends are transaction-bound to the durable
+run token, exact extension row, trust generation, kill switches, and any
+rollout/provider-resolution receipt. A concurrency-serialized attempt head
+enforces contiguous sequences, legal suspend/resume transitions, one terminal
+outcome, and retry lineage. Direct table inserts are unavailable to runtime and
+admin roles. Until automatic host instrumentation binds cost, quality, and
+verifier values to settlement/verifier receipts, rows are explicitly
+`observed`, have no source receipt, and are ineligible for promotion or Pareto
+evaluation. No guest or transport operation can record telemetry.
+
 Governed external effects use `hsm.extension.effect.v1` and move through an
 explicit settlement state: `prepared`, `committed`, `verified`,
 `reconciliation_required`, or `failed`. A committed or verified state must
@@ -303,6 +322,27 @@ creates a prepared/retry transition.
 The envelope is evidence, not authority: transport adapters call the canonical
 effect wrappers in `extension_host_dispatch.rs`; they do not write either
 ledger table or invent a transport-specific settlement state.
+
+External-effect preparation is a four-step host-owned authorization protocol:
+
+1. the executor issues a short-lived challenge containing the exact effect and
+   authoritative core, tenant, manifest, and task policy input;
+2. constrained advice is canonicalized and bound to that challenge before any
+   human ceremony begins;
+3. when approval is required, WebAuthn signs the exact challenge, operation,
+   effect principal, policy-input digest, advice digest, and approve/deny
+   decision; the verified assertion and approval row commit atomically;
+4. the executor composes a database-owned final `allow` authorization, and the
+   runtime consumes that immutable row once while revalidating token, task,
+   trust, rollout, kill-switch, policy, and signing-key authority.
+
+Runtime never supplies final policy digests to the protected write function.
+The operation and receipt copy those digests from the consumed authorization.
+Restrictive advice therefore cannot be dropped after approval, and a stale,
+replayed, wrong-operation, revoked-key, or compromised-key approval cannot
+authorize an effect. An exact idempotent host replay may return the already
+prepared projection; it cannot re-consume authorization or duplicate the
+external effect.
 
 Transports begin with `hsm.extension.negotiation.v1`, then map their native
 messages to `hsm.extension.lifecycle.v1`. The lifecycle verbs are

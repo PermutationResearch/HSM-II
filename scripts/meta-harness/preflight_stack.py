@@ -51,10 +51,10 @@ def preflight_stack() -> None:
             "HSM_META_HARNESS_EXECUTE=ax uses demo Ax signature — eval-pack KPIs (company_task_*) need agent_chat."
         )
     else:
-        if provider == "ollama" and backend and backend != "native_hermes":
+        if provider == "ollama" and backend and backend != "hsm_native_worker":
             warnings.append(
                 f"HSM_EXECUTE_WORKER_BACKEND={backend} on Ollama often scores ~0.09 (0 tools). "
-                "Prefer native_hermes (default in config/qwen3-ollama.env)."
+                "Prefer hsm_native_worker (default in config/qwen3-ollama.env)."
             )
         try:
             runtime = _get(f"{next_base}/api/agent-chat-runtime")

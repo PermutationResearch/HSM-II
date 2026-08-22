@@ -11,6 +11,7 @@ import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/app/components/ui/tabs";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
+import { readKnownValue } from "@/app/lib/known-value";
 import { AttentionsDreamsPanel } from "@/app/components/console/AttentionsDreamsPanel";
 import { DbCxoPanel } from "@/app/components/workspace/DbCxoPanel";
 import {
@@ -22,10 +23,17 @@ import {
   useSelfImprovementSummary,
   useStorePromotions,
 } from "@/app/lib/hsm-queries";
+import {
+  isBooleanValue,
+  isNumberValue,
+  isRecordValue,
+  isStringValue,
+  type JsonObject,
+  type JsonValue,
+} from "@/app/lib/json-value";
 import type {
   HsmGoalRow,
   HsmMemoryArtifact,
-  HsmMemoryInspect,
   HsmMemoryMatch,
   HsmSignalRow,
   HsmWorkflowFeedEvent,
@@ -49,7 +57,43 @@ function formatUsd(n: number): string {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(n);
 }
 
-function payloadPreview(p: unknown, max = 120): string {
+type BulkParseResult = { items: JsonValue[] | null; error: string | null };
+type ApiMutationResponse = { error?: string; promoted?: number; imported?: number };
+type MemoryRetrievalResponse = {
+  matches?: HsmMemoryMatch[];
+  meta?: JsonObject;
+  error?: string;
+};
+type MemoryMetricsResponse = {
+  artifact_status_counts?: Array<{ status: string; count: number }>;
+  chunk_embeddings_ready?: number;
+  error?: string;
+};
+
+function isSignal(value: JsonValue): value is HsmSignalRow {
+  if (!isRecordValue(value)) return false;
+  return (
+    isStringValue(value.id) &&
+    isStringValue(value.kind) &&
+    isStringValue(value.description) &&
+    isNumberValue(value.severity) &&
+    (value.composition_success === null || isBooleanValue(value.composition_success)) &&
+    (value.escalated_to === null || isStringValue(value.escalated_to)) &&
+    isStringValue(value.created_at)
+  );
+}
+
+async function readApiMutationResponse(response: Response): Promise<ApiMutationResponse> {
+  const raw: JsonValue = await response.json().catch(() => ({}));
+  const value = isRecordValue(raw) ? raw : {};
+  return {
+    error: isStringValue(value.error) ? value.error : undefined,
+    promoted: isNumberValue(value.promoted) ? value.promoted : undefined,
+    imported: isNumberValue(value.imported) ? value.imported : undefined,
+  };
+}
+
+function payloadPreview(p: JsonValue | undefined, max = 120): string {
   try {
     const s = JSON.stringify(p ?? {});
     return s.length <= max ? s : `${s.slice(0, max)}…`;
@@ -59,7 +103,7 @@ function payloadPreview(p: unknown, max = 120): string {
 }
 
 function actionLabel(action: string): string {
-  const map: Record<string, string> = {
+  const map = {
     task_created: "Task created",
     task_checkout_agent_profile: "Checkout",
     release_checkout: "Released",
@@ -70,8 +114,8 @@ function actionLabel(action: string): string {
     task_capability_refs_updated: "Capabilities linked",
     paperclip_goals_synced: "Paperclip → Postgres goals",
     paperclip_dris_synced: "Paperclip → Postgres DRIs",
-  };
-  return map[action] ?? action;
+  } satisfies Record<string, string>;
+  return readKnownValue(map, action) ?? action;
 }
 
 // ── Signal helpers ────────────────────────────────────────────────────────
@@ -96,10 +140,10 @@ function splitTagList(input: string): string[] {
     .filter(Boolean);
 }
 
-function tryParseArray(input: string): { items: unknown[] | null; error: string | null } {
+function tryParseArray(input: string): BulkParseResult {
   if (!input.trim()) return { items: null, error: null };
   try {
-    const parsed = JSON.parse(input);
+    const parsed: JsonValue = JSON.parse(input);
     if (!Array.isArray(parsed)) {
       return { items: null, error: "Expected a JSON array." };
     }
@@ -117,7 +161,11 @@ function SignalFeed({ apiBase, companyId }: { apiBase: string; companyId: string
         `${apiBase}/api/company/companies/${companyId}/intelligence/signals?limit=60`
       );
       if (!r.ok) throw new Error(`${r.status}`);
-      return r.json() as Promise<{ signals: HsmSignalRow[] }>;
+      const raw: JsonValue = await r.json();
+      const value = isRecordValue(raw) ? raw : {};
+      return {
+        signals: Array.isArray(value.signals) ? value.signals.filter(isSignal) : [],
+      };
     },
     refetchInterval: 30_000,
     enabled: !!companyId,
@@ -284,11 +332,7 @@ export default function IntelligencePage() {
       const r = await fetch(
         `${apiBase}/api/company/companies/${companyId}/memory/retrieval-debug?${qs.toString()}`,
       );
-      const j = (await r.json().catch(() => ({}))) as {
-        matches?: HsmMemoryMatch[];
-        meta?: Record<string, unknown>;
-        error?: string;
-      };
+      const j: MemoryRetrievalResponse = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       return j;
     },
@@ -298,11 +342,7 @@ export default function IntelligencePage() {
     queryKey: ["hsm", "memory-metrics", apiBase, companyId],
     queryFn: async () => {
       const r = await fetch(`${apiBase}/api/company/companies/${companyId}/memory/metrics`);
-      const j = (await r.json().catch(() => ({}))) as {
-        artifact_status_counts?: Array<{ status: string; count: number }>;
-        chunk_embeddings_ready?: number;
-        error?: string;
-      };
+      const j: MemoryMetricsResponse = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       return j;
     },
@@ -317,7 +357,7 @@ export default function IntelligencePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: title.trim() }),
       });
-      const j = (await r.json().catch(() => ({}))) as { error?: string };
+      const j = await readApiMutationResponse(r);
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       return j;
     },
@@ -333,7 +373,7 @@ export default function IntelligencePage() {
         `${apiBase}/api/company/companies/${companyId}/self-improvement/proposals/generate?limit=24`,
         { method: "POST" },
       );
-      const j = (await r.json().catch(() => ({}))) as { error?: string };
+      const j = await readApiMutationResponse(r);
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       return j;
     },
@@ -346,7 +386,7 @@ export default function IntelligencePage() {
   const runWeeklyNudge = useMutation({
     mutationFn: async () => {
       const r = await fetch(`${apiBase}/api/company/self-improvement/weekly-nudge`, { method: "POST" });
-      const j = (await r.json().catch(() => ({}))) as { error?: string };
+      const j = await readApiMutationResponse(r);
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       return j;
     },
@@ -362,7 +402,7 @@ export default function IntelligencePage() {
         `${apiBase}/api/company/companies/${companyId}/self-improvement/proposals/${proposalId}/replay`,
         { method: "POST" },
       );
-      const j = (await r.json().catch(() => ({}))) as { error?: string };
+      const j = await readApiMutationResponse(r);
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       return j;
     },
@@ -382,7 +422,7 @@ export default function IntelligencePage() {
           body: JSON.stringify({ approved_by: "operator-ui" }),
         },
       );
-      const j = (await r.json().catch(() => ({}))) as { error?: string };
+      const j = await readApiMutationResponse(r);
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       return j;
     },
@@ -403,7 +443,7 @@ export default function IntelligencePage() {
           body: JSON.stringify({ skills, promoted_by: "operator-ui" }),
         },
       );
-      const j = (await r.json().catch(() => ({}))) as { error?: string };
+      const j = await readApiMutationResponse(r);
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       return j;
     },
@@ -430,7 +470,7 @@ export default function IntelligencePage() {
           body: JSON.stringify({ beliefs, promoted_by: "operator-ui" }),
         },
       );
-      const j = (await r.json().catch(() => ({}))) as { error?: string };
+      const j = await readApiMutationResponse(r);
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       return j;
     },
@@ -452,7 +492,7 @@ export default function IntelligencePage() {
         `${apiBase}/api/company/companies/${companyId}/promote/rollback/${promotionId}`,
         { method: "POST" },
       );
-      const j = (await r.json().catch(() => ({}))) as { error?: string };
+      const j = await readApiMutationResponse(r);
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       return j;
     },
@@ -467,7 +507,7 @@ export default function IntelligencePage() {
       body,
     }: {
       endpoint: "web" | "file" | "image" | "audio";
-      body: Record<string, unknown>;
+      body: JsonObject;
     }) => {
       const r = await fetch(
         `${apiBase}/api/company/companies/${companyId}/memory/ingest/${endpoint}`,
@@ -477,7 +517,7 @@ export default function IntelligencePage() {
           body: JSON.stringify(body),
         },
       );
-      const j = (await r.json().catch(() => ({}))) as { error?: string };
+      const j = await readApiMutationResponse(r);
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       return j;
     },
@@ -496,7 +536,7 @@ export default function IntelligencePage() {
         `${apiBase}/api/company/companies/${companyId}/memory/artifacts/${artifactId}/retry`,
         { method: "POST" },
       );
-      const j = (await r.json().catch(() => ({}))) as { error?: string };
+      const j = await readApiMutationResponse(r);
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       return j;
     },
@@ -812,7 +852,7 @@ export default function IntelligencePage() {
                     </Button>
                     {promoteRoodb.isSuccess && (
                       <p className="text-[10px] text-green-400">
-                        Promoted {(promoteRoodb.data as Record<string, number>)?.promoted ?? "?"} skill(s).
+                        Promoted {isNumberValue(promoteRoodb.data?.promoted) ? promoteRoodb.data.promoted : "?"} skill(s).
                       </p>
                     )}
                   </div>
@@ -934,7 +974,7 @@ export default function IntelligencePage() {
                     </Button>
                     {importLadybug.isSuccess && (
                       <p className="text-[10px] text-green-400">
-                        Imported {(importLadybug.data as Record<string, number>)?.imported ?? "?"} belief(s).
+                        Imported {isNumberValue(importLadybug.data?.imported) ? importLadybug.data.imported : "?"} belief(s).
                       </p>
                     )}
                   </div>
@@ -1562,7 +1602,7 @@ function CompleteGoalButton({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: "done" }),
       });
-      const j = (await r.json().catch(() => ({}))) as { error?: string };
+      const j = await readApiMutationResponse(r);
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       return j;
     },

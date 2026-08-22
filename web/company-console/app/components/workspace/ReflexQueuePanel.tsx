@@ -33,6 +33,7 @@ export function ReflexQueuePanel({ apiBase, companyId }: Props) {
   const verifyMut = useVerifyTraceSkillPromotionMutation(apiBase, companyId);
 
   const [taskIds, setTaskIds] = useState<Record<string, string>>({});
+  const [evalRunIds, setEvalRunIds] = useState<Record<string, string>>({});
 
   const pending = useMemo(() => queue.filter((q) => q.status === "proposed"), [queue]);
 
@@ -51,7 +52,13 @@ export function ReflexQueuePanel({ apiBase, companyId }: Props) {
   }
 
   async function approve(item: HsmReflexQueueItem) {
-    await verifyMut.mutateAsync({ promotionId: item.id, decision: "approve" });
+    const regressionEvalRunId = (evalRunIds[item.id] ?? "").trim();
+    if (!regressionEvalRunId) throw new Error("regression eval run_id required for approval");
+    await verifyMut.mutateAsync({
+      promotionId: item.id,
+      decision: "approve",
+      regressionEvalRunId,
+    });
   }
 
   async function reject(item: HsmReflexQueueItem) {
@@ -109,7 +116,7 @@ export function ReflexQueuePanel({ apiBase, companyId }: Props) {
               <pre className="mt-3 max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-muted/40 p-3 text-xs">
                 {item.proposed_body}
               </pre>
-              <div className="mt-3 grid gap-2 sm:grid-cols-[1fr_auto_auto_auto] sm:items-end">
+              <div className="mt-3 grid gap-2 sm:grid-cols-[1fr_1fr_auto_auto_auto] sm:items-end">
                 <div>
                   <Label className="text-xs">Re-run task_id</Label>
                   <Input
@@ -117,6 +124,15 @@ export function ReflexQueuePanel({ apiBase, companyId }: Props) {
                     placeholder="uuid of task to re-execute"
                     value={defaultTaskId(item)}
                     onChange={(e) => setTaskIds((s) => ({ ...s, [item.id]: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs">Regression eval run_id</Label>
+                  <Input
+                    className="font-mono text-xs"
+                    placeholder="passed eval UUID for this revision"
+                    value={evalRunIds[item.id] ?? ""}
+                    onChange={(e) => setEvalRunIds((s) => ({ ...s, [item.id]: e.target.value }))}
                   />
                 </div>
                 <Button

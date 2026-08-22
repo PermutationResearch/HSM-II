@@ -82,7 +82,7 @@ async fn tool_execution_history_replays_repairs_and_exports_without_ciphertext(p
     .fetch_one(&pool)
     .await
     .expect("baseline event");
-    assert!(!baseline.0 .0.get("encrypted_args").is_some());
+    assert!(baseline.0 .0.get("encrypted_args").is_none());
     assert_eq!(
         baseline.0 .0["encrypted_args_sha256"],
         "bd4b5ca8f389625a8918cb2e21400af151630b76419c6c1edf92c17c69cbc662"

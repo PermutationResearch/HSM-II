@@ -282,8 +282,21 @@ async fn post_query(
             format!("invalid control query: {error:?}"),
         )
     })?;
+    let Some(pool) = state.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    let mut tx = begin_control_tx(pool, envelope.company_id).await?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        envelope.company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     if let ControlQuery::GetOperationStatus { operation_id } = &envelope.query {
-        return post_operation_status_query(&state, &headers, &envelope, *operation_id).await;
+        let result =
+            post_operation_status_query(&mut tx, &headers, &envelope, *operation_id).await?;
+        tx.commit().await.map_err(internal)?;
+        return Ok(result);
     }
     let work_id = match envelope.query {
         ControlQuery::GetOperatingContext { work_id } => work_id,
@@ -291,13 +304,9 @@ async fn post_query(
             return Err(api_error(
                 StatusCode::NOT_IMPLEMENTED,
                 "control query is not live yet",
-            ))
+            ));
         }
     };
-    let Some(pool) = state.company_db.as_ref() else {
-        return Err(no_db());
-    };
-    let mut tx = begin_control_tx(pool, envelope.company_id).await?;
     precheck_company_agent_principal_tx(&mut tx, envelope.company_id, &headers).await?;
     let work = lock_work_tx(&mut tx, envelope.company_id, work_id)
         .await
@@ -604,7 +613,7 @@ fn claim_result(
         other => {
             return Err(internal(format!(
                 "unsupported claim outbox status in control projection: {other}"
-            )))
+            )));
         }
     };
     Ok(CommandResult {
@@ -654,6 +663,12 @@ async fn post_command(
         return Err(no_db());
     };
     let mut tx = begin_control_tx(pool, envelope.company_id).await?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        envelope.company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     precheck_company_agent_principal_tx(&mut tx, envelope.company_id, &headers).await?;
     let work = lock_work_tx(&mut tx, envelope.company_id, envelope.work_id)
         .await

@@ -27,8 +27,8 @@ export function tasksForAgentPersona(tasks: HsmTaskRow[], agentPersona: string):
 function sortAgentTasks(a: HsmTaskRow, b: HsmTaskRow): number {
   const pr = (b.priority ?? 0) - (a.priority ?? 0);
   if (pr !== 0) return pr;
-  const da = typeof a.display_number === "number" ? a.display_number : 0;
-  const db = typeof b.display_number === "number" ? b.display_number : 0;
+  const da = a.display_number ?? 0;
+  const db = b.display_number ?? 0;
   return db - da;
 }
 

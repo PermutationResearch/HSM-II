@@ -228,10 +228,7 @@ const AUTOMATIONS: Automation[] = [
   },
 ];
 
-const CATEGORY_META: Record<
-  AutomationCategory,
-  { label: string; description: string; icon: LucideIcon; color: string }
-> = {
+const CATEGORY_META = {
   status_reports: {
     label: "Status reports",
     description: "Standup summaries, weekly updates, and PR digests.",
@@ -268,7 +265,10 @@ const CATEGORY_META: Record<
     icon: TrendingUp,
     color: "text-sky-600 dark:text-sky-400",
   },
-};
+} satisfies Record<
+  AutomationCategory,
+  { label: string; description: string; icon: LucideIcon; color: string }
+>;
 
 const CATEGORY_ORDER: AutomationCategory[] = [
   "status_reports",
@@ -331,11 +331,10 @@ function AutomationCard({
 // ─── Main panel ───────────────────────────────────────────────────────────────
 
 export function AutomationSuggestionsPanel() {
-  const { apiBase, companyId, companies } = useWorkspace();
+  const { apiBase, companyId } = useWorkspace();
   const router = useRouter();
   const qc = useQueryClient();
 
-  const company = companies.find((c) => c.id === companyId);
   const defaultPersona = "cto";
 
   const [runningId, setRunningId] = useState<string | null>(null);
@@ -358,23 +357,23 @@ export function AutomationSuggestionsPanel() {
           }),
         },
       );
+      // SAFETY: the automation task route owns this optional id/task error envelope; the mutation exposes that same named result to onSuccess.
       const j = (await r.json().catch(() => ({}))) as { error?: string; id?: string; task?: { id: string } };
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       return j;
     },
-    onSuccess: (data, automation) => {
+    onSuccess: (data) => {
       setRunningId(null);
       setLastError(null);
       void qc.invalidateQueries({ queryKey: ["hsm", "tasks", apiBase, companyId] });
-      const taskId = (data as { id?: string; task?: { id: string } }).id
-        ?? (data as { id?: string; task?: { id: string } }).task?.id;
+      const taskId = data.id ?? data.task?.id;
       if (taskId) {
         router.push(`/workspace/issues?ids=${taskId}`);
       } else {
         router.push("/workspace/issues");
       }
     },
-    onError: (err, automation) => {
+    onError: (err) => {
       setRunningId(null);
       setLastError(err instanceof Error ? err.message : String(err));
     },

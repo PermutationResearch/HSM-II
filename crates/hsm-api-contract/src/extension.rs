@@ -23,6 +23,7 @@ pub const EXTENSION_ERROR_SCHEMA: &str = "hsm.extension.error.v1";
 pub const EXTENSION_EFFECT_SCHEMA: &str = "hsm.extension.effect.v1";
 pub const EXTENSION_NEGOTIATION_SCHEMA: &str = "hsm.extension.negotiation.v1";
 pub const EXTENSION_LIFECYCLE_SCHEMA: &str = "hsm.extension.lifecycle.v1";
+pub const EXTENSION_TELEMETRY_SCHEMA: &str = "hsm.extension.telemetry.v1";
 pub const EXTENSION_HOST_OPERATION_SCHEMA: &str = "hsm.extension.host_operation.v1";
 pub const EXTENSION_HOST_OPERATION_RESPONSE_SCHEMA: &str =
     "hsm.extension.host_operation_response.v1";
@@ -40,6 +41,14 @@ pub struct ExtensionManifest {
     pub kind: String,
     pub metadata: ExtensionMetadata,
     pub spec: ExtensionSpec,
+    /// Detached signer identity and signature are part of the admission
+    /// envelope, not the manifest identity hash.  They are optional while a
+    /// manifest is being compiled, but required by signed production
+    /// admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +59,19 @@ pub struct ExtensionMetadata {
     pub publisher: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
+}
+
+/// A declarative dependency on another Company OS extension.  The host
+/// resolves this against the tenant's immutable trust registry before enable;
+/// the constraint is intentionally opaque here so newer semver/range syntax
+/// can be preserved by older hosts while still enforcing bounded input and
+/// exact dependency identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionDependency {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_constraint: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -69,6 +91,79 @@ pub struct ExtensionSpec {
     pub lifecycle: ExtensionLifecycle,
     #[serde(default)]
     pub governance: ExtensionGovernance,
+    /// Host-rendered UI contract.  It is declarative by construction; native
+    /// modules and arbitrary GPUI code are not represented in this type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui: Option<ExtensionUiContract>,
+    /// Host-mediated MCP connectors.  Environment values are references only;
+    /// the manifest cannot carry a token or inline credential.
+    #[serde(default)]
+    pub mcp: Vec<ExtensionMcpDeclaration>,
+    /// Other extension identities required before this version can be enabled.
+    #[serde(default)]
+    pub dependencies: Vec<ExtensionDependency>,
+    /// WASI hostcalls and declarative GPUI surfaces brokered by Company OS.
+    #[serde(default)]
+    pub contributions: Vec<ExtensionBrokerContribution>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionUiContract {
+    #[serde(default)]
+    pub settings: Vec<ExtensionUiSetting>,
+    #[serde(default)]
+    pub surfaces: Vec<ExtensionUiSurface>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionUiSetting {
+    pub key: String,
+    pub label: String,
+    #[serde(rename = "type")]
+    pub setting_type: String,
+    #[serde(default)]
+    pub default: Value,
+    #[serde(default)]
+    pub secret_ref: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionUiSurface {
+    pub id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub schema: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionMcpDeclaration {
+    pub name: String,
+    pub transport: String,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env_refs: Vec<String>,
+    #[serde(default)]
+    pub requested_capabilities: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionBrokerContribution {
+    pub kind: String,
+    pub contract_schema: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 
 /// Transport startup request. A transport must negotiate the logical
@@ -463,6 +558,268 @@ impl EffectClass {
     }
 }
 
+/// Closed host-owned vocabulary for extension telemetry. Extensions may emit
+/// lifecycle events, but only the Company OS host records this observed
+/// economics and verification envelope after re-checking invocation authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionTelemetryEventType {
+    InvocationStarted,
+    CapabilityRequested,
+    CapabilityAdmitted,
+    CapabilityDenied,
+    ExternalCallStarted,
+    ExternalCallCompleted,
+    ArtifactProduced,
+    InvocationSuspended,
+    InvocationResumed,
+    InvocationCancelled,
+    InvocationCompleted,
+    InvocationFailed,
+    VerificationCompleted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionRoutingMode {
+    Model,
+    Tool,
+    Retrieval,
+    FineTune,
+    TestTimeCompute,
+    Workflow,
+    Hybrid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionTerminalStatus {
+    NonTerminal,
+    Succeeded,
+    Failed,
+    Cancelled,
+    ReconciliationRequired,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionVerifierStatus {
+    NotRun,
+    Pending,
+    Passed,
+    Failed,
+    Inconclusive,
+}
+
+/// Digest-only observed outcome evidence for one extension invocation attempt.
+///
+/// There is deliberately no free-form payload, header, credential, prompt,
+/// context, trajectory, or verifier body. Proprietary inputs and corrections
+/// are referenced by SHA-256 digest so the ledger can support replay and later
+/// receipt-bound Pareto evaluation without becoming a secret exfiltration
+/// surface. The v1 persistence slice marks these values non-promotable until
+/// authoritative host instrumentation supplies settlement/verifier lineage.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtensionTelemetry {
+    pub schema: String,
+    pub event_id: Uuid,
+    pub company_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<Uuid>,
+    pub run_id: Uuid,
+    pub invocation_id: Uuid,
+    pub extension_id: String,
+    pub extension_version: String,
+    pub sequence: u64,
+    pub attempt: u64,
+    pub event_type: ExtensionTelemetryEventType,
+    pub capability: String,
+    pub effect: EffectClass,
+    pub routing_mode: ExtensionRoutingMode,
+    pub occurred_at: DateTime<Utc>,
+    pub latency_micros: u64,
+    pub cost_microunits: u64,
+    pub retry_count: u64,
+    pub human_intervention_count: u64,
+    pub terminal_status: ExtensionTerminalStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_millis: Option<u16>,
+    pub verifier_status: ExtensionVerifierStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_code: Option<String>,
+    pub context_digest: String,
+    pub trajectory_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifier_evidence_digest: Option<String>,
+}
+
+impl ExtensionTelemetry {
+    pub fn validate(&self) -> Result<(), ExtensionContractError> {
+        const MAX_JSON_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
+        if self.schema != EXTENSION_TELEMETRY_SCHEMA {
+            return Err(ExtensionContractError::InvalidField {
+                field: "schema",
+                reason: format!("expected {EXTENSION_TELEMETRY_SCHEMA}"),
+            });
+        }
+        validate_bounded_identifier("extensionId", &self.extension_id)?;
+        validate_bounded_identifier("capability", &self.capability)?;
+        validate_printable_bounded("extensionVersion", &self.extension_version)?;
+        if self.sequence == 0 {
+            return invalid_extension_telemetry("sequence", "must be at least one");
+        }
+        if self.attempt == 0 {
+            return invalid_extension_telemetry("attempt", "must be at least one");
+        }
+        for (field, value) in [
+            ("sequence", self.sequence),
+            ("attempt", self.attempt),
+            ("latencyMicros", self.latency_micros),
+            ("costMicrounits", self.cost_microunits),
+            ("retryCount", self.retry_count),
+            ("humanInterventionCount", self.human_intervention_count),
+        ] {
+            if value > MAX_JSON_SAFE_INTEGER {
+                return invalid_extension_telemetry(field, "must be exactly representable in JSON");
+            }
+        }
+        if self.quality_millis.is_some_and(|quality| quality > 1000) {
+            return invalid_extension_telemetry("qualityMillis", "must be in 0..=1000");
+        }
+        for (field, digest) in [
+            ("contextDigest", Some(self.context_digest.as_str())),
+            ("trajectoryDigest", Some(self.trajectory_digest.as_str())),
+            ("correctionDigest", self.correction_digest.as_deref()),
+            (
+                "verifierEvidenceDigest",
+                self.verifier_evidence_digest.as_deref(),
+            ),
+        ] {
+            if digest.is_some_and(|value| !is_sha256_digest(value)) {
+                return invalid_extension_telemetry(field, "must be a complete SHA-256 digest");
+            }
+        }
+
+        let terminal_matches = match self.event_type {
+            ExtensionTelemetryEventType::InvocationCompleted => {
+                self.terminal_status == ExtensionTerminalStatus::Succeeded
+            }
+            ExtensionTelemetryEventType::InvocationFailed => matches!(
+                self.terminal_status,
+                ExtensionTerminalStatus::Failed | ExtensionTerminalStatus::ReconciliationRequired
+            ),
+            ExtensionTelemetryEventType::InvocationCancelled => {
+                self.terminal_status == ExtensionTerminalStatus::Cancelled
+            }
+            ExtensionTelemetryEventType::VerificationCompleted => matches!(
+                self.terminal_status,
+                ExtensionTerminalStatus::Succeeded
+                    | ExtensionTerminalStatus::Failed
+                    | ExtensionTerminalStatus::ReconciliationRequired
+            ),
+            _ => self.terminal_status == ExtensionTerminalStatus::NonTerminal,
+        };
+        if !terminal_matches {
+            return invalid_extension_telemetry(
+                "terminalStatus",
+                "is inconsistent with the telemetry event type",
+            );
+        }
+
+        let failure_required = self.event_type == ExtensionTelemetryEventType::CapabilityDenied
+            || matches!(
+                self.terminal_status,
+                ExtensionTerminalStatus::Failed
+                    | ExtensionTerminalStatus::Cancelled
+                    | ExtensionTerminalStatus::ReconciliationRequired
+            );
+        match (failure_required, self.failure_code.as_deref()) {
+            (true, Some(code)) => validate_bounded_identifier("failureCode", code)?,
+            (true, None) => {
+                return invalid_extension_telemetry(
+                    "failureCode",
+                    "is required for denial and non-success terminal events",
+                );
+            }
+            (false, Some(_)) => {
+                return invalid_extension_telemetry(
+                    "failureCode",
+                    "is permitted only for denial and non-success terminal events",
+                );
+            }
+            (false, None) => {}
+        }
+
+        let verifier_complete = matches!(
+            self.verifier_status,
+            ExtensionVerifierStatus::Passed
+                | ExtensionVerifierStatus::Failed
+                | ExtensionVerifierStatus::Inconclusive
+        );
+        if verifier_complete != self.verifier_evidence_digest.is_some() {
+            return invalid_extension_telemetry(
+                "verifierEvidenceDigest",
+                "must be present exactly when a verifier result is complete",
+            );
+        }
+        if self.event_type == ExtensionTelemetryEventType::VerificationCompleted
+            && !verifier_complete
+        {
+            return invalid_extension_telemetry(
+                "verifierStatus",
+                "must be complete for verification_completed",
+            );
+        }
+        Ok(())
+    }
+}
+
+fn invalid_extension_telemetry<T>(
+    field: &'static str,
+    reason: &str,
+) -> Result<T, ExtensionContractError> {
+    Err(ExtensionContractError::InvalidField {
+        field,
+        reason: reason.into(),
+    })
+}
+
+fn validate_printable_bounded(
+    field: &'static str,
+    value: &str,
+) -> Result<(), ExtensionContractError> {
+    if value.is_empty()
+        || value.len() > 256
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !byte.is_ascii_whitespace())
+    {
+        return Err(ExtensionContractError::InvalidField {
+            field,
+            reason: "must contain 1..=256 printable non-whitespace ASCII bytes".into(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_bounded_identifier(
+    field: &'static str,
+    value: &str,
+) -> Result<(), ExtensionContractError> {
+    validate_identifier(field, value)?;
+    if value.len() > 256 {
+        return Err(ExtensionContractError::InvalidField {
+            field,
+            reason: "must contain at most 256 ASCII bytes".into(),
+        });
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionLifecycle {
@@ -721,6 +1078,19 @@ impl ExtensionManifest {
                 });
             }
         }
+        match (&self.signer, &self.signature) {
+            (Some(signer), Some(signature)) => {
+                validate_printable_bounded("signer", signer)?;
+                validate_printable_bounded("signature", signature)?;
+            }
+            (Some(_), None) | (None, Some(_)) => {
+                return Err(ExtensionContractError::InvalidField {
+                    field: "signature",
+                    reason: "signer and signature must be supplied together".into(),
+                });
+            }
+            (None, None) => {}
+        }
         validate_identifier("spec.type", &self.spec.extension_type)?;
         validate_identifier("spec.protocol", &self.spec.protocol)?;
         if self.spec.capabilities.is_empty() {
@@ -728,6 +1098,32 @@ impl ExtensionManifest {
                 field: "spec.capabilities",
                 reason: "at least one capability is required".into(),
             });
+        }
+        let mut dependency_ids = std::collections::BTreeSet::new();
+        for dependency in &self.spec.dependencies {
+            validate_identifier("spec.dependencies[].id", &dependency.id)?;
+            if dependency.id.eq_ignore_ascii_case(&self.metadata.id) {
+                return Err(ExtensionContractError::InvalidField {
+                    field: "spec.dependencies[].id",
+                    reason: "an extension may not depend on itself".into(),
+                });
+            }
+            if !dependency_ids.insert(dependency.id.to_ascii_lowercase()) {
+                return Err(ExtensionContractError::InvalidField {
+                    field: "spec.dependencies[].id",
+                    reason: "contains a duplicate dependency".into(),
+                });
+            }
+            if let Some(constraint) = dependency.version_constraint.as_deref() {
+                validate_non_empty("spec.dependencies[].versionConstraint", constraint)?;
+                if constraint.len() > 256 || constraint.bytes().any(|byte| byte.is_ascii_control())
+                {
+                    return Err(ExtensionContractError::InvalidField {
+                        field: "spec.dependencies[].versionConstraint",
+                        reason: "must be at most 256 non-control bytes".into(),
+                    });
+                }
+            }
         }
         if is_remote_protocol(&self.spec.protocol)
             && self
@@ -793,6 +1189,92 @@ impl ExtensionManifest {
         )?;
         validate_unique_identifiers("permissions.filesystem", &self.spec.permissions.filesystem)?;
         validate_unique_identifiers("permissions.processes", &self.spec.permissions.processes)?;
+        if let Some(ui) = &self.spec.ui {
+            let mut setting_keys = std::collections::BTreeSet::new();
+            for setting in &ui.settings {
+                validate_identifier("spec.ui.settings[].key", &setting.key)?;
+                validate_non_empty("spec.ui.settings[].label", &setting.label)?;
+                validate_identifier("spec.ui.settings[].type", &setting.setting_type)?;
+                if !setting_keys.insert(setting.key.to_ascii_lowercase()) {
+                    return Err(ExtensionContractError::InvalidField {
+                        field: "spec.ui.settings[].key",
+                        reason: "contains a duplicate setting key".into(),
+                    });
+                }
+            }
+            let mut surface_ids = std::collections::BTreeSet::new();
+            for surface in &ui.surfaces {
+                validate_identifier("spec.ui.surfaces[].id", &surface.id)?;
+                if !matches!(
+                    surface.kind.as_str(),
+                    "sidebar" | "settings" | "transcript_card" | "right_panel"
+                ) {
+                    return Err(ExtensionContractError::InvalidField {
+                        field: "spec.ui.surfaces[].kind",
+                        reason: "must be sidebar, settings, transcript_card, or right_panel".into(),
+                    });
+                }
+                if !surface_ids.insert(surface.id.to_ascii_lowercase()) {
+                    return Err(ExtensionContractError::InvalidField {
+                        field: "spec.ui.surfaces[].id",
+                        reason: "contains a duplicate surface id".into(),
+                    });
+                }
+            }
+        }
+        let mut mcp_names = std::collections::BTreeSet::new();
+        for declaration in &self.spec.mcp {
+            validate_identifier("spec.mcp[].name", &declaration.name)?;
+            if !mcp_names.insert(declaration.name.to_ascii_lowercase()) {
+                return Err(ExtensionContractError::InvalidField {
+                    field: "spec.mcp[].name",
+                    reason: "contains a duplicate MCP declaration".into(),
+                });
+            }
+            if !matches!(declaration.transport.as_str(), "stdio" | "streamable_http") {
+                return Err(ExtensionContractError::InvalidField {
+                    field: "spec.mcp[].transport",
+                    reason: "must be stdio or streamable_http".into(),
+                });
+            }
+            if declaration.transport == "streamable_http"
+                && declaration
+                    .endpoint
+                    .as_deref()
+                    .is_none_or(|endpoint| !is_valid_entrypoint(endpoint))
+            {
+                return Err(ExtensionContractError::InvalidField {
+                    field: "spec.mcp[].endpoint",
+                    reason: "required for streamable_http and must not carry credentials".into(),
+                });
+            }
+            if declaration.transport == "stdio"
+                && declaration.command.as_deref().is_none_or(str::is_empty)
+            {
+                return Err(ExtensionContractError::InvalidField {
+                    field: "spec.mcp[].command",
+                    reason: "required for stdio declarations".into(),
+                });
+            }
+            for env_ref in &declaration.env_refs {
+                validate_identifier("spec.mcp[].envRefs[]", env_ref)?;
+            }
+        }
+        for contribution in &self.spec.contributions {
+            if !matches!(contribution.kind.as_str(), "wasi_hostcall" | "gpui_surface") {
+                return Err(ExtensionContractError::InvalidField {
+                    field: "spec.contributions[].kind",
+                    reason: "must be wasi_hostcall or gpui_surface".into(),
+                });
+            }
+            validate_non_empty(
+                "spec.contributions[].contractSchema",
+                &contribution.contract_schema,
+            )?;
+            for capability in &contribution.capabilities {
+                validate_identifier("spec.contributions[].capabilities[]", capability)?;
+            }
+        }
         Ok(())
     }
 
@@ -1615,7 +2097,13 @@ mod tests {
                     verification: ContractRequirement::Required,
                     receipts: true,
                 },
+                ui: None,
+                mcp: Vec::new(),
+                dependencies: Vec::new(),
+                contributions: Vec::new(),
             },
+            signer: None,
+            signature: None,
         }
     }
 
@@ -1631,6 +2119,27 @@ mod tests {
             encoded["spec"]["capabilities"][1]["effect"],
             "external_mutation"
         );
+    }
+
+    #[test]
+    fn dependencies_are_bounded_unique_and_not_self_referential() {
+        let mut manifest = manifest();
+        manifest.spec.dependencies.push(ExtensionDependency {
+            id: "acme.crm.core".into(),
+            version_constraint: Some("^2.0".into()),
+        });
+        manifest.validate().expect("dependency should validate");
+
+        let mut duplicate = manifest.clone();
+        duplicate.spec.dependencies.push(ExtensionDependency {
+            id: "ACME.CRM.CORE".into(),
+            version_constraint: None,
+        });
+        assert!(duplicate.validate().is_err());
+
+        let mut self_dependency = manifest;
+        self_dependency.spec.dependencies[0].id = "acme.salesforce".into();
+        assert!(self_dependency.validate().is_err());
     }
 
     #[test]
@@ -2169,6 +2678,140 @@ mod tests {
         let mut invalid = rejected;
         invalid.error = None;
         assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn telemetry_contract_captures_observed_economics_without_raw_evidence() {
+        let telemetry = ExtensionTelemetry {
+            schema: EXTENSION_TELEMETRY_SCHEMA.into(),
+            event_id: Uuid::new_v4(),
+            company_id: Uuid::new_v4(),
+            task_id: Some(Uuid::new_v4()),
+            run_id: Uuid::new_v4(),
+            invocation_id: Uuid::new_v4(),
+            extension_id: "acme.salesforce".into(),
+            extension_version: "2.1.0".into(),
+            sequence: 7,
+            attempt: 2,
+            event_type: ExtensionTelemetryEventType::InvocationCompleted,
+            capability: "crm.customer.read".into(),
+            effect: EffectClass::ReadOnly,
+            routing_mode: ExtensionRoutingMode::Tool,
+            occurred_at: Utc::now(),
+            latency_micros: 125_000,
+            cost_microunits: 42,
+            retry_count: 1,
+            human_intervention_count: 0,
+            terminal_status: ExtensionTerminalStatus::Succeeded,
+            quality_millis: Some(930),
+            verifier_status: ExtensionVerifierStatus::Passed,
+            failure_code: None,
+            context_digest: format!("sha256:{}", "a".repeat(64)),
+            trajectory_digest: format!("sha256:{}", "b".repeat(64)),
+            correction_digest: Some(format!("sha256:{}", "c".repeat(64))),
+            verifier_evidence_digest: Some(format!("sha256:{}", "d".repeat(64))),
+        };
+        telemetry.validate().expect("complete telemetry is valid");
+
+        let encoded = serde_json::to_string(&telemetry).expect("telemetry serializes");
+        assert!(!encoded.contains("payload"));
+        assert!(!encoded.contains("credential"));
+        assert!(!encoded.contains("authorization"));
+    }
+
+    #[test]
+    fn telemetry_fails_closed_on_terminal_and_verifier_mismatches() {
+        let base = ExtensionTelemetry {
+            schema: EXTENSION_TELEMETRY_SCHEMA.into(),
+            event_id: Uuid::new_v4(),
+            company_id: Uuid::new_v4(),
+            task_id: None,
+            run_id: Uuid::new_v4(),
+            invocation_id: Uuid::new_v4(),
+            extension_id: "acme.salesforce".into(),
+            extension_version: "2.1.0".into(),
+            sequence: 1,
+            attempt: 1,
+            event_type: ExtensionTelemetryEventType::InvocationStarted,
+            capability: "crm.customer.read".into(),
+            effect: EffectClass::ReadOnly,
+            routing_mode: ExtensionRoutingMode::Tool,
+            occurred_at: Utc::now(),
+            latency_micros: 0,
+            cost_microunits: 0,
+            retry_count: 0,
+            human_intervention_count: 0,
+            terminal_status: ExtensionTerminalStatus::NonTerminal,
+            quality_millis: None,
+            verifier_status: ExtensionVerifierStatus::NotRun,
+            failure_code: None,
+            context_digest: format!("sha256:{}", "a".repeat(64)),
+            trajectory_digest: format!("sha256:{}", "b".repeat(64)),
+            correction_digest: None,
+            verifier_evidence_digest: None,
+        };
+        base.validate().expect("non-terminal start is valid");
+
+        assert!(ExtensionTelemetry {
+            terminal_status: ExtensionTerminalStatus::Succeeded,
+            ..base.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(ExtensionTelemetry {
+            verifier_status: ExtensionVerifierStatus::Passed,
+            ..base.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(ExtensionTelemetry {
+            event_type: ExtensionTelemetryEventType::InvocationFailed,
+            terminal_status: ExtensionTerminalStatus::Failed,
+            ..base.clone()
+        }
+        .validate()
+        .is_err());
+
+        let mut telemetry = ExtensionTelemetry {
+            event_type: ExtensionTelemetryEventType::InvocationStarted,
+            terminal_status: ExtensionTerminalStatus::NonTerminal,
+            ..base
+        };
+        telemetry.capability = "x".repeat(257);
+        assert!(telemetry.validate().is_err());
+
+        let nullable = serde_json::json!({
+            "schema": EXTENSION_TELEMETRY_SCHEMA,
+            "eventId": Uuid::new_v4(),
+            "companyId": Uuid::new_v4(),
+            "taskId": null,
+            "runId": Uuid::new_v4(),
+            "invocationId": Uuid::new_v4(),
+            "extensionId": "acme.salesforce",
+            "extensionVersion": "2.1.0",
+            "sequence": 1,
+            "attempt": 1,
+            "eventType": "invocation_started",
+            "capability": "crm.customer.read",
+            "effect": "read_only",
+            "routingMode": "tool",
+            "occurredAt": "2026-08-12T12:00:00Z",
+            "latencyMicros": 0,
+            "costMicrounits": 0,
+            "retryCount": 0,
+            "humanInterventionCount": 0,
+            "terminalStatus": "non_terminal",
+            "qualityMillis": null,
+            "verifierStatus": "not_run",
+            "failureCode": null,
+            "contextDigest": format!("sha256:{}", "a".repeat(64)),
+            "trajectoryDigest": format!("sha256:{}", "b".repeat(64)),
+            "correctionDigest": null,
+            "verifierEvidenceDigest": null
+        });
+        let decoded: ExtensionTelemetry =
+            serde_json::from_value(nullable).expect("optional telemetry fields accept null");
+        decoded.validate().expect("null optionals behave as absent");
     }
 
     #[test]

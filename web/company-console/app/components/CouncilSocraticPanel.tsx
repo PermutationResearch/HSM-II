@@ -76,6 +76,7 @@ export function CouncilSocraticPanel({ api, setErr }: Props) {
           anti_sycophancy_max_rounds: antiRounds,
         }),
       });
+      // SAFETY: this POST route returns the typed council result/error envelope consumed below.
       const j = (await r.json()) as { ok?: boolean; error?: string; result?: CouncilResult };
       if (!r.ok || !j.ok) {
         setApiErr(j.error ?? r.statusText);

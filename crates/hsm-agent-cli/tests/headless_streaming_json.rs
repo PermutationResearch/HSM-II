@@ -48,9 +48,40 @@ fn journal_path(name: &str) -> String {
         .to_string()
 }
 
+fn host_model_binding(model: &str) -> String {
+    json!({
+        "schema": "hsm.company_os.host_model_binding.v1",
+        "provider": "openrouter",
+        "model": model,
+        "source": "company_adopted_fallback",
+        "attestation": {
+            "authority": "company_os",
+            "reference": format!("company_active_model:{model}"),
+        },
+        "fallback_policy": "company_adopted",
+        "fallback_reason": "headless test fallback",
+        "requested_model": null,
+        "effective_model": model,
+    })
+    .to_string()
+}
+
+fn agent_command_for(model: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hsm_agent"));
+    command.env(
+        "HSM_AGENT_VERIFIED_HOST_MODEL_BINDING",
+        host_model_binding(model),
+    );
+    command
+}
+
+fn agent_command() -> Command {
+    agent_command_for("fake-model")
+}
+
 #[tokio::test]
 async fn startup_trace_proves_the_real_pid_is_waiting_before_stdin() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hsm_agent"))
+    let mut child = agent_command()
         .env("HSM_AGENT_STARTUP_TRACE", "1")
         .env("HSM_AGENT_STARTUP_ONLY", "1")
         .stdin(Stdio::piped())
@@ -92,7 +123,7 @@ async fn startup_trace_proves_the_real_pid_is_waiting_before_stdin() {
 
 #[tokio::test]
 async fn post_input_probe_stops_before_provider_initialization() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hsm_agent"))
+    let mut child = agent_command()
         .env("HSM_AGENT_STARTUP_TRACE", "1")
         .env("HSM_AGENT_PRE_PROVIDER_PROBE", "1")
         .args([
@@ -163,7 +194,7 @@ async fn process_streams_versioned_events_and_success_terminal() {
         .with_state(Arc::clone(&requests));
     let (base_url, server) = serve(router).await;
     let journal = journal_path("success");
-    let output = Command::new(env!("CARGO_BIN_EXE_hsm_agent"))
+    let output = agent_command()
         .args([
             "--prompt",
             "hello",
@@ -229,7 +260,7 @@ async fn provider_sse_delta_precedes_terminal_ndjson() {
         }),
     );
     let (base_url, server) = serve(router).await;
-    let output = Command::new(env!("CARGO_BIN_EXE_hsm_agent"))
+    let output = agent_command()
         .args([
             "--prompt",
             "hello",
@@ -289,7 +320,7 @@ async fn stdin_is_the_default_prompt_input() {
         .with_state(Arc::clone(&requests));
     let (base_url, server) = serve(router).await;
     let journal = journal_path("stdin");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hsm_agent"))
+    let mut child = agent_command()
         .args([
             "--provider-base-url",
             &base_url,
@@ -352,7 +383,7 @@ async fn canonical_binary_selects_anthropic_wire_adapter() {
         )
         .with_state(Arc::clone(&requests));
     let (base_url, server) = serve(router).await;
-    let output = Command::new(env!("CARGO_BIN_EXE_hsm_agent"))
+    let output = agent_command_for("claude-test")
         .args([
             "--prompt",
             "hello",
@@ -396,7 +427,7 @@ async fn canonical_binary_selects_keyless_local_http_adapter() {
         }),
     );
     let (base_url, server) = serve(router).await;
-    let output = Command::new(env!("CARGO_BIN_EXE_hsm_agent"))
+    let output = agent_command_for("local-test")
         .args([
             "--prompt",
             "hello",
@@ -454,7 +485,7 @@ async fn repeated_session_restores_turn_from_the_durable_provider_journal() {
     let journal = journal_path("restart");
 
     for prompt in ["one", "two"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_hsm_agent"))
+        let output = agent_command()
             .args([
                 "--prompt",
                 prompt,
@@ -527,7 +558,7 @@ async fn simultaneous_processes_allocate_unique_turns_and_preserve_json_lines() 
         let base_url = base_url.clone();
         let journal = journal.clone();
         processes.spawn(async move {
-            Command::new(env!("CARGO_BIN_EXE_hsm_agent"))
+            agent_command()
                 .args([
                     "--prompt",
                     &format!("concurrent-{index}"),
@@ -580,7 +611,7 @@ async fn process_emits_failure_terminal_and_nonzero_exit() {
     );
     let (base_url, server) = serve(router).await;
     let journal = journal_path("failure");
-    let output = Command::new(env!("CARGO_BIN_EXE_hsm_agent"))
+    let output = agent_command()
         .args([
             "--prompt",
             "fail",
@@ -611,7 +642,7 @@ async fn process_emits_failure_terminal_and_nonzero_exit() {
 async fn preflight_configuration_failure_is_typed_not_silent() {
     const MISSING_KEY: &str = "HSM_HEADLESS_TEST_MISSING_KEY";
     let journal = journal_path("config-failure");
-    let output = Command::new(env!("CARGO_BIN_EXE_hsm_agent"))
+    let output = agent_command()
         .args([
             "--prompt",
             "hello",
@@ -644,8 +675,36 @@ async fn preflight_configuration_failure_is_typed_not_silent() {
 }
 
 #[tokio::test]
+async fn provider_run_without_host_binding_fails_closed() {
+    let output = agent_command()
+        .env_remove("HSM_AGENT_VERIFIED_HOST_MODEL_BINDING")
+        .env_remove("HSM_ACP_VERIFIED_HOST_MODEL_BINDING")
+        .args([
+            "--prompt",
+            "hello",
+            "--provider-base-url",
+            "http://127.0.0.1:1/v1",
+            "--model",
+            "fake-model",
+            "--session-id",
+            "headless-missing-binding",
+        ])
+        .output()
+        .await
+        .unwrap();
+
+    assert!(!output.status.success());
+    let events = parse_lines(&output.stdout);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["type"], "run.failed");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("HSM_AGENT_VERIFIED_HOST_MODEL_BINDING")
+    );
+}
+
+#[tokio::test]
 async fn malformed_cli_invocation_emits_one_typed_failure() {
-    let output = Command::new(env!("CARGO_BIN_EXE_hsm_agent"))
+    let output = agent_command()
         .args([
             "--prompt",
             "hello",

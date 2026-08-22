@@ -48,8 +48,13 @@ async fn generic_state_writers_cannot_orphan_close_pending_projections(pool: PgP
                 state: target.into(),
                 actor: "owner".into(),
                 expected_state: None,
+                expected_version: None,
                 reason: None,
                 source_revision: None,
+                source_channel_id: None,
+                source_message_id: None,
+                webauthn_ceremony_id: None,
+                webauthn_response: None,
             }),
         )
         .await

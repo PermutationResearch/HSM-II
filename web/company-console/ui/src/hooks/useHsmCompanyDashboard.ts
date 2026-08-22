@@ -72,6 +72,7 @@ export function useHsmCompanyDashboard(apiBase: string, companyId: string | null
     setLoading(true);
     setError(null);
     try {
+      // SAFETY: the health endpoint owns this narrow readiness envelope.
       const health = await fetch(`${apiBase}/api/company/health`).then((r) => r.json() as Promise<{ postgres_configured?: boolean; postgres_ok?: boolean }>);
       const postgresOk = !!(health.postgres_configured && health.postgres_ok);
       const [tRes, gRes, sRes, aRes] = await Promise.all([
@@ -82,12 +83,18 @@ export function useHsmCompanyDashboard(apiBase: string, companyId: string | null
       ]);
       if (!tRes.ok) throw new Error(`tasks ${tRes.status}`);
       if (!gRes.ok) throw new Error(`governance ${gRes.status}`);
+      // SAFETY: the tasks endpoint owns this typed collection envelope.
       const tJson = (await tRes.json()) as { tasks?: HsmTask[] };
+      // SAFETY: the governance endpoint owns this typed collection envelope.
       const gJson = (await gRes.json()) as { events?: HsmGovEvent[] };
       let spend: HsmSpend | null = null;
-      if (sRes.ok) spend = (await sRes.json()) as HsmSpend;
+      if (sRes.ok) {
+        // SAFETY: the spend summary endpoint owns the HsmSpend envelope.
+        spend = (await sRes.json()) as HsmSpend;
+      }
       let companyAgents: HsmCompanyAgent[] = [];
       if (aRes.ok) {
+        // SAFETY: the agents endpoint owns this typed collection envelope.
         const aJson = (await aRes.json()) as { agents?: HsmCompanyAgent[] };
         companyAgents = aJson.agents ?? [];
       }

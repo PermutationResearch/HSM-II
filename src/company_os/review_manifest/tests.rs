@@ -109,7 +109,7 @@ fn fixture() -> (
         completed_at: None,
         proof_fresh: true,
         usable_for_decision_support: false,
-        authority: "intelligence_only".into(),
+        authority: "intelligence_only",
     };
     let evidence = vec![
         ReviewEvidence {
@@ -371,9 +371,12 @@ impl TurnExecutor for BlockingExecutor {
 #[tokio::test]
 async fn canonical_agent_runtime_cancels_review_generation() {
     let started = Arc::new(AtomicBool::new(false));
-    let (agent, events) = Agent::new(BlockingExecutor {
-        started: started.clone(),
-    })
+    let (agent, events) = Agent::new(
+        BlockingExecutor {
+            started: started.clone(),
+        },
+        hsm_agent_runtime::TokioRuntime::current().unwrap(),
+    )
     .unwrap();
     drop(events);
     let turn = agent.prompt("review").await.unwrap();

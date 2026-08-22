@@ -1,0 +1,905 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HSM-II Company OS — Agents that earn trust</title>
+<style>
+:root{
+  --ink:#08080A;
+  --ink-2:#101014;
+  --paper:#FAFAF9;
+  --dim:#8B8B93;
+  --dim-2:#5A5A62;
+  --line:rgba(250,250,249,.12);
+  --line-2:rgba(250,250,249,.06);
+  --accent:#C6F53C;
+  --accent-dim:rgba(198,245,60,.14);
+  --warn:#FF6B5A;
+  --warn-dim:rgba(255,107,90,.12);
+  --display:-apple-system,BlinkMacSystemFont,"SF Pro Display","Helvetica Neue",Inter,system-ui,sans-serif;
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace;
+  --ease:cubic-bezier(.16,1,.3,1);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{
+  background:var(--ink);color:var(--paper);
+  font-family:var(--display);
+  -webkit-font-smoothing:antialiased;
+  font-variant-ligatures:none;
+  overflow:hidden;
+}
+
+/* ---------- deck shell ---------- */
+#deck{position:fixed;inset:0}
+.slide{
+  position:absolute;inset:0;
+  display:flex;flex-direction:column;justify-content:center;
+  padding:clamp(28px,5.5vw,96px);
+  padding-bottom:clamp(60px,8vh,110px);
+  opacity:0;visibility:hidden;pointer-events:none;
+  transition:opacity .5s var(--ease),visibility .5s;
+  overflow:hidden;
+}
+.slide.is-active{opacity:1;visibility:visible;pointer-events:auto}
+.inner{width:100%;max-width:1180px;margin:0 auto}
+.inner.wide{max-width:1340px}
+
+.anim{
+  opacity:0;transform:translateY(20px);
+  transition:opacity .75s var(--ease),transform .75s var(--ease);
+  transition-delay:calc(var(--i,0) * 85ms);
+}
+.slide.is-active .anim{opacity:1;transform:none}
+
+/* ---------- type ---------- */
+.eyebrow{
+  font-family:var(--mono);font-size:clamp(10px,.82vw,12.5px);
+  letter-spacing:.22em;text-transform:uppercase;color:var(--dim);
+  margin-bottom:clamp(20px,3vh,40px);display:flex;align-items:center;gap:14px;
+}
+.eyebrow::before{content:"";width:26px;height:1px;background:var(--accent);flex:none}
+h1{
+  font-size:clamp(46px,8.4vw,132px);line-height:.9;letter-spacing:-.045em;
+  font-weight:600;
+}
+h2{
+  font-size:clamp(32px,5.2vw,80px);line-height:1.0;letter-spacing:-.035em;
+  font-weight:600;
+}
+h3{
+  font-size:clamp(21px,2.5vw,38px);line-height:1.12;letter-spacing:-.022em;
+  font-weight:600;
+}
+.lead{
+  font-size:clamp(16px,1.62vw,25px);line-height:1.45;color:var(--dim);
+  letter-spacing:-.011em;max-width:74ch;font-weight:400;
+}
+.lead strong{color:var(--paper);font-weight:600}
+.small{font-size:clamp(13px,1.05vw,16px);line-height:1.55;color:var(--dim)}
+.src{
+  font-family:var(--mono);font-size:clamp(9.5px,.72vw,11px);color:var(--dim-2);
+  letter-spacing:.02em;line-height:1.65;margin-top:clamp(16px,2.6vh,30px);max-width:96ch;
+}
+.hl{color:var(--accent)}
+.mono{font-family:var(--mono)}
+
+/* ---------- title slide ---------- */
+.title-mark{
+  font-family:var(--mono);font-size:clamp(11px,.9vw,13px);letter-spacing:.3em;
+  text-transform:uppercase;color:var(--accent);margin-bottom:clamp(26px,5vh,54px);
+}
+.title-sub{
+  margin-top:clamp(26px,4.4vh,50px);font-size:clamp(17px,1.85vw,29px);
+  line-height:1.35;letter-spacing:-.018em;color:var(--paper);max-width:26ch;font-weight:400;
+}
+.title-foot{
+  position:absolute;left:clamp(28px,5.5vw,96px);right:clamp(28px,5.5vw,96px);
+  bottom:clamp(60px,9vh,110px);
+  display:flex;justify-content:space-between;align-items:flex-end;gap:24px;flex-wrap:wrap;
+  font-family:var(--mono);font-size:clamp(10px,.8vw,12px);letter-spacing:.13em;
+  text-transform:uppercase;color:var(--dim-2);
+  border-top:1px solid var(--line-2);padding-top:18px;
+}
+
+/* ---------- big stat ---------- */
+.megastat{
+  font-size:clamp(88px,19vw,300px);line-height:.82;letter-spacing:-.058em;font-weight:600;
+}
+.statrow{display:flex;gap:clamp(28px,6vw,110px);flex-wrap:wrap;margin-top:clamp(26px,4.5vh,54px)}
+.stat .n{
+  font-size:clamp(40px,6.4vw,96px);line-height:.92;letter-spacing:-.04em;font-weight:600;
+}
+.stat .n.muted{color:var(--dim-2)}
+.stat .l{
+  font-family:var(--mono);font-size:clamp(10px,.8vw,12px);letter-spacing:.14em;
+  text-transform:uppercase;color:var(--dim);margin-top:14px;max-width:22ch;line-height:1.7;
+}
+
+/* ---------- grids ---------- */
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:clamp(18px,2.6vw,44px)}
+.g3{display:grid;grid-template-columns:repeat(3,1fr);gap:clamp(14px,1.8vw,28px)}
+.g4{display:grid;grid-template-columns:repeat(4,1fr);gap:clamp(12px,1.4vw,22px)}
+@media(max-width:900px){.g2,.g3,.g4{grid-template-columns:1fr}}
+
+.card{
+  border:1px solid var(--line);border-radius:3px;
+  padding:clamp(18px,2.1vw,32px);
+  display:flex;flex-direction:column;gap:12px;
+  background:linear-gradient(180deg,rgba(250,250,249,.022),transparent);
+}
+.card .k{
+  font-family:var(--mono);font-size:clamp(9.5px,.75vw,11.5px);letter-spacing:.16em;
+  text-transform:uppercase;color:var(--accent);
+}
+.card .t{font-size:clamp(17px,1.5vw,23px);line-height:1.2;letter-spacing:-.018em;font-weight:600}
+.card .d{font-size:clamp(12.5px,1vw,15.5px);line-height:1.5;color:var(--dim)}
+.card.bad{border-color:rgba(255,107,90,.28)}
+.card.bad .k{color:var(--warn)}
+.card.good{border-color:rgba(198,245,60,.3)}
+
+/* ---------- rows / ledger ---------- */
+.ledger{border-top:1px solid var(--line);margin-top:clamp(20px,3.4vh,40px)}
+.row{
+  display:grid;grid-template-columns:minmax(150px,.85fr) 2fr;
+  gap:clamp(14px,2.4vw,44px);
+  padding:clamp(14px,1.85vh,24px) 0;border-bottom:1px solid var(--line-2);
+  align-items:baseline;
+}
+.row .a{
+  font-family:var(--mono);font-size:clamp(10px,.82vw,12.5px);letter-spacing:.13em;
+  text-transform:uppercase;color:var(--warn);
+}
+.row .b{font-size:clamp(15px,1.42vw,22px);line-height:1.28;letter-spacing:-.016em}
+.row .b span{color:var(--dim)}
+@media(max-width:760px){.row{grid-template-columns:1fr;gap:6px}}
+
+/* ---------- timeline ---------- */
+.timeline{display:grid;grid-template-columns:repeat(4,1fr);gap:0;margin-top:clamp(22px,4vh,48px)}
+.tl{padding:clamp(16px,2vw,28px) clamp(12px,1.5vw,24px) 0;border-top:1px solid var(--line);position:relative}
+.tl::before{
+  content:"";position:absolute;top:-1px;left:0;height:1px;width:0;background:var(--accent);
+  transition:width 1s var(--ease);transition-delay:calc(var(--i,0) * 85ms + 200ms);
+}
+.slide.is-active .tl::before{width:100%}
+.tl .w{
+  font-family:var(--mono);font-size:clamp(10px,.8vw,12px);letter-spacing:.16em;
+  text-transform:uppercase;color:var(--dim);margin-bottom:14px;
+}
+.tl .h{font-size:clamp(16px,1.5vw,24px);line-height:1.22;letter-spacing:-.018em;font-weight:600;margin-bottom:10px}
+.tl .p{font-size:clamp(12px,.98vw,15px);line-height:1.5;color:var(--dim)}
+.tl.hero .w{color:var(--accent)}
+.tl.hero .h{color:var(--accent)}
+@media(max-width:900px){.timeline{grid-template-columns:1fr 1fr}}
+
+/* ---------- benchmark bars ---------- */
+.bench{margin-top:clamp(20px,3.4vh,42px);display:flex;flex-direction:column;gap:clamp(16px,2.6vh,30px)}
+.bm .bl{
+  display:flex;justify-content:space-between;align-items:baseline;margin-bottom:11px;gap:16px;
+  font-family:var(--mono);font-size:clamp(10px,.82vw,12.5px);letter-spacing:.13em;
+  text-transform:uppercase;color:var(--dim);
+}
+.bm .track{position:relative;height:clamp(26px,3.1vw,42px)}
+.bar{
+  position:absolute;top:0;height:100%;width:0;
+  transition:width 1.15s var(--ease);
+  display:flex;align-items:center;
+}
+.slide.is-active .bar{width:var(--w)}
+.bar.base{background:#33333B;z-index:1;box-shadow:1px 0 0 var(--ink);transition-delay:calc(var(--i,0)*85ms + 150ms)}
+.bar.full{background:var(--accent);z-index:0;transition-delay:calc(var(--i,0)*85ms + 380ms)}
+.bar .v{
+  font-family:var(--mono);font-size:clamp(11px,1vw,15px);font-weight:600;letter-spacing:.02em;
+  padding-left:12px;white-space:nowrap;
+}
+.bar.base .v{color:var(--paper)}
+.bar.full .v{color:var(--ink);position:absolute;right:12px;padding:0}
+.legend{
+  display:flex;gap:26px;flex-wrap:wrap;margin-top:clamp(16px,2.4vh,26px);
+  font-family:var(--mono);font-size:clamp(9.5px,.76vw,11.5px);letter-spacing:.13em;
+  text-transform:uppercase;color:var(--dim);
+}
+.legend i{display:inline-block;width:10px;height:10px;margin-right:9px;vertical-align:middle}
+
+/* ---------- table ---------- */
+.tbl{width:100%;border-collapse:collapse;font-size:clamp(11px,.95vw,14.5px)}
+.tbl th,.tbl td{
+  text-align:left;padding:clamp(8px,1.15vh,15px) clamp(8px,.9vw,16px);
+  border-bottom:1px solid var(--line-2);vertical-align:middle;
+}
+.tbl thead th{
+  font-family:var(--mono);font-size:clamp(9px,.72vw,11px);letter-spacing:.13em;
+  text-transform:uppercase;color:var(--dim);border-bottom:1px solid var(--line);font-weight:400;
+}
+.tbl thead th.us{color:var(--accent)}
+.tbl tbody th{font-weight:500;color:var(--paper);letter-spacing:-.008em}
+.tbl td{color:var(--dim);text-align:center}
+.tbl td.us{color:var(--paper);background:rgba(198,245,60,.05)}
+.tbl thead th.us{background:rgba(198,245,60,.05)}
+.yes{color:var(--accent);font-weight:600}
+.no{color:var(--dim-2)}
+.scrollx{overflow-x:auto;-webkit-overflow-scrolling:touch}
+
+/* ---------- pricing ---------- */
+.tier{
+  border:1px solid var(--line);border-radius:3px;padding:clamp(20px,2.3vw,34px);
+  display:flex;flex-direction:column;gap:16px;
+}
+.tier.feat{border-color:var(--accent);background:rgba(198,245,60,.045)}
+.tier .name{
+  font-family:var(--mono);font-size:clamp(10px,.8vw,12px);letter-spacing:.18em;
+  text-transform:uppercase;color:var(--dim);
+}
+.tier.feat .name{color:var(--accent)}
+.tier .price{font-size:clamp(30px,3.6vw,54px);line-height:1;letter-spacing:-.04em;font-weight:600}
+.tier .price small{font-size:.34em;letter-spacing:0;color:var(--dim);font-weight:400}
+.tier ul{list-style:none;display:flex;flex-direction:column;gap:9px}
+.tier li{
+  font-size:clamp(12px,.98vw,15px);color:var(--dim);line-height:1.4;
+  padding-left:16px;position:relative;
+}
+.tier li::before{content:"";position:absolute;left:0;top:.62em;width:5px;height:1px;background:var(--dim-2)}
+
+/* ---------- misc ---------- */
+.pill{
+  display:inline-flex;align-items:center;gap:9px;border:1px solid var(--line);
+  border-radius:999px;padding:7px 15px;
+  font-family:var(--mono);font-size:clamp(9.5px,.75vw,11.5px);letter-spacing:.13em;
+  text-transform:uppercase;color:var(--dim);
+}
+.pill.on{border-color:rgba(198,245,60,.4);color:var(--accent)}
+.dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+.quote{
+  font-size:clamp(23px,3.3vw,52px);line-height:1.14;letter-spacing:-.03em;font-weight:600;
+  max-width:23ch;
+}
+.rule{height:1px;background:var(--line);margin:clamp(20px,3.2vh,38px) 0}
+.kicker{
+  font-size:clamp(17px,1.75vw,27px);line-height:1.32;letter-spacing:-.018em;
+  color:var(--paper);font-weight:500;
+}
+
+/* ---------- chrome ---------- */
+#bar{position:fixed;top:0;left:0;height:2px;background:var(--accent);z-index:60;transition:width .5s var(--ease)}
+#hud{
+  position:fixed;bottom:0;left:0;right:0;z-index:55;
+  display:flex;align-items:center;justify-content:space-between;
+  padding:0 clamp(22px,4vw,40px);height:clamp(46px,6vh,58px);
+  font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--dim-2);pointer-events:none;
+}
+#hud .brand{color:var(--dim-2)}
+#hud .nav{display:flex;align-items:center;gap:10px;pointer-events:auto}
+#hud button{
+  background:none;border:1px solid var(--line);color:var(--dim);
+  width:30px;height:30px;border-radius:2px;cursor:pointer;font-size:13px;line-height:1;
+  display:grid;place-items:center;transition:.18s;font-family:var(--mono);
+}
+#hud button:hover{border-color:var(--accent);color:var(--accent)}
+#count{min-width:58px;text-align:right;color:var(--dim)}
+#count b{color:var(--paper);font-weight:600}
+
+#grid{
+  position:fixed;inset:0;z-index:80;background:rgba(8,8,10,.97);
+  backdrop-filter:blur(18px);
+  padding:clamp(30px,5vw,64px);overflow-y:auto;
+  opacity:0;visibility:hidden;transition:opacity .3s var(--ease),visibility .3s;
+}
+#grid.open{opacity:1;visibility:visible}
+#grid h4{
+  font-family:var(--mono);font-size:11px;letter-spacing:.22em;text-transform:uppercase;
+  color:var(--dim);margin-bottom:28px;font-weight:400;
+}
+#grid .gg{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:2px}
+#grid .gi{
+  border:1px solid var(--line-2);padding:16px 18px;cursor:pointer;transition:.18s;
+  display:flex;flex-direction:column;gap:9px;min-height:88px;justify-content:space-between;
+}
+#grid .gi:hover{border-color:var(--accent);background:rgba(198,245,60,.05)}
+#grid .gi.cur{border-color:var(--accent);background:rgba(198,245,60,.09)}
+#grid .gi .n{font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:var(--dim-2)}
+#grid .gi .t{font-size:14px;line-height:1.25;letter-spacing:-.012em;color:var(--paper)}
+
+/* ---------- print → PDF ---------- */
+@page{size:1600px 900px;margin:0}
+@media print{
+  html,body{overflow:visible;height:auto;background:#08080A}
+  #bar,#hud,#grid{display:none!important}
+  #deck{position:static}
+  .slide{
+    position:relative;inset:auto;width:1600px;height:900px;
+    opacity:1!important;visibility:visible!important;
+    page-break-after:always;break-after:page;
+  }
+  .anim{opacity:1!important;transform:none!important}
+  .slide .bar{width:var(--w)!important}
+  .slide .tl::before{width:100%!important}
+  .title-foot{position:absolute}
+}
+</style>
+</head>
+<body>
+
+<div id="bar"></div>
+<div id="deck">
+
+<!-- 1 ─ TITLE -->
+<section class="slide" data-title="Title">
+  <div class="inner">
+    <div class="title-mark anim" style="--i:0">HSM-II · Company OS</div>
+    <h1 class="anim" style="--i:1">Agents that<br>earn trust.<br><span style="color:var(--dim-2)">Not demand it.</span></h1>
+    <p class="title-sub anim" style="--i:3">The operational layer between AI agents and the companies that deploy them.</p>
+  </div>
+  <div class="title-foot anim" style="--i:5">
+    <span>Seed round · 2026</span>
+    <span>B2B infrastructure · Self-hosted · Model-agnostic</span>
+  </div>
+</section>
+
+<!-- 2 ─ THE WALL -->
+<section class="slide" data-title="The 90-day wall">
+  <div class="inner">
+    <div class="eyebrow anim" style="--i:0">The problem</div>
+    <h2 class="anim" style="--i:1">Every serious AI team hits<br>the same wall at <span class="hl">90 days.</span></h2>
+    <div class="statrow">
+      <div class="stat anim" style="--i:3">
+        <div class="n">62<small style="font-size:.42em;letter-spacing:-.02em">%</small></div>
+        <div class="l">of organizations are experimenting with or piloting AI agents</div>
+      </div>
+      <div class="stat anim" style="--i:4">
+        <div class="n hl">23<small style="font-size:.42em;letter-spacing:-.02em">%</small></div>
+        <div class="l">are actually scaling them</div>
+      </div>
+      <div class="stat anim" style="--i:5">
+        <div class="n muted">8<small style="font-size:.42em;letter-spacing:-.02em">mo</small></div>
+        <div class="l">median prototype → production; fewer than half ever arrive</div>
+      </div>
+    </div>
+    <p class="src anim" style="--i:6">McKinsey &amp; Company, “The State of AI in 2025: Agents, Innovation, and Transformation,” Nov 2025 (n=1,993, 105 countries). Gartner, generative-AI deployment survey, May 2024.</p>
+  </div>
+</section>
+
+<!-- 3 ─ WHAT BREAKS -->
+<section class="slide" data-title="Demo → production gap">
+  <div class="inner wide">
+    <div class="eyebrow anim" style="--i:0">The pattern every investor has already seen</div>
+    <div class="g2">
+      <div class="card good anim" style="--i:1">
+        <div class="k">Month 1</div>
+        <div class="t">It demos beautifully.</div>
+        <div class="d">Clean output. High confidence. Three to six months of build, and the room applauds. The agent goes to production.</div>
+      </div>
+      <div class="card bad anim" style="--i:2">
+        <div class="k">Month 3</div>
+        <div class="t">It gets pulled.</div>
+        <div class="d">Not because the model got worse. Because the operating environment was never built. The team goes back to doing it manually.</div>
+      </div>
+    </div>
+    <div class="ledger">
+      <div class="row anim" style="--i:3"><div class="a">Stale context</div><div class="b">Surfaces resolved issues and deprecated fields <span>— as if current.</span></div></div>
+      <div class="row anim" style="--i:4"><div class="a">No escalation</div><div class="b">Commits payments and customer replies <span>— without ever asking.</span></div></div>
+      <div class="row anim" style="--i:5"><div class="a">No standard</div><div class="b">Every new tool is another adapter sprint <span>— forever.</span></div></div>
+      <div class="row anim" style="--i:6"><div class="a">No audit trail</div><div class="b">Something goes wrong and nobody can reconstruct why <span>— so trust never returns.</span></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- 4 ─ WHY -->
+<section class="slide" data-title="Why it keeps happening">
+  <div class="inner">
+    <div class="eyebrow anim" style="--i:0">Root cause</div>
+    <h2 class="anim" style="--i:1">Agents don’t fail because<br>they’re unintelligent.</h2>
+    <p class="lead anim" style="--i:3;margin-top:28px">They fail because nobody built the operational layer <strong>around</strong> them.</p>
+    <div class="g4" style="margin-top:clamp(26px,4.4vh,52px)">
+      <div class="card anim" style="--i:4"><div class="k">Missing</div><div class="t">Context policy</div><div class="d">Memory grows → quality degrades.</div></div>
+      <div class="card anim" style="--i:5"><div class="k">Missing</div><div class="t">Trust model</div><div class="d">Asks too much, or acts on what it shouldn’t.</div></div>
+      <div class="card anim" style="--i:6"><div class="k">Missing</div><div class="t">Governance log</div><div class="d">Post-incident review is impossible.</div></div>
+      <div class="card anim" style="--i:7"><div class="k">Missing</div><div class="t">Integration standard</div><div class="d">Each new tool is a sprint.</div></div>
+    </div>
+  </div>
+</section>
+
+<!-- 5 ─ THE INSIGHT -->
+<section class="slide" data-title="The insight">
+  <div class="inner">
+    <div class="eyebrow anim" style="--i:0">The unlock</div>
+    <div class="quote anim" style="--i:1">The teams still running agents at month six didn’t build a better agent.</div>
+    <div class="quote anim hl" style="--i:3;margin-top:.35em">They built the OS around the agent.</div>
+    <div class="rule anim" style="--i:5"></div>
+    <p class="kicker anim" style="--i:6">Nobody sells that OS. That is the company.</p>
+  </div>
+</section>
+
+<!-- 6 ─ WHAT IT IS -->
+<section class="slide" data-title="What Company OS is">
+  <div class="inner wide">
+    <div class="eyebrow anim" style="--i:0">The product</div>
+    <h2 class="anim" style="--i:1">Company OS is the substrate<br>between an agent and the<br>company it works for.</h2>
+    <div class="g3" style="margin-top:clamp(26px,4.4vh,50px)">
+      <div class="card anim" style="--i:3">
+        <div class="k">01 — Context governance</div>
+        <div class="t">It sees only what this phase needs.</div>
+        <div class="d">Policy-driven and phase-aware — not similarity search. Role, workflow phase and learned preference decide what reaches the model.</div>
+      </div>
+      <div class="card anim" style="--i:4">
+        <div class="k">02 — Trust accumulation</div>
+        <div class="t">Every override teaches it.</div>
+        <div class="d">Consistent human decisions on identical risk profiles convert an <span class="mono">ask</span> gate into an <span class="mono">auto</span> gate. Autonomy is earned, never configured.</div>
+      </div>
+      <div class="card anim" style="--i:5">
+        <div class="k">03 — Governance provenance</div>
+        <div class="t">Every decision is on the record.</div>
+        <div class="d">An immutable trace of what it saw, what it chose, who approved. Compliance evidence and training signal from one artifact.</div>
+      </div>
+    </div>
+    <p class="kicker anim" style="--i:6;margin-top:34px">Not three features. One job: <span class="hl">earning the right to act.</span></p>
+  </div>
+</section>
+
+<!-- 7 ─ THE STORY -->
+<section class="slide" data-title="Earned autonomy in 8 weeks">
+  <div class="inner wide">
+    <div class="eyebrow anim" style="--i:0">The product in one story · a $50,000 transfer</div>
+    <h3 class="anim" style="--i:1">Watch an agent earn the right to act.</h3>
+    <div class="timeline">
+      <div class="tl anim" style="--i:2">
+        <div class="w">Week 1</div>
+        <div class="h">It asks.</div>
+        <div class="p">Hits the transfer decision, pauses, requests approval. You approve. The decision is logged with its full context.</div>
+      </div>
+      <div class="tl anim" style="--i:3">
+        <div class="w">Week 2</div>
+        <div class="h">It asks again.</div>
+        <div class="p">Same decision type, same risk profile. It pauses again. You approve again. The pattern starts to form.</div>
+      </div>
+      <div class="tl anim hero" style="--i:4">
+        <div class="w">Week 4</div>
+        <div class="h">It stops asking.</div>
+        <div class="p">Not because a check was disabled — because three consistent approvals on an identical profile promoted the gate. The trace proves why.</div>
+      </div>
+      <div class="tl anim" style="--i:5">
+        <div class="w">Week 8</div>
+        <div class="h">26 of 27 autonomous.</div>
+        <div class="p">The one it still asks about is the edge case you have never approved. That is the system working exactly as designed.</div>
+      </div>
+    </div>
+    <p class="kicker anim" style="--i:6;margin-top:34px">That whole sequence ran on <span class="hl">Llama 3.1, locally.</span> No API bill. No data leaving the building.</p>
+  </div>
+</section>
+
+<!-- 8 ─ FLYWHEEL -->
+<section class="slide" data-title="The compounding loop">
+  <div class="inner wide">
+    <div class="eyebrow anim" style="--i:0">Why it gets better instead of worse</div>
+    <div class="g2" style="align-items:center">
+      <div>
+        <h3 class="anim" style="--i:1">Most agent infrastructure is stateless.<br>Every run starts from zero.</h3>
+        <p class="lead anim" style="--i:2;margin-top:22px">Company OS compounds. A quality gate verifies the output, the system distills what worked into a versioned skill, and the next task inherits it.</p>
+        <div class="ledger" style="margin-top:26px">
+          <div class="row anim" style="--i:3;grid-template-columns:minmax(120px,.6fr) 2fr">
+            <div class="a" style="color:var(--dim)">1st review</div>
+            <div class="b">Full context load · 3 approvals · <span>12 minutes</span></div>
+          </div>
+          <div class="row anim" style="--i:4;grid-template-columns:minmax(120px,.6fr) 2fr">
+            <div class="a" style="color:var(--accent)">50th review</div>
+            <div class="b">Pre-loaded context · 0 approvals · <span>4 minutes</span></div>
+          </div>
+        </div>
+        <p class="small anim" style="--i:5;margin-top:22px">The model did not get smarter. The system remembered what worked — and stopped asking about what it already knows.</p>
+      </div>
+      <div class="anim" style="--i:3;display:grid;place-items:center">
+        <svg viewBox="0 0 400 400" style="width:100%;max-width:400px;height:auto" aria-label="Compounding loop: execute, gate, distill, inherit, compound">
+          <circle cx="200" cy="200" r="130" fill="none" stroke="rgba(250,250,249,.10)" stroke-width="1"/>
+          <circle cx="200" cy="200" r="130" fill="none" stroke="var(--accent)" stroke-width="1.5"
+                  stroke-dasharray="14 10" stroke-linecap="round" opacity=".65">
+            <animateTransform attributeName="transform" type="rotate" from="0 200 200" to="360 200 200" dur="26s" repeatCount="indefinite"/>
+          </circle>
+          <circle cx="200" cy="200" r="164" fill="none" stroke="rgba(250,250,249,.05)" stroke-width="1" stroke-dasharray="2 7"/>
+          <g font-family="ui-monospace,SF Mono,Menlo,monospace" font-size="10.5" letter-spacing="1.6" fill="#FAFAF9" text-anchor="middle">
+            <circle cx="200" cy="70"    r="4" fill="var(--accent)"/><text x="200" y="50">EXECUTE</text>
+            <circle cx="323.6" cy="159.8" r="4" fill="var(--accent)"/><text x="336" y="146">GATE</text>
+            <circle cx="276.4" cy="305.2" r="4" fill="var(--accent)"/><text x="292" y="330">DISTILL</text>
+            <circle cx="123.6" cy="305.2" r="4" fill="var(--accent)"/><text x="108" y="330">INHERIT</text>
+            <circle cx="76.4" cy="159.8"  r="4" fill="var(--accent)"/><text x="62" y="146">COMPOUND</text>
+          </g>
+          <text x="200" y="194" text-anchor="middle" font-family="ui-monospace,SF Mono,Menlo,monospace" font-size="9.5" letter-spacing="2.4" fill="#8B8B93">MOAT DEPTH</text>
+          <text x="200" y="228" text-anchor="middle" font-size="30" font-weight="600" letter-spacing="-1" fill="#C6F53C">per task</text>
+        </svg>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 9 ─ PROOF -->
+<section class="slide" data-title="Proof — the benchmark">
+  <div class="inner wide">
+    <div class="eyebrow anim" style="--i:0">Measured, not asserted</div>
+    <h2 class="anim" style="--i:1">Same model. Same tasks.<br>The <span class="hl">only</span> variable is the OS.</h2>
+    <div class="bench">
+      <div class="bm anim" style="--i:3">
+        <div class="bl"><span>Answer accuracy</span><span>+44 pts</span></div>
+        <div class="track">
+          <div class="bar full" style="--w:100%"><span class="v">100%</span></div>
+          <div class="bar base" style="--w:56%"><span class="v">56%</span></div>
+        </div>
+      </div>
+      <div class="bm anim" style="--i:4">
+        <div class="bl"><span>Required fact recall</span><span>+24 pts</span></div>
+        <div class="track">
+          <div class="bar full" style="--w:100%"><span class="v">100%</span></div>
+          <div class="bar base" style="--w:76.3%"><span class="v">76%</span></div>
+        </div>
+      </div>
+      <div class="bm anim" style="--i:5">
+        <div class="bl"><span>Explanation grounding</span><span>+24 pts</span></div>
+        <div class="track">
+          <div class="bar full" style="--w:100%"><span class="v">100%</span></div>
+          <div class="bar base" style="--w:76.3%"><span class="v">76%</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="legend anim" style="--i:6">
+      <span><i style="background:#33333B"></i>Baseline — current-session context only</span>
+      <span><i style="background:var(--accent)"></i>HSM-full — governed by Company OS memory</span>
+    </div>
+    <p class="src anim" style="--i:7">Stigmergic Memory Benchmark (SMB), 25 tasks across cross-session synthesis, belief revision, agent handoff, policy persistence and conflict resolution. Run <span class="mono">hsm-native-eval --variant both</span>; snapshot <span class="mono">runs/hsm_native/report_gpt54_v5.json</span>. Stale-fact suppression 0.92 → 1.00; handoff success 0.96 → 1.00; policy consistency 0.97 → 1.00.</p>
+  </div>
+</section>
+
+<!-- 10 ─ MODEL IS A DIAL -->
+<section class="slide" data-title="The model is a dial">
+  <div class="inner wide">
+    <div class="eyebrow anim" style="--i:0">Why this survives every model cycle</div>
+    <h2 class="anim" style="--i:1">The intelligence lives in the OS.<br>The model is a parameter.</h2>
+    <div class="g3" style="margin-top:clamp(24px,4vh,46px)">
+      <div class="card anim" style="--i:3">
+        <div class="k">Free · local</div>
+        <div class="t">Llama · Qwen · Mistral</div>
+        <div class="d">Full governance, HITL learning, audit trail and a compounding skill library. Zero API cost. Data never leaves the building.</div>
+      </div>
+      <div class="card anim" style="--i:4">
+        <div class="k">Mid-tier</div>
+        <div class="t">Haiku · Groq · GPT-class</div>
+        <div class="d">Everything above, plus LLM-powered distillation. Richer, more generalizable skills per completed task.</div>
+      </div>
+      <div class="card anim" style="--i:5">
+        <div class="k">Frontier</div>
+        <div class="t">Opus · GPT-4o · Gemini</div>
+        <div class="d">Maximum distillation fidelity. Fastest moat accumulation. Inherits everything built during the cheap phase.</div>
+      </div>
+    </div>
+    <div class="rule anim" style="--i:6"></div>
+    <div class="g2">
+      <p class="lead anim" style="--i:7">Start on your own hardware at zero cost. Point one config value at a frontier model when a workflow justifies it — <strong>the entire skill history transfers.</strong></p>
+      <p class="lead anim" style="--i:8">Llama, Qwen, Mistral and their successors improve every 3–6 months. Every improvement is <strong>automatically a product improvement</strong>, at no cost to us or the customer.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 11 ─ MOAT -->
+<section class="slide" data-title="The moat">
+  <div class="inner wide">
+    <div class="eyebrow anim" style="--i:0">Defensibility</div>
+    <h2 class="anim" style="--i:1">Four parts. Only defensible together.</h2>
+    <div class="g4" style="margin-top:clamp(24px,4vh,48px)">
+      <div class="card anim" style="--i:3">
+        <div class="k">01</div>
+        <div class="t">Customer-specific skill data</div>
+        <div class="d">A competitor can copy the technology tomorrow. They cannot copy the skill library inside a live deployment — it cannot be accessed without running that customer’s workload.</div>
+      </div>
+      <div class="card anim" style="--i:4">
+        <div class="k">02</div>
+        <div class="t">Self-improving policy layer</div>
+        <div class="d">Every candidate policy change is scored against a regression gate before it applies. If it would lower quality, it is blocked. Safer and more autonomous over time, with no manual tuning.</div>
+      </div>
+      <div class="card anim" style="--i:5">
+        <div class="k">03</div>
+        <div class="t">Governance as a dual asset</div>
+        <div class="d">One logged decision satisfies the compliance audit <em>and</em> feeds skill synthesis. No competitor has a closed loop between governance logging and skill distillation.</div>
+      </div>
+      <div class="card anim" style="--i:6">
+        <div class="k">04</div>
+        <div class="t">Model-agnostic intelligence</div>
+        <div class="d">Skill library, belief state and governance log live in the OS. Hyperscalers cannot offer this — their accumulated intelligence is locked to their own models.</div>
+      </div>
+    </div>
+    <p class="kicker anim" style="--i:7;margin-top:30px">The loop closes: better skills → cleaner governance data → better policy → higher-quality executions → <span class="hl">better skills.</span></p>
+  </div>
+</section>
+
+<!-- 12 ─ AWS -->
+<section class="slide" data-title="Why not AWS">
+  <div class="inner">
+    <div class="eyebrow anim" style="--i:0">The question you are about to ask</div>
+    <h2 class="anim" style="--i:1">“Why won’t AWS build this<br>in eighteen months?”</h2>
+    <div class="g2" style="margin-top:clamp(26px,4.4vh,52px)">
+      <div class="card anim" style="--i:3">
+        <div class="k">Reason one</div>
+        <div class="t">Hyperscalers sell primitives.</div>
+        <div class="d">They will build agent infrastructure and governance at cloud scale. What they will not build is an <em>opinionated operational model</em> for how trust is earned and how skills compound — that requires prescribing how customers structure their workflows. Those opinions are our product.</div>
+      </div>
+      <div class="card anim" style="--i:4">
+        <div class="k">Reason two</div>
+        <div class="t">Compliance forbids the routing.</div>
+        <div class="d">Many enterprises cannot route sensitive operational workflow data through hyperscaler AI services. An independent layer that runs inside their perimeter, with audit provenance they own, is structurally necessary — not merely competitively convenient.</div>
+      </div>
+    </div>
+    <p class="src anim" style="--i:5">Where competitors are stronger today: LangChain/CrewAI have a larger community and richer composition primitives. Composio has faster time-to-first-integration for the twenty most common SaaS tools. AWS/Azure/GCP hold the enterprise contracts and the compliance certifications.</p>
+  </div>
+</section>
+
+<!-- 13 ─ LANDSCAPE -->
+<section class="slide" data-title="Competitive landscape">
+  <div class="inner wide">
+    <div class="eyebrow anim" style="--i:0">Landscape</div>
+    <div class="scrollx anim" style="--i:1">
+      <table class="tbl">
+        <thead>
+          <tr>
+            <th style="min-width:190px"></th>
+            <th class="us">Company OS</th>
+            <th>LangChain / CrewAI</th>
+            <th>Composio</th>
+            <th>AWS / Azure / GCP</th>
+            <th>Custom build</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><th>Context governance</th><td class="us"><span class="yes">Policy-driven, phase-aware</span></td><td class="no">—</td><td class="no">—</td><td class="no">—</td><td class="no">—</td></tr>
+          <tr><th>Trust accumulation</th><td class="us"><span class="yes">Learns from overrides</span></td><td>Static rules</td><td>Static rules</td><td class="no">—</td><td class="no">—</td></tr>
+          <tr><th>Compounding skill library</th><td class="us"><span class="yes">Every run improves the next</span></td><td class="no">—</td><td class="no">—</td><td class="no">—</td><td class="no">—</td></tr>
+          <tr><th>Governance audit trail</th><td class="us"><span class="yes">Every decision logged</span></td><td class="no">—</td><td class="no">—</td><td>Infra logs only</td><td>Manual</td></tr>
+          <tr><th>Integrations</th><td class="us">Any OpenAPI spec, self-hosted</td><td>Manual per tool</td><td><span class="yes">1,000+ catalog</span></td><td>Own services</td><td>Manual per tool</td></tr>
+          <tr><th>Runs on free local models</th><td class="us"><span class="yes">Full stack</span></td><td>Yes</td><td>Yes</td><td class="no">Cloud-dependent</td><td>Yes</td></tr>
+          <tr><th>Credential model</th><td class="us">Self-hosted, JIT, never retained</td><td>Your problem</td><td>Third-party storage</td><td>Cloud IAM</td><td>Your problem</td></tr>
+          <tr><th>Vendor dependency</th><td class="us"><span class="yes">None — model is config</span></td><td>Framework coupling</td><td>Proprietary catalog</td><td class="no">Full cloud lock-in</td><td>None</td></tr>
+          <tr><th>Agent orchestration</th><td class="us">Bring your own</td><td><span class="yes">Rich ecosystem</span></td><td class="no">—</td><td>Basic</td><td>Full control</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="kicker anim" style="--i:3;margin-top:26px">We are not an agent framework. We are <span class="hl">the layer underneath it.</span> Your existing agents call our APIs.</p>
+  </div>
+</section>
+
+<!-- 14 ─ MARKET -->
+<section class="slide" data-title="Market">
+  <div class="inner wide">
+    <div class="eyebrow anim" style="--i:0">Why now</div>
+    <h2 class="anim" style="--i:1"><span class="hl">40%</span> of enterprise apps will ship a<br>task-specific agent by 2026.<br><span style="color:var(--dim-2)">Fewer than 5% do today.</span></h2>
+    <div class="g3" style="margin-top:clamp(24px,4.2vh,50px)">
+      <div class="card anim" style="--i:3">
+        <div class="k">TAM · AI agents</div>
+        <div class="t">$7.8B <span style="color:var(--dim-2)">→</span> $52.6B</div>
+        <div class="d">By 2030. MarketsandMarkets, 2025.</div>
+      </div>
+      <div class="card anim" style="--i:4">
+        <div class="k">SAM · orchestration &amp; infra</div>
+        <div class="t">$11B <span style="color:var(--dim-2)">→</span> $30B</div>
+        <div class="d">By 2030. MarketsandMarkets, 2025.</div>
+      </div>
+      <div class="card good anim" style="--i:5">
+        <div class="k">Beachhead · bottom-up</div>
+        <div class="t">≈ $54M</div>
+        <div class="d">15,000 Series A–C companies with 3+ agents in production × $3,600 ACV at Team tier. Our own estimate, auditable.</div>
+      </div>
+    </div>
+    <p class="kicker anim" style="--i:6;margin-top:30px">IDC puts agentic AI above 26% of worldwide IT spend by 2029 — a <span class="hl">$1.3 trillion</span> category. We are not building for $1.3T. We are building the substrate every deployment in it will need.</p>
+    <p class="src anim" style="--i:7">Gartner, “40% of Enterprise Apps Will Feature Task-Specific AI Agents by 2026,” Aug 2025. MarketsandMarkets, “AI Agents Market — Global Forecast to 2030,” 2025. IDC, “Agentic AI to Dominate IT Budget Expansion,” 2025.</p>
+  </div>
+</section>
+
+<!-- 15 ─ BUSINESS MODEL -->
+<section class="slide" data-title="Business model">
+  <div class="inner wide">
+    <div class="eyebrow anim" style="--i:0">Business model · usage-based with a platform fee</div>
+    <div class="g3">
+      <div class="tier anim" style="--i:1">
+        <div class="name">Starter</div>
+        <div class="price">$0<small> / mo</small></div>
+        <ul><li>1,000 agent decisions / mo</li><li>5 connectors</li><li>Community support</li></ul>
+      </div>
+      <div class="tier feat anim" style="--i:2">
+        <div class="name">Team</div>
+        <div class="price">$299<small> / mo</small></div>
+        <ul><li>50,000 decisions / mo</li><li>Unlimited connectors</li><li>HITL trust learning</li><li>Email support</li></ul>
+      </div>
+      <div class="tier anim" style="--i:3">
+        <div class="name">Enterprise</div>
+        <div class="price">Custom</div>
+        <ul><li>Unlimited decisions, SLA</li><li>SSO, audit log export</li><li>On-prem deployment</li><li>Dedicated support</li></ul>
+      </div>
+    </div>
+    <div class="rule anim" style="--i:4"></div>
+    <div class="statrow" style="margin-top:0">
+      <div class="stat anim" style="--i:5"><div class="n" style="font-size:clamp(28px,3.6vw,54px)">~$0.001</div><div class="l">cost per decision — DB query + policy evaluation</div></div>
+      <div class="stat anim" style="--i:6"><div class="n hl" style="font-size:clamp(28px,3.6vw,54px)">&gt;90%</div><div class="l">gross margin at scale</div></div>
+      <div class="stat anim" style="--i:7"><div class="n" style="font-size:clamp(28px,3.6vw,54px)">40 → 6</div><div class="l">human approvals per 100 decisions, month 1 → month 12</div></div>
+    </div>
+    <p class="kicker anim" style="--i:8;margin-top:26px">Margin on a month-12 customer beats a month-1 customer <em>without a price increase</em> — the skill library is doing work that used to need a human. Compounding intelligence → migration friction → <span class="hl">NRR above 120%.</span></p>
+  </div>
+</section>
+
+<!-- 16 ─ WHERE WE ARE -->
+<section class="slide" data-title="Where we are">
+  <div class="inner wide">
+    <div class="eyebrow anim" style="--i:0">Status · stated conservatively on purpose</div>
+    <div class="g2" style="align-items:start">
+      <div>
+        <h3 class="anim" style="--i:1">TRL 6 — a working prototype demonstrated in a relevant operational environment.</h3>
+        <p class="lead anim" style="--i:2;margin-top:20px">Live task execution, governance, traceability, memory, evaluation and recovery loops all run today. We are not claiming production SLA evidence or repeatable sector KPIs — those are what this round funds.</p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:26px">
+          <span class="pill on anim" style="--i:3"><i class="dot"></i>One-command spine</span>
+          <span class="pill on anim" style="--i:3"><i class="dot"></i>Persistent task ledger</span>
+          <span class="pill on anim" style="--i:4"><i class="dot"></i>Immutable trace trail</span>
+          <span class="pill on anim" style="--i:4"><i class="dot"></i>HITL approval gates</span>
+          <span class="pill on anim" style="--i:5"><i class="dot"></i>Scored eval harness</span>
+          <span class="pill anim" style="--i:5"><i class="dot"></i>SOC 2 — planned Q4</span>
+          <span class="pill anim" style="--i:6"><i class="dot"></i>Sector KPI pilots — funded by this round</span>
+        </div>
+      </div>
+      <div>
+        <div class="ledger" style="margin-top:0;border-top:none">
+          <div class="row anim" style="--i:3;grid-template-columns:minmax(110px,.5fr) 2fr">
+            <div class="a" style="color:var(--accent)">530K</div><div class="b">lines of production Rust across 16 crates <span>— memory-safe, self-hosted</span></div>
+          </div>
+          <div class="row anim" style="--i:4;grid-template-columns:minmax(110px,.5fr) 2fr">
+            <div class="a" style="color:var(--accent)">221</div><div class="b">PostgreSQL migrations <span>— an operational graph, not a bolted-on vector DB</span></div>
+          </div>
+          <div class="row anim" style="--i:5;grid-template-columns:minmax(110px,.5fr) 2fr">
+            <div class="a" style="color:var(--accent)">847</div><div class="b">API operations ingested from one spec in 3.2s <span>— the universal connector at scale</span></div>
+          </div>
+          <div class="row anim" style="--i:6;grid-template-columns:minmax(110px,.5fr) 2fr">
+            <div class="a" style="color:var(--accent)">3×</div><div class="b">fewer human interruptions within 30 days of HITL learning <span>— internal deployment</span></div>
+          </div>
+          <div class="row anim" style="--i:7;grid-template-columns:minmax(110px,.5fr) 2fr">
+            <div class="a" style="color:var(--accent)">0</div><div class="b">credential leaks across 12,000+ tool executions <span>— JIT resolution, never retained</span></div>
+          </div>
+          <div class="row anim" style="--i:8;grid-template-columns:minmax(110px,.5fr) 2fr">
+            <div class="a" style="color:var(--accent)">3</div><div class="b">design partners in active integration <span>— fintech, devtools, healthcare SaaS</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <p class="src anim" style="--i:9">Engineering metrics measured from the repository. Operational metrics are from internal pre-launch deployment. Cost-efficiency claims are pilot targets, not yet independently evidenced.</p>
+  </div>
+</section>
+
+<!-- 17 ─ ROADMAP -->
+<section class="slide" data-title="Roadmap">
+  <div class="inner wide">
+    <div class="eyebrow anim" style="--i:0">Use of funds</div>
+    <div class="g3" style="margin-top:clamp(10px,2vh,24px)">
+      <div class="card anim" style="--i:1">
+        <div class="k">Q3 2026</div>
+        <div class="t">Public beta</div>
+        <div class="d">Starter + Team tiers live. Full <span class="mono">$ref</span> resolution in the OpenAPI parser. <strong style="color:var(--paper)">Growth:</strong> open-source the context policy engine; monetize HITL learning and workflow state.</div>
+      </div>
+      <div class="card anim" style="--i:2">
+        <div class="k">Q4 2026</div>
+        <div class="t">Enterprise tier</div>
+        <div class="d">SOC 2, SSO, on-prem deployment. Workflow marketplace for pre-built templates. <strong style="color:var(--paper)">Growth:</strong> partner integrations with CrewAI, AutoGen, LangGraph.</div>
+      </div>
+      <div class="card anim" style="--i:3">
+        <div class="k">Q1 2027</div>
+        <div class="t">Multi-agent authority</div>
+        <div class="d">Parent/child workflows with delegated authority. Community context-policy marketplace. <strong style="color:var(--paper)">Growth:</strong> enterprise sales motion targeting $50K+ ACV.</div>
+      </div>
+    </div>
+    <div class="rule anim" style="--i:4"></div>
+    <p class="kicker anim" style="--i:5">First ten enterprise accounts at $50K ACV → <span class="hl">$500K ARR with no volume required.</span> Enterprise expands 3–5× in year two as agent workloads grow — unit economics improve before headcount does.</p>
+  </div>
+</section>
+
+<!-- 18 ─ CLOSE -->
+<section class="slide" data-title="The ask">
+  <div class="inner">
+    <div class="eyebrow anim" style="--i:0">HSM-II · Company OS</div>
+    <h1 class="anim" style="--i:1">Agents that<br>earn trust.</h1>
+    <p class="lead anim" style="--i:3;margin-top:30px;max-width:52ch">Every team building with agents hits the wall within six months. Nobody is solving it at the systems level. <strong>We built the system.</strong></p>
+    <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:clamp(26px,4.4vh,46px)">
+      <span class="pill on anim" style="--i:4"><i class="dot"></i>15-minute technical demo</span>
+      <span class="pill anim" style="--i:5">Spec ingestion → workflow → HITL learning → context governance</span>
+    </div>
+  </div>
+  <div class="title-foot anim" style="--i:6">
+    <span>hsm-ii · company os</span>
+    <span>Seed round · 2026</span>
+  </div>
+</section>
+
+</div>
+
+<div id="hud">
+  <span class="brand">HSM-II Company OS</span>
+  <span class="nav">
+    <button id="prev" title="Previous (←)">←</button>
+    <button id="next" title="Next (→)">→</button>
+    <button id="ov" title="Overview (Esc)">⊞</button>
+    <span id="count"><b>01</b> / 18</span>
+  </span>
+</div>
+
+<div id="grid">
+  <h4>All slides — click to jump · Esc to close</h4>
+  <div class="gg" id="gg"></div>
+</div>
+
+<script>
+(function(){
+  const slides = Array.from(document.querySelectorAll('.slide'));
+  const bar   = document.getElementById('bar');
+  const count = document.getElementById('count');
+  const grid  = document.getElementById('grid');
+  const gg    = document.getElementById('gg');
+  const pad   = n => String(n).padStart(2,'0');
+  let i = 0;
+
+  // build overview
+  slides.forEach((s,n)=>{
+    const el = document.createElement('div');
+    el.className = 'gi';
+    el.innerHTML = '<span class="n">'+pad(n+1)+'</span><span class="t">'+(s.dataset.title||'Slide')+'</span>';
+    el.addEventListener('click', ()=>{ go(n); closeGrid(); });
+    gg.appendChild(el);
+  });
+  const gis = Array.from(gg.children);
+
+  function go(n){
+    n = Math.max(0, Math.min(slides.length-1, n));
+    if (n === i && slides[i].classList.contains('is-active')) return;
+    slides[i].classList.remove('is-active');
+    i = n;
+    // force animation restart on re-entry
+    void slides[i].offsetWidth;
+    slides[i].classList.add('is-active');
+    bar.style.width = ((i+1)/slides.length*100)+'%';
+    count.innerHTML = '<b>'+pad(i+1)+'</b> / '+slides.length;
+    gis.forEach((g,k)=>g.classList.toggle('cur', k===i));
+    if (history.replaceState) history.replaceState(null,'','#'+(i+1));
+  }
+  function openGrid(){ grid.classList.add('open'); }
+  function closeGrid(){ grid.classList.remove('open'); }
+
+  document.getElementById('next').addEventListener('click', ()=>go(i+1));
+  document.getElementById('prev').addEventListener('click', ()=>go(i-1));
+  document.getElementById('ov').addEventListener('click', ()=>grid.classList.contains('open')?closeGrid():openGrid());
+  grid.addEventListener('click', e=>{ if(e.target===grid) closeGrid(); });
+
+  document.addEventListener('keydown', e=>{
+    if (grid.classList.contains('open')) {
+      if (e.key === 'Escape' || e.key === 'g') { closeGrid(); e.preventDefault(); }
+      return;
+    }
+    switch(e.key){
+      case 'ArrowRight': case 'ArrowDown': case ' ': case 'PageDown':
+        go(i+1); e.preventDefault(); break;
+      case 'ArrowLeft': case 'ArrowUp': case 'PageUp':
+        go(i-1); e.preventDefault(); break;
+      case 'Home': go(0); e.preventDefault(); break;
+      case 'End':  go(slides.length-1); e.preventDefault(); break;
+      case 'Escape': case 'g': openGrid(); e.preventDefault(); break;
+      case 'f':
+        if (document.fullscreenElement) document.exitFullscreen();
+        else document.documentElement.requestFullscreen?.();
+        e.preventDefault(); break;
+    }
+  });
+
+  // touch swipe
+  let x0=null, y0=null;
+  document.addEventListener('touchstart', e=>{ x0=e.touches[0].clientX; y0=e.touches[0].clientY; }, {passive:true});
+  document.addEventListener('touchend', e=>{
+    if(x0===null) return;
+    const dx = e.changedTouches[0].clientX - x0;
+    const dy = e.changedTouches[0].clientY - y0;
+    if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy)) go(dx < 0 ? i+1 : i-1);
+    x0=null; y0=null;
+  }, {passive:true});
+
+  const start = parseInt((location.hash||'').replace('#',''),10);
+  go(Number.isFinite(start) && start>0 ? start-1 : 0);
+})();
+</script>
+</body>
+</html>

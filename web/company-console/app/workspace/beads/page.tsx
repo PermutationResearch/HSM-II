@@ -31,19 +31,20 @@ import {
   Tags,
 } from "lucide-react";
 
-import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
+import { readKnownValue } from "@/app/lib/known-value";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { BeadCorrelationPanel } from "@/app/components/workspace/BeadCorrelationEvidence";
 import { BeadsFlowGraph } from "@/app/components/workspace/BeadsFlowGraph";
 import { cn } from "@/app/lib/utils";
+import { isBooleanValue, isNumberValue, isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 
 type JsonCommandResult = {
   ok: boolean;
   command: string;
   duration_ms: number;
   status?: number | null;
-  data?: unknown;
+  data?: JsonValue;
   error?: string;
   stderr?: string;
   raw?: string;
@@ -108,8 +109,6 @@ type BeadsGraphProjection = {
 };
 
 type BeadsGraphNode = BeadsGraphProjection["nodes"][number];
-type BeadsGraphEdge = BeadsGraphProjection["edges"][number];
-
 type BeadsViewerSnapshot = {
   schema: string;
   generated_at: string;
@@ -193,21 +192,21 @@ const BV_PARITY = [
   ["Exports", "JSON, stats, DOT, CSV, Mermaid, SVG, and upstream BV HTML."],
 ] as const;
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+function asRecord<T>(value: T): JsonObject | null {
+  return isRecordValue(value) ? value : null;
 }
 
-function asArray(value: unknown): unknown[] {
+function asArray<T>(value: T): JsonValue[] {
   return Array.isArray(value) ? value : [];
 }
 
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() ? value : undefined;
+function asString<T>(value: T): string | undefined {
+  return isStringValue(value) && value.trim() ? value : undefined;
 }
 
-function asNumber(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim()) {
+function asNumber<T>(value: T): number | undefined {
+  if (isNumberValue(value) && Number.isFinite(value)) return value;
+  if (isStringValue(value) && value.trim()) {
     const parsed = Number(value);
     if (Number.isFinite(parsed)) return parsed;
   }
@@ -220,9 +219,9 @@ function uniqueStrings(values: Array<string | undefined>): string[] {
 
 function attrString(node: BeadsGraphNode, key: string): string | undefined {
   const value = node.attributes?.[key];
-  if (typeof value === "string" && value.trim()) return value.trim();
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  if (typeof value === "boolean") return String(value);
+  if (isStringValue(value) && value.trim()) return value.trim();
+  if (isNumberValue(value) && Number.isFinite(value)) return String(value);
+  if (isBooleanValue(value)) return String(value);
   return undefined;
 }
 
@@ -232,7 +231,7 @@ function attrNumber(node: BeadsGraphNode, key: string): number {
 
 function summaryArray(summary: BeadsGraphProjection["metric_summary"] | undefined, key: string): string[] {
   const value = summary?.[key];
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+  return Array.isArray(value) ? value.filter((item): item is string => isStringValue(item)) : [];
 }
 
 function summaryScalar(summary: BeadsGraphProjection["metric_summary"] | undefined, key: string): string | number | boolean | undefined {
@@ -244,7 +243,7 @@ function command(snapshot: BeadsViewerSnapshot | null, key: string): JsonCommand
   return snapshot?.commands?.[key];
 }
 
-function commandData(snapshot: BeadsViewerSnapshot | null, key: string): unknown {
+function commandData(snapshot: BeadsViewerSnapshot | null, key: string): JsonValue | undefined {
   return command(snapshot, key)?.data;
 }
 
@@ -254,12 +253,12 @@ function commandHealth(result?: JsonCommandResult): "ready" | "blocked" | "missi
 }
 
 function scoreLabel(score?: number): string {
-  return typeof score === "number" ? score.toFixed(3) : "n/a";
+  return isNumberValue(score) ? score.toFixed(3) : "n/a";
 }
 
 function reputationLabel(rep?: ReputationSnapshot): string {
   if (!rep) return "rep n/a";
-  const score = typeof rep.score === "number" ? rep.score.toFixed(2) : "n/a";
+  const score = isNumberValue(rep.score) ? rep.score.toFixed(2) : "n/a";
   return `rep ${score} / ${rep.route}`;
 }
 
@@ -270,7 +269,7 @@ function reputationTone(rep?: ReputationSnapshot): string {
   return "border-emerald-500/30 bg-emerald-500/5 text-emerald-300";
 }
 
-function toBeadRow(value: unknown): BeadRow {
+function toBeadRow<T>(value: T): BeadRow {
   const row = asRecord(value) ?? {};
   return {
     id: asString(row.id ?? row.bead ?? row.bead_id ?? row.task_id),
@@ -280,20 +279,20 @@ function toBeadRow(value: unknown): BeadRow {
     issue_type: asString(row.issue_type ?? row.type),
     parent_id: asString(row.parent_id ?? row.parent ?? row.parent_bead ?? row.epic_id),
     epic: asString(row.epic ?? row.epic_name ?? row.project ?? row.track),
-    labels: asArray(row.labels).filter((label): label is string => typeof label === "string"),
+    labels: asArray(row.labels).filter((label): label is string => isStringValue(label)),
     score: asNumber(row.score ?? row.confidence ?? row.rank),
-    reasons: asArray(row.reasons).filter((reason): reason is string => typeof reason === "string"),
+    reasons: asArray(row.reasons).filter((reason): reason is string => isStringValue(reason)),
     action: asString(row.action ?? row.recommendation),
     claim_command: asString(row.claim_command),
     show_command: asString(row.show_command),
   };
 }
 
-function collectRows(value: unknown, limit = 24): BeadRow[] {
+function collectRows<T>(value: T, limit = 24): BeadRow[] {
   const rows: BeadRow[] = [];
   const seen = new Set<string>();
 
-  function visit(item: unknown) {
+  function visit(item: T | JsonValue) {
     if (!item || rows.length >= limit) return;
     if (Array.isArray(item)) {
       for (const child of item) visit(child);
@@ -362,11 +361,11 @@ function buildAnalytics(rows: BeadRow[]): AnalyticsBucket {
   };
 }
 
-function collectHistoryEvents(value: unknown, limit = 18): HistoryEvent[] {
+function collectHistoryEvents(value: JsonValue | undefined, limit = 18): HistoryEvent[] {
   const events: HistoryEvent[] = [];
   const seen = new Set<string>();
 
-  function visit(item: unknown) {
+  function visit(item: JsonValue | undefined) {
     if (!item || events.length >= limit) return;
     if (Array.isArray(item)) {
       for (const child of item) visit(child);
@@ -423,9 +422,9 @@ function mergeSnapshots(previous: BeadsViewerSnapshot | null, next: BeadsViewerS
     ...previous,
     ...next,
     command_specs: next.command_specs ?? previous.command_specs,
-    commands: { ...(previous.commands ?? {}), ...(next.commands ?? {}) },
+    commands: { ...previous.commands, ...next.commands },
     graph_export: next.graph_export?.projection ? next.graph_export : previous.graph_export ?? next.graph_export,
-    reputation: { ...(previous.reputation ?? {}), ...(next.reputation ?? {}) },
+    reputation: { ...previous.reputation, ...next.reputation },
     reputation_routing: next.reputation_routing ?? previous.reputation_routing,
   };
 }
@@ -527,6 +526,10 @@ const BOARD_STATUSES = [
 
 type BoardStatus = (typeof BOARD_STATUSES)[number][0];
 
+function isBoardStatus<T>(value: T): value is T & BoardStatus {
+  return isStringValue(value) && BOARD_STATUSES.some(([status]) => status === value);
+}
+
 function normalizeBoardStatus(status?: string): BoardStatus {
   const normalized = String(status ?? "").toLowerCase();
   if (normalized.includes("progress") || normalized.includes("claim")) return "in_progress";
@@ -616,7 +619,7 @@ function BeadsKanbanBoard({
 }: {
   rows: BeadRow[];
   busy: boolean;
-  onRun: (payload: Record<string, unknown>) => Promise<void>;
+  onRun: (payload: JsonObject) => Promise<void>;
 }) {
   const [activeId, setActiveId] = useState<string | null>(null);
   const sensors = useSensors(
@@ -625,12 +628,12 @@ function BeadsKanbanBoard({
   );
   const boardRows = useMemo(() => rows.filter((row) => row.id), [rows]);
   const grouped = useMemo(() => {
-    const groups: Record<BoardStatus, BeadRow[]> = {
-      open: [],
-      in_progress: [],
-      blocked: [],
-      closed: [],
-    };
+    const groups = {
+      open: new Array<BeadRow>(),
+      in_progress: new Array<BeadRow>(),
+      blocked: new Array<BeadRow>(),
+      closed: new Array<BeadRow>(),
+    } satisfies Record<BoardStatus, BeadRow[]>;
     for (const row of boardRows) groups[normalizeBoardStatus(row.status)].push(row);
     return groups;
   }, [boardRows]);
@@ -643,8 +646,8 @@ function BeadsKanbanBoard({
   const handleDragEnd = async (event: DragEndEvent) => {
     setActiveId(null);
     const issueId = String(event.active.id);
-    const nextStatus = String(event.over?.id ?? "") as BoardStatus;
-    if (!issueId || !BOARD_STATUSES.some(([status]) => status === nextStatus)) return;
+    const nextStatus = String(event.over?.id ?? "");
+    if (!issueId || !isBoardStatus(nextStatus)) return;
     const row = boardRows.find((item) => item.id === issueId);
     if (!row || normalizeBoardStatus(row.status) === nextStatus) return;
     await onRun({ action: "update", id: issueId, status: nextStatus });
@@ -692,8 +695,8 @@ function JsonPanel({ title, command: result }: { title: string; command?: JsonCo
 
 function nodeLabels(node: BeadsGraphNode): string[] {
   const labels = node.attributes?.labels ?? node.attributes?.label;
-  if (Array.isArray(labels)) return labels.filter((label): label is string => typeof label === "string" && label.trim().length > 0);
-  if (typeof labels === "string") return labels.split(/[,\s]+/).map((label) => label.trim()).filter(Boolean);
+  if (Array.isArray(labels)) return labels.filter((label): label is string => isStringValue(label) && label.trim().length > 0);
+  if (isStringValue(labels)) return labels.split(/[,\s]+/).map((label) => label.trim()).filter(Boolean);
   return [];
 }
 
@@ -706,6 +709,12 @@ const BV_SIZE_METRICS = [
   ["hub_score", "Hub"],
   ["authority_score", "Authority"],
 ] as const;
+
+type SizeMetric = (typeof BV_SIZE_METRICS)[number][0];
+
+function isSizeMetric<T>(value: T): value is T & SizeMetric {
+  return isStringValue(value) && BV_SIZE_METRICS.some(([metric]) => metric === value);
+}
 
 const BV_DETAIL_METRICS = [
   ["pagerank", "PageRank", "Foundational dependency weight"],
@@ -721,9 +730,9 @@ const BV_DETAIL_METRICS = [
 ] as const;
 
 function metricDisplay(value: string | number | boolean | null | undefined): string {
-  if (typeof value === "boolean") return value ? "yes" : "no";
-  if (typeof value === "number" && Number.isFinite(value)) return Number.isInteger(value) ? String(value) : value.toFixed(4);
-  if (typeof value === "string" && value.trim()) return value;
+  if (isBooleanValue(value)) return value ? "yes" : "no";
+  if (isNumberValue(value) && Number.isFinite(value)) return Number.isInteger(value) ? String(value) : value.toFixed(4);
+  if (isStringValue(value) && value.trim()) return value;
   return "0";
 }
 
@@ -844,7 +853,10 @@ function GraphPreview({ projection, stats, loading }: { projection?: BeadsGraphP
         </label>
         <label className="space-y-1 text-[11px] text-muted-foreground">
           <span>Cluster</span>
-          <select className="h-9 w-full rounded-md border border-admin-border bg-background px-2 text-xs text-foreground" value={clusterBy} onChange={(event) => setClusterBy(event.target.value as "topology" | "status" | "label")}>
+          <select className="h-9 w-full rounded-md border border-admin-border bg-background px-2 text-xs text-foreground" value={clusterBy} onChange={(event) => {
+            const value = event.target.value;
+            if (value === "topology" || value === "status" || value === "label") setClusterBy(value);
+          }}>
             <option value="topology">Topology</option>
             <option value="status">Status</option>
             <option value="label">Label</option>
@@ -852,7 +864,7 @@ function GraphPreview({ projection, stats, loading }: { projection?: BeadsGraphP
         </label>
         <label className="space-y-1 text-[11px] text-muted-foreground">
           <span>Size by</span>
-          <select className="h-9 w-full rounded-md border border-admin-border bg-background px-2 text-xs text-foreground" value={sizeMetric} onChange={(event) => setSizeMetric(event.target.value as (typeof BV_SIZE_METRICS)[number][0])}>
+          <select className="h-9 w-full rounded-md border border-admin-border bg-background px-2 text-xs text-foreground" value={sizeMetric} onChange={(event) => { if (isSizeMetric(event.target.value)) setSizeMetric(event.target.value); }}>
             {BV_SIZE_METRICS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select>
         </label>
@@ -1233,7 +1245,7 @@ function BeadsActionPanel({
   rows: BeadRow[];
   busy: boolean;
   result: BeadsActionResult | null;
-  onRun: (payload: Record<string, unknown>) => Promise<void>;
+  onRun: (payload: JsonObject) => Promise<void>;
 }) {
   const firstId = rows.find((row) => row.id)?.id ?? "";
   const [selectedId, setSelectedId] = useState(firstId);
@@ -1434,6 +1446,7 @@ export default function WorkspaceBeadsPage() {
     try {
       const res = await fetch(`/api/beads-viewer?mode=${encodeURIComponent(mode)}`, { cache: "no-store" });
       if (!res.ok) throw new Error(`beads viewer ${res.status}`);
+      // SAFETY: the Beads Viewer GET route owns this snapshot envelope and mergeSnapshots reads only its declared fields.
       const next = (await res.json()) as BeadsViewerSnapshot;
       setSnapshot((prev) => mergeSnapshots(prev, next));
       setLoadedModes((prev) => new Set(prev).add(mode));
@@ -1452,7 +1465,7 @@ export default function WorkspaceBeadsPage() {
     void loadMode("graph", { background: true });
   }, [loadMode]);
 
-  const runBeadsAction = useCallback(async (payload: Record<string, unknown>) => {
+  const runBeadsAction = useCallback(async (payload: JsonObject) => {
     setActionBusy(true);
     setError(null);
     try {
@@ -1461,6 +1474,7 @@ export default function WorkspaceBeadsPage() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify(payload),
       });
+      // SAFETY: the Beads Viewer action route owns this result envelope and the error path reads its declared fields.
       const next = (await res.json()) as BeadsActionResult;
       setActionResult(next);
       if (!res.ok) throw new Error(next.error ?? next.result?.error ?? `beads action ${res.status}`);
@@ -1477,7 +1491,7 @@ export default function WorkspaceBeadsPage() {
   }, [load]);
 
   useEffect(() => {
-    const modeByTab: Partial<Record<TabId, string>> = {
+    const modeByTab = {
       planning: "planning",
       graph: "graph",
       labels: "labels",
@@ -1486,8 +1500,8 @@ export default function WorkspaceBeadsPage() {
       alerts: "planning",
       exports: "graph",
       raw: "full",
-    };
-    const mode = modeByTab[activeTab];
+    } satisfies Partial<Record<TabId, string>>;
+    const mode = readKnownValue(modeByTab, activeTab);
     if (!mode || loadedModes.has(mode)) return;
     void loadMode(mode, { background: true });
   }, [activeTab, loadedModes, loadMode]);

@@ -70,6 +70,20 @@ async fn authorized_prompt_emits_final_provider_message_before_terminal() {
             max_attempts: 1,
             system_prompt: None,
             journal_path: Some(journal_path.clone()),
+            host_model_binding: Some(json!({
+                "schema": "hsm.company_os.host_model_binding.v1",
+                "provider": "openrouter",
+                "model": "fake-model",
+                "source": "company_adopted_fallback",
+                "attestation": {
+                    "authority": "company_os",
+                    "reference": "company_active_model:fake-model"
+                },
+                "fallback_policy": "company_adopted",
+                "fallback_reason": "explicit ACP test fallback",
+                "requested_model": null,
+                "effective_model": "fake-model"
+            })),
         },
         authorization: AcpAuthorization::verified(
             "00000000-0000-0000-0000-000000000001",

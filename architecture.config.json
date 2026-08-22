@@ -1,0 +1,15 @@
+{
+  "coverage": "web/company-console/architecture/coverage.json",
+  "output": "web/company-console/architecture/measured.generated.ts",
+  "sources": [
+    "crates/*/src/**/*.rs",
+    "src/api/**/*.rs",
+    "src/company_os/**/*.rs",
+    "services/*/src/**/*.{ts,mjs,js}",
+    "web/company-console/app/**/*.{ts,tsx}",
+    "web/company-console/architecture/**/*.{ts,tsx}",
+    "web/company-console/ui/src/**/*.{ts,tsx}",
+    "migrations/**/*.sql"
+  ],
+  "ignore": []
+}

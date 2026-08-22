@@ -9,7 +9,7 @@ import {
   type ThemesType,
   type VirtualFileMetrics,
 } from "@pierre/diffs/react";
-import { AlertTriangle, GitBranch, Loader2, MessageSquare, RotateCcw, ShieldCheck, SplitSquareHorizontal } from "lucide-react";
+import { AlertTriangle, GitBranch, Loader2, MessageSquare, RotateCcw, ShieldCheck } from "lucide-react";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
@@ -145,19 +145,19 @@ export function WorkspaceDiffReviewPanel() {
     setReviewMapError(null);
     setReadingDiffError(null);
     setReadinessError(null);
-    const reviewMapRequest = loadLatestReviewMap(scope, controller.signal).catch((error: unknown) => {
+    const reviewMapRequest = loadLatestReviewMap(scope, controller.signal).catch((error: Error | string) => {
       if (!controller.signal.aborted) {
         setReviewMapError(error instanceof Error ? error.message : "Company OS could not load review intelligence.");
       }
       return null;
     });
-    const readinessRequest = loadLatestReviewReadiness(scope, controller.signal).catch((error: unknown) => {
+    const readinessRequest = loadLatestReviewReadiness(scope, controller.signal).catch((error: Error | string) => {
       if (!controller.signal.aborted) {
         setReadinessError(error instanceof Error ? error.message : "Company OS could not load review readiness.");
       }
       return null;
     });
-    const readingDiffRequest = loadLatestReadingDiff(scope, controller.signal).catch((error: unknown) => {
+    const readingDiffRequest = loadLatestReadingDiff(scope, controller.signal).catch((error: Error | string) => {
       if (!controller.signal.aborted) {
         setReadingDiffError(error instanceof Error ? error.message : "Company OS could not load the Reading Diff.");
       }
@@ -192,7 +192,7 @@ export function WorkspaceDiffReviewPanel() {
         setDeliveryError(null);
         setFocusUpdateError(null);
       })
-      .catch((error: unknown) => {
+      .catch((error: Error | string) => {
         if (controller.signal.aborted) return;
         setArtifact(null);
         setReviewMap(null);

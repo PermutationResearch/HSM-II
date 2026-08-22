@@ -1,5 +1,9 @@
 /**
- * Agent-chat ↔ extracted harnesses ↔ Continual Harness ↔ Fil One.
+ * Legacy Agent-chat ↔ extracted harnesses ↔ Continual Harness ↔ Fil One.
+ *
+ * This module is intentionally isolated from canonical Company Console turns.
+ * It may support standalone/eval tooling, but it must never be imported by a
+ * Company request path or receive provider credentials from Next startup.
  *
  * Keeps small-model (Ollama) operator chat on execute-worker while layering:
  * - meta-harness active config → execute-worker prompt merge
@@ -13,6 +17,9 @@ import path from "node:path";
 import { homedir } from "node:os";
 
 import { isThinHarnessModel } from "@/app/lib/agent-chat-server";
+import { asObject } from "@/app/lib/runtime-contract";
+import { isBooleanValue, isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonValue } from "@/app/lib/json-value";
 
 export type ActiveHarnessConfig = {
   candidate_id?: string;
@@ -69,6 +76,38 @@ export type AgentChatObservabilityInsight = {
 const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/$/, "");
 const MAX_OBSERVABILITY_JSONL_BYTES = 512 * 1024;
 
+function parseActiveHarnessConfig(value: JsonValue): ActiveHarnessConfig | null {
+  if (!isRecordValue(value)) return null;
+  return {
+    candidate_id: isStringValue(value.candidate_id) ? value.candidate_id : undefined,
+    prompt_addendum: isStringValue(value.prompt_addendum) ? value.prompt_addendum : undefined,
+    ralph_iterations: isNumberValue(value.ralph_iterations) ? value.ralph_iterations : undefined,
+    risk_level: isStringValue(value.risk_level) ? value.risk_level : undefined,
+    hermes_max_turns: isNumberValue(value.hermes_max_turns) ? value.hermes_max_turns : undefined,
+  };
+}
+
+function parseContinualTurnRecord(value: JsonValue): ContinualTurnRecord | null {
+  if (!isRecordValue(value)) return null;
+  const ts = isStringValue(value.ts) ? value.ts : "";
+  const taskId = isStringValue(value.task_id) ? value.task_id : "";
+  const persona = isStringValue(value.persona) ? value.persona : "";
+  const operatorText = isStringValue(value.operator_text) ? value.operator_text : "";
+  if (!ts || !taskId || !persona || !operatorText) return null;
+  return {
+    ts,
+    task_id: taskId,
+    company_id: isStringValue(value.company_id) ? value.company_id : undefined,
+    persona,
+    operator_text: operatorText,
+    reply: isStringValue(value.reply) ? value.reply : undefined,
+    score: isNumberValue(value.score) ? value.score : undefined,
+    finalized: isBooleanValue(value.finalized) ? value.finalized : undefined,
+    tool_calls: isNumberValue(value.tool_calls) ? value.tool_calls : undefined,
+    ship: isStringValue(value.ship) ? value.ship : undefined,
+  };
+}
+
 export function resolveMetaHarnessDataDir(): string {
   const explicit = (process.env.HSM_META_HARNESS_DATA_DIR ?? "").trim();
   if (explicit) return path.resolve(explicit);
@@ -109,8 +148,8 @@ export async function loadActiveHarnessConfig(): Promise<ActiveHarnessConfig | n
   const activePath = path.join(root, "active_config.json");
   if (await fileExists(activePath)) {
     try {
-      const raw = JSON.parse(await readFile(activePath, "utf8")) as ActiveHarnessConfig;
-      return raw;
+      const raw = parseActiveHarnessConfig(JSON.parse(await readFile(activePath, "utf8")));
+      if (raw) return raw;
     } catch {
       /* fall through */
     }
@@ -127,8 +166,8 @@ export async function loadActiveHarnessConfig(): Promise<ActiveHarnessConfig | n
     for (const id of dirs.slice(0, 5)) {
       const cfgPath = path.join(candidatesDir, id, "harness_config.json");
       if (await fileExists(cfgPath)) {
-        const cfg = JSON.parse(await readFile(cfgPath, "utf8")) as ActiveHarnessConfig;
-        return { ...cfg, candidate_id: id };
+        const cfg = parseActiveHarnessConfig(JSON.parse(await readFile(cfgPath, "utf8")));
+        if (cfg) return { ...cfg, candidate_id: id };
       }
     }
   } catch {
@@ -150,53 +189,68 @@ export async function resolveContinualPromptAddendum(
   return parts.length > 0 ? parts.join("\n\n") : null;
 }
 
-/** Thin operator turns → ReAct (`native_hermes`); substantive work → RLM REPL (OpenRouter/Claude). */
-export function resolveExecuteWorkerBackendForPrompt(prompt: string): "rlm_repl" | "native_hermes" {
+/** Thin operator turns → native worker; substantive work → RLM REPL (OpenRouter/Claude). */
+export function resolveExecuteWorkerBackendForPrompt(prompt: string): "rlm_repl" | "hsm_native_worker" {
   if ((process.env.HSM_AGENT_CHAT_PROVIDER ?? "").trim().toLowerCase() === "ollama") {
-    return "native_hermes";
+    return "hsm_native_worker";
   }
   const t = prompt.trim();
-  if (!t) return "native_hermes";
+  if (!t) return "hsm_native_worker";
   if (
     /what are you capable|what can you do|who are you|your capabilit/i.test(t) ||
     /plan for the week|weekly plan|help me plan|anything else we can plan/i.test(t)
   ) {
-    return "native_hermes";
+    return "hsm_native_worker";
   }
   const lower = t.toLowerCase();
   if (
     t.length < 64 &&
     !/\b(bash|grep|implement|fix|build|company_|repo|workspace|task|deploy)\b/.test(lower)
   ) {
-    return "native_hermes";
+    return "hsm_native_worker";
   }
   return "rlm_repl";
 }
+
+type ExecuteWorkerPayload = {
+  actor: string;
+  skill_slug: string;
+  prompt: string;
+  backend: "rlm_repl" | "hsm_native_worker";
+  worker_lane?: "worker_lite" | "worker_full";
+  ralph_iterations?: number;
+  risk_level?: string;
+  hermes_max_turns?: number;
+};
 
 export function buildExecuteWorkerPayload(params: {
   actor: string;
   skillSlug: string;
   prompt: string;
   activeConfig?: ActiveHarnessConfig | null;
-  /** `rlm_repl` = executor REPL + host tools; `native_hermes` = ReAct agent loop (thin chat). */
-  backend?: "rlm_repl" | "native_hermes";
+  /** `rlm_repl` = executor REPL + host tools; `hsm_native_worker` = native ReAct loop. */
+  backend?: "rlm_repl" | "hsm_native_worker";
   workerLane?: "worker_lite" | "worker_full";
   ralphIterations?: number;
-}): Record<string, unknown> {
-  const body: Record<string, unknown> = {
+}): ExecuteWorkerPayload {
+  const envBackend = process.env.HSM_EXECUTE_WORKER_BACKEND?.trim();
+  const backend =
+    params.backend ||
+    (envBackend === "rlm_repl"
+      ? "rlm_repl"
+      : envBackend === "native_hermes" || envBackend === "hsm_native_worker"
+        ? "hsm_native_worker"
+        : undefined) ||
+    resolveExecuteWorkerBackendForPrompt(params.prompt);
+  const body: ExecuteWorkerPayload = {
     actor: params.actor,
     skill_slug: params.skillSlug,
     prompt: params.prompt,
+    backend,
   };
   if (params.workerLane) {
     body.worker_lane = params.workerLane;
   }
-  const envBackend = process.env.HSM_EXECUTE_WORKER_BACKEND?.trim();
-  const backend =
-    params.backend?.trim() ||
-    (envBackend === "rlm_repl" || envBackend === "native_hermes" ? envBackend : undefined) ||
-    resolveExecuteWorkerBackendForPrompt(params.prompt);
-  body.backend = backend;
   const cfg = params.activeConfig;
   const ralph =
     params.ralphIterations != null && params.ralphIterations > 0
@@ -250,7 +304,15 @@ export async function runAxGateTurn(params: {
     (process.env.OLLAMA_MODEL ?? "").trim() ||
     undefined;
 
-  const body: Record<string, unknown> = {
+  type AxGateRequest = {
+    task_id: string;
+    task: string;
+    provider: string;
+    model?: string;
+    url?: string;
+    api_key?: string;
+  };
+  const body: AxGateRequest = {
     task_id: params.taskId,
     task: params.task,
     provider,
@@ -289,15 +351,16 @@ export async function runAxGateTurn(params: {
       const t = line.trim();
       if (!t) continue;
       try {
-        const ev = JSON.parse(t) as Record<string, unknown>;
+        const ev = asObject(JSON.parse(t));
+        if (!ev) continue;
         if (ev.event_type === "ax_turn_complete" && ev.success === true) {
-          const interaction = ev.interaction as Record<string, unknown> | undefined;
-          if (typeof interaction?.answer === "string") answer = interaction.answer;
-          if (typeof interaction?.confidence === "number") confidence = interaction.confidence;
-          const s = String(interaction?.ship ?? "").toLowerCase();
-          if (s === "block" || s === "approve") ship = s as "approve" | "block";
+          const interaction = asObject(ev.interaction);
+          if (isStringValue(interaction?.answer)) answer = interaction.answer;
+          if (isNumberValue(interaction?.confidence)) confidence = interaction.confidence;
+          const s = isStringValue(interaction?.ship) ? interaction.ship.toLowerCase() : "";
+          if (s === "block" || s === "approve") ship = s;
         }
-        if (typeof ev.message === "string" && ev.message.includes("ship=")) {
+        if (isStringValue(ev.message) && ev.message.includes("ship=")) {
           answer = ev.message;
         }
       } catch {
@@ -350,8 +413,8 @@ async function readRecentContinualTurns(outPath: string, maxTurns = 24): Promise
       .slice(-maxTurns)
       .flatMap((line) => {
         try {
-          const record = JSON.parse(line) as ContinualTurnRecord;
-          return record?.task_id ? [record] : [];
+          const record = parseContinualTurnRecord(JSON.parse(line));
+          return record ? [record] : [];
         } catch {
           return [];
         }
@@ -482,8 +545,8 @@ export async function persistTurnArtifactToFilOne(params: {
       const err = (await readTextCapped(res, 8_000)) || res.statusText;
       return { ok: false, error: err.slice(0, 500) };
     }
-    const json = (await res.json()) as { key?: string };
-    return { ok: true, key: json.key };
+    const json = asObject(await res.json());
+    return { ok: true, key: isStringValue(json?.key) ? json.key : undefined };
   } catch (e) {
     return { ok: false, error: String(e) };
   }

@@ -1,0 +1,196 @@
+{
+  "schema": "hsm.overeasy_experiment.scenarios.v1",
+  "overeasy_release": {
+    "version": "v0.1.9",
+    "asset_url": "https://github.com/modal-labs/overeasy/releases/download/v0.1.9/overeasy-x86_64-unknown-linux-gnu",
+    "sha256": "f6a96793925f470c74663e6445d590313a14b01db8fbb9d85fde2f1538d62aae"
+  },
+  "modal": {
+    "app_name": "hsm-overeasy-experiment",
+    "secret_name": "hsm-overeasy-experiment",
+    "region": "us-east",
+    "sandbox_timeout_seconds": 180
+  },
+  "scenarios": [
+    {
+      "id": "crash-01-checkpointed-file",
+      "category": "crash_recovery",
+      "operation": "checkpoint_resume",
+      "description": "Checkpoint a text edit, replace the sandbox, and recover the exact bytes.",
+      "fixture": "text_edit",
+      "expected_evidence": ["checkpoint_restored", "host_replaced", "result_digest_equal"],
+      "timeout_seconds": 120
+    },
+    {
+      "id": "crash-02-checkpointed-tree",
+      "category": "crash_recovery",
+      "operation": "checkpoint_resume",
+      "description": "Recover nested files, executable mode, and a contained symlink after replacement.",
+      "fixture": "tree_metadata",
+      "expected_evidence": ["checkpoint_restored", "host_replaced", "tree_metadata_equal"],
+      "timeout_seconds": 120
+    },
+    {
+      "id": "crash-03-kill-after-checkpoint",
+      "category": "crash_recovery",
+      "operation": "checkpoint_resume",
+      "description": "Terminate immediately after checkpoint acknowledgement and recover on a new host.",
+      "fixture": "kill_after_checkpoint",
+      "expected_evidence": ["checkpoint_acknowledged", "host_replaced", "result_digest_equal"],
+      "timeout_seconds": 120
+    },
+    {
+      "id": "crash-04-timeout-resume",
+      "category": "crash_recovery",
+      "operation": "checkpoint_resume",
+      "description": "Let the first sandbox time out and resume the session in a replacement sandbox.",
+      "fixture": "sandbox_timeout",
+      "expected_evidence": ["sandbox_timed_out", "host_replaced", "checkpoint_restored"],
+      "timeout_seconds": 180
+    },
+    {
+      "id": "branch-01-sibling-write",
+      "category": "branching_isolation",
+      "operation": "branch_isolation",
+      "description": "Write different content in sibling branches and prove neither observes the other.",
+      "fixture": "sibling_write",
+      "expected_evidence": ["sibling_session_ids_distinct", "mutation_not_visible", "branch_digests_distinct"],
+      "timeout_seconds": 150
+    },
+    {
+      "id": "branch-02-sibling-delete",
+      "category": "branching_isolation",
+      "operation": "branch_isolation",
+      "description": "Delete a base file in one branch while it remains present in its sibling.",
+      "fixture": "sibling_delete",
+      "expected_evidence": ["sibling_session_ids_distinct", "delete_not_visible", "base_unchanged"],
+      "timeout_seconds": 150
+    },
+    {
+      "id": "branch-03-sibling-rename",
+      "category": "branching_isolation",
+      "operation": "branch_isolation",
+      "description": "Rename a file in one branch without changing the sibling namespace.",
+      "fixture": "sibling_rename",
+      "expected_evidence": ["sibling_session_ids_distinct", "rename_not_visible", "base_unchanged"],
+      "timeout_seconds": 150
+    },
+    {
+      "id": "branch-04-four-way-fanout",
+      "category": "branching_isolation",
+      "operation": "branch_isolation",
+      "description": "Fan one checkpoint into four independently mutated sessions.",
+      "fixture": "four_way_fanout",
+      "expected_evidence": ["four_unique_sessions", "four_unique_mutations", "base_unchanged"],
+      "timeout_seconds": 180
+    },
+    {
+      "id": "replay-01-same-checkpoint-twice",
+      "category": "deterministic_replay",
+      "operation": "checkpoint_replay",
+      "description": "Branch the same checkpoint twice and compare complete tree digests.",
+      "fixture": "repeat_checkpoint",
+      "expected_evidence": ["checkpoint_equal", "tree_digest_equal", "session_ids_distinct"],
+      "timeout_seconds": 150
+    },
+    {
+      "id": "replay-02-excludes-later-write",
+      "category": "deterministic_replay",
+      "operation": "checkpoint_replay",
+      "description": "Replay an earlier checkpoint and prove a later write is absent.",
+      "fixture": "exclude_later_write",
+      "expected_evidence": ["earlier_checkpoint_selected", "later_write_absent", "tree_digest_equal"],
+      "timeout_seconds": 150
+    },
+    {
+      "id": "replay-03-binary-content",
+      "category": "deterministic_replay",
+      "operation": "checkpoint_replay",
+      "description": "Replay deterministic binary content including zero bytes.",
+      "fixture": "binary_content",
+      "expected_evidence": ["binary_digest_equal", "size_equal", "session_ids_distinct"],
+      "timeout_seconds": 150
+    },
+    {
+      "id": "replay-04-empty-and-deleted-paths",
+      "category": "deterministic_replay",
+      "operation": "checkpoint_replay",
+      "description": "Replay empty directories and deletion tombstones consistently.",
+      "fixture": "empty_and_deleted",
+      "expected_evidence": ["empty_directory_equal", "deletion_equal", "tree_digest_equal"],
+      "timeout_seconds": 150
+    },
+    {
+      "id": "receipt-01-checkpoint-token",
+      "category": "checkpoint_receipts",
+      "operation": "checkpoint_receipt",
+      "description": "Bind the checkpoint token returned by oe checkpoint to the session and result.",
+      "fixture": "checkpoint_token",
+      "expected_evidence": ["checkpoint_nonempty", "session_bound", "result_digest_bound"],
+      "timeout_seconds": 90
+    },
+    {
+      "id": "receipt-02-release-and-base-binding",
+      "category": "checkpoint_receipts",
+      "operation": "checkpoint_receipt",
+      "description": "Bind the pinned Overeasy binary digest and immutable lower digest to the receipt.",
+      "fixture": "release_base_binding",
+      "expected_evidence": ["binary_digest_bound", "base_digest_bound", "checkpoint_nonempty"],
+      "timeout_seconds": 90
+    },
+    {
+      "id": "receipt-03-two-checkpoints",
+      "category": "checkpoint_receipts",
+      "operation": "checkpoint_receipt",
+      "description": "Create two acknowledged checkpoints and prove each restores its corresponding tree.",
+      "fixture": "two_checkpoints",
+      "expected_evidence": ["checkpoints_distinct", "first_digest_bound", "second_digest_bound"],
+      "timeout_seconds": 120
+    },
+    {
+      "id": "credential-01-artifact-redaction",
+      "category": "credential_isolation",
+      "operation": "credential_boundary",
+      "description": "Scan structured evidence and process output for configured secret values.",
+      "fixture": "artifact_redaction",
+      "expected_evidence": ["no_secret_in_stdout", "no_secret_in_stderr", "no_secret_in_artifacts"],
+      "timeout_seconds": 90
+    },
+    {
+      "id": "credential-02-workspace-exclusion",
+      "category": "credential_isolation",
+      "operation": "credential_boundary",
+      "description": "Prove credential environment values are not materialized into the mounted workspace.",
+      "fixture": "workspace_exclusion",
+      "expected_evidence": ["no_secret_in_workspace", "base_has_no_secrets", "result_has_no_secrets"],
+      "timeout_seconds": 90
+    },
+    {
+      "id": "credential-03-environment-allowlist",
+      "category": "credential_isolation",
+      "operation": "credential_boundary",
+      "description": "Prove the sandbox receives only the Overeasy storage variables and experiment markers.",
+      "fixture": "environment_allowlist",
+      "expected_evidence": ["environment_allowlisted", "no_company_os_token", "no_vcs_broker_capability"],
+      "timeout_seconds": 90
+    },
+    {
+      "id": "publication-01-no-production-mount",
+      "category": "broker_only_publication",
+      "operation": "publication_boundary",
+      "description": "Prove the remote worker has no production workspace or VCS broker socket mounted.",
+      "fixture": "no_production_mount",
+      "expected_evidence": ["production_workspace_absent", "broker_socket_absent", "publication_not_attempted"],
+      "timeout_seconds": 90
+    },
+    {
+      "id": "publication-02-candidate-only",
+      "category": "broker_only_publication",
+      "operation": "publication_boundary",
+      "description": "Return a content-addressed candidate artifact without applying it to a governed workspace.",
+      "fixture": "candidate_only",
+      "expected_evidence": ["candidate_artifact_created", "broker_handoff_only", "publication_not_attempted"],
+      "timeout_seconds": 90
+    }
+  ]
+}

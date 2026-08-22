@@ -56,6 +56,7 @@ use hsm_agent_core::{
     AgentError, AgentEvent, AgentEventKind, EventSink, Prompt, TurnCancellation, TurnExecutor,
 };
 use hsm_agent_runtime::{RuntimeSession, RuntimeSurface, RuntimeTerminal};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -70,8 +71,8 @@ use super::coding_worker_adapter::{
 };
 use super::execution_log;
 use super::rlm_repl::RlmWorkerRun;
-use super::work_package_governance::{redact_text, redact_value};
 use super::vendor_cli_lane::VendorProvider;
+use super::work_package_governance::{redact_text, redact_value};
 use super::worker_kill_switch::WorkerKillSwitches;
 use super::worker_lane::WorkerLane;
 use crate::tools::agent_channel_tool::AttestedAgentPrincipal;
@@ -86,6 +87,7 @@ const MAX_TTL_MS: u64 = 3_600_000;
 const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// Operator-visible stderr tail kept for diagnostics (redacted).
 const STDERR_TAIL_BYTES: usize = 8 * 1024;
+const MAX_VENDOR_MCP_EVIDENCE_BYTES: u64 = 1024 * 1024;
 
 fn asupersync_runtime_requested() -> bool {
     std::env::var("HSM_ASUPERSYNC_RUNTIME")
@@ -191,6 +193,8 @@ const VENDOR_VARS: LaneVars = LaneVars {
 #[derive(Clone)]
 struct VendorLaneConfig {
     provider: VendorProvider,
+    /// Immutable host-selected model binding copied into the shim manifest.
+    host_model_binding: Option<Value>,
     /// Copy-on-write clone the run operates on. Read-only to the CLI.
     clone_root: PathBuf,
     /// The run's only writable tree (HOME, temp), outside the clone.
@@ -215,6 +219,7 @@ impl std::fmt::Debug for VendorLaneConfig {
             .collect();
         f.debug_struct("VendorLaneConfig")
             .field("provider", &self.provider)
+            .field("host_model_binding", &self.host_model_binding)
             .field("clone_root", &self.clone_root)
             .field("scratch_root", &self.scratch_root)
             .field("exec_paths", &self.exec_paths)
@@ -235,6 +240,11 @@ pub(crate) struct LaneConfig {
     vars: LaneVars,
     /// Kill-switch adapter name this run registers under.
     adapter: String,
+    /// Immutable host/company model authority copied into the worker manifest.
+    /// This is present on both the hardened and vendor lanes; keeping it on the
+    /// lane rather than deriving it from ambient process configuration makes
+    /// the child-side admission contract identical for every backend.
+    host_model_binding: Option<Value>,
     /// `Some` only on the vendor tier.
     vendor: Option<VendorLaneConfig>,
 }
@@ -245,6 +255,7 @@ impl LaneConfig {
         Self {
             vars: HARDENED_VARS,
             adapter: CODING_WORKER_ADAPTER.to_string(),
+            host_model_binding: None,
             vendor: None,
         }
     }
@@ -252,6 +263,7 @@ impl LaneConfig {
     /// A vendor-CLI lane driving one provider.
     pub(crate) fn vendor(
         provider: VendorProvider,
+        host_model_binding: Option<Value>,
         clone_root: PathBuf,
         scratch_root: PathBuf,
         exec_paths: Vec<PathBuf>,
@@ -261,14 +273,44 @@ impl LaneConfig {
         Self {
             vars: VENDOR_VARS,
             adapter: provider.adapter_name(),
+            host_model_binding: host_model_binding.clone(),
             vendor: Some(VendorLaneConfig {
                 provider,
+                host_model_binding,
                 clone_root,
                 scratch_root,
                 exec_paths,
                 read_paths,
                 injected_env,
             }),
+        }
+    }
+
+    /// Attach the already-admitted immutable authority to this lane.  The
+    /// value is copied verbatim into the child manifest; no model is inferred
+    /// from provider names or ambient environment variables here.
+    pub(crate) fn with_host_model_binding(mut self, binding: Option<Value>) -> Self {
+        self.host_model_binding = binding;
+        self
+    }
+
+    fn effective_host_model_binding(&self) -> Option<Value> {
+        self.host_model_binding.clone().or_else(|| {
+            self.vendor
+                .as_ref()
+                .and_then(|vendor| vendor.host_model_binding.clone())
+        })
+    }
+
+    /// Add lane metadata to the worker manifest.  This helper is deliberately
+    /// shared by hardened and vendor lanes so a new lane cannot accidentally
+    /// omit host authority from its child admission frame.
+    fn attach_manifest_metadata(&self, manifest: &mut Value) {
+        if let Some(binding) = self.effective_host_model_binding() {
+            manifest["host_model_binding"] = binding;
+        }
+        if let Some(provider) = self.manifest_provider() {
+            manifest["provider"] = provider;
         }
     }
 
@@ -593,7 +635,10 @@ pub(super) fn sandboxed_worker_command(
                 let mut canonical_execs = BTreeSet::new();
                 for path in exec_paths {
                     let resolved = path.canonicalize().map_err(|error| {
-                        format!("{tier} sandbox exec path {} is invalid: {error}", path.display())
+                        format!(
+                            "{tier} sandbox exec path {} is invalid: {error}",
+                            path.display()
+                        )
                     })?;
                     traversal_paths.extend(resolved.ancestors().skip(1).map(Path::to_path_buf));
                     canonical_execs.insert(resolved);
@@ -602,7 +647,10 @@ pub(super) fn sandboxed_worker_command(
                 let mut read_rules = String::new();
                 for path in read_paths {
                     let resolved = path.canonicalize().map_err(|error| {
-                        format!("{tier} sandbox read path {} is invalid: {error}", path.display())
+                        format!(
+                            "{tier} sandbox read path {} is invalid: {error}",
+                            path.display()
+                        )
                     })?;
                     traversal_paths.extend(resolved.ancestors().skip(1).map(Path::to_path_buf));
                     read_rules.push_str(&format!(
@@ -623,7 +671,12 @@ pub(super) fn sandboxed_worker_command(
                 );
                 let extra_exec_rules = canonical_execs
                     .iter()
-                    .map(|path| Ok(format!(" (literal \"{}\")", escape_macos_sandbox_path(path)?)))
+                    .map(|path| {
+                        Ok(format!(
+                            " (literal \"{}\")",
+                            escape_macos_sandbox_path(path)?
+                        ))
+                    })
                     .collect::<Result<Vec<_>, String>>()?
                     .join("");
                 (write_rules, extra_exec_rules, "(allow network*)")
@@ -679,7 +732,10 @@ pub(super) fn sandboxed_worker_command(
                 let mut canonical_execs = BTreeSet::new();
                 for path in exec_paths {
                     let resolved = path.canonicalize().map_err(|error| {
-                        format!("{tier} sandbox exec path {} is invalid: {error}", path.display())
+                        format!(
+                            "{tier} sandbox exec path {} is invalid: {error}",
+                            path.display()
+                        )
                     })?;
                     traversal_paths.extend(resolved.ancestors().skip(1).map(Path::to_path_buf));
                     canonical_execs.insert(resolved);
@@ -688,7 +744,10 @@ pub(super) fn sandboxed_worker_command(
                 let mut read_rules = String::new();
                 for path in read_paths {
                     let resolved = path.canonicalize().map_err(|error| {
-                        format!("{tier} sandbox read path {} is invalid: {error}", path.display())
+                        format!(
+                            "{tier} sandbox read path {} is invalid: {error}",
+                            path.display()
+                        )
                     })?;
                     traversal_paths.extend(resolved.ancestors().skip(1).map(Path::to_path_buf));
                     read_rules.push_str(&format!(
@@ -712,7 +771,12 @@ pub(super) fn sandboxed_worker_command(
                 );
                 let extra_exec_rules = canonical_execs
                     .iter()
-                    .map(|path| Ok(format!(" (literal \"{}\")", escape_macos_sandbox_path(path)?)))
+                    .map(|path| {
+                        Ok(format!(
+                            " (literal \"{}\")",
+                            escape_macos_sandbox_path(path)?
+                        ))
+                    })
                     .collect::<Result<Vec<_>, String>>()?
                     .join("");
                 (write_rules, extra_exec_rules, "(allow network*)")
@@ -955,6 +1019,16 @@ fn project_worker_frame(frame: &WorkerFrame, events: &EventSink) -> Result<(), A
     emitted.map_err(|error| AgentError::Turn(error.to_string()))
 }
 
+fn validate_provider_model_observation(
+    binding: &super::host_model_binding::HostModelBinding,
+    frame: &WorkerFrame,
+) -> Result<(), String> {
+    match frame {
+        WorkerFrame::ModelObserved { model } => binding.validate_observed_model(model),
+        _ => Ok(()),
+    }
+}
+
 #[async_trait::async_trait]
 impl ToolReentry for BridgeReentry {
     async fn reenter(
@@ -1033,6 +1107,171 @@ struct WorkerHandshake {
     #[serde(rename = "type")]
     kind: String,
     run_token: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct VendorMcpToolEvidence {
+    tool: String,
+    source: String,
+    success: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct VendorMcpEvidence {
+    schema: String,
+    company_id: Uuid,
+    task_id: Uuid,
+    run_id: Uuid,
+    attempt_id: Uuid,
+    mcp_tool: String,
+    status: String,
+    execution_id: String,
+    #[serde(default)]
+    tool_results: Vec<VendorMcpToolEvidence>,
+    #[serde(default)]
+    sandbox: Value,
+    #[serde(default)]
+    terminal: Value,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ingest_vendor_mcp_evidence(
+    pool: &PgPool,
+    evidence_path: &Path,
+    identity: &FrameIdentity,
+    dispatch_generation: Uuid,
+    actor: &str,
+    adapter: &str,
+    events: &EventSink,
+) -> Result<(i32, i32), String> {
+    let metadata = std::fs::symlink_metadata(evidence_path)
+        .map_err(|error| format!("vendor MCP evidence is unavailable: {error}"))?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err("vendor MCP evidence must be a regular non-symlink file".to_string());
+    }
+    if metadata.len() > MAX_VENDOR_MCP_EVIDENCE_BYTES {
+        return Err(format!(
+            "vendor MCP evidence exceeds {MAX_VENDOR_MCP_EVIDENCE_BYTES} bytes"
+        ));
+    }
+    let encoded = std::fs::read_to_string(evidence_path)
+        .map_err(|error| format!("vendor MCP evidence read failed: {error}"))?;
+    let mut seen = std::collections::HashSet::new();
+    let mut executed = 0_i32;
+    let mut successful = 0_i32;
+    for (index, line) in encoded.lines().enumerate() {
+        if index >= 512 {
+            return Err("vendor MCP evidence contains more than 512 records".to_string());
+        }
+        if line.len() > 256 * 1024 {
+            return Err("vendor MCP evidence record exceeds 256 KiB".to_string());
+        }
+        let record: VendorMcpEvidence = serde_json::from_str(line)
+            .map_err(|error| format!("vendor MCP evidence record is invalid: {error}"))?;
+        if record.schema != "hsm.vendor_mcp_evidence.v1"
+            || record.company_id != identity.company_id
+            || Some(record.task_id) != identity.task_id
+            || record.run_id != identity.run_id
+            || record.attempt_id != identity.attempt_id
+        {
+            return Err("vendor MCP evidence identity mismatch".to_string());
+        }
+        if !matches!(record.mcp_tool.as_str(), "execute" | "resume")
+            || !matches!(
+                record.status.as_str(),
+                "success" | "error" | "waiting_for_interaction"
+            )
+        {
+            return Err("vendor MCP evidence lifecycle value is unsupported".to_string());
+        }
+        if record.execution_id.is_empty()
+            || record.execution_id.len() > 128
+            || !record
+                .execution_id
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || ".:_-".contains(character))
+            || !seen.insert((record.mcp_tool.clone(), record.execution_id.clone()))
+            || record.tool_results.len() > 256
+            || record.tool_results.iter().any(|result| {
+                result.tool.trim().is_empty()
+                    || result.tool.len() > 256
+                    || result.source.trim().is_empty()
+                    || result.source.len() > 256
+            })
+        {
+            return Err(
+                "vendor MCP evidence record failed bounds or uniqueness checks".to_string(),
+            );
+        }
+
+        let call_id = format!("mcp:{}:{}", record.mcp_tool, record.execution_id);
+        let tool_results = record
+            .tool_results
+            .iter()
+            .map(|result| {
+                json!({
+                    "tool": result.tool,
+                    "source": result.source,
+                    "success": result.success,
+                })
+            })
+            .collect::<Vec<_>>();
+        let receipt = json!({
+            "backend": adapter,
+            "run_id": identity.run_id,
+            "attempt_id": identity.attempt_id,
+            "dispatch_generation": dispatch_generation,
+            "tool_call_id": call_id,
+            "tool": format!("executor_mcp:{}", record.mcp_tool),
+            "status": record.status,
+            "execution_id": record.execution_id,
+            "tool_results": tool_results,
+            "sandbox": redact_value(&record.sandbox),
+            "terminal": redact_value(&record.terminal),
+        });
+        execution_log::append_for_running_dispatch(
+            pool,
+            identity.run_id,
+            record.task_id,
+            identity.company_id,
+            dispatch_generation,
+            "vendor_mcp_tool",
+            actor,
+            receipt,
+        )
+        .await
+        .map_err(|error| format!("vendor MCP receipt persistence failed: {error}"))?;
+        events
+            .emit(
+                AgentEventKind::ToolCall,
+                json!({
+                    "call_id": call_id,
+                    "tool_name": format!("executor_mcp:{}", record.mcp_tool),
+                    "input": {"execution_id": record.execution_id},
+                    "run_id": identity.run_id,
+                    "attempt_id": identity.attempt_id,
+                }),
+            )
+            .map_err(|error| format!("vendor MCP tool-call event failed: {error}"))?;
+        events
+            .emit(
+                AgentEventKind::ToolResult,
+                json!({
+                    "call_id": call_id,
+                    "tool_name": format!("executor_mcp:{}", record.mcp_tool),
+                    "status": record.status,
+                    "output": {"tool_results": tool_results},
+                    "run_id": identity.run_id,
+                    "attempt_id": identity.attempt_id,
+                }),
+            )
+            .map_err(|error| format!("vendor MCP tool-result event failed: {error}"))?;
+        executed += 1;
+        if record.status == "success" {
+            successful += 1;
+        }
+    }
+    Ok((executed, successful))
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -1143,6 +1382,104 @@ async fn resolve_completed_workspace(
     )
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct BranchWorkspaceEvidence {
+    task_id: Uuid,
+    run_id: Uuid,
+    agent_id: String,
+    state: String,
+    content_digest: String,
+    clone_device: i64,
+    clone_inode: i64,
+}
+
+fn is_governed_branch_workspace_slug(slug: &str) -> bool {
+    slug.strip_prefix("workspace-").is_some_and(|hex| {
+        hex.len() == 32
+            && hex
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
+/// Resolve the exact governed CoW workspace declared by a fork branch. The
+/// clone ledger is the authority: a path that merely happens to have the right
+/// basename is not sufficient, and a clone in reconciliation/teardown state is
+/// never handed to a worker.
+pub(crate) async fn resolve_branch_workspace(
+    pool: &PgPool,
+    company_id: Uuid,
+    task_id: Uuid,
+    run_id: Uuid,
+    actor: &str,
+    workspace_slug: &str,
+) -> Result<PathBuf, String> {
+    if !is_governed_branch_workspace_slug(workspace_slug) {
+        return Err("fork branch workspace slug is not a governed workspace slug".to_string());
+    }
+    // Clone evidence is tenant-scoped.  The worker may call this helper after
+    // the admission transaction has committed, so install a fresh signed
+    // tenant context instead of relying on a pooled connection's prior state.
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| format!("fork branch workspace tenant transaction failed: {error}"))?;
+    let evidence = sqlx::query_as::<_, BranchWorkspaceEvidence>(
+        r#"SELECT task_id, run_id, agent_id, state, content_digest,
+                  clone_device, clone_inode
+             FROM company_vcs_broker_workspace_clones
+            WHERE company_id=$1 AND clone_workspace_slug=$2"#,
+    )
+    .bind(company_id)
+    .bind(workspace_slug)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| format!("fork branch workspace evidence lookup failed: {error}"))?
+    .ok_or_else(|| "fork branch workspace clone evidence is missing".to_string())?;
+    tx.commit().await.map_err(|error| {
+        format!("fork branch workspace tenant transaction commit failed: {error}")
+    })?;
+    if evidence.task_id != task_id
+        || evidence.run_id != run_id
+        || evidence.agent_id != actor
+        || evidence.state != "created"
+    {
+        return Err("fork branch workspace clone identity is not bound to this run".to_string());
+    }
+    let published_parent = std::env::var("HSM_CODING_WORKER_PUBLICATION_ROOT")
+        .map(PathBuf::from)
+        .map_err(|_| {
+            "HSM_CODING_WORKER_PUBLICATION_ROOT is required; shared-root fallback is forbidden"
+                .to_string()
+        })?;
+    if !published_parent.is_absolute() {
+        return Err("fork branch publication root must be absolute".to_string());
+    }
+    let published_parent = published_parent
+        .canonicalize()
+        .map_err(|error| format!("fork branch publication root is unavailable: {error}"))?;
+    let workspace_root = published_parent.join(workspace_slug);
+    if workspace_root.parent() != Some(published_parent.as_path()) {
+        return Err("fork branch workspace escaped its publication parent".to_string());
+    }
+    let expected_device = u64::try_from(evidence.clone_device)
+        .map_err(|_| "fork branch workspace device is invalid".to_string())?;
+    let expected_inode = u64::try_from(evidence.clone_inode)
+        .map_err(|_| "fork branch workspace inode is invalid".to_string())?;
+    super::vcs_broker::verify_broker_publication_artifact(
+        &workspace_root,
+        expected_device,
+        expected_inode,
+        &evidence.content_digest,
+    )?;
+    let canonical_root = workspace_root
+        .canonicalize()
+        .map_err(|error| format!("fork branch workspace is invalid: {error}"))?;
+    if canonical_root.parent() != Some(published_parent.as_path()) {
+        return Err("fork branch workspace escaped its publication parent".to_string());
+    }
+    Ok(canonical_root)
+}
+
 /// Provisions the writable copy-on-write clone a vendor CLI run mutates.
 ///
 /// Goes through the governed broker vault rather than copying by hand, so the
@@ -1196,7 +1533,10 @@ pub(super) fn clone_workspace_for_vendor_run(
 }
 
 #[cfg(not(unix))]
-fn clone_workspace_for_vendor_run(_workspace_root: &Path, _run_id: Uuid) -> Result<PathBuf, String> {
+fn clone_workspace_for_vendor_run(
+    _workspace_root: &Path,
+    _run_id: Uuid,
+) -> Result<PathBuf, String> {
     Err("vendor CLI workspace cloning requires a Unix host".to_string())
 }
 
@@ -1214,6 +1554,7 @@ pub(crate) async fn run_execute_worker_coding(
     channel_principal: Option<&AttestedAgentPrincipal>,
     prompt_for_actor: &str,
     worker_lane: WorkerLane,
+    host_model_binding: Option<Value>,
 ) -> RlmWorkerRun {
     let workspace_root =
         match resolve_completed_workspace(pool, company_id, task_id, run_id, actor).await {
@@ -1236,7 +1577,40 @@ pub(crate) async fn run_execute_worker_coding(
         prompt_for_actor,
         workspace_root.to_string_lossy().into_owned(),
         worker_lane,
-        LaneConfig::hardened(),
+        LaneConfig::hardened().with_host_model_binding(host_model_binding),
+    )
+    .await
+}
+
+/// Same hardened coding-worker lane, but consuming a branch's already
+/// materialized governed CoW workspace. The caller has verified the clone
+/// ledger identity; this function never falls back to the process cwd.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_execute_worker_coding_in_branch_workspace(
+    pool: &PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    run_id: Uuid,
+    dispatch_generation: Uuid,
+    actor: &str,
+    channel_principal: Option<&AttestedAgentPrincipal>,
+    prompt_for_actor: &str,
+    worker_lane: WorkerLane,
+    host_model_binding: Option<Value>,
+    workspace_root: PathBuf,
+) -> RlmWorkerRun {
+    run_execute_worker_coding_in_workspace(
+        pool,
+        task_id,
+        company_id,
+        run_id,
+        dispatch_generation,
+        actor,
+        channel_principal.cloned(),
+        prompt_for_actor,
+        workspace_root.to_string_lossy().into_owned(),
+        worker_lane,
+        LaneConfig::hardened().with_host_model_binding(host_model_binding),
     )
     .await
 }
@@ -1263,6 +1637,75 @@ pub(crate) async fn run_execute_worker_vendor_cli(
     prompt_for_actor: &str,
     worker_lane: WorkerLane,
     provider_name: &str,
+    host_model_binding: Option<Value>,
+) -> RlmWorkerRun {
+    run_execute_worker_vendor_cli_with_workspace(
+        pool,
+        task_id,
+        company_id,
+        run_id,
+        dispatch_generation,
+        actor,
+        channel_principal,
+        prompt_for_actor,
+        worker_lane,
+        provider_name,
+        host_model_binding,
+        None,
+    )
+    .await
+}
+
+/// Vendor lane variant for a prepared fork branch. The branch workspace is
+/// already a governed CoW clone; the vendor lane may create its own disposable
+/// per-run clone from that exact root, but it never derives a workspace from the
+/// run id or falls back to the repository cwd.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_execute_worker_vendor_cli_in_branch_workspace(
+    pool: &PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    run_id: Uuid,
+    dispatch_generation: Uuid,
+    actor: &str,
+    channel_principal: Option<&AttestedAgentPrincipal>,
+    prompt_for_actor: &str,
+    worker_lane: WorkerLane,
+    provider_name: &str,
+    host_model_binding: Option<Value>,
+    workspace_root: PathBuf,
+) -> RlmWorkerRun {
+    run_execute_worker_vendor_cli_with_workspace(
+        pool,
+        task_id,
+        company_id,
+        run_id,
+        dispatch_generation,
+        actor,
+        channel_principal,
+        prompt_for_actor,
+        worker_lane,
+        provider_name,
+        host_model_binding,
+        Some(workspace_root),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_execute_worker_vendor_cli_with_workspace(
+    pool: &PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    run_id: Uuid,
+    dispatch_generation: Uuid,
+    actor: &str,
+    channel_principal: Option<&AttestedAgentPrincipal>,
+    prompt_for_actor: &str,
+    worker_lane: WorkerLane,
+    provider_name: &str,
+    host_model_binding: Option<Value>,
+    workspace_override: Option<PathBuf>,
 ) -> RlmWorkerRun {
     let provider = match VendorProvider::parse(provider_name) {
         Ok(provider) => provider,
@@ -1274,6 +1717,56 @@ pub(crate) async fn run_execute_worker_vendor_cli(
         }
     };
     let label = provider.adapter_name();
+    let Some(binding_value) = host_model_binding.as_ref() else {
+        return error_run(
+            format!("{label}: host model binding is missing\n"),
+            "Vendor CLI execution requires an authenticated host model binding.",
+        );
+    };
+    let binding: super::host_model_binding::HostModelBinding =
+        match serde_json::from_value(binding_value.clone()) {
+            Ok(binding) => binding,
+            Err(error) => {
+                return error_run(
+                    format!("{label}: host model binding is malformed: {error}\n"),
+                    "Vendor CLI host model authority could not be verified.",
+                );
+            }
+        };
+    if let Err(error) = binding.validate_for_event() {
+        return error_run(
+            format!("{label}: host model binding refused: {error}\n"),
+            "Vendor CLI host model authority could not be verified.",
+        );
+    }
+    // Host bindings use the stable provider identity (`claude`), while the
+    // vendor adapter keeps the more specific executable label (`claude_code`).
+    let expected = match provider {
+        VendorProvider::ClaudeCode => "claude",
+        other => other.as_str(),
+    };
+    // Zeron's selected provider is an inference authority, whereas the
+    // manifest provider is the executable adapter. Keep those identities
+    // separate for selected `openrouter`/`ollama`/vendor routes.
+    let zeron_provider = super::host_model_binding::is_admitted_zeron_provider(&binding.provider);
+    if binding.provider != expected
+        && !(binding.source == super::host_model_binding::SOURCE_ZERON_SELECTED && zeron_provider)
+    {
+        return error_run(
+            format!(
+                "{label}: host model provider {:?} contradicts vendor provider {:?}\n",
+                binding.provider, expected
+            ),
+            "Vendor CLI host model binding does not match the selected provider.",
+        );
+    }
+
+    if let Err(error) = provider.validate_manifest() {
+        return error_run(
+            format!("{label}: adapter manifest refused runtime admission: {error}\n"),
+            format!("Vendor CLI provider {provider} has no valid Company OS adapter contract."),
+        );
+    }
 
     // A provider whose CLI flag surface has not been verified refuses here.
     // Launching it would produce a run that looks governed while its native
@@ -1300,25 +1793,23 @@ pub(crate) async fn run_execute_worker_vendor_cli(
         },
     };
 
-    let credential = match super::vendor_cli_lane::resolve_provider_credential(
-        pool, company_id, provider,
-    )
-    .await
-    {
-        Ok(Some(secret)) => (provider.api_key_env_var().to_string(), secret),
-        Ok(None) => {
-            return error_run(
-                format!("{label}: no connected company credential for {provider}\n"),
-                format!("Company has no connected {provider} credential."),
-            );
-        }
-        Err(error) => {
-            return error_run(
-                format!("{label}: credential resolution failed: {error}\n"),
-                "Vendor CLI credential resolution failed.",
-            );
-        }
-    };
+    let credential =
+        match super::vendor_cli_lane::resolve_provider_credential(pool, company_id, provider).await
+        {
+            Ok(Some(secret)) => (provider.api_key_env_var().to_string(), secret),
+            Ok(None) => {
+                return error_run(
+                    format!("{label}: no connected company credential for {provider}\n"),
+                    format!("Company has no connected {provider} credential."),
+                );
+            }
+            Err(error) => {
+                return error_run(
+                    format!("{label}: credential resolution failed: {error}\n"),
+                    "Vendor CLI credential resolution failed.",
+                );
+            }
+        };
 
     // The CLI's only tool source is the Company OS executor's MCP server, which
     // it spawns itself — so the sandbox must permit that runner to exec and its
@@ -1334,8 +1825,9 @@ pub(crate) async fn run_execute_worker_vendor_cli(
         }
     };
 
-    let workspace_root =
-        match resolve_completed_workspace(pool, company_id, task_id, run_id, actor).await {
+    let workspace_root = match workspace_override {
+        Some(root) => root,
+        None => match resolve_completed_workspace(pool, company_id, task_id, run_id, actor).await {
             Ok(root) => root,
             Err(error) => {
                 return error_run(
@@ -1343,7 +1835,8 @@ pub(crate) async fn run_execute_worker_vendor_cli(
                     "Vendor CLI requires a verified isolated workspace.",
                 );
             }
-        };
+        },
+    };
 
     // The run operates on a copy-on-write clone, never the broker-published
     // snapshot. Reconciliation back onto the parent is the caller's step.
@@ -1380,6 +1873,7 @@ pub(crate) async fn run_execute_worker_vendor_cli(
         worker_lane,
         LaneConfig::vendor(
             provider,
+            host_model_binding,
             clone_root,
             scratch_root,
             [exec_paths, vec![executor.command.clone()]].concat(),
@@ -1610,8 +2104,10 @@ where
             persist_region_replay, AsupersyncRegionRuntime, RegionOutcome, RegionRuntime,
         };
 
-        let execution_deadline =
-            std::time::Duration::from_millis(resolve_ttl_ms(|key| std::env::var(key).ok(), lane_vars));
+        let execution_deadline = std::time::Duration::from_millis(resolve_ttl_ms(
+            |key| std::env::var(key).ok(),
+            lane_vars,
+        ));
         let mut region =
             match AsupersyncRegionRuntime::new_with_deadline("coding-worker", execution_deadline) {
                 Ok(region) => region,
@@ -1872,6 +2368,33 @@ async fn execute_coding_worker_in_workspace(
     let get_env = |key: &str| std::env::var(key).ok();
     let label = lane.label().to_string();
 
+    // The run admission path supplies this immutable snapshot to the lane.
+    // Reconstruct and validate it before resolving or spawning the child so a
+    // hardened worker cannot reach the frame loop with an ambient model (or
+    // compare provider observations against an unrelated binding).
+    let Some(binding_value) = lane.effective_host_model_binding() else {
+        return error_run(
+            format!("{label}: host model binding is missing\n"),
+            format!("{label} execution requires an authenticated host model binding."),
+        );
+    };
+    let binding: super::host_model_binding::HostModelBinding =
+        match serde_json::from_value(binding_value) {
+            Ok(binding) => binding,
+            Err(error) => {
+                return error_run(
+                    format!("{label}: host model binding is malformed: {error}\n"),
+                    format!("{label} host model authority could not be verified."),
+                );
+            }
+        };
+    if let Err(error) = binding.validate_for_event() {
+        return error_run(
+            format!("{label}: host model binding refused: {error}\n"),
+            format!("{label} host model authority could not be verified."),
+        );
+    }
+
     let (command, args) = match resolve_worker_command(get_env, lane.vars) {
         Ok(resolved) => resolved,
         Err(error) => {
@@ -2000,6 +2523,43 @@ async fn execute_coding_worker_in_workspace(
         worker_command.env("TMPDIR", &tmp);
     }
 
+    let vendor_mcp_evidence_path = lane.vendor.as_ref().map(|vendor| {
+        vendor.scratch_root.join(format!(
+            "executor-mcp-evidence-{}.jsonl",
+            dispatch_generation.simple()
+        ))
+    });
+    if let Some(evidence_path) = vendor_mcp_evidence_path.as_ref() {
+        let created = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(evidence_path);
+        if let Err(error) = created {
+            return error_run(
+                format!("{label}: MCP evidence journal creation failed: {error}\n"),
+                format!("{label} could not prepare authoritative MCP evidence."),
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(error) =
+                std::fs::set_permissions(evidence_path, std::fs::Permissions::from_mode(0o600))
+            {
+                return error_run(
+                    format!("{label}: MCP evidence journal permission failed: {error}\n"),
+                    format!("{label} could not secure authoritative MCP evidence."),
+                );
+            }
+        }
+        worker_command
+            .env("HSM_VENDOR_MCP_EVIDENCE_FILE", evidence_path)
+            .env("HSM_VENDOR_MCP_COMPANY_ID", company_id.to_string())
+            .env("HSM_VENDOR_MCP_TASK_ID", task_id.to_string())
+            .env("HSM_VENDOR_MCP_RUN_ID", run_id.to_string())
+            .env("HSM_VENDOR_MCP_ATTEMPT_ID", dispatch_generation.to_string());
+    }
+
     let mut child = match worker_command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -2045,12 +2605,10 @@ async fn execute_coding_worker_in_workspace(
         "expires_at_epoch_ms": authority.expires_at_epoch_ms(),
         "prompt": prompt_for_actor,
     });
-    // The vendor tier tells the shim which CLI to drive and which of its native
-    // tools to refuse. Absent on the hardened tier, whose worker is
-    // provider-agnostic — so its manifest is unchanged.
-    if let Some(provider) = lane.manifest_provider() {
-        manifest["provider"] = provider;
-    }
+    // Both lanes carry the same immutable host authority. Vendor metadata is
+    // additive (provider/CLI details); the hardened worker is equally bound
+    // and must not be allowed to resolve an ambient model on its own.
+    lane.attach_manifest_metadata(&mut manifest);
     if stdin
         .write_all(format!("{manifest}\n").as_bytes())
         .await
@@ -2093,12 +2651,18 @@ async fn execute_coding_worker_in_workspace(
         .vendor
         .as_ref()
         .is_none_or(|vendor| vendor.provider.supports_steer());
-    let (_steer_session, mut steer_rx) = super::run_steer::register(run_id, accepts_steer);
+    let cancellation_for_control = cancellation.clone();
+    let (_steer_session, mut steer_rx) = super::run_steer::register_with_cancel(
+        run_id,
+        accepts_steer,
+        Arc::new(move || cancellation_for_control.cancel()),
+    );
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(ttl_ms);
     let mut stdout = BufReader::new(stdout);
     let mut log_append = String::new();
     let mut terminal_detail: Option<String> = None;
     let mut stream_failure: Option<String> = None;
+    let mut observed_assistant_output = false;
 
     // Handshake: exact token + identity + freshness, before any frame.
     let handshake = tokio::select! {
@@ -2152,6 +2716,10 @@ async fn execute_coding_worker_in_workspace(
                     None
                 }
                 Some(text) = steer_rx.recv() => {
+                    if text == super::run_steer::INTERNAL_CANCEL_QUEUED_SENTINEL {
+                        while steer_rx.try_recv().is_ok() {}
+                        continue;
+                    }
                     let frame = session.emit_steer(text);
                     match serde_json::to_string(&frame) {
                         Ok(encoded) => {
@@ -2199,6 +2767,20 @@ async fn execute_coding_worker_in_workspace(
             };
             let is_new = session.is_next_new_frame(&frame);
             let projected_frame = frame.frame.clone();
+            if let Err(error) = validate_provider_model_observation(&binding, &projected_frame) {
+                stream_failure = Some(format!(
+                    "{label}: provider model observation contradicted the immutable host binding: {error}"
+                ));
+                break;
+            }
+            if is_new
+                && matches!(
+                    &projected_frame,
+                    WorkerFrame::TextDelta { text } if !text.trim().is_empty()
+                )
+            {
+                observed_assistant_output = true;
+            }
             let is_terminal = matches!(frame.frame, WorkerFrame::Terminal { .. });
             if let WorkerFrame::Terminal { ref detail, .. } = frame.frame {
                 terminal_detail = detail.clone();
@@ -2321,26 +2903,56 @@ async fn execute_coding_worker_in_workspace(
     process_cleanup_confirmed.store(process_group_terminated && direct_reaped, Ordering::SeqCst);
     let stderr_text = stderr_tail.await.unwrap_or_default();
 
-    let executed = session.executed_tool_calls() as i32;
-    let successful = ok_results.load(Ordering::SeqCst);
+    let (vendor_mcp_executed, vendor_mcp_successful) =
+        if let Some(evidence_path) = vendor_mcp_evidence_path.as_ref() {
+            match ingest_vendor_mcp_evidence(
+                pool,
+                evidence_path,
+                &identity,
+                dispatch_generation,
+                actor,
+                &lane.adapter,
+                events,
+            )
+            .await
+            {
+                Ok(counts) => counts,
+                Err(error) => {
+                    if stream_failure.is_none() {
+                        stream_failure = Some(format!(
+                            "coding_worker: authoritative vendor MCP evidence failed: {error}"
+                        ));
+                    }
+                    (0, 0)
+                }
+            }
+        } else {
+            (0, 0)
+        };
+    let executed = session.executed_tool_calls() as i32 + vendor_mcp_executed;
+    let successful = ok_results.load(Ordering::SeqCst) + vendor_mcp_successful;
     let terminal = session.finish();
 
     let run_status;
     let agent_reply;
     match (&stream_failure, terminal) {
-        (None, Ok(TerminalOutcome::Succeeded)) if successful > 0 => {
+        (None, Ok(TerminalOutcome::Succeeded))
+            if successful > 0 || (lane.vendor.is_some() && observed_assistant_output) =>
+        {
             run_status = "success";
             agent_reply = terminal_detail
                 .clone()
                 .filter(|detail| !detail.trim().is_empty())
                 .unwrap_or_else(|| "Coding worker completed.".to_string());
             log_append.push_str(&format!(
-                "coding_worker: terminal=succeeded tool_calls={executed} successful={successful}\n"
+                "coding_worker: terminal=succeeded tool_calls={executed} successful={successful} assistant_output={observed_assistant_output}\n"
             ));
         }
         (None, Ok(TerminalOutcome::Succeeded)) => {
-            // Honesty gate: a success claim with no successful governed tool
-            // evidence is refused, mirroring the RLM structured-terminal gate.
+            // A hardened worker must prove a successful governed tool. A
+            // vendor CLI may also complete a non-mutating analysis turn using
+            // its host-observed assistant stream. An empty exit-0 process is
+            // still refused for both lanes.
             run_status = "error";
             agent_reply =
                 "Coding worker claimed success with no successful tool evidence.".to_string();
@@ -2551,29 +3163,37 @@ int main(void) {
 
     #[test]
     fn worker_command_requires_a_nonempty_exec_allowlist() {
-        let error =
-            resolve_worker_command(getter(&[("HSM_CODING_WORKER_CMD", "/bin/echo")]), HARDENED_VARS)
-                .unwrap_err();
+        let error = resolve_worker_command(
+            getter(&[("HSM_CODING_WORKER_CMD", "/bin/echo")]),
+            HARDENED_VARS,
+        )
+        .unwrap_err();
         assert!(error.contains("ALLOWLIST"), "{error}");
     }
 
     #[test]
     fn worker_command_refuses_executables_outside_the_allowlist() {
-        let error = resolve_worker_command(getter(&[
-            ("HSM_CODING_WORKER_CMD", "/bin/echo"),
-            ("HSM_CODING_WORKER_EXEC_ALLOWLIST", "/bin/cat"),
-        ]), HARDENED_VARS)
+        let error = resolve_worker_command(
+            getter(&[
+                ("HSM_CODING_WORKER_CMD", "/bin/echo"),
+                ("HSM_CODING_WORKER_EXEC_ALLOWLIST", "/bin/cat"),
+            ]),
+            HARDENED_VARS,
+        )
         .unwrap_err();
         assert!(error.contains("not in"), "{error}");
     }
 
     #[test]
     fn worker_command_accepts_an_allowlisted_executable_and_splits_args() {
-        let (cmd, args) = resolve_worker_command(getter(&[
-            ("HSM_CODING_WORKER_CMD", "/bin/echo"),
-            ("HSM_CODING_WORKER_EXEC_ALLOWLIST", "/bin/cat:/bin/echo"),
-            ("HSM_CODING_WORKER_ARGS", "--ndjson --strict"),
-        ]), HARDENED_VARS)
+        let (cmd, args) = resolve_worker_command(
+            getter(&[
+                ("HSM_CODING_WORKER_CMD", "/bin/echo"),
+                ("HSM_CODING_WORKER_EXEC_ALLOWLIST", "/bin/cat:/bin/echo"),
+                ("HSM_CODING_WORKER_ARGS", "--ndjson --strict"),
+            ]),
+            HARDENED_VARS,
+        )
         .expect("allowlisted");
         assert_eq!(cmd, std::fs::canonicalize("/bin/echo").unwrap());
         assert_eq!(args, vec!["--ndjson".to_string(), "--strict".to_string()]);
@@ -2581,16 +3201,19 @@ int main(void) {
 
     #[test]
     fn child_env_passes_baseline_and_allowlisted_but_never_credential_shaped_names() {
-        let env = worker_child_env(getter(&[
-            ("PATH", "/usr/bin"),
-            ("HOME", "/home/w"),
-            ("MY_API_TOKEN", "sekret"),
-            ("WORKER_MODE", "fast"),
-            (
-                "HSM_CODING_WORKER_ENV",
-                "WORKER_MODE, MY_API_TOKEN, MISSING_VAR",
-            ),
-        ]), HARDENED_VARS);
+        let env = worker_child_env(
+            getter(&[
+                ("PATH", "/usr/bin"),
+                ("HOME", "/home/w"),
+                ("MY_API_TOKEN", "sekret"),
+                ("WORKER_MODE", "fast"),
+                (
+                    "HSM_CODING_WORKER_ENV",
+                    "WORKER_MODE, MY_API_TOKEN, MISSING_VAR",
+                ),
+            ]),
+            HARDENED_VARS,
+        );
         let names: Vec<&str> = env.iter().map(|(name, _)| name.as_str()).collect();
         assert!(names.contains(&"PATH"));
         assert!(names.contains(&"HOME"));
@@ -2816,7 +3439,10 @@ int main(void) {
             },
         )
         .expect_err("a clone inside the workspace is refused");
-        assert!(error.contains("must not sit inside the governed workspace"), "{error}");
+        assert!(
+            error.contains("must not sit inside the governed workspace"),
+            "{error}"
+        );
     }
 
     /// The tiers must not be confusable. Only the attended tier reports that it
@@ -2833,6 +3459,49 @@ int main(void) {
             tty_slave: std::path::Path::new("/dev/null"),
         }
         .governs_tool_calls());
+    }
+
+    #[test]
+    fn hardened_worker_manifest_carries_the_immutable_host_model_binding() {
+        let binding = json!({
+            "schema": super::super::host_model_binding::HOST_MODEL_BINDING_SCHEMA_V1,
+            "provider": "codex",
+            "model": "codex-test-model",
+            "effective_model": "codex-test-model",
+            "source": super::super::host_model_binding::SOURCE_CODEX_HOST,
+            "attestation": {"authority":"codex","reference":"sha256:codex"},
+            "fallback_policy": "deny"
+        });
+        let lane = LaneConfig::hardened().with_host_model_binding(Some(binding.clone()));
+        let mut manifest = json!({"protocol_major": 1});
+        lane.attach_manifest_metadata(&mut manifest);
+        assert_eq!(manifest["host_model_binding"], binding);
+    }
+
+    #[test]
+    fn provider_model_observation_must_match_the_admitted_binding() {
+        let binding = super::super::host_model_binding::HostModelBinding::host_selected(
+            super::super::host_model_binding::SOURCE_CLAUDE_HOST,
+            "claude",
+            "claude-opus-5",
+            "sha256:worker-observation",
+        )
+        .expect("valid host binding");
+        assert!(validate_provider_model_observation(
+            &binding,
+            &WorkerFrame::ModelObserved {
+                model: "claude-opus-5".into(),
+            }
+        )
+        .is_ok());
+        let error = validate_provider_model_observation(
+            &binding,
+            &WorkerFrame::ModelObserved {
+                model: "claude-sonnet-5".into(),
+            },
+        )
+        .expect_err("provider substitution must fail closed");
+        assert!(error.contains("contradicting bound effective_model"));
     }
 
     /// The load-bearing containment claim for this tier: the CLI can READ the
@@ -2988,7 +3657,13 @@ int main(void) {
         let executor_src = root.join("executor-src");
         let secrets = root.join("secrets");
         let scratch_root = root.join("scratch");
-        for dir in [&workspace, &clone_root, &executor_src, &secrets, &scratch_root] {
+        for dir in [
+            &workspace,
+            &clone_root,
+            &executor_src,
+            &secrets,
+            &scratch_root,
+        ] {
             std::fs::create_dir(dir).unwrap();
         }
         let shim = root.join("shim");
@@ -3011,7 +3686,9 @@ int main(void) {
 
         // The executor source is readable but NOT writable.
         let executor_display = executor_src.to_string_lossy();
-        assert!(profile.contains(&format!("(allow file-read* (subpath \"{executor_display}\"))")));
+        assert!(profile.contains(&format!(
+            "(allow file-read* (subpath \"{executor_display}\"))"
+        )));
         assert!(!profile.contains(&format!("file-write* (subpath \"{executor_display}\")")));
 
         // An unnamed sibling directory appears nowhere, so `deny default` holds.
@@ -3045,13 +3722,17 @@ int main(void) {
             },
         )
         .expect_err("missing clone root refuses");
-        assert!(error.contains("vendor-cli"), "refusal names the tier: {error}");
+        assert!(
+            error.contains("vendor-cli"),
+            "refusal names the tier: {error}"
+        );
     }
 
     #[cfg(target_os = "macos")]
     #[tokio::test(flavor = "current_thread")]
     async fn runtime_cancellation_kills_noncooperative_worker_and_forked_descendant() {
-        let _env_lock = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        let _env_lock =
+            crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         const KEYS: &[&str] = &[
             "HSM_CODING_WORKER_CMD",
             "HSM_CODING_WORKER_EXEC_ALLOWLIST",
@@ -3201,11 +3882,17 @@ int main(void) {
             MIN_TTL_MS
         );
         assert_eq!(
-            resolve_ttl_ms(getter(&[("HSM_CODING_WORKER_TTL_MS", "999999999")]), HARDENED_VARS),
+            resolve_ttl_ms(
+                getter(&[("HSM_CODING_WORKER_TTL_MS", "999999999")]),
+                HARDENED_VARS
+            ),
             MAX_TTL_MS
         );
         assert_eq!(
-            resolve_ttl_ms(getter(&[("HSM_CODING_WORKER_TTL_MS", "60000")]), HARDENED_VARS),
+            resolve_ttl_ms(
+                getter(&[("HSM_CODING_WORKER_TTL_MS", "60000")]),
+                HARDENED_VARS
+            ),
             60_000
         );
     }
@@ -3470,7 +4157,8 @@ esac
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn fake_ndjson_worker_runs_through_handshake_identity_and_terminal_reconciliation() {
-        let _env_lock = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        let _env_lock =
+            crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         const KEYS: &[&str] = &[
             "HSM_CODING_WORKER_CMD",
             "HSM_CODING_WORKER_EXEC_ALLOWLIST",
@@ -3601,7 +4289,8 @@ esac
     #[cfg(target_os = "macos")]
     #[sqlx::test(migrations = "./migrations")]
     async fn full_process_governed_tool_success_matches_runtime_and_receipt(pool: PgPool) {
-        let _env_lock = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        let _env_lock =
+            crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         const KEYS: &[&str] = &[
             "HSM_CODING_WORKER_CMD",
             "HSM_CODING_WORKER_EXEC_ALLOWLIST",
@@ -3819,7 +4508,8 @@ esac
 
     #[tokio::test]
     async fn production_workspace_resolution_has_no_current_directory_fallback() {
-        let _env_lock = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        let _env_lock =
+            crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         let _restore = EnvRestore::capture(&["HSM_CODING_WORKER_PUBLICATION_ROOT"]);
         std::env::remove_var("HSM_CODING_WORKER_PUBLICATION_ROOT");
         let pool = sqlx::postgres::PgPoolOptions::new()
@@ -3847,7 +4537,8 @@ esac
     ) {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-        let _env_lock = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        let _env_lock =
+            crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         let _restore = EnvRestore::capture(&["HSM_CODING_WORKER_PUBLICATION_ROOT"]);
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('coding-worker-proof', 'coding-worker-proof') RETURNING id",

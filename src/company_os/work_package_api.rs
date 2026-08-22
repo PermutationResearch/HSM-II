@@ -6,7 +6,7 @@
 //! governance receipts.
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -50,6 +50,8 @@ use super::work_package_governance::SCOPE_SIGNING_KEYS;
 const RECEIPT_PRINCIPAL_TOKEN_REVOKE: &str = "authored_principal_token_revoked";
 const RECEIPT_PRINCIPAL_TOKEN_ROTATE: &str = "authored_principal_token_rotated";
 const RECEIPT_POLICY_CHANGE: &str = "authored_work_package_policy_changed";
+const RECEIPT_DELEGATION_EXPIRY_WARNING_WINDOW_CHANGE: &str =
+    "authored_delegation_expiry_warning_window_changed";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -247,6 +249,12 @@ async fn work_package_mutation_guard_tx(
     claimed_actor: &str,
     scope: &str,
 ) -> Result<(String, Value, Value, bool), (StatusCode, Json<Value>)> {
+    // Install the request envelope before this lane writes routines, triggers,
+    // tasks, or workflow state.  The event triggers copy the transaction-local
+    // settings into every immutable row touched by a work-package operation;
+    // requests without Idempotency-Key intentionally retain nullable legacy
+    // provenance.
+    super::event_provenance::install_from_headers_tx(tx, headers).await?;
     super::http_api::lock_mutation_authority_tx(tx, company_id, scope).await?;
     // Thin wrapper over the shared guard; this lane's callers expect `Value::Null`
     // (not `None`) for the no-token auth context.
@@ -277,26 +285,22 @@ async fn resolve_admin_principal(
     Ok((actor, auth.unwrap_or(Value::Null)))
 }
 
-/// Authorize lifecycle administration. A principal may manage its own
-/// records; active company owners/admins may manage records for another
-/// principal. The authenticated identity is resolved independently from the
-/// target so an administrator token is not misclassified as impersonation.
-async fn resolve_lifecycle_actor(
+/// Canonical handler-owned authority administration guard. The caller already
+/// holds the transaction-local company lock; this helper keeps the
+/// authenticated admin identity and active owner/admin role check on that same
+/// transaction for policy/token mutations.
+async fn work_package_admin_principal_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     headers: &HeaderMap,
-    claimed: &str,
-    target_principal: &str,
+    claimed_actor: &str,
 ) -> Result<(String, Value), (StatusCode, Json<Value>)> {
-    // Use the caller's claimed identity (from the request body) rather than a
-    // hardcoded "operator". The anonymous claim is honored only during
-    // pre-token bootstrap; once any active token exists, lifecycle
-    // administration demands an authenticated principal regardless of the
-    // work-action `principal_token_required` toggle.
-    let (actor, auth) = resolve_admin_principal(tx, company_id, headers, claimed).await?;
-    if actor == target_principal {
-        return Ok((actor, auth));
-    }
+    // Authority administration emits immutable principal/policy events too;
+    // preserve the request command envelope on the same transaction before
+    // resolving the caller or invoking a SECURITY DEFINER writer.
+    super::event_provenance::install_from_headers_tx(tx, headers).await?;
+    let (actor, auth) =
+        resolve_admin_principal_tx(tx, company_id, headers, claimed_actor, "operator").await?;
     let is_admin: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
     )
@@ -304,30 +308,83 @@ async fn resolve_lifecycle_actor(
     .bind(&actor)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|e| db_err("work_package_api.lifecycle.admin", e))?;
+    .map_err(|e| db_err("work_package_api.admin.role", e))?;
     if !is_admin {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": "self-service or active owner/admin principal required",
-                "authenticated_principal": actor,
-                "target_principal": target_principal,
-            })),
+            Json(
+                json!({"error":"active owner/admin principal required for authority administration"}),
+            ),
         ));
     }
-    Ok((actor, auth))
+    Ok((actor, auth.unwrap_or(Value::Null)))
 }
 
-async fn lock_authority_tx(
+/// Lifecycle authority for token/delegation revocation and rotation. A
+/// principal may manage its own record; an active owner/admin may manage a
+/// different principal. The canonical lock is taken by the caller before the
+/// target row is locked, preserving the company-wide lock order.
+async fn work_package_lifecycle_guard_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1::text))")
+    headers: &HeaderMap,
+    claimed_actor: &str,
+    target_principal: &str,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    super::event_provenance::install_from_headers_tx(tx, headers).await?;
+    let (actor, auth) =
+        resolve_admin_principal_tx(tx, company_id, headers, claimed_actor, "operator").await?;
+    if actor != target_principal {
+        let is_admin: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        )
         .bind(company_id)
-        .execute(&mut **tx)
+        .bind(&actor)
+        .fetch_one(&mut **tx)
         .await
-        .map_err(|e| db_err("work_package_api.authority.lock", e))?;
-    Ok(())
+        .map_err(|e| db_err("work_package_api.lifecycle.role", e))?;
+        if !is_admin {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":"self-service or active owner/admin principal required"})),
+            ));
+        }
+    }
+    Ok((actor, auth.unwrap_or(Value::Null)))
+}
+
+/// Handler-owned admission for signing-key administration. Key enrollment and
+/// revocation mint or repudiate the ability to author attributable events, so
+/// the caller must be an authenticated active owner/admin. The authority lock,
+/// identity check, registry mutation, and governance receipt all stay on the
+/// caller's transaction.
+async fn signing_key_admin_guard_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    claimed_actor: &str,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    super::event_provenance::install_from_headers_tx(tx, headers).await?;
+    super::http_api::lock_mutation_authority_tx(tx, company_id, SCOPE_SIGNING_KEYS).await?;
+    let (actor, auth) =
+        resolve_admin_principal_tx(tx, company_id, headers, claimed_actor, "operator").await?;
+    let is_admin: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| db_err("work_package_api.signing_key.admin", e))?;
+    if !is_admin {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(
+                json!({"error":"active owner/admin principal required for signing-key administration"}),
+            ),
+        ));
+    }
+    Ok((actor, auth.unwrap_or(Value::Null)))
 }
 
 /// Enforcement: when the company (or env default) requires delegation, an
@@ -335,6 +392,18 @@ async fn lock_authority_tx(
 /// governance ledger before the 403 returns, so denied attempts are auditable.
 fn auth_ref(auth: &Value) -> Option<&Value> {
     (!auth.is_null()).then_some(auth)
+}
+
+/// Return the one-way credential proof used by database authority wrappers.
+/// The plaintext remains transport-only; SQL receives the same SHA-256 hash
+/// used by the normal principal-token authentication routine.
+fn caller_token_hash(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(hash_principal_token)
 }
 
 /// Auth modes that identify the platform acting on its own timer rather than a
@@ -1748,6 +1817,7 @@ async fn create_delegation(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<DelegationBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -1780,11 +1850,16 @@ async fn create_delegation(
         .ok_or_else(|| bad_request("expires_in_hours is required for delegations"))?;
     let actor = actor_or_default(body.actor.as_deref().or(Some(grantor)));
 
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| db_err("work_package_api.delegation.begin", e))?;
-    lock_authority_tx(&mut tx, company_id).await?;
+    // Validate the middleware's tenant binding before taking any advisory
+    // lock.  A mismatched admission must not serialize or otherwise touch a
+    // different tenant's authority lane.
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_POLICY).await?;
+    super::http_api::revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_POLICY)
+        .await?;
     for (kind, principal) in [("grantor", grantor), ("grantee", grantee)] {
         if !principal_is_active_tx(&mut tx, company_id, principal)
             .await
@@ -1836,7 +1911,9 @@ async fn create_delegation(
             if !grantor_admin {
                 return Err((
                     StatusCode::FORBIDDEN,
-                    Json(json!({"error":"only an active owner/admin may grant delegation authority"})),
+                    Json(
+                        json!({"error":"only an active owner/admin may grant delegation authority"}),
+                    ),
                 ));
             }
         }
@@ -1871,7 +1948,10 @@ async fn create_delegation(
         }
     }
     sqlx::query("SELECT company_delegation_expire_sweep($1)")
-        .bind(company_id).execute(&mut *tx).await.map_err(|e| db_err("work_package_api.delegation.expire", e))?;
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| db_err("work_package_api.delegation.expire", e))?;
     let (grantor_kind, grantor_id) = principal_identity_ref_tx(&mut tx, company_id, grantor)
         .await
         .map_err(|e| db_err("work_package_api.delegation.grantor_ref", e))?
@@ -1894,23 +1974,47 @@ async fn create_delegation(
     let governance = governance_context_tx(&mut tx, company_id, &actor, scope, auth_ref(&auth))
         .await
         .map_err(|e| db_err("work_package_api.delegation.governance", e))?;
-    let row = sqlx::query(
-        "SELECT id, expires_at FROM company_delegation_grant($1,$2,$3,$4,$5::bigint,$6,$7,$8,$9,$10,$11,$12)",
-    )
-    .bind(company_id)
-    .bind(grantor)
-    .bind(grantee)
-    .bind(scope)
-    .bind(expires_hours)
-    .bind(SqlxJson(json!({ "created_by": actor })))
-    .bind(grantor_kind)
-    .bind(grantor_id)
-    .bind(grantee_kind)
-    .bind(grantee_id)
-    .bind(body.parent_delegation_id)
-    .bind(body.redelegable)
-    .fetch_one(&mut *tx)
-    .await
+    let metadata = SqlxJson(json!({ "created_by": actor }));
+    let row = if let Some(caller_hash) = caller_token_hash(&headers) {
+        sqlx::query(
+            "SELECT id, expires_at FROM company_delegation_grant_authenticated($1,$2,$3,$4,$5::bigint,$6,$7,$8,$9,$10,$11,$12,$13)",
+        )
+        .bind(company_id)
+        .bind(grantor)
+        .bind(grantee)
+        .bind(scope)
+        .bind(expires_hours)
+        .bind(metadata)
+        .bind(grantor_kind)
+        .bind(grantor_id)
+        .bind(grantee_kind)
+        .bind(grantee_id)
+        .bind(body.parent_delegation_id)
+        .bind(body.redelegable)
+        .bind(caller_hash)
+        .fetch_one(&mut *tx)
+        .await
+    } else {
+        // Tokenless grants are limited to the pre-credential bootstrap path;
+        // the database wrapper rejects them once any active token exists.
+        sqlx::query(
+            "SELECT id, expires_at FROM company_delegation_grant($1,$2,$3,$4,$5::bigint,$6,$7,$8,$9,$10,$11,$12)",
+        )
+        .bind(company_id)
+        .bind(grantor)
+        .bind(grantee)
+        .bind(scope)
+        .bind(expires_hours)
+        .bind(metadata)
+        .bind(grantor_kind)
+        .bind(grantor_id)
+        .bind(grantee_kind)
+        .bind(grantee_id)
+        .bind(body.parent_delegation_id)
+        .bind(body.redelegable)
+        .fetch_one(&mut *tx)
+        .await
+    }
     .map_err(|e| db_err("work_package_api.delegation.insert", e))?;
     let delegation_id = row.get::<Uuid, _>("id");
     let expires_at = row.get::<Option<String>, _>("expires_at");
@@ -1999,6 +2103,15 @@ struct LifecycleListQuery {
     limit: Option<i64>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DelegationExpiryWarningWindowPatch {
+    threshold_seconds: i64,
+    enabled: bool,
+    #[serde(default)]
+    actor: Option<String>,
+}
+
 async fn policy_payload(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -2035,8 +2148,7 @@ async fn get_work_package_policy(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| db_err("work_package_api.policy.begin", e))?;
     Ok(Json(
@@ -2058,25 +2170,23 @@ async fn patch_work_package_policy(
         return Err(bad_request("at least one policy field required"));
     }
     let claimed = actor_or_default(body.actor.as_deref());
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| db_err("work_package_api.policy.begin", e))?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_POLICY).await?;
     let has_token = headers.get(PRINCIPAL_TOKEN_HEADER).is_some();
     let active_tokens: i64 = sqlx::query_scalar(r#"SELECT count(*) FROM company_principal_tokens t WHERE t.company_id=$1 AND t.status='active' AND (t.expires_at IS NULL OR t.expires_at>now()) AND ((t.principal_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents a WHERE a.company_id=$1 AND a.id=t.principal_id AND a.status='active')) OR (t.principal_kind='agent_binding' AND EXISTS (SELECT 1 FROM agent_bindings b WHERE b.company_id=$1 AND b.id=t.principal_id AND b.status='active')))"#)
         .bind(company_id).fetch_one(&mut *tx).await.map_err(|e| db_err("work_package_api.policy.tokens", e))?;
     let bootstrap_enable =
         !has_token && active_tokens == 0 && body.require_principal_token == Some(true);
-    let (actor, auth) = if has_token {
-        resolve_admin_principal(&mut tx, company_id, &headers, &claimed).await?
-    } else if bootstrap_enable {
-        (claimed, json!({"auth_mode":"root_transport_bootstrap"}))
-    } else {
+    if !has_token && !bootstrap_enable {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({"error":"principal token required for policy changes"})),
         ));
-    };
+    }
+    let (actor, auth) =
+        work_package_admin_principal_tx(&mut tx, company_id, &headers, &claimed).await?;
     // Resolve the admin's registry id rather than just asserting the boolean:
     // the definer routine re-checks owner/admin standing itself, so the
     // identity has to travel with the request.
@@ -2089,7 +2199,13 @@ async fn patch_work_package_policy(
         ));
     };
     sqlx::query("SELECT company_work_package_policy_set($1,$2,$3,$4)")
-        .bind(company_id).bind(actor_id).bind(body.enforce_delegation).bind(body.require_principal_token).execute(&mut *tx).await.map_err(|e| db_err("work_package_api.policy.update", e))?;
+        .bind(company_id)
+        .bind(actor_id)
+        .bind(body.enforce_delegation)
+        .bind(body.require_principal_token)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| db_err("work_package_api.policy.update", e))?;
     let policy = policy_payload(&mut tx, company_id).await?;
     let governance =
         governance_context_tx(&mut tx, company_id, &actor, SCOPE_POLICY, auth_ref(&auth))
@@ -2135,11 +2251,10 @@ async fn issue_principal_token(
     let actor = actor_or_default(body.actor.as_deref());
     let token = mint_principal_token();
 
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| db_err("work_package_api.principal_token.begin", e))?;
-    lock_authority_tx(&mut tx, company_id).await?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_POLICY).await?;
     if !principal_is_active_tx(&mut tx, company_id, principal)
         .await
         .map_err(|e| db_err("work_package_api.principal.active", e))?
@@ -2151,16 +2266,8 @@ async fn issue_principal_token(
     let active_admin_count = usable_admin_token_count_tx(&mut tx, company_id)
         .await
         .map_err(|e| db_err("work_package_api.principal.bootstrap", e))?;
-    let (issuer, issuer_auth) = if active_admin_count > 0 {
-        // Admin resolver: without this, a caller could claim an active
-        // owner/admin by name (no token, policy toggle off) and mint tokens.
-        resolve_admin_principal(&mut tx, company_id, &headers, &actor).await?
-    } else {
-        (
-            actor.clone(),
-            json!({"auth_mode":"root_transport_bootstrap"}),
-        )
-    };
+    let (issuer, issuer_auth) =
+        work_package_admin_principal_tx(&mut tx, company_id, &headers, &actor).await?;
     let issuer_admin: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))")
         .bind(company_id).bind(&issuer).fetch_one(&mut *tx).await.map_err(|e| db_err("work_package_api.principal.admin", e))?;
     if !issuer_admin || (active_admin_count == 0 && issuer != principal) {
@@ -2180,18 +2287,37 @@ async fn issue_principal_token(
         .ok_or_else(|| {
             bad_request("principal must resolve to an active immutable registry identity")
         })?;
-    let row = sqlx::query(
-        "SELECT id, expires_at FROM company_principal_token_issue($1,$2,$3,$4::bigint,$5,$6,$7)",
-    )
-    .bind(company_id)
-    .bind(principal)
-    .bind(hash_principal_token(&token))
-    .bind(expires_hours)
-    .bind(&issuer)
-    .bind(principal_kind)
-    .bind(principal_id)
-    .fetch_one(&mut *tx)
-    .await
+    let token_hash = hash_principal_token(&token);
+    let row = if let Some(caller_hash) = caller_token_hash(&headers) {
+        sqlx::query(
+            "SELECT id, expires_at FROM company_principal_token_issue_authenticated($1,$2,$3,$4::bigint,$5,$6,$7,$8)",
+        )
+        .bind(company_id)
+        .bind(principal)
+        .bind(&token_hash)
+        .bind(expires_hours)
+        .bind(&issuer)
+        .bind(principal_kind)
+        .bind(principal_id)
+        .bind(caller_hash)
+        .fetch_one(&mut *tx)
+        .await
+    } else {
+        // The only tokenless path is the first-owner recovery bootstrap.  The
+        // database wrapper rejects this call once any active credential exists.
+        sqlx::query(
+            "SELECT id, expires_at FROM company_principal_token_issue($1,$2,$3,$4::bigint,$5,$6,$7)",
+        )
+        .bind(company_id)
+        .bind(principal)
+        .bind(&token_hash)
+        .bind(expires_hours)
+        .bind(&issuer)
+        .bind(principal_kind)
+        .bind(principal_id)
+        .fetch_one(&mut *tx)
+        .await
+    }
     .map_err(|e| db_err("work_package_api.principal_token.insert", e))?;
     let token_id = row.get::<Uuid, _>("id");
     let expires_at = row.get::<Option<String>, _>("expires_at");
@@ -2257,6 +2383,14 @@ pub(crate) async fn bootstrap_owner_principal_in_tx(
     mint_token: bool,
 ) -> Result<Value, sqlx::Error> {
     const OWNER: &str = "owner";
+    // This helper is used by several company-creation/import transactions.
+    // Bind the signed context here as a defense-in-depth guarantee as well as
+    // at each insertion boundary: the authority triggers must never depend on
+    // a caller-writable GUC or a superuser-only bypass.
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut **tx)
+        .await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1::text))")
         .bind(company_id)
         .execute(&mut **tx)
@@ -2284,13 +2418,11 @@ pub(crate) async fn bootstrap_owner_principal_in_tx(
     if !has_owner {
         // SECURITY DEFINER (hsm-7pr8 slice 4): privileged roles cannot be
         // written directly by the runtime role.
-        sqlx::query(
-            "SELECT company_agent_seed_owner($1,$2)",
-        )
-        .bind(company_id)
-        .bind(OWNER)
-        .execute(&mut **tx)
-        .await?;
+        sqlx::query("SELECT company_agent_seed_owner($1,$2)")
+            .bind(company_id)
+            .bind(OWNER)
+            .execute(&mut **tx)
+            .await?;
     }
     let owner_id: Uuid = sqlx::query_scalar(
         "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND role='owner'",
@@ -2395,6 +2527,9 @@ async fn list_principal_tokens(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|e| db_err("work_package_api.principal_token.list.begin", e))?;
     let limit = q.limit.unwrap_or(100).clamp(1, 200);
     let rows = sqlx::query(
         r#"SELECT id, principal, status, created_by,
@@ -2411,7 +2546,7 @@ async fn list_principal_tokens(
     .bind(company_id)
     .bind(q.cursor)
     .bind(limit)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| db_err("work_package_api.principal_token.list", e))?;
     let tokens: Vec<Value> = rows
@@ -2444,9 +2579,12 @@ async fn list_principal_tokens(
              AND lower(a.role) IN ('owner','admin')"#,
     )
     .bind(company_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("work_package_api.principal_token.admin_count", e))?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("work_package_api.principal_token.list.commit", e))?;
     Ok(Json(json!({
         "ok": true,
         "schema": "hsm.company_os.work_package_api.principal_token_list.v1",
@@ -2520,11 +2658,10 @@ async fn register_signing_key_route(
         ));
     }
     let claimed = actor_or_default(body.actor.as_deref());
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| db_err("work_package_api.signing_key.begin", e))?;
-    let (actor, auth) = resolve_admin_principal(&mut tx, company_id, &headers, &claimed).await?;
+    let (actor, auth) = signing_key_admin_guard_tx(&mut tx, company_id, &headers, &claimed).await?;
 
     // Resolve the identity the key will be bound to, so attribution points at a
     // registry row rather than at a free-text label. Humans need not exist in
@@ -2549,8 +2686,8 @@ async fn register_signing_key_route(
         None
     };
 
-    let (id, key_id) = super::event_signatures::register_signing_key(
-        pool,
+    let (id, key_id) = super::event_signatures::register_signing_key_tx(
+        &mut tx,
         company_id,
         principal,
         &body.principal_kind,
@@ -2576,10 +2713,15 @@ async fn register_signing_key_route(
         ),
     })?;
 
-    let governance =
-        governance_context_tx(&mut tx, company_id, &actor, SCOPE_SIGNING_KEYS, auth_ref(&auth))
-            .await
-            .map_err(|e| db_err("work_package_api.signing_key.governance", e))?;
+    let governance = governance_context_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        SCOPE_SIGNING_KEYS,
+        auth_ref(&auth),
+    )
+    .await
+    .map_err(|e| db_err("work_package_api.signing_key.governance", e))?;
     insert_governance_tx(
         &mut tx,
         company_id,
@@ -2633,14 +2775,13 @@ async fn revoke_signing_key_route(
         .and_then(|b| b.reason.as_deref())
         .unwrap_or("operator revocation");
 
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| db_err("work_package_api.signing_key_revoke.begin", e))?;
-    let (actor, auth) = resolve_admin_principal(&mut tx, company_id, &headers, &claimed).await?;
+    let (actor, auth) = signing_key_admin_guard_tx(&mut tx, company_id, &headers, &claimed).await?;
 
-    let revoked = super::event_signatures::revoke_signing_key(
-        pool,
+    let revoked = super::event_signatures::revoke_signing_key_tx(
+        &mut tx,
         company_id,
         &key_id,
         &actor,
@@ -2656,10 +2797,15 @@ async fn revoke_signing_key_route(
         ));
     }
 
-    let governance =
-        governance_context_tx(&mut tx, company_id, &actor, SCOPE_SIGNING_KEYS, auth_ref(&auth))
-            .await
-            .map_err(|e| db_err("work_package_api.signing_key_revoke.governance", e))?;
+    let governance = governance_context_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        SCOPE_SIGNING_KEYS,
+        auth_ref(&auth),
+    )
+    .await
+    .map_err(|e| db_err("work_package_api.signing_key_revoke.governance", e))?;
     insert_governance_tx(
         &mut tx,
         company_id,
@@ -2705,28 +2851,57 @@ async fn revoke_principal_token(
     };
     verify_company(pool, company_id).await?;
     let claimed = actor_or_default(body.and_then(|Json(b)| b.actor).as_deref());
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| db_err("work_package_api.token_revoke.begin", e))?;
-    let row =
-        sqlx::query("SELECT principal FROM company_principal_tokens WHERE company_id=$1 AND id=$2")
-            .bind(company_id)
-            .bind(token_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| db_err("work_package_api.token_revoke.lookup", e))?
-            .ok_or_else(|| {
-                (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({"error":"principal token not found"})),
-                )
-            })?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_POLICY).await?;
+    let row = sqlx::query(
+        r#"SELECT COALESCE(
+                    CASE token.principal_kind
+                        WHEN 'company_agent' THEN agent.name
+                        WHEN 'agent_binding' THEN binding.label
+                    END,
+                    token.principal
+                ) AS principal
+             FROM company_principal_tokens token
+             LEFT JOIN company_agents agent
+               ON agent.company_id=token.company_id AND agent.id=token.principal_id
+              AND agent.status='active' AND token.principal_kind='company_agent'
+             LEFT JOIN agent_bindings binding
+               ON binding.company_id=token.company_id AND binding.id=token.principal_id
+              AND binding.status='active' AND token.principal_kind='agent_binding'
+            WHERE token.company_id=$1 AND token.id=$2"#,
+    )
+    .bind(company_id)
+    .bind(token_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| db_err("work_package_api.token_revoke.lookup", e))?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"principal token not found"})),
+        )
+    })?;
     let principal = row.get::<String, _>("principal");
     let (actor, auth) =
-        resolve_lifecycle_actor(&mut tx, company_id, &headers, &claimed, &principal).await?;
-    let changed: i64 = sqlx::query_scalar("SELECT company_principal_token_revoke($1,$2,$3,NULL)")
-        .bind(company_id).bind(token_id).bind(&actor).fetch_one(&mut *tx).await.map_err(|e| db_err("work_package_api.token_revoke.update", e))?;
+        work_package_lifecycle_guard_tx(&mut tx, company_id, &headers, &claimed, &principal)
+            .await?;
+    let caller_hash = caller_token_hash(&headers).ok_or_else(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"an authenticated principal token is required for authority lifecycle mutation"})),
+        )
+    })?;
+    let changed: i64 =
+        sqlx::query_scalar("SELECT company_principal_token_revoke_authenticated($1,$2,$3,NULL,$4)")
+            .bind(company_id)
+            .bind(token_id)
+            .bind(&actor)
+            .bind(caller_hash)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| db_err("work_package_api.token_revoke.update", e))?;
     if changed == 0 {
         return Err((
             StatusCode::CONFLICT,
@@ -2774,20 +2949,32 @@ async fn rotate_principal_token(
     };
     verify_company(pool, company_id).await?;
     let claimed = actor_or_default(body.and_then(|Json(b)| b.actor).as_deref());
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| db_err("work_package_api.token_rotate.begin", e))?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_POLICY).await?;
     // Locks the row so a concurrent rotate or revoke cannot interleave, and
     // drives the 404. The rotated token's identity columns are no longer read
     // here: `company_principal_token_rotate` re-reads them itself.
     // SECURITY DEFINER: FOR UPDATE needs UPDATE privilege, revoked from the
     // runtime role by hsm-7pr8 slice 2.
-    let principal = sqlx::query_scalar::<_, Option<String>>("SELECT company_principal_token_lock_for_rotation($1,$2)")
-        .bind(company_id).bind(token_id).fetch_one(&mut *tx).await.map_err(|e| db_err("work_package_api.token_rotate.lookup", e))?
-        .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({"error":"active principal token not found"}))))?;
+    let principal = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT company_principal_token_lock_for_rotation($1,$2)",
+    )
+    .bind(company_id)
+    .bind(token_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| db_err("work_package_api.token_rotate.lookup", e))?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"active principal token not found"})),
+        )
+    })?;
     let (actor, auth) =
-        resolve_lifecycle_actor(&mut tx, company_id, &headers, &claimed, &principal).await?;
+        work_package_lifecycle_guard_tx(&mut tx, company_id, &headers, &claimed, &principal)
+            .await?;
     let token = mint_principal_token();
     let authenticated_token_id = auth
         .get("principal_token_id")
@@ -2797,15 +2984,23 @@ async fn rotate_principal_token(
     // The routine derives the new token's principal, kind, identity and expiry
     // from the rotated row itself, so rotation cannot be redirected to a
     // different principal even by a caller that holds only EXECUTE.
-    let new_id: Uuid =
-        sqlx::query_scalar("SELECT id FROM company_principal_token_rotate($1,$2,$3,$4)")
-            .bind(company_id)
-            .bind(token_id)
-            .bind(hash_principal_token(&token))
-            .bind(&actor)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| db_err("work_package_api.token_rotate.insert", e))?;
+    let caller_hash = caller_token_hash(&headers).ok_or_else(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"an authenticated principal token is required for authority lifecycle mutation"})),
+        )
+    })?;
+    let new_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM company_principal_token_rotate_authenticated($1,$2,$3,$4,$5)",
+    )
+    .bind(company_id)
+    .bind(token_id)
+    .bind(hash_principal_token(&token))
+    .bind(&actor)
+    .bind(caller_hash)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| db_err("work_package_api.token_rotate.insert", e))?;
     let governance = governance_context_tx(
         &mut tx,
         company_id,
@@ -2847,20 +3042,60 @@ async fn revoke_delegation(
     };
     verify_company(pool, company_id).await?;
     let claimed = actor_or_default(body.and_then(|Json(b)| b.actor).as_deref());
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| db_err("work_package_api.delegation_revoke.begin", e))?;
-    let row = sqlx::query("SELECT grantor, grantee, action_scope FROM company_delegations WHERE company_id=$1 AND id=$2")
-        .bind(company_id).bind(delegation_id).fetch_optional(&mut *tx).await.map_err(|e| db_err("work_package_api.delegation_revoke.lookup", e))?
-        .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({"error":"delegation not found"}))))?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_POLICY).await?;
+    let row = sqlx::query(
+        r#"SELECT COALESCE(
+                    CASE delegation.grantor_kind
+                        WHEN 'company_agent' THEN agent.name
+                        WHEN 'agent_binding' THEN binding.label
+                    END,
+                    delegation.grantor
+                ) AS grantor,
+                delegation.grantee,
+                delegation.action_scope
+             FROM company_delegations delegation
+             LEFT JOIN company_agents agent
+               ON agent.company_id=delegation.company_id AND agent.id=delegation.grantor_id
+              AND agent.status='active' AND delegation.grantor_kind='company_agent'
+             LEFT JOIN agent_bindings binding
+               ON binding.company_id=delegation.company_id AND binding.id=delegation.grantor_id
+              AND binding.status='active' AND delegation.grantor_kind='agent_binding'
+            WHERE delegation.company_id=$1 AND delegation.id=$2"#,
+    )
+    .bind(company_id)
+    .bind(delegation_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| db_err("work_package_api.delegation_revoke.lookup", e))?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"delegation not found"})),
+        )
+    })?;
     let grantor = row.get::<String, _>("grantor");
     let grantee = row.get::<String, _>("grantee");
     let scope = row.get::<String, _>("action_scope");
     let (actor, auth) =
-        resolve_lifecycle_actor(&mut tx, company_id, &headers, &claimed, &grantor).await?;
-    let changed: i64 = sqlx::query_scalar("SELECT company_delegation_revoke($1,$2,$3,NULL)")
-        .bind(company_id).bind(delegation_id).bind(&actor).fetch_one(&mut *tx).await.map_err(|e| db_err("work_package_api.delegation_revoke.update", e))?;
+        work_package_lifecycle_guard_tx(&mut tx, company_id, &headers, &claimed, &grantor).await?;
+    let caller_hash = caller_token_hash(&headers).ok_or_else(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"an authenticated principal token is required for authority lifecycle mutation"})),
+        )
+    })?;
+    let changed: i64 =
+        sqlx::query_scalar("SELECT company_delegation_revoke_authenticated($1,$2,$3,NULL,$4)")
+            .bind(company_id)
+            .bind(delegation_id)
+            .bind(&actor)
+            .bind(caller_hash)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| db_err("work_package_api.delegation_revoke.update", e))?;
     if changed == 0 {
         return Err((
             StatusCode::CONFLICT,
@@ -2890,6 +3125,9 @@ async fn list_delegations(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|e| db_err("work_package_api.delegation.list.begin", e))?;
     let limit = q.limit.unwrap_or(100).clamp(1, 200);
     let rows = sqlx::query(
         r#"SELECT id, grantor, grantee, action_scope, status,
@@ -2908,7 +3146,7 @@ async fn list_delegations(
     .bind(company_id)
     .bind(q.cursor)
     .bind(limit)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| db_err("work_package_api.delegation.list", e))?;
     let delegations: Vec<Value> = rows
@@ -2932,11 +3170,231 @@ async fn list_delegations(
     let next_cursor = (delegations.len() as i64 == limit)
         .then(|| delegations.last().and_then(|v| v["id"].as_str()))
         .flatten();
+    tx.commit()
+        .await
+        .map_err(|e| db_err("work_package_api.delegation.list.commit", e))?;
     Ok(Json(json!({
         "ok": true,
         "schema": "hsm.company_os.work_package_api.delegation_list.v1",
         "delegations": delegations,
         "next_cursor": next_cursor,
+    })))
+}
+
+/// List immutable, tenant-scoped warnings emitted by the supervised expiry
+/// sweep. Operators act on the delegation ledger; alerts and their receipts
+/// remain append-only evidence.
+async fn list_delegation_expiry_alerts(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Query(q): Query<LifecycleListQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|e| db_err("work_package_api.delegation_expiry_alerts.begin", e))?;
+    let limit = q.limit.unwrap_or(100).clamp(1, 200);
+    let rows = sqlx::query(
+        r#"SELECT alerts.id, alerts.delegation_id, alerts.grantor, alerts.grantee, alerts.action_scope,
+                  grantor_kind, grantor_id, grantee_kind, grantee_id,
+                  alerts.expires_at::text AS expires_at, alerts.threshold_seconds,
+                  alerts.remaining_seconds, alerts.as_of::text AS as_of,
+                  alerts.created_at::text AS created_at,
+                  EXISTS (
+                      SELECT 1
+                        FROM company_active_delegation($1, alerts.grantee, alerts.action_scope, false) active
+                       WHERE active.id = alerts.delegation_id
+                  ) AS actionable
+             FROM company_delegation_expiry_alerts alerts
+            WHERE alerts.company_id = $1
+              AND ($2::uuid IS NULL OR (alerts.created_at,alerts.id) <
+                   (SELECT created_at,id FROM company_delegation_expiry_alerts
+                     WHERE company_id=$1 AND id=$2))
+            ORDER BY alerts.created_at DESC, alerts.id DESC
+            LIMIT $3"#,
+    )
+    .bind(company_id)
+    .bind(q.cursor)
+    .bind(limit)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| db_err("work_package_api.delegation_expiry_alerts.list", e))?;
+    let alerts: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "id": row.get::<Uuid, _>("id"),
+                "delegation_id": row.get::<Uuid, _>("delegation_id"),
+                "grantor": row.get::<String, _>("grantor"),
+                "grantee": row.get::<String, _>("grantee"),
+                "action_scope": row.get::<String, _>("action_scope"),
+                "grantor_kind": row.get::<String, _>("grantor_kind"),
+                "grantor_id": row.get::<Uuid, _>("grantor_id"),
+                "grantee_kind": row.get::<String, _>("grantee_kind"),
+                "grantee_id": row.get::<Uuid, _>("grantee_id"),
+                "expires_at": row.get::<String, _>("expires_at"),
+                "threshold_seconds": row.get::<i64, _>("threshold_seconds"),
+                "remaining_seconds": row.get::<i64, _>("remaining_seconds"),
+                "as_of": row.get::<String, _>("as_of"),
+                "created_at": row.get::<String, _>("created_at"),
+                "actionable": row.get::<bool, _>("actionable"),
+            })
+        })
+        .collect();
+    let next_cursor = (alerts.len() as i64 == limit)
+        .then(|| alerts.last().and_then(|v| v["id"].as_str()))
+        .flatten();
+    tx.commit()
+        .await
+        .map_err(|e| db_err("work_package_api.delegation_expiry_alerts.commit", e))?;
+    Ok(Json(
+        json!({"ok": true, "schema": "hsm.company_os.work_package_api.delegation_expiry_alert_list.v1", "alerts": alerts, "next_cursor": next_cursor}),
+    ))
+}
+
+/// Read the tenant's configured delegation-expiry warning windows.  The
+/// default 24-hour window is materialized by the supervised sweep, so an
+/// empty result before the first tick is still a valid conservative state.
+async fn list_delegation_expiry_warning_windows(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|e| {
+            db_err(
+                "work_package_api.delegation_expiry_warning_windows.begin",
+                e,
+            )
+        })?;
+    let rows = sqlx::query(
+        "SELECT threshold_seconds, created_at::text AS created_at FROM company_delegation_expiry_warning_windows WHERE company_id=$1 ORDER BY threshold_seconds",
+    )
+    .bind(company_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| db_err("work_package_api.delegation_expiry_warning_windows.list", e))?;
+    let windows: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "threshold_seconds": row.get::<i64, _>("threshold_seconds"),
+                "created_at": row.get::<String, _>("created_at"),
+            })
+        })
+        .collect();
+    tx.commit().await.map_err(|e| {
+        db_err(
+            "work_package_api.delegation_expiry_warning_windows.commit",
+            e,
+        )
+    })?;
+    Ok(Json(json!({
+        "ok": true,
+        "schema": "hsm.company_os.work_package_api.delegation_expiry_warning_window_list.v1",
+        "windows": windows,
+        "default_threshold_seconds": 86400,
+    })))
+}
+
+/// Owner/admin-only configuration for one company-scoped warning threshold.
+/// The database definer routine repeats the identity and cardinality checks;
+/// this handler adds the authenticated governance receipt and tenant lock.
+async fn patch_delegation_expiry_warning_window(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<DelegationExpiryWarningWindowPatch>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let claimed = actor_or_default(body.actor.as_deref());
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|e| db_err("work_package_api.delegation_expiry_warning_window.begin", e))?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_POLICY).await?;
+    let (actor, auth) =
+        work_package_admin_principal_tx(&mut tx, company_id, &headers, &claimed).await?;
+    let actor_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin')",
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| db_err("work_package_api.delegation_expiry_warning_window.admin", e))?;
+    sqlx::query("SELECT company_delegation_expiry_warning_window_set($1,$2,$3,$4)")
+        .bind(company_id)
+        .bind(actor_id)
+        .bind(body.threshold_seconds)
+        .bind(body.enabled)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            db_err(
+                "work_package_api.delegation_expiry_warning_window.update",
+                e,
+            )
+        })?;
+    let rows = sqlx::query(
+        "SELECT threshold_seconds FROM company_delegation_expiry_warning_windows WHERE company_id=$1 ORDER BY threshold_seconds",
+    )
+    .bind(company_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| db_err("work_package_api.delegation_expiry_warning_window.readback", e))?;
+    let windows: Vec<i64> = rows
+        .iter()
+        .map(|row| row.get("threshold_seconds"))
+        .collect();
+    let governance =
+        governance_context_tx(&mut tx, company_id, &actor, SCOPE_POLICY, auth_ref(&auth))
+            .await
+            .map_err(|e| {
+                db_err(
+                    "work_package_api.delegation_expiry_warning_window.governance",
+                    e,
+                )
+            })?;
+    insert_governance_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        RECEIPT_DELEGATION_EXPIRY_WARNING_WINDOW_CHANGE,
+        "company_delegation_expiry_warning_window",
+        &format!("{}:{}", company_id, body.threshold_seconds),
+        with_governance(
+            json!({
+                "threshold_seconds": body.threshold_seconds,
+                "enabled": body.enabled,
+                "configured_windows": windows,
+            }),
+            &governance,
+        ),
+    )
+    .await?;
+    tx.commit().await.map_err(|e| {
+        db_err(
+            "work_package_api.delegation_expiry_warning_window.commit",
+            e,
+        )
+    })?;
+    Ok(Json(json!({
+        "ok": true,
+        "schema": "hsm.company_os.work_package_api.delegation_expiry_warning_window.v1",
+        "threshold_seconds": body.threshold_seconds,
+        "enabled": body.enabled,
+        "windows": windows,
+        "persisted": {"governance_receipt": RECEIPT_DELEGATION_EXPIRY_WARNING_WINDOW_CHANGE},
     })))
 }
 
@@ -2965,6 +3423,15 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/work-packages/delegations",
             post(create_delegation).get(list_delegations),
+        )
+        .route(
+            "/api/company/companies/:company_id/work-packages/delegation-expiry-alerts",
+            get(list_delegation_expiry_alerts),
+        )
+        .route(
+            "/api/company/companies/:company_id/work-packages/delegation-expiry-warning-windows",
+            get(list_delegation_expiry_warning_windows)
+                .patch(patch_delegation_expiry_warning_window),
         )
         .route(
             "/api/company/companies/:company_id/work-packages/delegations/:delegation_id/revoke",
@@ -3096,6 +3563,17 @@ mod governance_controls_tests {
     //! reach the ledger, and the promotion gate is model-scoped.
     use super::*;
 
+    fn admission(
+        company_id: Uuid,
+        actor: &str,
+    ) -> Extension<super::super::http_api::VerifiedMutationAdmission> {
+        Extension(super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: actor.to_string(),
+            platform_authority: false,
+        })
+    }
+
     const GOV_DAEMON: &str = r#"---
 id: gov-check
 purpose: Prove governance context lands on wake receipts.
@@ -3214,6 +3692,7 @@ deny:
             State(state.clone()),
             Path(company_id),
             auth.clone(),
+            admission(company_id, "owner-a"),
             Json(DelegationBody {
                 grantor: "owner-a".into(),
                 grantee: "owner-a".into(),
@@ -3260,6 +3739,7 @@ deny:
             State(state.clone()),
             Path(company_id),
             auth.clone(),
+            admission(company_id, "owner-a"),
             Json(DelegationBody {
                 grantor: "owner-b".into(),
                 grantee: "worker-a".into(),
@@ -3278,6 +3758,7 @@ deny:
             State(state.clone()),
             Path(company_id),
             auth.clone(),
+            admission(company_id, "owner-a"),
             Json(DelegationBody {
                 grantor: "owner-a".into(),
                 grantee: "ghost".into(),
@@ -3296,6 +3777,7 @@ deny:
             State(state.clone()),
             Path(company_id),
             auth.clone(),
+            admission(company_id, "owner-a"),
             Json(DelegationBody {
                 grantor: "owner-a".into(),
                 grantee: "worker-a".into(),
@@ -3458,6 +3940,7 @@ deny:
             State(state.clone()),
             Path(company_id),
             owner_auth.clone(),
+            admission(company_id, "owner-admin"),
             Json(DelegationBody {
                 grantor: "owner-admin".into(),
                 grantee: "worker-managed".into(),
@@ -3492,7 +3975,13 @@ deny:
         .fetch_one(&pool)
         .await
         .unwrap();
-        let governed = governed_test_headers(&pool, company_id, "operator", &[crate::company_os::work_package_governance::SCOPE_CONTEXT]).await;
+        let governed = governed_test_headers(
+            &pool,
+            company_id,
+            "operator",
+            &[crate::company_os::work_package_governance::SCOPE_CONTEXT],
+        )
+        .await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-context-redaction"),
             Some(pool.clone()),
@@ -3573,6 +4062,7 @@ deny:
             State(state.clone()),
             Path(company_id),
             governed.clone(),
+            admission(company_id, "owner"),
             Json(DelegationBody {
                 grantor: "owner".to_string(),
                 grantee: "research-analyst".to_string(),
@@ -3604,6 +4094,8 @@ deny:
         let gov = &payload["governance"];
         assert_eq!(gov["identity"]["actor_kind"], json!("registered_agent"));
         assert_eq!(gov["delegation"]["mode"], json!("delegated"));
+        assert_eq!(gov["on_behalf_of"], json!("owner"));
+        assert_eq!(payload["on_behalf_of"], json!("owner"));
         assert_eq!(gov["scope"], json!(SCOPE_DAEMON));
         assert!(gov["auth_mode"].is_string());
         // Data minimization: the secret never reached the ledger.
@@ -3790,6 +4282,16 @@ deny:
         .await
         .unwrap();
         assert_eq!(denials, 1, "the refusal must leave a denial receipt");
+        let denial_payload: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT payload FROM governance_events WHERE company_id=$1 AND action=$2 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .bind(RECEIPT_WORK_PACKAGE_DENIED)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(denial_payload.0.get("on_behalf_of").is_none());
+        assert!(denial_payload.0["governance"].get("on_behalf_of").is_none());
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -3858,6 +4360,7 @@ deny:
             State(state.clone()),
             Path(company_id),
             owner_headers.clone(),
+            admission(company_id, "owner"),
             Json(DelegationBody {
                 grantor: "owner".to_string(),
                 grantee: "research-analyst".to_string(),
@@ -4019,6 +4522,7 @@ deny:
             State(state.clone()),
             Path(company_id),
             owner_headers,
+            admission(company_id, "owner"),
             Json(DelegationBody {
                 grantor: "owner".to_string(),
                 grantee: "operator".to_string(),
@@ -4048,7 +4552,6 @@ deny:
         assert_eq!(ok["governance"]["delegation"]["mode"], json!("delegated"));
     }
 }
-
 
 #[cfg(test)]
 /// tbh.1 fail-closed default: a governed caller is an active agent holding a
@@ -4139,7 +4642,13 @@ mod halo_persist_tests {
         .fetch_one(&pool)
         .await
         .expect("seed company");
-        let governed = governed_test_headers(&pool, company_id, "test", &[crate::company_os::work_package_governance::SCOPE_HALO]).await;
+        let governed = governed_test_headers(
+            &pool,
+            company_id,
+            "test",
+            &[crate::company_os::work_package_governance::SCOPE_HALO],
+        )
+        .await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-halo-test"),
             Some(pool.clone()),
@@ -4506,7 +5015,13 @@ mod workflow_dag_persistence_tests {
         .fetch_one(&pool)
         .await
         .expect("seed company");
-        let governed = governed_test_headers(&pool, company_id, "test", &[crate::company_os::work_package_governance::SCOPE_WORKFLOW]).await;
+        let governed = governed_test_headers(
+            &pool,
+            company_id,
+            "test",
+            &[crate::company_os::work_package_governance::SCOPE_WORKFLOW],
+        )
+        .await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-workflow-dag-test"),
             Some(pool.clone()),
@@ -4793,6 +5308,17 @@ mod governance_bootstrap_tests {
 mod authority_hardening_tests {
     use super::*;
 
+    fn admission(
+        company_id: Uuid,
+        actor: &str,
+    ) -> Extension<super::super::http_api::VerifiedMutationAdmission> {
+        Extension(super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: actor.to_string(),
+            platform_authority: false,
+        })
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn runtime_role_cannot_write_company_delegations_directly(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
@@ -5078,13 +5604,14 @@ mod authority_hardening_tests {
         // Rotation keeps the rotated token's identity: the caller supplies only
         // the new hash, so it cannot mint a token that authenticates as someone
         // else.
-        let rotated: Uuid =
-            sqlx::query_scalar("SELECT id FROM company_principal_token_rotate($1,$2,'feed0002','owner')")
-                .bind(company_id)
-                .bind(issued)
-                .fetch_one(&mut *conn)
-                .await
-                .expect("rotate succeeds");
+        let rotated: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_principal_token_rotate($1,$2,'feed0002','owner')",
+        )
+        .bind(company_id)
+        .bind(issued)
+        .fetch_one(&mut *conn)
+        .await
+        .expect("rotate succeeds");
         let (rotated_principal, rotated_identity, rotated_from): (String, Option<Uuid>, Option<Uuid>) =
             sqlx::query_as("SELECT principal, principal_id, rotated_from FROM company_principal_tokens WHERE id=$1")
                 .bind(rotated)
@@ -5303,6 +5830,7 @@ mod authority_hardening_tests {
             State(state),
             Path(company_id),
             worker_headers,
+            admission(company_id, "worker"),
             Json(DelegationBody {
                 grantor: "worker".into(),
                 grantee: "worker".into(),
@@ -5457,6 +5985,7 @@ mod authority_hardening_tests {
             State(state),
             Path(company_id),
             HeaderMap::new(),
+            admission(company_id, "operator"),
             Json(DelegationBody {
                 grantor: "operator".into(),
                 grantee: "operator".into(),
@@ -5618,6 +6147,7 @@ mod authority_hardening_tests {
             State(state.clone()),
             Path(company_id),
             headers.clone(),
+            admission(company_id, "owner"),
             Json(DelegationBody {
                 grantor: "owner".into(),
                 grantee: "worker".into(),
@@ -5646,13 +6176,20 @@ mod authority_hardening_tests {
             State(state.clone()),
             Path(company_id),
             headers.clone(),
+            admission(company_id, "owner"),
             body(),
         )
         .await
         .unwrap();
-        let duplicate = create_delegation(State(state), Path(company_id), headers, body())
-            .await
-            .expect_err("duplicate active grant rejected");
+        let duplicate = create_delegation(
+            State(state),
+            Path(company_id),
+            headers,
+            admission(company_id, "owner"),
+            body(),
+        )
+        .await
+        .expect_err("duplicate active grant rejected");
         assert_eq!(duplicate.0, StatusCode::CONFLICT);
     }
 }
@@ -5664,7 +6201,6 @@ mod signing_key_enrolment_tests {
     //! was a row the server wrote, so it was only ever as trustworthy as the
     //! server.
     use super::*;
-    use crate::company_os::work_package_governance::{SCOPE_MEMORY, SCOPE_TASKS};
     use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
     use ed25519_dalek::{Signer, SigningKey};
 
@@ -5858,7 +6394,7 @@ mod signing_key_enrolment_tests {
             "got {status}"
         );
 
-        revoke_signing_key_route(
+        let _ = revoke_signing_key_route(
             State(state.clone()),
             Path((company_id, key_id.clone())),
             headers.clone(),
@@ -5883,14 +6419,10 @@ mod signing_key_enrolment_tests {
         assert_eq!(receipts, 1);
 
         // One-shot: the registry refuses a second revocation.
-        let (status, _) = revoke_signing_key_route(
-            State(state),
-            Path((company_id, key_id)),
-            headers,
-            None,
-        )
-        .await
-        .expect_err("re-revocation must be refused");
+        let (status, _) =
+            revoke_signing_key_route(State(state), Path((company_id, key_id)), headers, None)
+                .await
+                .expect_err("re-revocation must be refused");
         assert_eq!(status, StatusCode::CONFLICT);
     }
 }
@@ -6016,22 +6548,43 @@ mod org_chart_authority_tests {
         let (exec, cos, mgr, builder) = (a[0], a[1], a[2], a[3]);
 
         let root = grant(
-            &pool, company_id, ("exec", exec), ("cos", cos),
-            SCOPE_TASKS, 30, None, 0, true,
+            &pool,
+            company_id,
+            ("exec", exec),
+            ("cos", cos),
+            SCOPE_TASKS,
+            30,
+            None,
+            0,
+            true,
         )
         .await
         .expect("owner may issue a root grant");
 
         let carved = grant(
-            &pool, company_id, ("cos", cos), ("mgr", mgr),
-            SCOPE_TASKS, 20, Some(root), 1, true,
+            &pool,
+            company_id,
+            ("cos", cos),
+            ("mgr", mgr),
+            SCOPE_TASKS,
+            20,
+            Some(root),
+            1,
+            true,
         )
         .await
         .expect("the CoS holds a redelegable grant, so it may carve one for its report");
 
         grant(
-            &pool, company_id, ("mgr", mgr), ("builder", builder),
-            SCOPE_TASKS, 10, Some(carved), 2, false,
+            &pool,
+            company_id,
+            ("mgr", mgr),
+            ("builder", builder),
+            SCOPE_TASKS,
+            10,
+            Some(carved),
+            2,
+            false,
         )
         .await
         .expect("and the manager may carve one for its own report");
@@ -6046,15 +6599,29 @@ mod org_chart_authority_tests {
         let (company_id, a) = org_chart_fixture(&pool, "subdel-widen").await;
         let (exec, cos, mgr) = (a[0], a[1], a[2]);
         let root = grant(
-            &pool, company_id, ("exec", exec), ("cos", cos),
-            SCOPE_TASKS, 30, None, 0, true,
+            &pool,
+            company_id,
+            ("exec", exec),
+            ("cos", cos),
+            SCOPE_TASKS,
+            30,
+            None,
+            0,
+            true,
         )
         .await
         .unwrap();
 
         let wider_scope = grant(
-            &pool, company_id, ("cos", cos), ("mgr", mgr),
-            SCOPE_MEMORY, 10, Some(root), 1, false,
+            &pool,
+            company_id,
+            ("cos", cos),
+            ("mgr", mgr),
+            SCOPE_MEMORY,
+            10,
+            Some(root),
+            1,
+            false,
         )
         .await;
         assert!(
@@ -6063,8 +6630,15 @@ mod org_chart_authority_tests {
         );
 
         let wildcard = grant(
-            &pool, company_id, ("cos", cos), ("mgr", mgr),
-            SCOPE_ANY, 10, Some(root), 1, false,
+            &pool,
+            company_id,
+            ("cos", cos),
+            ("mgr", mgr),
+            SCOPE_ANY,
+            10,
+            Some(root),
+            1,
+            false,
         )
         .await;
         assert!(
@@ -6073,8 +6647,15 @@ mod org_chart_authority_tests {
         );
 
         let longer = grant(
-            &pool, company_id, ("cos", cos), ("mgr", mgr),
-            SCOPE_TASKS, 90, Some(root), 1, false,
+            &pool,
+            company_id,
+            ("cos", cos),
+            ("mgr", mgr),
+            SCOPE_TASKS,
+            90,
+            Some(root),
+            1,
+            false,
         )
         .await;
         assert!(
@@ -6088,22 +6669,43 @@ mod org_chart_authority_tests {
         let (company_id, a) = org_chart_fixture(&pool, "subdel-subtree").await;
         let (exec, cos, mgr, other_builder) = (a[0], a[1], a[2], a[5]);
         let root = grant(
-            &pool, company_id, ("exec", exec), ("cos", cos),
-            SCOPE_TASKS, 30, None, 0, true,
+            &pool,
+            company_id,
+            ("exec", exec),
+            ("cos", cos),
+            SCOPE_TASKS,
+            30,
+            None,
+            0,
+            true,
         )
         .await
         .unwrap();
         let carved = grant(
-            &pool, company_id, ("cos", cos), ("mgr", mgr),
-            SCOPE_TASKS, 20, Some(root), 1, true,
+            &pool,
+            company_id,
+            ("cos", cos),
+            ("mgr", mgr),
+            SCOPE_TASKS,
+            20,
+            Some(root),
+            1,
+            true,
         )
         .await
         .unwrap();
 
         // other_builder reports to other_mgr, a sibling branch under the same CoS.
         let sideways = grant(
-            &pool, company_id, ("mgr", mgr), ("other-builder", other_builder),
-            SCOPE_TASKS, 10, Some(carved), 2, false,
+            &pool,
+            company_id,
+            ("mgr", mgr),
+            ("other-builder", other_builder),
+            SCOPE_TASKS,
+            10,
+            Some(carved),
+            2,
+            false,
         )
         .await;
         assert!(
@@ -6113,11 +6715,21 @@ mod org_chart_authority_tests {
 
         // Upward is refused for the same reason, from the other direction.
         let upward = grant(
-            &pool, company_id, ("mgr", mgr), ("cos", cos),
-            SCOPE_TASKS, 10, Some(carved), 2, false,
+            &pool,
+            company_id,
+            ("mgr", mgr),
+            ("cos", cos),
+            SCOPE_TASKS,
+            10,
+            Some(carved),
+            2,
+            false,
         )
         .await;
-        assert!(upward.is_err(), "a manager must not grant to its own manager");
+        assert!(
+            upward.is_err(),
+            "a manager must not grant to its own manager"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -6125,30 +6737,53 @@ mod org_chart_authority_tests {
         let (company_id, a) = org_chart_fixture(&pool, "subdel-revoke").await;
         let (exec, cos, mgr, builder) = (a[0], a[1], a[2], a[3]);
         let root = grant(
-            &pool, company_id, ("exec", exec), ("cos", cos),
-            SCOPE_TASKS, 30, None, 0, true,
+            &pool,
+            company_id,
+            ("exec", exec),
+            ("cos", cos),
+            SCOPE_TASKS,
+            30,
+            None,
+            0,
+            true,
         )
         .await
         .unwrap();
         let carved = grant(
-            &pool, company_id, ("cos", cos), ("mgr", mgr),
-            SCOPE_TASKS, 20, Some(root), 1, true,
+            &pool,
+            company_id,
+            ("cos", cos),
+            ("mgr", mgr),
+            SCOPE_TASKS,
+            20,
+            Some(root),
+            1,
+            true,
         )
         .await
         .unwrap();
         let leaf = grant(
-            &pool, company_id, ("mgr", mgr), ("builder", builder),
-            SCOPE_TASKS, 10, Some(carved), 2, false,
+            &pool,
+            company_id,
+            ("mgr", mgr),
+            ("builder", builder),
+            SCOPE_TASKS,
+            10,
+            Some(carved),
+            2,
+            false,
         )
         .await
         .unwrap();
         assert!(resolves(&pool, company_id, "builder", SCOPE_TASKS).await);
 
-        sqlx::query("UPDATE company_delegations SET status='revoked', revoked_at=now() WHERE id=$1")
-            .bind(root)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE company_delegations SET status='revoked', revoked_at=now() WHERE id=$1",
+        )
+        .bind(root)
+        .execute(&pool)
+        .await
+        .unwrap();
 
         assert!(
             !resolves(&pool, company_id, "builder", SCOPE_TASKS).await,
@@ -6180,20 +6815,41 @@ mod org_chart_authority_tests {
         let (company_id, a) = org_chart_fixture(&pool, "subdel-parity").await;
         let (exec, cos, mgr, builder) = (a[0], a[1], a[2], a[3]);
         let root = grant(
-            &pool, company_id, ("exec", exec), ("cos", cos),
-            SCOPE_TASKS, 30, None, 0, true,
+            &pool,
+            company_id,
+            ("exec", exec),
+            ("cos", cos),
+            SCOPE_TASKS,
+            30,
+            None,
+            0,
+            true,
         )
         .await
         .unwrap();
         let carved = grant(
-            &pool, company_id, ("cos", cos), ("mgr", mgr),
-            SCOPE_TASKS, 20, Some(root), 1, true,
+            &pool,
+            company_id,
+            ("cos", cos),
+            ("mgr", mgr),
+            SCOPE_TASKS,
+            20,
+            Some(root),
+            1,
+            true,
         )
         .await
         .unwrap();
         grant(
-            &pool, company_id, ("mgr", mgr), ("builder", builder),
-            SCOPE_TASKS, 10, Some(carved), 2, false,
+            &pool,
+            company_id,
+            ("mgr", mgr),
+            ("builder", builder),
+            SCOPE_TASKS,
+            10,
+            Some(carved),
+            2,
+            false,
         )
         .await
         .unwrap();
@@ -6209,15 +6865,26 @@ mod org_chart_authority_tests {
             let locked = sqlx::query_scalar::<_, Uuid>(
                 "SELECT id FROM company_active_delegation($1,$2,$3,true)",
             )
-            .bind(company_id).bind(actor).bind(SCOPE_TASKS)
-            .fetch_optional(&mut *tx).await.unwrap();
+            .bind(company_id)
+            .bind(actor)
+            .bind(SCOPE_TASKS)
+            .fetch_optional(&mut *tx)
+            .await
+            .unwrap();
             let preflight = sqlx::query_scalar::<_, Uuid>(
                 "SELECT id FROM company_active_delegation($1,$2,$3,false)",
             )
-            .bind(company_id).bind(actor).bind(SCOPE_TASKS)
-            .fetch_optional(&mut *tx).await.unwrap();
+            .bind(company_id)
+            .bind(actor)
+            .bind(SCOPE_TASKS)
+            .fetch_optional(&mut *tx)
+            .await
+            .unwrap();
             tx.rollback().await.unwrap();
-            assert_eq!(locked, preflight, "locked and preflight disagreed on {label}");
+            assert_eq!(
+                locked, preflight,
+                "locked and preflight disagreed on {label}"
+            );
         }
     }
 
@@ -6242,20 +6909,41 @@ mod org_chart_authority_tests {
 
         // Build the chain out to the cap, then one past it.
         let root = grant(
-            &pool, company_id, ("exec", exec), ("cos", cos),
-            SCOPE_TASKS, 30, None, 0, true,
+            &pool,
+            company_id,
+            ("exec", exec),
+            ("cos", cos),
+            SCOPE_TASKS,
+            30,
+            None,
+            0,
+            true,
         )
         .await
         .unwrap();
         let d1 = grant(
-            &pool, company_id, ("cos", cos), ("mgr", mgr),
-            SCOPE_TASKS, 20, Some(root), 1, true,
+            &pool,
+            company_id,
+            ("cos", cos),
+            ("mgr", mgr),
+            SCOPE_TASKS,
+            20,
+            Some(root),
+            1,
+            true,
         )
         .await
         .unwrap();
         let d2 = grant(
-            &pool, company_id, ("mgr", mgr), ("builder", builder),
-            SCOPE_TASKS, 10, Some(d1), 2, true,
+            &pool,
+            company_id,
+            ("mgr", mgr),
+            ("builder", builder),
+            SCOPE_TASKS,
+            10,
+            Some(d1),
+            2,
+            true,
         )
         .await
         .unwrap();
@@ -6282,14 +6970,20 @@ mod org_chart_authority_tests {
             // *after* its parent and the lifetime invariant refuses it. That is the
             // rule biting at sub-millisecond resolution, not a rounding artifact.
             let issued = grant(
-                &pool, company_id,
+                &pool,
+                company_id,
                 (if depth == 3 { "builder" } else { "deeper" }, below),
                 (name.as_str(), id),
-                SCOPE_TASKS, 8 - i64::from(depth), Some(parent), depth, true,
+                SCOPE_TASKS,
+                8 - i64::from(depth),
+                Some(parent),
+                depth,
+                true,
             )
             .await;
             if depth <= 4 {
-                let issued = issued.unwrap_or_else(|e| panic!("depth {depth} should be allowed: {e}"));
+                let issued =
+                    issued.unwrap_or_else(|e| panic!("depth {depth} should be allowed: {e}"));
                 last_ok = Some(issued);
                 parent = issued;
                 below = id;
@@ -6306,20 +7000,41 @@ mod org_chart_authority_tests {
         let (company_id, a) = org_chart_fixture(&pool, "subdel-reparent").await;
         let (exec, cos, mgr, builder, other_mgr) = (a[0], a[1], a[2], a[3], a[4]);
         let root = grant(
-            &pool, company_id, ("exec", exec), ("cos", cos),
-            SCOPE_TASKS, 30, None, 0, true,
+            &pool,
+            company_id,
+            ("exec", exec),
+            ("cos", cos),
+            SCOPE_TASKS,
+            30,
+            None,
+            0,
+            true,
         )
         .await
         .unwrap();
         let carved = grant(
-            &pool, company_id, ("cos", cos), ("mgr", mgr),
-            SCOPE_TASKS, 20, Some(root), 1, true,
+            &pool,
+            company_id,
+            ("cos", cos),
+            ("mgr", mgr),
+            SCOPE_TASKS,
+            20,
+            Some(root),
+            1,
+            true,
         )
         .await
         .unwrap();
         let leaf = grant(
-            &pool, company_id, ("mgr", mgr), ("builder", builder),
-            SCOPE_TASKS, 10, Some(carved), 2, false,
+            &pool,
+            company_id,
+            ("mgr", mgr),
+            ("builder", builder),
+            SCOPE_TASKS,
+            10,
+            Some(carved),
+            2,
+            false,
         )
         .await
         .unwrap();
@@ -6333,14 +7048,16 @@ mod org_chart_authority_tests {
             .await
             .unwrap();
 
-        let (status, reason): (String, Option<String>) = sqlx::query_as(
-            "SELECT status, revocation_reason FROM company_delegations WHERE id=$1",
-        )
-        .bind(leaf)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(status, "revoked", "re-parenting must revoke the orphaned grant");
+        let (status, reason): (String, Option<String>) =
+            sqlx::query_as("SELECT status, revocation_reason FROM company_delegations WHERE id=$1")
+                .bind(leaf)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            status, "revoked",
+            "re-parenting must revoke the orphaned grant"
+        );
         assert!(
             reason.unwrap_or_default().contains("reports_to"),
             "and say why, so the change is auditable rather than silent"

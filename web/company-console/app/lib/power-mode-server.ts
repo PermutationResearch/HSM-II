@@ -29,21 +29,21 @@ export function parsePowerModeCookieHeader(cookieHeader: string | null | undefin
   return null;
 }
 
-export function mergePowerModeHarness<T extends PowerHarnessMergeTarget>(
-  active: T | null,
+export function mergePowerModeHarness(
+  active: PowerHarnessMergeTarget | null,
   power: PowerModeState | null,
-): T | null {
+): PowerHarnessMergeTarget | null {
   if (!power?.powerMode) return active;
-  const merged = { ...(active ?? {}) } as T;
+  const merged: PowerHarnessMergeTarget = { ...active };
   if (power.enabledFeatures.ralphLoop && power.ralphIterations > 0) {
-    (merged as PowerHarnessMergeTarget).ralph_iterations = power.ralphIterations;
+    merged.ralph_iterations = power.ralphIterations;
   }
   return merged;
 }
 
 export function powerModeExecuteBackend(
   power: PowerModeState | null,
-): "rlm_repl" | "native_hermes" | undefined {
+): "rlm_repl" | "hsm_native_worker" | undefined {
   if (power?.powerMode && power.enabledFeatures.rlmRepl) return "rlm_repl";
   return undefined;
 }

@@ -25,14 +25,14 @@ function money(value: number | undefined): string {
 }
 
 function taskNumber(task: HsmTaskRow): string {
-  if (typeof task.display_number === "number") return `HSM-${task.display_number}`;
+  if (task.display_number != null) return `HSM-${task.display_number}`;
   return task.id.slice(0, 8);
 }
 
 function taskTone(task: HsmTaskRow): string {
-  if (task.requires_human) return "border-amber-500/30 text-amber-200";
-  if (task.state === "blocked") return "border-red-500/30 text-red-200";
-  if (task.state === "in_progress") return "border-sky-500/30 text-sky-200";
+  if (task.requires_human) return "border-amber-500/30 text-amber-700";
+  if (task.state === "blocked") return "border-red-500/30 text-red-700";
+  if (task.state === "in_progress") return "border-sky-500/30 text-sky-700";
   return "border-admin-border text-muted-foreground";
 }
 
@@ -179,7 +179,7 @@ export default function WorkspaceDashboardPage() {
   const priorityGraph = useMemo<WorkGraphSegment[]>(() => {
     const counts = [0, 0, 0, 0];
     for (const task of tasks) {
-      const priority = Math.min(3, Math.max(0, typeof task.priority === "number" ? task.priority : 1));
+      const priority = Math.min(3, Math.max(0, task.priority ?? 1));
       counts[priority] += 1;
     }
     return counts.map((count, priority) => ({
@@ -212,8 +212,8 @@ export default function WorkspaceDashboardPage() {
             className={cn(
               "inline-flex w-fit items-center gap-2 rounded-md border px-3 py-2 text-sm",
               healthOk
-                ? "border-emerald-500/35 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-200"
-                : "border-amber-500/25 bg-amber-500/10 text-amber-200",
+                ? "border-emerald-500/35 bg-emerald-50 text-emerald-700"
+                : "border-amber-500/25 bg-amber-50 text-amber-700",
             )}
           >
             {healthOk ? <CheckCircle2 className="size-4" /> : <AlertTriangle className="size-4" />}
@@ -222,12 +222,12 @@ export default function WorkspaceDashboardPage() {
         </div>
 
         {!companyId ? (
-          <div className="mt-4 rounded-md border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-sm text-amber-100">
+          <div className="mt-4 rounded-md border border-amber-500/25 bg-amber-50 px-3 py-2 text-sm text-amber-800">
             Select or create a company to load live workspace data.
           </div>
         ) : null}
         {companiesError ? (
-          <div className="mt-4 rounded-md border border-red-500/25 bg-red-500/10 px-3 py-2 text-sm text-red-100">
+          <div className="mt-4 rounded-md border border-red-500/25 bg-red-50 px-3 py-2 text-sm text-red-700">
             Could not load companies: {companiesError.message}
           </div>
         ) : null}

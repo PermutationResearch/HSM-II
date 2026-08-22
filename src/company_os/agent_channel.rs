@@ -39,6 +39,8 @@ pub const DELIVERY_RECEIPT_ACTION: &str = "authored_channel_delivery";
 pub const ACK_RECEIPT_ACTION: &str = "authored_channel_ack";
 pub const MODERATION_RECEIPT_ACTION: &str = "authored_channel_moderation";
 pub const MEMBERSHIP_RECEIPT_ACTION: &str = "authored_channel_membership_add";
+pub const CREATE_RECEIPT_ACTION: &str = "authored_channel_create";
+pub const PRESENCE_RECEIPT_ACTION: &str = "authored_channel_presence";
 
 const MAX_BODY_CHARS: usize = 16_384;
 const MAX_ATTACHMENTS: usize = 32;
@@ -443,6 +445,23 @@ pub async fn ensure_channel_tx(
     if created || matches!(spec, ChannelSpec::Direct { .. }) {
         ensure_initial_members_tx(tx, &channel, spec, created_by).await?;
     }
+    if created {
+        insert_receipt_tx(
+            tx,
+            company_id,
+            created_by.trim(),
+            CREATE_RECEIPT_ACTION,
+            &channel.id.to_string(),
+            json!({
+                "schema": "company_os.channel_create.v1",
+                "channel_id": channel.id,
+                "kind": channel.kind.as_str(),
+                "name": channel.name.as_deref(),
+                "bead_id": channel.bead_id.as_deref(),
+            }),
+        )
+        .await?;
+    }
     Ok(channel)
 }
 
@@ -840,6 +859,60 @@ pub(crate) async fn send_message_tx(
         None,
     )
     .await
+}
+
+/// Create typed task-decision evidence in a collaboration channel. This is a
+/// projection-only operation: the caller must route any task mutation through
+/// the governed task module in its own transaction.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn request_task_state_decision_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    channel_id: Uuid,
+    sender: &str,
+    idempotency_key: &str,
+    body: &str,
+    task_id: Uuid,
+    proposed_state: &str,
+) -> Result<(ChannelMessage, bool), ChannelError> {
+    let proposed_state = proposed_state.trim().to_ascii_lowercase();
+    if !matches!(proposed_state.as_str(), "done" | "closed") {
+        return Err(ChannelError::Invalid(
+            "proposed task state must be done or closed".into(),
+        ));
+    }
+    let task_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE company_id=$1 AND id=$2)")
+            .bind(company_id)
+            .bind(task_id)
+            .fetch_one(&mut **tx)
+            .await?;
+    if !task_exists {
+        return Err(ChannelError::Refused("unknown task".into()));
+    }
+    let attachment_refs = json!([{
+        "ref": format!("company-os://tasks/{task_id}/decisions/{idempotency_key}"),
+        "kind": "task_state_decision",
+        "proposed_state": proposed_state,
+    }]);
+    let outcome = send_message_with_reply_tx(
+        tx,
+        company_id,
+        channel_id,
+        sender,
+        idempotency_key,
+        body,
+        None,
+        attachment_refs,
+        &EnvelopeScope {
+            task_id: Some(task_id),
+            ..EnvelopeScope::default()
+        },
+        false,
+        None,
+    )
+    .await?;
+    Ok(outcome)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1501,12 +1574,46 @@ async fn heartbeat_tx(
     ttl_secs: i64,
     now: DateTime<Utc>,
 ) -> Result<DateTime<Utc>, ChannelError> {
+    Ok(
+        heartbeat_tx_with_receipt(tx, company_id, channel_id, principal, ttl_secs, now)
+            .await?
+            .expires_at,
+    )
+}
+
+struct HeartbeatMutation {
+    expires_at: DateTime<Utc>,
+    receipt_needed: bool,
+}
+
+/// Refresh presence and report whether this call crossed a durable liveness
+/// boundary. A receipt is emitted only when a principal first appears or
+/// returns after expiry; steady-state heartbeats remain cheap advisory writes.
+async fn heartbeat_tx_with_receipt(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    channel_id: Uuid,
+    principal: &str,
+    ttl_secs: i64,
+    now: DateTime<Utc>,
+) -> Result<HeartbeatMutation, ChannelError> {
     if principal.trim().is_empty() {
         return Err(ChannelError::Invalid("principal is required".into()));
     }
     require_channel_access_tx(tx, company_id, channel_id, principal).await?;
     let ttl = ttl_secs.clamp(1, MAX_PRESENCE_TTL_SECS);
     let expires_at = now + ChronoDuration::seconds(ttl);
+    let previous_expiry: Option<DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT expires_at
+           FROM agent_channel_presence
+           WHERE company_id = $1 AND channel_id = $2 AND principal = $3
+           FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(principal.trim())
+    .fetch_optional(&mut **tx)
+    .await?;
     sqlx::query(
         r#"INSERT INTO agent_channel_presence (company_id, channel_id, principal, last_heartbeat, expires_at)
            VALUES ($1, $2, $3, $4, $5)
@@ -1526,7 +1633,10 @@ async fn heartbeat_tx(
         }
         _ => ChannelError::Db(e),
     })?;
-    Ok(expires_at)
+    Ok(HeartbeatMutation {
+        expires_at,
+        receipt_needed: previous_expiry.is_none_or(|expiry| expiry <= now),
+    })
 }
 
 /// Live (non-expired) presence details on a channel as of `now`.
@@ -1998,7 +2108,7 @@ async fn post_message(
         _ => {
             return Err(channel_api_error(ChannelError::Invalid(
                 "signing_key_id and signature_base64 must be supplied together".into(),
-            )))
+            )));
         }
     };
     let (message, created) = send_message_with_reply_tx(
@@ -2254,15 +2364,20 @@ async fn post_heartbeat(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let actor = resolve_actor(pool, company_id, &headers, body.actor.as_deref()).await?;
+    let _body_actor = resolve_actor(pool, company_id, &headers, body.actor.as_deref()).await?;
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| channel_api_error(ChannelError::Db(e)))?;
     admission.require_company(company_id)?;
     super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
-    super::http_api::revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS)
-        .await?;
-    let expires_at = heartbeat_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        SCOPE_TASKS,
+    )
+    .await?;
+    let heartbeat = heartbeat_tx_with_receipt(
         &mut tx,
         company_id,
         channel_id,
@@ -2272,11 +2387,29 @@ async fn post_heartbeat(
     )
     .await
     .map_err(channel_api_error)?;
+    if heartbeat.receipt_needed {
+        super::tool_catalog::record_governed_receipt_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            PRESENCE_RECEIPT_ACTION,
+            "agent_channel_presence",
+            &format!("{channel_id}:{actor}"),
+            json!({
+                "schema": "company_os.agent_channel_presence.v1",
+                "channel_id": channel_id,
+                "principal": &actor,
+                "expires_at": heartbeat.expires_at,
+            }),
+            &governance,
+        )
+        .await?;
+    }
     tx.commit()
         .await
         .map_err(|e| channel_api_error(ChannelError::Db(e)))?;
     Ok(Json(
-        json!({ "principal": actor, "expires_at": expires_at }),
+        json!({ "principal": actor, "expires_at": heartbeat.expires_at }),
     ))
 }
 
@@ -2395,6 +2528,37 @@ mod tests {
         .expect("task thread again");
         assert_eq!(t1.id, t2.id);
         assert_ne!(c1.id, t1.id);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn channel_creation_records_one_system_receipt_per_new_channel(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let spec = ChannelSpec::Named("receipt-once".into());
+
+        let first = ensure_channel(&pool, company_id, &spec, "alice")
+            .await
+            .expect("first channel create");
+        let second = ensure_channel(&pool, company_id, &spec, "alice")
+            .await
+            .expect("idempotent channel lookup");
+
+        assert_eq!(first.id, second.id);
+        assert_eq!(
+            receipt_count(&pool, company_id, CREATE_RECEIPT_ACTION).await,
+            1,
+            "an idempotent lookup must not mint a second creation receipt"
+        );
+        let receipt: (String, String, Value) = sqlx::query_as(
+            "SELECT actor, subject_id, payload FROM governance_events WHERE company_id=$1 AND action=$2",
+        )
+        .bind(company_id)
+        .bind(CREATE_RECEIPT_ACTION)
+        .fetch_one(&pool)
+        .await
+        .expect("channel creation receipt");
+        assert_eq!(receipt.0, "alice");
+        assert_eq!(receipt.1, first.id.to_string());
+        assert_eq!(receipt.2["channel_id"], json!(first.id));
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -3325,6 +3489,36 @@ mod tests {
         heartbeat(&pool, company_id, channel.id, "alice", 60, now)
             .await
             .expect("hb");
+        let mut boundary_tx = pool.begin().await.expect("boundary tx");
+        let steady = heartbeat_tx_with_receipt(
+            &mut boundary_tx,
+            company_id,
+            channel.id,
+            "alice",
+            60,
+            now + ChronoDuration::seconds(1),
+        )
+        .await
+        .expect("steady hb");
+        assert!(
+            !steady.receipt_needed,
+            "steady heartbeat should not mint a receipt"
+        );
+        let returned = heartbeat_tx_with_receipt(
+            &mut boundary_tx,
+            company_id,
+            channel.id,
+            "alice",
+            60,
+            now + ChronoDuration::seconds(120),
+        )
+        .await
+        .expect("returned hb");
+        assert!(
+            returned.receipt_needed,
+            "expired presence should mint a receipt"
+        );
+        boundary_tx.rollback().await.expect("boundary rollback");
         add_named_channel_member(&pool, company_id, channel.id, "stale", "alice")
             .await
             .expect("add stale member");
@@ -3892,13 +4086,8 @@ mod tests {
         idempotency_key: &str,
     ) -> String {
         use ed25519_dalek::Signer;
-        let payload = channel_message_signing_payload(
-            channel_id,
-            sender,
-            body,
-            idempotency_key,
-            None,
-        );
+        let payload =
+            channel_message_signing_payload(channel_id, sender, body, idempotency_key, None);
         base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
             signing
@@ -3919,14 +4108,28 @@ mod tests {
             .expect("channel");
         let (signing, public) = channel_keypair(51);
         super::super::event_signatures::register_signing_key(
-            &pool, company_id, "alice", "company_agent", None, &public, "test", None, None,
+            &pool,
+            company_id,
+            "alice",
+            "company_agent",
+            None,
+            &public,
+            "test",
+            None,
+            None,
         )
         .await
         .expect("register alice's key");
         let key_id = super::super::event_signatures::key_id_for(&public);
 
-        let signature =
-            sign_channel_message(&signing, company_id, channel.id, "alice", "hello room", "k1");
+        let signature = sign_channel_message(
+            &signing,
+            company_id,
+            channel.id,
+            "alice",
+            "hello room",
+            "k1",
+        );
         let (message, created) = send_message_with_reply_signed(
             &pool,
             company_id,
@@ -3984,7 +4187,15 @@ mod tests {
             .expect("seat bob");
         let (signing, public) = channel_keypair(52);
         super::super::event_signatures::register_signing_key(
-            &pool, company_id, "bob", "company_agent", None, &public, "test", None, None,
+            &pool,
+            company_id,
+            "bob",
+            "company_agent",
+            None,
+            &public,
+            "test",
+            None,
+            None,
         )
         .await
         .expect("register bob's key");
@@ -4029,7 +4240,15 @@ mod tests {
             .expect("channel");
         let (signing, public) = channel_keypair(53);
         super::super::event_signatures::register_signing_key(
-            &pool, company_id, "alice", "company_agent", None, &public, "test", None, None,
+            &pool,
+            company_id,
+            "alice",
+            "company_agent",
+            None,
+            &public,
+            "test",
+            None,
+            None,
         )
         .await
         .expect("register");
@@ -4100,12 +4319,22 @@ mod tests {
             .await
             .expect("channel");
         assert!(add_named_channel_member_of_kind(
-            &pool, company_id, channel.id, "bob", PRINCIPAL_KIND_AGENT, "alice"
+            &pool,
+            company_id,
+            channel.id,
+            "bob",
+            PRINCIPAL_KIND_AGENT,
+            "alice"
         )
         .await
         .expect("seat an agent"));
         assert!(add_named_channel_member_of_kind(
-            &pool, company_id, channel.id, "cno", PRINCIPAL_KIND_HUMAN, "alice"
+            &pool,
+            company_id,
+            channel.id,
+            "cno",
+            PRINCIPAL_KIND_HUMAN,
+            "alice"
         )
         .await
         .expect("seat a human"));

@@ -4,16 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronDown, Loader2, Send, Store } from "lucide-react";
 
 import { Button } from "@/app/components/ui/button";
-import { Checkbox } from "@/app/components/ui/checkbox";
 import { Input } from "@/app/components/ui/input";
 import { Label } from "@/app/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/app/components/ui/select";
 import { Textarea } from "@/app/components/ui/textarea";
 import { cn } from "@/app/lib/utils";
 import {
@@ -48,12 +40,12 @@ type MarketplaceYcBenchScore = {
   tier: "elite" | "strong" | "promising" | "weak";
 };
 
-const YC_TIER_STYLE: Record<MarketplaceYcBenchScore["tier"], string> = {
+const YC_TIER_STYLE = {
   elite: "border-[#4A9E5C]/40 bg-[#4A9E5C]/12 text-[#7EE787]",
   strong: "border-[#58a6ff]/35 bg-[#58a6ff]/10 text-[#9ecbff]",
   promising: "border-[#D4A843]/35 bg-[#D4A843]/10 text-[#f2cc60]",
   weak: "border-[#D71921]/35 bg-[#D71921]/10 text-[#ff9b94]",
-};
+} satisfies Record<MarketplaceYcBenchScore["tier"], string>;
 
 function ycBenchLabel(tier: MarketplaceYcBenchScore["tier"]): string {
   switch (tier) {
@@ -85,12 +77,6 @@ export function PackMarketplacePanel({
   const [ycBenchScores, setYcBenchScores] = useState<Record<string, MarketplaceYcBenchScore>>({});
   const [ycBenchBySeed, setYcBenchBySeed] = useState<Record<string, number>>({});
   const [ycBenchError, setYcBenchError] = useState<string | null>(null);
-  const [selectedBenchSlugs, setSelectedBenchSlugs] = useState<string[]>([]);
-  const [ycBenchModel, setYcBenchModel] = useState("");
-  const [ycBenchConfig, setYcBenchConfig] = useState("medium");
-  const [ycBenchSeed, setYcBenchSeed] = useState("1");
-  const [ycBenchRunning, setYcBenchRunning] = useState(false);
-  const [ycBenchRunStatus, setYcBenchRunStatus] = useState<string | null>(null);
 
   const [ideaTitle, setIdeaTitle] = useState("");
   const [ideaSummary, setIdeaSummary] = useState("");
@@ -101,6 +87,7 @@ export function PackMarketplacePanel({
 
   const loadYcBenchScores = useCallback(async () => {
     const r = await fetch("/api/companies-sh/yc-bench");
+    // SAFETY: the companies.sh YC-Bench route owns this score-by-pack/seed envelope.
     const j = (await r.json()) as {
       company_scores?: Record<string, MarketplaceYcBenchScore>;
       results_by_seed?: Record<string, number>;
@@ -197,6 +184,7 @@ export function PackMarketplacePanel({
           link: ideaLink,
         }),
       });
+      // SAFETY: the idea-submission route owns this accepted/message/error fallback envelope.
       const j = (await r.json()) as {
         accepted?: boolean;
         error?: string;

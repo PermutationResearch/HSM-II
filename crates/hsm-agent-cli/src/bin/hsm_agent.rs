@@ -9,8 +9,10 @@ use std::{
 use clap::{error::ErrorKind, Parser, ValueEnum};
 use hsm_agent_cli::{
     run_replay_streaming_json_with_overrides_and_timeout, run_streaming_json,
-    write_synthetic_failure, HeadlessConfig, ProviderProtocol,
+    validate_host_model_binding, write_synthetic_failure, HeadlessConfig, ProviderProtocol,
 };
+
+const HOST_MODEL_BINDING_ENV: &str = "HSM_AGENT_VERIFIED_HOST_MODEL_BINDING";
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum OutputFormat {
@@ -174,7 +176,30 @@ fn validate_after_input(args: &Args) -> Result<(), String> {
             "--provider-base-url and --model are required unless --replay-jsonl is used".to_owned(),
         );
     }
+    // The pre-provider probe intentionally stops before provider execution and
+    // remains usable by the cold-start measurement harness.  Every real
+    // provider-backed turn must carry the authenticated, immutable binding.
+    if args.replay_jsonl.is_none()
+        && std::env::var(HOST_MODEL_BINDING_ENV)
+            .or_else(|_| std::env::var("HSM_ACP_VERIFIED_HOST_MODEL_BINDING"))
+            .map_or(true, |value| value.trim().is_empty())
+        && std::env::var_os("HSM_AGENT_PRE_PROVIDER_PROBE").is_none()
+    {
+        return Err(format!(
+            "{HOST_MODEL_BINDING_ENV} is required; a raw --model is not model authority"
+        ));
+    }
     Ok(())
+}
+
+fn load_host_model_binding(expected_model: &str) -> anyhow::Result<serde_json::Value> {
+    let raw = std::env::var(HOST_MODEL_BINDING_ENV)
+        .or_else(|_| std::env::var("HSM_ACP_VERIFIED_HOST_MODEL_BINDING"))
+        .map_err(|_| anyhow::anyhow!("{HOST_MODEL_BINDING_ENV} is unset"))?;
+    let binding: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|error| anyhow::anyhow!("{HOST_MODEL_BINDING_ENV} is invalid JSON: {error}"))?;
+    validate_host_model_binding(Some(&binding), Some(expected_model))?;
+    Ok(binding)
 }
 
 fn normalize_prompt_line(prompt: &mut String) -> anyhow::Result<String> {
@@ -263,6 +288,7 @@ async fn run_after_input(
     let model = args
         .model
         .ok_or_else(|| anyhow::anyhow!("--model is required unless --replay-jsonl is used"))?;
+    let host_model_binding = load_host_model_binding(&model)?;
     let api_key = match args.api_key_env {
         Some(name) => Some(
             std::env::var(&name)
@@ -280,6 +306,7 @@ async fn run_after_input(
             max_attempts: args.max_attempts,
             system_prompt: args.system_prompt,
             journal_path: args.journal_path,
+            host_model_binding: Some(host_model_binding),
         },
         prompt,
         session_id,

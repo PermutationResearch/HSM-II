@@ -6,7 +6,7 @@
 
 **One scored path:** agent-chat worker stream — not Ax, not Harbor, not `rlm_repl`.
 
-`native_hermes` is the historical backend token for the HSM-II native ReAct worker. It does **not** mean the stack depends on an external Hermes runtime.
+`hsm_native_worker` is the canonical identity for the HSM-II native ReAct worker. New API responses and records use it. `native_hermes` is accepted only when reading historical data; it does **not** identify a separate runtime.
 
 
 **Unified stack (GraphJin + graphify + codegraph + Ax):** [`COMPANY_OS_UNIFIED_STACK.md`](./COMPANY_OS_UNIFIED_STACK.md) — canonical worker on OpenRouter **`openai/gpt-oss-120b:free`**. **Integrations:** [`COMPANY_OS_INTEGRATIONS.md`](./COMPANY_OS_INTEGRATIONS.md).
@@ -45,7 +45,7 @@ flowchart LR
 
 | Lane | Endpoint / script | Model | Meta-harness KPI? |
 |------|-------------------|-------|-------------------|
-| **Agent-chat worker** | `POST /api/agent-chat-reply/stream` → **HSM-II native ReAct** (`native_hermes` token) | `openai/gpt-oss-120b:free` via OpenRouter | **Yes** — `tool_start`, `finalize_response`, mean score |
+| **Agent-chat worker** | `POST /api/agent-chat-reply/stream` -> **HSM native worker** (`hsm_native_worker`) | `openai/gpt-oss-120b:free` via OpenRouter | **Yes** — `tool_start`, `finalize_response`, mean score |
 | **Smol-style code agent** | `HSM_META_HARNESS_EXECUTE=smol_code` → `scripts/meta-harness/smol_code_turn.py` → **`rlm-tools`** | Optional explicit Ollama lane | **Yes** — same `score_turn` KPIs; fewer LLM steps; no Next worker poll |
 | **Ax gate** | Optional `claude-harness` **`POST /run-ax`** (`@ax-llm/ax`) | Provider configured through `HSM_AX_*` | **No** — ship/approve overlay only |
 | **Harbor** | `bash scripts/company-os-harness.sh harbor` | OpenRouter free | **No** — isolated verdict task |
@@ -85,7 +85,7 @@ bash scripts/company-os-harness.sh ollama-smoke  # optional local lane; requires
 bash scripts/company-os-harness.sh smoke-react   # HSM-II native ReAct worker (harder on 4B)
 bash scripts/company-os-harness.sh smoke-react-8 # all 8 EVAL_TASKS via HSM-II native ReAct
 
-| **`smoke-react-8`** | `bash scripts/company-os-harness.sh smoke-react-8` | All **8** EVAL_TASKS via HSM-II native ReAct (`native_hermes` token; historical 1.0 runs) |
+| **`smoke-react-8`** | `bash scripts/company-os-harness.sh smoke-react-8` | All **8** EVAL_TASKS via HSM native worker (`hsm_native_worker`) |
 
 **smol_code regression (403 / event loop):** models must not call skill slugs (`repo-intel`) via rlm-tools — use `grep`/`read`/`company_*`. Fixed in `company_os_code_tools.py` (sync httpx + allowlist guard).
 
@@ -104,7 +104,21 @@ bash scripts/nemotron-sglang-eval-matrix.sh
 
 Guide: **`docs/company-os/nemotron-labs-diffusion-sglang-lane.md`**.
 
-**Code agent (Smolagents-inspired):** `smoke-code` sets `HSM_META_HARNESS_EXECUTE=smol_code`. The model emits Python (loops/conditionals in one step); tools run through the same Rust registry as `native_hermes` via `POST …/rlm-tools/tools/call`. Optional full [smolagents](https://github.com/huggingface/smolagents) runtime: `pip install smolagents litellm` and `HSM_CODE_AGENT_USE_SMOLAGENTS=1`.
+Capability-negotiated vLLM serving with chunked prefill, optional LMCache,
+speculative decoding, and explicit prefill/decode roles:
+
+```bash
+set -a && source config/vllm-serving.env && set +a
+bash scripts/vllm-up.sh --dry-run
+bash scripts/vllm-up.sh
+bash scripts/vllm-smoke.sh
+```
+
+Guide: **`docs/company-os/VLLM_CACHE_AND_DISAGGREGATED_SERVING.md`**. Prefill/decode
+profiles configure workers but still require a version-matched KV connector and
+external request router; a dry run is not cluster-readiness evidence.
+
+**Code agent (Smolagents-inspired):** `smoke-code` sets `HSM_META_HARNESS_EXECUTE=smol_code`. The model emits Python (loops/conditionals in one step); tools run through the same Rust registry as `hsm_native_worker` via `POST …/rlm-tools/tools/call`. Optional full [smolagents](https://github.com/huggingface/smolagents) runtime: `pip install smolagents litellm` and `HSM_CODE_AGENT_USE_SMOLAGENTS=1`.
 
 Ollama eval is the **default** when `HSM_AGENT_CHAT_PROVIDER=ollama`: the harness applies the locked profile (600s worker, 660s telemetry, 4 ReAct turns, embed off, stops embedding models on GPU).
 
@@ -114,7 +128,7 @@ Ollama eval is the **default** when `HSM_AGENT_CHAT_PROVIDER=ollama`: the harnes
 
 | Variable | Eval value | Purpose |
 |----------|------------|---------|
-| `HSM_EXECUTE_WORKER_BACKEND` | `native_hermes` | HSM-II native ReAct + `company_*` tools |
+| `HSM_EXECUTE_WORKER_BACKEND` | `hsm_native_worker` | HSM-II native ReAct + `company_*` tools |
 | `HSM_EXECUTOR` | `0` | No RLM REPL |
 | `HSM_MEMORY_EMBED_ENABLED` | `0` | No embed API during eval |
 | `HSM_MEMORY_RERANK_BRIDGE` | `0` | No qwen3-embedding on GPU |
@@ -170,7 +184,7 @@ Ad-hoc turn: `python3 scripts/meta-harness/smol_code_turn.py --company-id … --
 
 | Symptom | Fix |
 |---------|-----|
-| score ~0.09, tools=0 | `bash scripts/company-os-harness.sh up`; confirm `native_hermes`, not `rlm_repl` |
+| score ~0.09, tools=0 | `bash scripts/company-os-harness.sh up`; confirm `hsm_native_worker`, not `rlm_repl` |
 | 409 telemetry timeout while worker still running | Re-run `up` (harness forces 600s/660s); check `profile` |
 | Slow / hung first turn | `ollama ps` — only chat model loaded; harness stops embed models |
 | OpenRouter key missing | Set `OPENROUTER_API_KEY` in `.env` |

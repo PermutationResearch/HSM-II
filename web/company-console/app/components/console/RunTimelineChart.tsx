@@ -29,6 +29,7 @@ import {
   runStatusGlyph,
   type RunTimelineEventInput,
 } from "@/app/lib/run-timeline-model";
+import { companyScopedRunHref } from "@/app/lib/company-scoped-routes";
 
 // ── shared pieces ────────────────────────────────────────────────────────────
 
@@ -121,9 +122,13 @@ function spanAriaLabel(span: TimelineSpan, offsetMs: number): string {
 export function RunGanttChart({
   events,
   truncatedAtLimit = false,
+  selectedFrameId = null,
+  onSelectFrame,
 }: {
   events: RunTimelineEventInput[];
   truncatedAtLimit?: boolean;
+  selectedFrameId?: string | null;
+  onSelectFrame?: (frameId: string) => void;
 }) {
   const [window, setWindow] = useState<TimeWindow | null>(null);
   const timeline = useMemo(
@@ -216,12 +221,19 @@ export function RunGanttChart({
                     >
                       <button
                         type="button"
+                        aria-current={
+                          span.workflowFrameId && span.workflowFrameId === selectedFrameId
+                            ? "true"
+                            : undefined
+                        }
                         aria-label={spanAriaLabel(span, offsetMs)}
                         title={spanAriaLabel(span, offsetMs)}
                         onClick={
                           isBucket
                             ? () => setWindow({ startMs: span.startMs, endMs: span.endMs })
-                            : undefined
+                            : span.workflowFrameId && onSelectFrame
+                              ? () => onSelectFrame(span.workflowFrameId!)
+                              : undefined
                         }
                         className={
                           isInstant
@@ -266,9 +278,11 @@ export function RunGanttChart({
 export function RunGridChart({
   runs,
   nowMs,
+  companySlug,
 }: {
   runs: RunGridRunInput[];
   nowMs?: number;
+  companySlug: string;
 }) {
   const grid = useMemo(() => buildRunGrid(runs, { nowMs }), [runs, nowMs]);
 
@@ -320,7 +334,7 @@ export function RunGridChart({
               ].join(" ")}
             >
               <Link
-                href={`/workspace/runs/${row.id}`}
+                href={companyScopedRunHref(companySlug, row.id)}
                 className="min-w-0 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
               >
                 <p className="truncate font-mono text-[10px] text-foreground">
@@ -334,7 +348,7 @@ export function RunGridChart({
               <div className="relative h-6 rounded border border-admin-border/50 bg-black/20">
                 <GridLines ticks={grid.ticks} />
                 <Link
-                  href={`/workspace/runs/${row.id}`}
+                  href={companyScopedRunHref(companySlug, row.id)}
                   aria-label={`Run ${row.id.slice(0, 8)}, status ${row.status}, ${
                     row.open
                       ? "still open with no measured duration"

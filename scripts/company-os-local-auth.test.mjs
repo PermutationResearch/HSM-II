@@ -15,7 +15,9 @@ import { spawnSync } from "node:child_process";
 const repoRoot = resolve(import.meta.dirname, "..");
 const helper = resolve(repoRoot, "scripts/company-os-local-auth.sh");
 const launcher = resolve(repoRoot, "scripts/company-os-up.sh");
+const mcpLauncher = resolve(repoRoot, "scripts/company-os-mcp-server.sh");
 const generatedBearer = "ab".repeat(32);
+const generatedCredentialsKey = `base64:${Buffer.alloc(32, 7).toString("base64")}`;
 
 function runBootstrap(authRoot, extraEnv = {}) {
   const probe = [
@@ -35,6 +37,8 @@ function runBootstrap(authRoot, extraEnv = {}) {
       HSM_COMPANY_API_ALLOW_NO_AUTH: "1",
       HSM_COMPANY_API_BEARER_TOKEN: "",
       HSM_COMPANY_API_TOKEN: "",
+      HSM_COMPANY_CREDENTIALS_KEY: "",
+      HSM_COMPANY_CREDENTIALS_KEY_FILE: resolve(authRoot, "company-credentials.key"),
       ...extraEnv,
     },
   });
@@ -48,7 +52,7 @@ test("normal local bootstrap persists a private bearer and reuses it on restart"
   const fakeOpenSsl = resolve(binDir, "openssl");
   writeFileSync(
     fakeOpenSsl,
-    `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >"${argvLog}"\nprintf '%s\\n' '${generatedBearer}'\n`,
+    `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >>"${argvLog}"\nprintf '%s\\n' '${generatedBearer}'\n`,
     { mode: 0o700 },
   );
   chmodSync(fakeOpenSsl, 0o700);
@@ -63,7 +67,7 @@ test("normal local bootstrap persists a private bearer and reuses it on restart"
   assert.equal(statSync(bearerFile).mode & 0o777, 0o600);
   assert.equal(first.stdout, "allow=0 principal_required=1 delegation_required=1 token_set=yes\n");
   assert.doesNotMatch(`${first.stdout}${first.stderr}`, new RegExp(firstBearer));
-  assert.equal(readFileSync(argvLog, "utf8").trim(), "rand -hex 32");
+  assert.deepEqual(readFileSync(argvLog, "utf8").trim().split("\n"), ["rand -hex 32", "rand -base64 32"]);
   assert.doesNotMatch(readFileSync(argvLog, "utf8"), new RegExp(firstBearer));
 
   writeFileSync(fakeOpenSsl, "#!/usr/bin/env bash\nexit 91\n", { mode: 0o700 });
@@ -75,6 +79,35 @@ test("normal local bootstrap persists a private bearer and reuses it on restart"
   assert.equal(second.stdout, "allow=0 principal_required=1 delegation_required=1 token_set=yes\n");
   assert.doesNotMatch(`${second.stdout}${second.stderr}`, new RegExp(firstBearer));
 });
+
+test("local bootstrap persists a private credential-encryption key and reuses it", () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-local-credentials-"));
+  const first = runBootstrap(fixture);
+  assert.equal(first.status, 0, first.stderr || first.stdout);
+  const keyFile = resolve(fixture, "company-credentials.key");
+  const firstKey = readFileSync(keyFile, "utf8").trim();
+  assert.match(firstKey, /^base64:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$|^base64:[A-Za-z0-9+/]{43}=$/);
+  assert.equal(statSync(keyFile).mode & 0o777, 0o600);
+  assert.doesNotMatch(`${first.stdout}${first.stderr}`, new RegExp(firstKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+
+  const second = runBootstrap(fixture);
+  assert.equal(second.status, 0, second.stderr || second.stdout);
+  assert.equal(readFileSync(keyFile, "utf8").trim(), firstKey);
+});
+
+test("explicit credential-encryption key is not copied into the local key file", () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-explicit-credentials-"));
+  const explicitKey = generatedCredentialsKey;
+  const keyFile = resolve(fixture, "company-credentials.key");
+  const result = runBootstrap(fixture, {
+    HSM_COMPANY_CREDENTIALS_KEY: explicitKey,
+    HSM_COMPANY_CREDENTIALS_KEY_FILE: keyFile,
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.throws(() => readFileSync(keyFile, "utf8"), /ENOENT/);
+  assert.doesNotMatch(`${result.stdout}${result.stderr}`, new RegExp(explicitKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+});
+
 test("no-auth remains available only through the explicit test opt-in", () => {
   const fixture = mkdtempSync(resolve(tmpdir(), "hsm-local-auth-test-opt-in-"));
   const probe = [
@@ -123,6 +156,7 @@ test("platform authority is explicit, private, and separate from the tenant tran
       HSM_COMPANY_OS_PLATFORM_PRINCIPAL: "local-platform-operator",
       HSM_COMPANY_OS_PLATFORM_PRINCIPAL_FILE: platformFile,
       HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN: platformToken,
+      HSM_COMPANY_CREDENTIALS_KEY: generatedCredentialsKey,
     },
   });
 
@@ -240,4 +274,33 @@ test("launcher health checks send the bearer over curl config stdin, never argv"
   const healthCallSites = source.match(/company_api_curl -sfS -m [12] "\$HEALTH_URL"/g) ?? [];
   assert.equal(healthCallSites.length, 3);
   assert.doesNotMatch(source, /(?<!company_api_)curl -sfS -m [12] "\$HEALTH_URL"/);
+});
+
+test("MCP launcher loads the canonical private bearer and principal binding without disclosing them", () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-mcp-auth-"));
+  const bearerFile = resolve(fixture, "company-os-api.bearer");
+  const bindingFile = resolve(fixture, "company-binding.env");
+  const bearer = "transport-secret-123";
+  const principal = "hsmp_principal-secret-456";
+  writeFileSync(bearerFile, `${bearer}\n`, { mode: 0o600 });
+  writeFileSync(
+    bindingFile,
+    `HSM_COMPANY_ID=0af683d6-f3f5-486d-940b-b5836ca795dc\nHSM_PRINCIPAL_TOKEN=${principal}\n`,
+    { mode: 0o600 },
+  );
+
+  const result = spawnSync(mcpLauncher, [], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      HSM_COMPANY_OS_BINDING_FILE: bindingFile,
+      HSM_COMPANY_API_BEARER_FILE: bearerFile,
+      HSM_COMPANY_OS_MCP_AUTH_PROBE: "1",
+    },
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(result.stdout, "bearer_set=yes principal_set=yes company_set=yes\n");
+  assert.doesNotMatch(`${result.stdout}${result.stderr}`, new RegExp(bearer));
+  assert.doesNotMatch(`${result.stdout}${result.stderr}`, new RegExp(principal));
 });

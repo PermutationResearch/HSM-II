@@ -93,7 +93,7 @@ If you run from **this machine's dirty tree**, you get the **native Company OS e
 
 | Item | Status | Used? | Why / gap |
 |------|--------|-------|-----------|
-| Native ReAct (`native_hermes`) | **MAIN** + WT defaults | **WT-DEFAULT** via `company-os-up.sh` | Default in `qwen3-ollama.env` |
+| Native ReAct (`hsm_native_worker`) | **MAIN** + WT defaults | **WT-DEFAULT** via `company-os-up.sh` | Default in `qwen3-ollama.env` |
 | RLM REPL + executor | **MAIN** | **WT-OPT-IN** | `HSM_EXECUTOR=1`; OpenRouter stack forces it |
 | `company_*` core tools (tasks, memory) | **MAIN** | Yes | Extended in WT with snapshot/workflow/browser tools |
 | `company_dynamic_workflow_run` | **WT** (extracted to `dynamic_workflow.rs`) | **WT-DEFAULT** tool | Plans only — **no workflow executor** consumes plans yet |

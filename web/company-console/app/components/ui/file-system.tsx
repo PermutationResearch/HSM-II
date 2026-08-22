@@ -16,6 +16,7 @@ import { prepareFileTreeInput } from "@pierre/trees"
 import { FileTree as PierreFileTree, useFileTree } from "@pierre/trees/react"
 
 import { cn } from "@/app/lib/utils"
+import { readKnownValue } from "@/app/lib/known-value"
 import { Button } from "@/app/components/ui/button"
 import {
   Dialog,
@@ -164,6 +165,10 @@ type FileEntry = FileSystemFileItem & {
 
 type FileSystemEntry = FolderEntry | FileEntry
 
+function isFileEntry(entry: FileSystemEntry | null): entry is FileEntry {
+  return entry?.kind === "file"
+}
+
 type FileSystemIndex = {
   children: Map<string, FileSystemEntry[]>
   files: Map<string, FileEntry>
@@ -192,7 +197,7 @@ function fileExtension(name: string) {
   return dotIndex === -1 ? "" : name.slice(dotIndex + 1).toLowerCase()
 }
 
-const FILE_KIND_LABELS: Record<string, string> = {
+const FILE_KIND_LABELS = {
   csv: "CSV Document",
   doc: "Word Document",
   docx: "Word Document",
@@ -211,10 +216,10 @@ const FILE_KIND_LABELS: Record<string, string> = {
   xls: "Excel Workbook",
   xlsx: "Excel Workbook",
   zip: "ZIP Archive",
-}
+} satisfies Record<string, string>
 
 function fileKindLabel(file: FileEntry) {
-  const byExtension = FILE_KIND_LABELS[fileExtension(file.name)]
+  const byExtension = readKnownValue(FILE_KIND_LABELS, fileExtension(file.name))
 
   if (byExtension) return byExtension
   if (file.contentType?.startsWith("image/")) return "Image"
@@ -330,11 +335,11 @@ function viewerKindForFile(
 
 // PDF and DOCX pages want height; spreadsheets want width; images get a
 // roomy but contained frame.
-const VIEWER_DIALOG_CLASSNAMES: Record<FileSystemViewerKind, string> = {
+const VIEWER_DIALOG_CLASSNAMES = {
   docx: "h-[88vh] w-[min(96vw,68rem)] max-w-none",
   image: "max-h-[88vh] w-fit max-w-[min(96vw,64rem)]",
   pdf: "h-[88vh] w-[min(96vw,68rem)] max-w-none",
-}
+} satisfies Record<FileSystemViewerKind, string>
 
 function formatByteSize(size: number | undefined) {
   if (size === undefined) return null
@@ -651,6 +656,34 @@ const VIEW_OPTIONS: Array<{
   { icon: GalleryThumbnailsIcon, label: "Gallery", value: "gallery" },
 ]
 
+const TREE_STYLE = {
+  "--trees-bg-override": "transparent",
+  "--trees-border-color-override": "var(--color-border)",
+  "--trees-fg-override": "var(--color-foreground)",
+  "--trees-focus-ring-color-override": "var(--color-ring)",
+  "--trees-focus-ring-width-override": "2px",
+  "--trees-selected-bg-override": "var(--color-primary)",
+  "--trees-selected-focused-border-color-override": "var(--color-ring)",
+} satisfies React.CSSProperties & Record<`--${string}`, string>
+
+function parseView(value: string): FileSystemView {
+  return VIEW_OPTIONS.find((option) => option.value === value)?.value ?? "icons"
+}
+
+function parseBuiltInFilter(value: string): FileSystemBuiltInFilter {
+  if (value === "folders" || value === "files" || value === "documents" || value === "images") return value
+  return "all"
+}
+
+function parseSortKey(value: string): FileSystemSortKey {
+  if (value === "updatedAt" || value === "createdAt" || value === "size" || value === "kind") return value
+  return "name"
+}
+
+function parseSortDirection(value: string): FileSystemSort["direction"] {
+  return value === "desc" ? "desc" : "asc"
+}
+
 export function FileSystem({
   items,
   className,
@@ -745,9 +778,9 @@ export function FileSystem({
   React.useEffect(() => {
     const root = rootRef.current
 
-    if (!root || typeof ResizeObserver === "undefined") return
+    if (!root || !globalThis.ResizeObserver) return
 
-    const observer = new ResizeObserver((observerEntries) => {
+    const observer = new globalThis.ResizeObserver((observerEntries) => {
       const width = observerEntries[0]?.contentRect.width
 
       if (width === undefined) return
@@ -870,7 +903,7 @@ export function FileSystem({
 
         if (kind && url) {
           setOpenedFile({ file, kind, url })
-        } else if (url && typeof window !== "undefined") {
+        } else if (url && globalThis.window) {
           window.open(url, "_blank", "noopener,noreferrer")
         }
       })()
@@ -1000,7 +1033,7 @@ export function FileSystem({
         {headerLayout !== "full" ? (
           <Select
             value={view}
-            onValueChange={(value) => setView(value as FileSystemView)}
+            onValueChange={(value) => setView(parseView(value))}
           >
             <SelectTrigger
               size="sm"
@@ -1033,7 +1066,7 @@ export function FileSystem({
         ) : (
           <Tabs
             value={view}
-            onValueChange={(value) => setView(value as FileSystemView)}
+            onValueChange={(value) => setView(parseView(value))}
             className="gap-0"
           >
             <TabsList className="h-8 p-0.5">
@@ -1064,7 +1097,7 @@ export function FileSystem({
           />
           <Select
             value={builtInFilter}
-            onValueChange={(value) => setBuiltInFilter(value as FileSystemBuiltInFilter)}
+            onValueChange={(value) => setBuiltInFilter(parseBuiltInFilter(value))}
           >
             <SelectTrigger size="sm" aria-label="Filter files">
               <SelectValue />
@@ -1079,7 +1112,7 @@ export function FileSystem({
           </Select>
           <Select
             value={sort.key}
-            onValueChange={(value) => setSort({ ...sort, key: value as FileSystemSortKey })}
+            onValueChange={(value) => setSort({ ...sort, key: parseSortKey(value) })}
           >
             <SelectTrigger size="sm" aria-label="Sort files by">
               <SelectValue />
@@ -1094,7 +1127,7 @@ export function FileSystem({
           </Select>
           <Select
             value={sort.direction}
-            onValueChange={(value) => setSort({ ...sort, direction: value as FileSystemSort["direction"] })}
+            onValueChange={(value) => setSort({ ...sort, direction: parseSortDirection(value) })}
           >
             <SelectTrigger size="sm" aria-label="Sort direction">
               <SelectValue />
@@ -1709,17 +1742,7 @@ function FileSystemPierreTree({
         }
       }}
       style={
-        {
-          "--trees-bg-override": "transparent",
-          "--trees-border-color-override": "var(--color-border)",
-          "--trees-fg-override": "var(--color-foreground)",
-          // Match the focus-visible ring used by the tabs and the other
-          // views (`ring-2 ring-ring`) instead of the tree's accent blue.
-          "--trees-focus-ring-color-override": "var(--color-ring)",
-          "--trees-focus-ring-width-override": "2px",
-          "--trees-selected-bg-override": "var(--color-primary)",
-          "--trees-selected-focused-border-color-override": "var(--color-ring)",
-        } as React.CSSProperties
+        TREE_STYLE
       }
     />
   )
@@ -1837,9 +1860,7 @@ function FileSystemColumnsView(props: FileSystemViewProps) {
     return index.children.get(columnPaths[0] ?? "")?.[0]?.path ?? null
   }, [columnPaths, index, selectedPath])
   const selectedFile =
-    deferredSelectedEntry?.kind === "file"
-      ? (deferredSelectedEntry as FileEntry)
-      : null
+    isFileEntry(deferredSelectedEntry) ? deferredSelectedEntry : null
   const selectedFileSize = selectedFile
     ? formatByteSize(selectedFile.size)
     : null

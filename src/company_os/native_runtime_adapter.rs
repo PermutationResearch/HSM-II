@@ -1,4 +1,4 @@
-//! Shared-runtime adapter for Company OS native Hermes turns.
+//! Shared-runtime adapter for Company OS native worker turns.
 //!
 //! Company OS retains admission, tenancy, tool authority, receipts, and
 //! settlement. This module only projects one already-admitted agent turn into
@@ -37,7 +37,7 @@ impl NativeTurnHandler for EnhancedPersonalAgent {
     }
 }
 
-struct NativeHermesTurnExecutor<H> {
+struct NativeWorkerTurnExecutor<H> {
     handler: H,
     message: Message,
     correlation_key: String,
@@ -47,6 +47,43 @@ struct NativeHermesTurnExecutor<H> {
 
 struct LocalReplyExecutor {
     reply: String,
+}
+
+struct ManagedModelTurnExecutor<F> {
+    operation: Option<F>,
+}
+
+impl<F> TurnExecutor for ManagedModelTurnExecutor<F>
+where
+    F: Future<Output = anyhow::Result<String>> + Send + 'static,
+{
+    async fn execute(
+        &mut self,
+        _prompt: Prompt,
+        events: &EventSink,
+        cancellation: TurnCancellation,
+    ) -> Result<String, AgentError> {
+        if cancellation.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        let operation = self
+            .operation
+            .take()
+            .ok_or_else(|| AgentError::Turn("managed model turn cannot be replayed".into()))?;
+        let reply = operation
+            .await
+            .map_err(|error| AgentError::Turn(error.to_string()))?;
+        if cancellation.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        events
+            .emit(
+                AgentEventKind::AssistantMessage,
+                json!({ "content": reply }),
+            )
+            .map_err(|error| AgentError::Turn(error.to_string()))?;
+        Ok(reply)
+    }
 }
 
 impl TurnExecutor for LocalReplyExecutor {
@@ -69,7 +106,7 @@ impl TurnExecutor for LocalReplyExecutor {
     }
 }
 
-impl<H: NativeTurnHandler> TurnExecutor for NativeHermesTurnExecutor<H> {
+impl<H: NativeTurnHandler> TurnExecutor for NativeWorkerTurnExecutor<H> {
     fn cancellation_drain_timeout(&self) -> Duration {
         // Research DAGs observe a task-local token. Keep polling the handler
         // briefly after turn cancellation so the DAG can produce its typed
@@ -258,7 +295,7 @@ fn required_field<'a>(
 }
 
 #[derive(Debug)]
-pub(crate) enum NativeRuntimeTurnError {
+pub enum NativeRuntimeTurnError {
     TimedOut(u64),
     Turn(String),
     Runtime(String),
@@ -307,12 +344,22 @@ impl NativeRuntimeTurnContext {
     }
 }
 
-pub(crate) async fn run_native_hermes_turn(
-    agent: EnhancedPersonalAgent,
+pub(crate) async fn run_native_worker_turn(
+    mut agent: EnhancedPersonalAgent,
     context: NativeRuntimeTurnContext,
     message: Message,
 ) -> Result<String, NativeRuntimeTurnError> {
-    run_native_hermes_turn_with(agent, context, message, |_| Ok(())).await
+    // The HTTP worker applies the binding explicitly before constructing the
+    // turn, but keep the adapter itself fail-closed for any other native
+    // caller that enters an admitted host-model scope.  This prevents a
+    // future composition path from recording a bound event while the legacy
+    // agent still uses its ambient model.
+    if let Some(binding) = crate::company_os::model_gateway::active_host_model_binding() {
+        agent
+            .bind_host_model(binding)
+            .map_err(|error| NativeRuntimeTurnError::Turn(error.to_string()))?;
+    }
+    run_native_worker_turn_with(agent, context, message, |_| Ok(())).await
 }
 
 pub(crate) async fn run_local_reply(
@@ -331,7 +378,31 @@ pub(crate) async fn run_local_reply(
     }
 }
 
-async fn run_native_hermes_turn_with<H: NativeTurnHandler>(
+/// Execute a model-driving operation inside the canonical RuntimeSession
+/// lifecycle. This is the adapter for legacy-shaped utilities whose output is
+/// not a Company task turn but must still receive uniform terminal semantics.
+pub async fn run_managed_model_turn<F>(
+    surface: RuntimeSurface,
+    session_id: &str,
+    prompt: &str,
+    operation: F,
+) -> Result<String, NativeRuntimeTurnError>
+where
+    F: Future<Output = anyhow::Result<String>> + Send + 'static,
+{
+    let executor = ManagedModelTurnExecutor {
+        operation: Some(operation),
+    };
+    let mut session = RuntimeSession::new(surface, session_id, executor)
+        .map_err(|error| NativeRuntimeTurnError::Runtime(error.to_string()))?;
+    match session.run_turn(prompt, |_| Ok(())).await {
+        Ok(RuntimeTerminal::Completed(result)) => Ok(result.final_message),
+        Ok(RuntimeTerminal::Failed(error)) => Err(NativeRuntimeTurnError::Turn(error.to_string())),
+        Err(error) => Err(NativeRuntimeTurnError::Runtime(error.to_string())),
+    }
+}
+
+async fn run_native_worker_turn_with<H: NativeTurnHandler>(
     handler: H,
     context: NativeRuntimeTurnContext,
     message: Message,
@@ -346,7 +417,7 @@ async fn run_native_hermes_turn_with<H: NativeTurnHandler>(
         timeout,
     } = context;
     let prompt = message.content.clone();
-    let executor = NativeHermesTurnExecutor {
+    let executor = NativeWorkerTurnExecutor {
         handler,
         message,
         correlation_key,
@@ -473,7 +544,7 @@ mod tests {
     #[tokio::test]
     async fn correlated_tool_events_precede_one_success_terminal() {
         let mut kinds = Vec::new();
-        let reply = run_native_hermes_turn_with(
+        let reply = run_native_worker_turn_with(
             ScriptedHandler { pending: false },
             context(
                 RuntimeSurface::Console,
@@ -506,7 +577,7 @@ mod tests {
     #[tokio::test]
     async fn timeout_cancels_and_drains_one_failure_terminal() {
         let mut kinds = Vec::new();
-        let result = run_native_hermes_turn_with(
+        let result = run_native_worker_turn_with(
             ScriptedHandler { pending: true },
             context(
                 RuntimeSurface::NativeWorker,
@@ -536,7 +607,7 @@ mod tests {
     #[tokio::test]
     async fn timeout_propagates_to_scoped_research_cancellation() {
         let observed = Arc::new(AtomicBool::new(false));
-        let result = run_native_hermes_turn_with(
+        let result = run_native_worker_turn_with(
             ResearchCancellationProbeHandler {
                 observed: observed.clone(),
             },
@@ -593,7 +664,7 @@ mod tests {
     #[test]
     fn console_and_native_entrypoints_cannot_bypass_the_runtime_adapter() {
         let worker_source = include_str!("http_worker.rs");
-        assert!(worker_source.contains("run_native_hermes_turn("));
+        assert!(worker_source.contains("run_native_worker_turn("));
         assert!(!worker_source.contains("agent.handle_message(msg)"));
 
         let native_source = include_str!("native_api.rs");

@@ -61,7 +61,7 @@ export function hsmTaskRowToIssue(row: HsmTaskRow): Issue {
     title: row.title,
     description: row.specification ?? null,
     status: row.state,
-    priority: typeof row.priority === "number" ? row.priority : 0,
+    priority: row.priority ?? 0,
     assigneeId: row.owner_persona ?? null,
     checkedOutBy: row.checked_out_by ?? null,
     checkedOutUntil: row.checked_out_until ?? null,
@@ -92,7 +92,7 @@ export function hsmAgentRowToAgent(row: HsmCompanyAgentRow): Agent {
     adapterConfig: undefined,
     budgetMonthlyCents: row.budget_monthly_cents ?? null,
     briefing: null,
-    sortOrder: typeof row.sort_order === "number" ? row.sort_order : 0,
+    sortOrder: row.sort_order ?? 0,
     createdAt: undefined,
     updatedAt: undefined,
   };

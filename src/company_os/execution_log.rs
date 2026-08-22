@@ -6,8 +6,8 @@
 
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
-    Json, Router,
+    http::{HeaderMap, StatusCode},
+    Extension, Json, Router,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -267,6 +267,19 @@ pub async fn fork_task(
     title_suffix: Option<&str>,
     actor: &str,
 ) -> Result<(Uuid, i64), ForkError> {
+    let mut tx = pool.begin().await.map_err(ForkError::Db)?;
+    let result = fork_task_tx(&mut tx, src_task_id, from_seq, title_suffix, actor).await?;
+    tx.commit().await.map_err(ForkError::Db)?;
+    Ok(result)
+}
+
+async fn fork_task_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    src_task_id: Uuid,
+    from_seq: i64,
+    title_suffix: Option<&str>,
+    actor: &str,
+) -> Result<(Uuid, i64), ForkError> {
     if from_seq < 1 {
         return Err(ForkError::InvalidSeq);
     }
@@ -288,7 +301,7 @@ pub async fn fork_task(
            FROM tasks WHERE id = $1"#,
     )
     .bind(src_task_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(ForkError::Db)?;
 
@@ -301,8 +314,6 @@ pub async fn fork_task(
         .filter(|s| !s.is_empty())
         .unwrap_or("(fork)");
     let new_title = format!("{} {}", src.title, suffix);
-
-    let mut tx = pool.begin().await.map_err(ForkError::Db)?;
 
     let new_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO tasks (
@@ -323,7 +334,7 @@ pub async fn fork_task(
     .bind(src_task_id)
     .bind(src_task_id)
     .bind(from_seq)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(ForkError::Db)?;
 
@@ -335,12 +346,12 @@ pub async fn fork_task(
     )
     .bind(src_task_id)
     .bind(from_seq)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(ForkError::Db)?;
 
     for (event_type, ev_actor, payload) in &copied {
-        let seq = next_seq_for_company_tx(&mut tx, new_id, src.company_id)
+        let seq = next_seq_for_company_tx(tx, new_id, src.company_id)
             .await
             .map_err(ForkError::Db)?;
         sqlx::query(
@@ -353,12 +364,12 @@ pub async fn fork_task(
         .bind(ev_actor)
         .bind(payload)
         .bind(seq)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(ForkError::Db)?;
     }
 
-    let seq = next_seq_for_company_tx(&mut tx, new_id, src.company_id)
+    let seq = next_seq_for_company_tx(tx, new_id, src.company_id)
         .await
         .map_err(ForkError::Db)?;
     sqlx::query(
@@ -374,11 +385,9 @@ pub async fn fork_task(
         "copied_events": copied.len(),
     })))
     .bind(seq)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(ForkError::Db)?;
-
-    tx.commit().await.map_err(ForkError::Db)?;
 
     Ok((new_id, from_seq))
 }
@@ -471,6 +480,8 @@ pub async fn get_company_execution_events_handler(
 async fn post_append_execution_event(
     Path(task_id): Path<Uuid>,
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<AppendExecutionEventBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -482,12 +493,7 @@ async fn post_append_execution_event(
             Json(json!({ "error": "task not found" })),
         ));
     };
-    let actor = body
-        .actor
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("harness");
+    admission.require_company(company_id)?;
     let event_type = body.event_type.trim();
     if event_type.is_empty() {
         return Err((
@@ -495,41 +501,118 @@ async fn post_append_execution_event(
             Json(json!({ "error": "event_type required" })),
         ));
     }
-    let row = append(pool, task_id, company_id, event_type, actor, body.payload)
-        .await
-        .map_err(db_err)?;
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let (verified_actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let task_exists: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE")
+            .bind(task_id)
+            .bind(company_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+    if task_exists.is_none() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "task not found" })),
+        ));
+    }
+    let row = append_tx(
+        &mut tx,
+        task_id,
+        company_id,
+        event_type,
+        &verified_actor,
+        body.payload,
+    )
+    .await
+    .map_err(db_err)?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &verified_actor,
+        "task_execution_event_appended",
+        "task_event",
+        &row.id.to_string(),
+        json!({"task_id": task_id, "event_type": event_type, "seq": row.seq}),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(db_err)?;
     Ok(Json(json!({ "event": row_to_json(&row) })))
 }
 
 async fn post_fork_task(
     Path(task_id): Path<Uuid>,
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ForkTaskBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let actor = body
-        .actor
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("operator");
-    match fork_task(
-        pool,
+    let Some(company_id) = task_company_id(pool, task_id).await.map_err(db_err)? else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "task not found" })),
+        ));
+    };
+    admission.require_company(company_id)?;
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    match fork_task_tx(
+        &mut tx,
         task_id,
         body.from_seq,
         body.title_suffix.as_deref(),
-        actor,
+        &actor,
     )
     .await
     {
-        Ok((new_id, from_seq)) => Ok(Json(json!({
-            "forked": true,
-            "src_task_id": task_id,
-            "dest_task_id": new_id,
-            "from_seq": from_seq,
-        }))),
+        Ok((new_id, from_seq)) => {
+            super::tool_catalog::record_governed_receipt_tx(
+                &mut tx,
+                company_id,
+                &actor,
+                "task_forked",
+                "task",
+                &new_id.to_string(),
+                json!({"source_task_id": task_id, "from_seq": from_seq}),
+                &governance,
+            )
+            .await?;
+            tx.commit().await.map_err(db_err)?;
+            Ok(Json(json!({
+                "forked": true,
+                "src_task_id": task_id,
+                "dest_task_id": new_id,
+                "from_seq": from_seq,
+            })))
+        }
         Err(ForkError::NotFound) => Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "task not found" })),

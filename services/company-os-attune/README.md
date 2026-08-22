@@ -70,9 +70,9 @@ export HSM_COMPANY_ID=<one of the ids it printed>
 
 Then pick a mode.
 
-**Its own floating window** — works over any app, including ones with no Chromium at all
-(the ChatGPT/Codex desktop app is native Swift). This is a separate always-on-top panel: it
-floats *over* whatever you are using rather than attaching to it.
+**Its own floating window** — works over any app, including ones with no Chromium at all. This
+is a separate always-on-top panel: it floats *over* whatever you are using rather than attaching
+to it.
 
 ```bash
 node dist/index.js overlay --attunement company-os-kanban
@@ -89,6 +89,23 @@ node dist/index.js run --host claude --attunement company-os-kanban --launch
 `scripts/attune-claude.sh` does the quit-wait-relaunch dance for Claude Desktop in one step.
 Run it from a real terminal, never from inside a Claude session — quitting Claude would kill
 the session issuing the command.
+
+`scripts/attune-codex.sh` is a safe launch-only entry point for Codex Desktop. It recognizes
+both the historical `Codex.app` bundle and the current `ChatGPT.app` bundle
+(`com.openai.codex`). If either app is already running, the script refuses and leaves it
+untouched; Electron cannot add its CDP startup flag to an existing process:
+
+```bash
+scripts/attune-codex.sh codex-thread-kanban
+```
+
+`scripts/codex-kanban-supervisor.sh` is attach-only. It watches the recorded loopback CDP
+endpoint and restores a dead sidecar, but it never quits, kills, launches, or relaunches the
+host app. A normally launched Codex instance without CDP remains open and unmodified.
+
+`codex-thread-kanban` discovers the app's own thread items, keeps their board status in local
+storage, and does not require Company OS. It targets the main workspace renderer explicitly so
+auxiliary Codex windows such as the avatar overlay are never selected.
 
 Both modes refuse to open a window when Company OS cannot actually serve a read, and say what
 to fix; `--skip-preflight` overrides that. A panel that opens and then shows an error card

@@ -8,18 +8,22 @@
 
 use chrono::{DateTime, Utc};
 use hsm_api_contract::extension::{
-    CapabilityToken, EffectClass, ExtensionEffect, ExtensionEffectState, canonical_input_digest,
-    canonical_json_bytes,
+    canonical_input_digest, canonical_json_bytes, CapabilityToken, EffectClass, ExtensionEffect,
+    ExtensionEffectState,
+};
+use hsm_api_contract::extension_policy::{
+    EffectiveExtensionPolicy, EffectivePolicyDecision, ExtensionPolicyAdvice,
+    ExtensionPolicyChallenge,
 };
 use serde::Serialize;
-use serde_json::{Value, json};
-use sqlx::PgPool;
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::extension_trust::{
-    CapabilityTokenContext, ExtensionTrustError, verify_capability_token,
-    verify_capability_token_tx,
+    verify_capability_token, verify_capability_token_tx, CapabilityTokenContext,
+    ExtensionTrustError,
 };
 
 pub const MAX_EFFECT_ENVELOPE_BYTES: usize = 256 * 1024;
@@ -58,10 +62,38 @@ impl From<ExtensionTrustError> for ExtensionEffectError {
     }
 }
 
+impl From<super::extension_policy::ExtensionPolicyProjectionError> for ExtensionEffectError {
+    fn from(error: super::extension_policy::ExtensionPolicyProjectionError) -> Self {
+        match error {
+            super::extension_policy::ExtensionPolicyProjectionError::Db(error) => Self::Db(error),
+            super::extension_policy::ExtensionPolicyProjectionError::Refused(reason) => {
+                Self::Refused(reason)
+            }
+            super::extension_policy::ExtensionPolicyProjectionError::ApprovalRequired(required) => {
+                Self::Refused(format!(
+                    "approval_required for policy challenge {}",
+                    required.challenge_id
+                ))
+            }
+            super::extension_policy::ExtensionPolicyProjectionError::Invalid(reason) => {
+                Self::Invalid(reason)
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionEffectOperation {
     pub envelope: ExtensionEffect,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_input_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_advice_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_result_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_policy_decision: Option<String>,
     pub state_version: i64,
     pub latest_receipt_id: Uuid,
     pub prepared_at: DateTime<Utc>,
@@ -73,6 +105,10 @@ pub struct ExtensionEffectOperation {
 #[derive(Debug, sqlx::FromRow)]
 struct ExtensionEffectDbRow {
     effect_envelope: SqlxJson<Value>,
+    policy_input_digest: Option<String>,
+    policy_advice_digest: Option<String>,
+    policy_result_digest: Option<String>,
+    effective_policy_decision: Option<String>,
     state_version: i64,
     latest_receipt_id: Uuid,
     prepared_at: DateTime<Utc>,
@@ -130,6 +166,10 @@ fn operation_from_row(
         .map_err(|error| ExtensionEffectError::Invalid(error.to_string()))?;
     Ok(ExtensionEffectOperation {
         envelope,
+        policy_input_digest: row.policy_input_digest,
+        policy_advice_digest: row.policy_advice_digest,
+        policy_result_digest: row.policy_result_digest,
+        effective_policy_decision: row.effective_policy_decision,
         state_version: row.state_version,
         latest_receipt_id: row.latest_receipt_id,
         prepared_at: row.prepared_at,
@@ -230,10 +270,11 @@ fn receipt_payload(
     token: &CapabilityToken,
     effect: &ExtensionEffect,
     state_version: i64,
+    policy: Option<(&str, &str, &str, Option<&EffectiveExtensionPolicy>)>,
 ) -> Result<Value, ExtensionEffectError> {
     let envelope = serde_json::to_value(effect)
         .map_err(|error| ExtensionEffectError::Invalid(error.to_string()))?;
-    Ok(json!({
+    let mut payload = json!({
         "schema": "hsm.company_os.extension_effect_receipt.v1",
         "token_id": token.token_id,
         "operation_id": effect.operation_id,
@@ -253,7 +294,23 @@ fn receipt_payload(
         "failure_digest": canonical_input_digest(&effect.failure),
         "external_reference_present": effect.external_reference.is_some(),
         "raw_effect_data_excluded": true,
-    }))
+    });
+    if let Some((input_digest, advice_digest, result_digest, effective)) = policy {
+        payload["policy_input_digest"] = json!(input_digest);
+        payload["policy_advice_digest"] = json!(advice_digest);
+        payload["policy_result_digest"] = json!(result_digest);
+        payload["policy_decision"] = json!(match effective.map(|policy| policy.decision) {
+            Some(EffectivePolicyDecision::RequireHumanApproval) => "require_human_approval",
+            Some(EffectivePolicyDecision::Deny) => "deny",
+            Some(EffectivePolicyDecision::Allow) | None => "allow",
+        });
+        if let Some(policy) = effective {
+            payload["policy_schema"] = json!(policy.schema);
+            payload["policy_contributors"] = json!(policy.contributors);
+            payload["policy_reason_codes"] = json!(policy.reason_codes);
+        }
+    }
+    Ok(payload)
 }
 
 async fn append_effect_receipt(
@@ -262,6 +319,7 @@ async fn append_effect_receipt(
     token: &CapabilityToken,
     effect: &ExtensionEffect,
     state_version: i64,
+    policy: Option<(&str, &str, &str, Option<&EffectiveExtensionPolicy>)>,
 ) -> Result<Uuid, ExtensionEffectError> {
     let receipt_id = sqlx::query_scalar(
         r#"INSERT INTO governance_events
@@ -273,10 +331,61 @@ async fn append_effect_receipt(
     .bind(company_id)
     .bind(state_action(effect.state))
     .bind(effect.operation_id.to_string())
-    .bind(receipt_payload(token, effect, state_version)?)
+    .bind(receipt_payload(token, effect, state_version, policy)?)
     .fetch_one(&mut **tx)
     .await?;
     Ok(receipt_id)
+}
+
+async fn append_policy_refusal_receipt(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    token: &CapabilityToken,
+    effect: &ExtensionEffect,
+    policy: &EffectiveExtensionPolicy,
+) -> Result<Uuid, ExtensionEffectError> {
+    let payload = json!({
+        "schema": "hsm.company_os.extension_effect_policy_refusal.v1",
+        "token_id": token.token_id,
+        "operation_id": effect.operation_id,
+        "extension_id": effect.extension_id,
+        "extension_version": effect.extension_version,
+        "invocation_id": effect.invocation_id,
+        "capability": effect.capability,
+        "effect": effect_name(effect.effect),
+        "resource_scope_digest": canonical_input_digest(&json!(&effect.resource)),
+        "input_digest": effect.input_digest,
+        "policy_schema": policy.schema,
+        "policy_decision": match policy.decision {
+            EffectivePolicyDecision::Allow => "allow",
+            EffectivePolicyDecision::RequireHumanApproval => "require_human_approval",
+            EffectivePolicyDecision::Deny => "deny",
+        },
+        "policy_input_digest": policy.input_digest,
+        "policy_advice_digest": policy.advice_digest,
+        "policy_result_digest": policy_result_digest(policy)?,
+        "policy_contributors": policy.contributors,
+        "policy_reason_codes": policy.reason_codes,
+        "raw_effect_data_excluded": true,
+    });
+    Ok(sqlx::query_scalar(
+        r#"INSERT INTO governance_events
+               (company_id,actor,origin,action,subject_type,subject_id,payload)
+           VALUES ($1,'extension_host','system','authored_extension_effect_policy_refused',
+                   'company_extension_effect',$2,$3)
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(effect.operation_id.to_string())
+    .bind(payload)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+fn policy_result_digest(policy: &EffectiveExtensionPolicy) -> Result<String, ExtensionEffectError> {
+    serde_json::to_value(policy)
+        .map(|value| canonical_input_digest(&value))
+        .map_err(|error| ExtensionEffectError::Invalid(error.to_string()))
 }
 
 async fn load_operation_tx(
@@ -286,7 +395,10 @@ async fn load_operation_tx(
     operation_id: Uuid,
 ) -> Result<Option<ExtensionEffectOperation>, ExtensionEffectError> {
     let row = sqlx::query_as::<_, ExtensionEffectDbRow>(
-        r#"SELECT event.effect_envelope, operation.state_version,
+        r#"SELECT event.effect_envelope, operation.policy_input_digest,
+                  operation.policy_advice_digest, operation.policy_result_digest,
+                  operation.effective_policy_decision,
+                  operation.state_version,
                   operation.latest_receipt_id, operation.prepared_at,
                   operation.committed_at, operation.terminal_at, operation.updated_at
              FROM company_extension_effect_operations operation
@@ -311,10 +423,166 @@ async fn load_operation_tx(
 /// the exact initial envelope is idempotent and returns the operation's current
 /// state; reusing the key with a different identity fails closed.
 pub async fn prepare_effect_operation(
+    executor_pool: &PgPool,
+    runtime_pool: &PgPool,
+    context: CapabilityTokenContext,
+    extension_row_id: Uuid,
+    token: &CapabilityToken,
+    advice: &[ExtensionPolicyAdvice],
+    effect: ExtensionEffect,
+) -> Result<ExtensionEffectOperation, ExtensionEffectError> {
+    let challenge = preview_effect_policy(
+        executor_pool,
+        context,
+        extension_row_id,
+        token,
+        effect.clone(),
+    )
+    .await?;
+    super::extension_policy::bind_effect_policy_advice(
+        executor_pool,
+        context,
+        extension_row_id,
+        token,
+        challenge.challenge_id,
+        advice,
+    )
+    .await?;
+    let authorization = match super::extension_policy::authorize_effect_policy(
+        executor_pool,
+        context,
+        extension_row_id,
+        token,
+        challenge.challenge_id,
+        advice,
+        None,
+    )
+    .await
+    {
+        Ok(authorization) => authorization,
+        Err(error) => {
+            let mut executor_tx = company_os_core::database::begin_tenant_transaction(
+                executor_pool,
+                context.company_id,
+            )
+            .await?;
+            let policy = super::extension_policy::compose_effect_policy_tx(
+                &mut executor_tx,
+                context,
+                extension_row_id,
+                &effect,
+                advice,
+            )
+            .await?;
+            executor_tx.rollback().await?;
+            let mut runtime_tx = company_os_core::database::begin_tenant_transaction(
+                runtime_pool,
+                context.company_id,
+            )
+            .await?;
+            append_policy_refusal_receipt(
+                &mut runtime_tx,
+                context.company_id,
+                token,
+                &effect,
+                &policy,
+            )
+            .await?;
+            runtime_tx.commit().await?;
+            return Err(error.into());
+        }
+    };
+    prepare_effect_operation_with_authorization(
+        runtime_pool,
+        context,
+        extension_row_id,
+        token,
+        authorization.authorization_id,
+        effect,
+    )
+    .await
+}
+
+pub async fn preview_effect_policy(
     pool: &PgPool,
     context: CapabilityTokenContext,
     extension_row_id: Uuid,
     token: &CapabilityToken,
+    mut effect: ExtensionEffect,
+) -> Result<ExtensionPolicyChallenge, ExtensionEffectError> {
+    effect.input_digest.make_ascii_lowercase();
+    if effect.state != ExtensionEffectState::Prepared {
+        return Err(ExtensionEffectError::Invalid(
+            "a policy challenge requires a prepared effect envelope".into(),
+        ));
+    }
+    authorize_effect(pool, context, extension_row_id, token, &effect).await?;
+    let mut tx =
+        company_os_core::database::begin_tenant_transaction(pool, context.company_id).await?;
+    authorize_effect_tx(&mut tx, context, extension_row_id, token, &effect).await?;
+    let (challenge, _) = super::extension_policy::create_effect_policy_challenge_tx(
+        &mut tx,
+        context,
+        extension_row_id,
+        token,
+        &effect,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(challenge)
+}
+
+pub async fn prepare_effect_operation_with_challenge(
+    executor_pool: &PgPool,
+    runtime_pool: &PgPool,
+    context: CapabilityTokenContext,
+    extension_row_id: Uuid,
+    token: &CapabilityToken,
+    requested_challenge_id: Option<Uuid>,
+    advice: &[ExtensionPolicyAdvice],
+    effect: ExtensionEffect,
+) -> Result<ExtensionEffectOperation, ExtensionEffectError> {
+    let challenge_id = requested_challenge_id.ok_or_else(|| {
+        ExtensionEffectError::Invalid(
+            "effect prepare requires an executor-issued policy challenge".into(),
+        )
+    })?;
+    super::extension_policy::bind_effect_policy_advice(
+        executor_pool,
+        context,
+        extension_row_id,
+        token,
+        challenge_id,
+        advice,
+    )
+    .await?;
+    let authorization = super::extension_policy::authorize_effect_policy(
+        executor_pool,
+        context,
+        extension_row_id,
+        token,
+        challenge_id,
+        advice,
+        None,
+    )
+    .await?;
+    prepare_effect_operation_with_authorization(
+        runtime_pool,
+        context,
+        extension_row_id,
+        token,
+        authorization.authorization_id,
+        effect,
+    )
+    .await
+}
+
+pub async fn prepare_effect_operation_with_authorization(
+    pool: &PgPool,
+    context: CapabilityTokenContext,
+    extension_row_id: Uuid,
+    token: &CapabilityToken,
+    authorization_id: Uuid,
     mut effect: ExtensionEffect,
 ) -> Result<ExtensionEffectOperation, ExtensionEffectError> {
     effect.input_digest.make_ascii_lowercase();
@@ -325,7 +593,8 @@ pub async fn prepare_effect_operation(
     }
     authorize_effect(pool, context, extension_row_id, token, &effect).await?;
 
-    let mut tx = pool.begin().await?;
+    let mut tx =
+        company_os_core::database::begin_tenant_transaction(pool, context.company_id).await?;
     authorize_effect_tx(&mut tx, context, extension_row_id, token, &effect).await?;
     let lock_key = format!(
         "{}\u{1f}{}\u{1f}{}",
@@ -335,8 +604,7 @@ pub async fn prepare_effect_operation(
         .bind(lock_key)
         .execute(&mut *tx)
         .await?;
-
-    let existing_operation_id: Option<Uuid> = sqlx::query_scalar(
+    let existing_id: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT operation_id
              FROM company_extension_effect_operations
             WHERE company_id=$1 AND extension_id=$2 AND idempotency_key=$3
@@ -347,14 +615,22 @@ pub async fn prepare_effect_operation(
     .bind(&effect.idempotency_key)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some(existing_operation_id) = existing_operation_id {
+    if let Some(existing_id) = existing_id {
+        let existing =
+            load_operation_tx(&mut tx, context.company_id, extension_row_id, existing_id)
+                .await?
+                .ok_or_else(|| {
+                    ExtensionEffectError::Invalid(
+                        "effect operation exists without its current event projection".into(),
+                    )
+                })?;
         let initial: SqlxJson<Value> = sqlx::query_scalar(
             r#"SELECT effect_envelope
                  FROM company_extension_effect_events
                 WHERE company_id=$1 AND operation_id=$2 AND sequence=1"#,
         )
         .bind(context.company_id)
-        .bind(existing_operation_id)
+        .bind(existing_id)
         .fetch_one(&mut *tx)
         .await?;
         let initial = serde_json::from_value::<ExtensionEffect>(initial.0).map_err(|error| {
@@ -365,23 +641,72 @@ pub async fn prepare_effect_operation(
                 "idempotency key is already bound to a different prepared envelope".into(),
             ));
         }
-        let operation = load_operation_tx(
-            &mut tx,
-            context.company_id,
-            extension_row_id,
-            existing_operation_id,
+        let bound_authorization: Option<Uuid> = sqlx::query_scalar(
+            "SELECT policy_authorization_id FROM company_extension_effect_operations WHERE company_id=$1 AND operation_id=$2",
         )
-        .await?
-        .ok_or_else(|| {
-            ExtensionEffectError::Invalid(
-                "effect operation exists without its current event projection".into(),
-            )
-        })?;
+        .bind(context.company_id)
+        .bind(existing_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if bound_authorization != Some(authorization_id) {
+            return Err(ExtensionEffectError::Conflict(
+                "idempotency key is already bound to a different final policy authorization".into(),
+            ));
+        }
         tx.commit().await?;
-        return Ok(operation);
+        return Ok(existing);
     }
-
-    let receipt_id = append_effect_receipt(&mut tx, context.company_id, token, &effect, 1).await?;
+    let row = sqlx::query(
+        r#"SELECT challenge_id,policy_input_digest,policy_advice_digest,
+                  policy_result_digest,policy_result
+             FROM company_extension_effect_policy_authorizations
+            WHERE company_id=$1 AND authorization_id=$2
+              AND authority_token_id=$3::uuid AND extension_row_id=$4
+              AND principal_id=$5 AND operation_id=$6
+              AND consumed_at IS NULL AND invalidated_at IS NULL
+              AND expires_at>clock_timestamp()
+            FOR UPDATE"#,
+    )
+    .bind(context.company_id)
+    .bind(authorization_id)
+    .bind(&token.token_id)
+    .bind(extension_row_id)
+    .bind(context.principal_id)
+    .bind(effect.operation_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| {
+        ExtensionEffectError::Refused(
+            "final policy authorization is missing, expired, consumed, or mismatched".into(),
+        )
+    })?;
+    use sqlx::Row;
+    let policy_input_digest = row.get::<String, _>("policy_input_digest");
+    let policy_advice_digest = row.get::<String, _>("policy_advice_digest");
+    let policy_result_digest = row.get::<String, _>("policy_result_digest");
+    let policy = serde_json::from_value::<EffectiveExtensionPolicy>(
+        row.get::<SqlxJson<Value>, _>("policy_result").0,
+    )
+    .map_err(|error| {
+        ExtensionEffectError::Invalid(format!("stored final policy result is invalid: {error}"))
+    })?;
+    let receipt_id = append_effect_receipt(
+        &mut tx,
+        context.company_id,
+        token,
+        &effect,
+        1,
+        Some((
+            &policy_input_digest,
+            &policy_advice_digest,
+            &policy_result_digest,
+            Some(&policy),
+        )),
+    )
+    .await?;
+    let authority_token_id = Uuid::parse_str(&token.token_id).map_err(|error| {
+        ExtensionEffectError::Invalid(format!("capability token id is not a UUID: {error}"))
+    })?;
     let effect_json = serde_json::to_value(&effect)
         .map_err(|error| ExtensionEffectError::Invalid(error.to_string()))?;
     let timestamps = sqlx::query_as::<
@@ -393,51 +718,40 @@ pub async fn prepare_effect_operation(
             DateTime<Utc>,
         ),
     >(
-        r#"INSERT INTO company_extension_effect_operations
-               (operation_id, company_id, extension_row_id, extension_id,
-                extension_version, principal_id, task_id, run_id, invocation_id,
-                capability, effect, resource_scope, idempotency_key, input_digest, state,
-                state_version, prepared_effect, verification, failure,
-                latest_receipt_id, prepared_at, updated_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'prepared',1,
-                   $15,'{}'::jsonb,'{}'::jsonb,$16,$17,$17)
-           RETURNING prepared_at, committed_at, terminal_at, updated_at"#,
+        r#"SELECT prepared_at,committed_at,terminal_at,updated_at
+              FROM company_prepare_extension_effect($1,$2)"#,
     )
-    .bind(effect.operation_id)
-    .bind(context.company_id)
-    .bind(extension_row_id)
-    .bind(&effect.extension_id)
-    .bind(&effect.extension_version)
-    .bind(context.principal_id)
-    .bind(context.task_id)
-    .bind(context.run_id)
-    .bind(effect.invocation_id)
-    .bind(&effect.capability)
-    .bind(effect_name(effect.effect))
-    .bind(SqlxJson(json!(&effect.resource)))
-    .bind(&effect.idempotency_key)
-    .bind(&effect.input_digest)
-    .bind(SqlxJson(effect.prepared_effect.clone()))
-    .bind(receipt_id)
-    .bind(effect.occurred_at)
+    .bind(SqlxJson(json!({
+        "operationId": effect.operation_id,
+        "companyId": context.company_id,
+        "extensionRowId": extension_row_id,
+        "extensionId": effect.extension_id,
+        "extensionVersion": effect.extension_version,
+        "principalId": context.principal_id,
+        "taskId": context.task_id,
+        "runId": context.run_id,
+        "invocationId": effect.invocation_id,
+        "capability": effect.capability,
+        "effect": effect_name(effect.effect),
+        "resource": effect.resource,
+        "idempotencyKey": effect.idempotency_key,
+        "inputDigest": effect.input_digest,
+        "policyAuthorizationId": authorization_id,
+        "authorityTokenId": authority_token_id,
+        "preparedEffect": effect.prepared_effect,
+        "receiptId": receipt_id,
+        "occurredAt": effect.occurred_at,
+    })))
+    .bind(SqlxJson(effect_json.clone()))
     .fetch_one(&mut *tx)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO company_extension_effect_events
-               (company_id, operation_id, sequence, state, effect_envelope, receipt_id,
-                created_at)
-           VALUES ($1,$2,1,'prepared',$3,$4,$5)"#,
-    )
-    .bind(context.company_id)
-    .bind(effect.operation_id)
-    .bind(SqlxJson(effect_json))
-    .bind(receipt_id)
-    .bind(effect.occurred_at)
-    .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(ExtensionEffectOperation {
         envelope: effect,
+        policy_input_digest: Some(policy_input_digest),
+        policy_advice_digest: Some(policy_advice_digest),
+        policy_result_digest: Some(policy_result_digest),
+        effective_policy_decision: Some("allow".into()),
         state_version: 1,
         latest_receipt_id: receipt_id,
         prepared_at: timestamps.0,
@@ -465,7 +779,8 @@ pub async fn transition_effect_operation(
         ));
     }
     authorize_effect(pool, context, extension_row_id, token, &effect).await?;
-    let mut tx = pool.begin().await?;
+    let mut tx =
+        company_os_core::database::begin_tenant_transaction(pool, context.company_id).await?;
     authorize_effect_tx(&mut tx, context, extension_row_id, token, &effect).await?;
     let current = load_operation_tx(
         &mut tx,
@@ -487,8 +802,42 @@ pub async fn transition_effect_operation(
     let next_version = expected_state_version
         .checked_add(1)
         .ok_or_else(|| ExtensionEffectError::Invalid("effect state version overflow".into()))?;
-    let receipt_id =
-        append_effect_receipt(&mut tx, context.company_id, token, &effect, next_version).await?;
+    let receipt_id = append_effect_receipt(
+        &mut tx,
+        context.company_id,
+        token,
+        &effect,
+        next_version,
+        match (
+            current.policy_input_digest.as_deref(),
+            current.policy_advice_digest.as_deref(),
+            current.policy_result_digest.as_deref(),
+            current.effective_policy_decision.as_deref(),
+        ) {
+            (Some(input), Some(advice), Some(result), Some("allow")) => {
+                Some((input, advice, result, None))
+            }
+            (None, None, None, None)
+                if matches!(
+                    effect.state,
+                    ExtensionEffectState::ReconciliationRequired | ExtensionEffectState::Failed
+                ) =>
+            {
+                None
+            }
+            (None, None, None, None) => {
+                return Err(ExtensionEffectError::Refused(
+                    "legacy unbound effect may only reconcile or fail".into(),
+                ));
+            }
+            _ => {
+                return Err(ExtensionEffectError::Invalid(
+                    "stored effect operation has partial policy identity".into(),
+                ));
+            }
+        },
+    )
+    .await?;
     let state = state_name(effect.state);
     let effect_json = serde_json::to_value(&effect)
         .map_err(|error| ExtensionEffectError::Invalid(error.to_string()))?;
@@ -501,58 +850,32 @@ pub async fn transition_effect_operation(
             DateTime<Utc>,
         ),
     >(
-        r#"UPDATE company_extension_effect_operations
-              SET state=$4,
-                  state_version=$5,
-                  external_reference=$6,
-                  verification=$7,
-                  failure=$8,
-                  latest_receipt_id=$9,
-                  committed_at=CASE
-                      WHEN $4 IN ('committed','verified')
-                      THEN COALESCE(committed_at,$10)
-                      ELSE committed_at
-                  END,
-                  terminal_at=CASE WHEN $4 IN ('verified','failed') THEN $10 ELSE NULL END,
-                  updated_at=clock_timestamp()
-            WHERE company_id=$1 AND extension_row_id=$2 AND operation_id=$3
-              AND state_version=$11
-        RETURNING prepared_at, committed_at, terminal_at, updated_at"#,
+        r#"SELECT prepared_at,committed_at,terminal_at,updated_at
+              FROM company_transition_extension_effect($1,$2)"#,
     )
-    .bind(context.company_id)
-    .bind(extension_row_id)
-    .bind(effect.operation_id)
-    .bind(state)
-    .bind(next_version)
-    .bind(&effect.external_reference)
-    .bind(SqlxJson(effect.verification.clone()))
-    .bind(SqlxJson(effect.failure.clone()))
-    .bind(receipt_id)
-    .bind(effect.occurred_at)
-    .bind(expected_state_version)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| {
-        ExtensionEffectError::Conflict("effect operation changed concurrently".into())
-    })?;
-    sqlx::query(
-        r#"INSERT INTO company_extension_effect_events
-               (company_id, operation_id, sequence, state, effect_envelope, receipt_id,
-                created_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7)"#,
-    )
-    .bind(context.company_id)
-    .bind(effect.operation_id)
-    .bind(next_version)
-    .bind(state)
+    .bind(SqlxJson(json!({
+        "companyId": context.company_id,
+        "extensionRowId": extension_row_id,
+        "operationId": effect.operation_id,
+        "expectedStateVersion": expected_state_version,
+        "nextStateVersion": next_version,
+        "state": state,
+        "externalReference": effect.external_reference,
+        "verification": effect.verification,
+        "failure": effect.failure,
+        "receiptId": receipt_id,
+        "occurredAt": effect.occurred_at,
+    })))
     .bind(SqlxJson(effect_json))
-    .bind(receipt_id)
-    .bind(effect.occurred_at)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(ExtensionEffectOperation {
         envelope: effect,
+        policy_input_digest: current.policy_input_digest,
+        policy_advice_digest: current.policy_advice_digest,
+        policy_result_digest: current.policy_result_digest,
+        effective_policy_decision: current.effective_policy_decision,
         state_version: next_version,
         latest_receipt_id: receipt_id,
         prepared_at: timestamps.0,
@@ -573,7 +896,10 @@ pub async fn get_effect_operation(
 ) -> Result<Option<ExtensionEffectOperation>, ExtensionEffectError> {
     verify_capability_token(pool, context, token, Utc::now()).await?;
     let row = sqlx::query_as::<_, ExtensionEffectDbRow>(
-        r#"SELECT event.effect_envelope, operation.state_version,
+        r#"SELECT event.effect_envelope, operation.policy_input_digest,
+                  operation.policy_advice_digest, operation.policy_result_digest,
+                  operation.effective_policy_decision,
+                  operation.state_version,
                   operation.latest_receipt_id, operation.prepared_at,
                   operation.committed_at, operation.terminal_at, operation.updated_at
              FROM company_extension_effect_operations operation
@@ -609,7 +935,10 @@ pub async fn list_reconciliation_required(
 ) -> Result<Vec<ExtensionEffectOperation>, ExtensionEffectError> {
     verify_capability_token(pool, context, token, Utc::now()).await?;
     let rows = sqlx::query_as::<_, ExtensionEffectDbRow>(
-        r#"SELECT event.effect_envelope, operation.state_version,
+        r#"SELECT event.effect_envelope, operation.policy_input_digest,
+                  operation.policy_advice_digest, operation.policy_result_digest,
+                  operation.effective_policy_decision,
+                  operation.state_version,
                   operation.latest_receipt_id, operation.prepared_at,
                   operation.committed_at, operation.terminal_at, operation.updated_at
              FROM company_extension_effect_operations operation
@@ -658,10 +987,25 @@ pub async fn list_reconciliation_required(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::company_os::extension_trust::{
+        canonical_manifest_hash, grant_capabilities, mint_capability_token, register_extension,
+        transition_extension,
+    };
     use chrono::Duration;
     use hsm_api_contract::extension::{
-        CapabilityGrant, EXTENSION_EFFECT_SCHEMA, EXTENSION_TOKEN_SCHEMA, ExtensionResourceScope,
+        CapabilityGrant, ExtensionResourceScope, EXTENSION_EFFECT_SCHEMA, EXTENSION_TOKEN_SCHEMA,
     };
+
+    async fn migrate_reviewed_snapshot(pool: &PgPool) {
+        let migrations = std::env::var("HSM_COMMITTED_MIGRATIONS_DIR")
+            .expect("HSM_COMMITTED_MIGRATIONS_DIR must name a reviewed migration snapshot");
+        sqlx::migrate::Migrator::new(std::path::Path::new(&migrations))
+            .await
+            .unwrap()
+            .run(pool)
+            .await
+            .unwrap();
+    }
 
     fn token(context: CapabilityTokenContext) -> CapabilityToken {
         let now = Utc::now();
@@ -745,11 +1089,52 @@ mod tests {
         };
         let token = token(context);
         let effect = prepared(context);
-        let receipt = receipt_payload(&token, &effect, 1).expect("receipt payload");
+        let receipt = receipt_payload(&token, &effect, 1, None).expect("receipt payload");
         let encoded = serde_json::to_string(&receipt).expect("serialize receipt");
         assert!(receipt["raw_effect_data_excluded"].as_bool().unwrap());
         assert!(!encoded.contains("digest-only-in-receipt"));
         assert_eq!(receipt["state_version"], 1);
+    }
+
+    #[test]
+    fn prepared_receipt_binds_effective_policy_digests() {
+        use hsm_api_contract::extension_policy::{
+            EffectiveExtensionPolicy, EffectivePolicyDecision, HumanPolicyDecision,
+            EXTENSION_POLICY_RESULT_SCHEMA,
+        };
+
+        let context = CapabilityTokenContext {
+            company_id: Uuid::new_v4(),
+            principal_id: Uuid::new_v4(),
+            task_id: None,
+            run_id: Some(Uuid::new_v4()),
+        };
+        let policy = EffectiveExtensionPolicy {
+            schema: EXTENSION_POLICY_RESULT_SCHEMA.into(),
+            decision: EffectivePolicyDecision::Allow,
+            human_decision: HumanPolicyDecision::NotRequired,
+            input_digest: format!("sha256:{}", "b".repeat(64)),
+            advice_digest: format!("sha256:{}", "c".repeat(64)),
+            contributors: Vec::new(),
+            reason_codes: Vec::new(),
+        };
+        let result_digest = policy_result_digest(&policy).unwrap();
+        let receipt = receipt_payload(
+            &token(context),
+            &prepared(context),
+            1,
+            Some((
+                &policy.input_digest,
+                &policy.advice_digest,
+                &result_digest,
+                Some(&policy),
+            )),
+        )
+        .expect("receipt payload");
+        assert_eq!(receipt["policy_input_digest"], policy.input_digest);
+        assert_eq!(receipt["policy_advice_digest"], policy.advice_digest);
+        assert_eq!(receipt["policy_result_digest"], result_digest);
+        assert_eq!(receipt["policy_decision"], "allow");
     }
 
     #[test]
@@ -763,5 +1148,463 @@ mod tests {
         let mut effect = prepared(context);
         effect.prepared_effect = json!({"payload": "x".repeat(MAX_EFFECT_ENVELOPE_BYTES)});
         assert!(validate_envelope(&effect).is_err());
+    }
+
+    fn universal_manifest(human_approval: &str) -> Value {
+        json!({
+            "apiVersion": "hsm.extension.manifest.v1",
+            "kind": "Extension",
+            "metadata": {
+                "id": "acme.salesforce",
+                "version": "2.1.0",
+                "publisher": "acme",
+                "digest": format!("sha256:{}", "a".repeat(64))
+            },
+            "spec": {
+                "type": "connector",
+                "protocol": "https",
+                "entrypoint": "https://connector.example.test/hsm",
+                "capabilities": [{
+                    "id": "crm.customer.update",
+                    "effect": "external_mutation",
+                    "idempotencyRequired": true,
+                    "verificationRequired": true
+                }],
+                "permissions": {},
+                "governance": {
+                    "humanApproval": human_approval,
+                    "idempotency": "required",
+                    "verification": "required",
+                    "receipts": true
+                }
+            }
+        })
+    }
+
+    async fn trusted_effect_authority_with_task(
+        pool: &PgPool,
+        human_approval: &str,
+        task: Option<(&str, bool)>,
+    ) -> (Uuid, CapabilityTokenContext, CapabilityToken) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(format!("extension-effect-policy-{}", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let manifest = universal_manifest(human_approval);
+        let hash = canonical_manifest_hash(&manifest);
+        let staged = register_extension(pool, company_id, &manifest, &hash, false, &[])
+            .await
+            .unwrap();
+        grant_capabilities(pool, company_id, staged.id, &["crm.customer.update"])
+            .await
+            .unwrap();
+        transition_extension(pool, company_id, staged.id, "reviewed", None)
+            .await
+            .unwrap();
+        transition_extension(pool, company_id, staged.id, "trusted", Some("operator"))
+            .await
+            .unwrap();
+        let task_id = if let Some((state, requires_human)) = task {
+            Some(
+                sqlx::query_scalar(
+                    r#"INSERT INTO tasks(
+                           company_id,title,state,requires_human,display_number,
+                           goal_ancestry,step_policy
+                       ) VALUES ($1,$2,$3,$4,1,'[]'::jsonb,'{}'::jsonb)
+                       RETURNING id"#,
+                )
+                .bind(company_id)
+                .bind(format!("extension effect policy task {}", Uuid::new_v4()))
+                .bind(state)
+                .bind(requires_human)
+                .fetch_one(pool)
+                .await
+                .unwrap(),
+            )
+        } else {
+            None
+        };
+        let context = CapabilityTokenContext {
+            company_id,
+            principal_id: Uuid::new_v4(),
+            task_id,
+            run_id: None,
+        };
+        let token = mint_capability_token(
+            pool,
+            staged.id,
+            context,
+            &[CapabilityGrant {
+                capability: "crm.customer.update".into(),
+                effect: EffectClass::ExternalMutation,
+                resources: vec![ExtensionResourceScope::Exact {
+                    resource_type: "crm.customer".into(),
+                    resource_id: "customer-1".into(),
+                }],
+            }],
+            Duration::minutes(5),
+        )
+        .await
+        .unwrap();
+        super::super::extension_policy::record_tenant_effect_policy(
+            pool,
+            company_id,
+            "crm.customer.update",
+            EffectClass::ExternalMutation,
+            hsm_api_contract::extension_policy::AuthoritativePolicyDecision::Allow,
+            None,
+            "operator",
+            "test tenant policy",
+        )
+        .await
+        .unwrap();
+        (staged.id, context, token)
+    }
+
+    async fn trusted_effect_authority(
+        pool: &PgPool,
+        human_approval: &str,
+    ) -> (Uuid, CapabilityTokenContext, CapabilityToken) {
+        trusted_effect_authority_with_task(pool, human_approval, None).await
+    }
+
+    async fn current_policy_input_digest(
+        pool: &PgPool,
+        context: CapabilityTokenContext,
+        extension_row_id: Uuid,
+        effect: &ExtensionEffect,
+    ) -> String {
+        let mut tx = pool.begin().await.unwrap();
+        let policy = super::super::extension_policy::compose_effect_policy_input_tx(
+            &mut tx,
+            context,
+            extension_row_id,
+            effect,
+        )
+        .await
+        .unwrap();
+        tx.rollback().await.unwrap();
+        policy.input.canonical_digest().unwrap()
+    }
+
+    fn policy_advice(
+        input_digest: String,
+        policy_extension_id: &str,
+        decision: hsm_api_contract::extension_policy::ExtensionPolicyAdviceDecision,
+        reason_codes: &[&str],
+    ) -> ExtensionPolicyAdvice {
+        ExtensionPolicyAdvice {
+            schema: hsm_api_contract::extension_policy::EXTENSION_POLICY_ADVICE_SCHEMA.into(),
+            policy_extension_id: policy_extension_id.into(),
+            policy_extension_version: "2.1.0".into(),
+            input_digest,
+            decision,
+            reason_codes: reason_codes.iter().map(|reason| (*reason).into()).collect(),
+        }
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn required_approval_refuses_before_effect_rows_and_records_policy_evidence(
+        pool: PgPool,
+    ) {
+        migrate_reviewed_snapshot(&pool).await;
+        let (extension_row_id, context, token) = trusted_effect_authority(&pool, "always").await;
+        let effect = prepared(context);
+        let operation_id = effect.operation_id;
+
+        let error =
+            prepare_effect_operation(&pool, &pool, context, extension_row_id, &token, &[], effect)
+                .await
+                .expect_err("unbound required approval must refuse prepare");
+        assert!(matches!(error, ExtensionEffectError::Refused(_)));
+
+        let operation_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_extension_effect_operations WHERE company_id=$1",
+        )
+        .bind(context.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let event_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_extension_effect_events WHERE company_id=$1",
+        )
+        .bind(context.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((operation_count, event_count), (0, 0));
+
+        let receipt: Value = sqlx::query_scalar(
+            "SELECT payload FROM governance_events WHERE company_id=$1 AND action='authored_extension_effect_policy_refused' AND subject_id=$2",
+        )
+        .bind(context.company_id)
+        .bind(operation_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("policy refusal receipt");
+        assert_eq!(receipt["policy_decision"], "require_human_approval");
+        assert!(receipt["policy_input_digest"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:"));
+        assert!(receipt["policy_advice_digest"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:"));
+        assert_eq!(receipt["raw_effect_data_excluded"], true);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn allowed_prepare_persists_policy_digests_in_receipt(pool: PgPool) {
+        migrate_reviewed_snapshot(&pool).await;
+        let (extension_row_id, context, token) =
+            trusted_effect_authority(&pool, "policy_controlled").await;
+        let operation = prepare_effect_operation(
+            &pool,
+            &pool,
+            context,
+            extension_row_id,
+            &token,
+            &[],
+            prepared(context),
+        )
+        .await
+        .expect("neutral authoritative policy allows prepare");
+        let receipt: Value = sqlx::query_scalar(
+            "SELECT payload FROM governance_events WHERE company_id=$1 AND id=$2",
+        )
+        .bind(context.company_id)
+        .bind(operation.latest_receipt_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipt["policy_decision"], "allow");
+        assert!(receipt["policy_input_digest"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:"));
+        assert!(receipt["policy_advice_digest"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:"));
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn idempotent_replay_refuses_changed_policy_identity(pool: PgPool) {
+        use hsm_api_contract::extension_policy::ExtensionPolicyAdviceDecision;
+
+        migrate_reviewed_snapshot(&pool).await;
+
+        let (extension_row_id, context, token) =
+            trusted_effect_authority(&pool, "policy_controlled").await;
+        let effect = prepared(context);
+        let policy_input_digest =
+            current_policy_input_digest(&pool, context, extension_row_id, &effect).await;
+        prepare_effect_operation(
+            &pool,
+            &pool,
+            context,
+            extension_row_id,
+            &token,
+            &[],
+            effect.clone(),
+        )
+        .await
+        .expect("initial policy identity prepares");
+
+        let changed_advice = [policy_advice(
+            policy_input_digest,
+            "acme.salesforce",
+            ExtensionPolicyAdviceDecision::Abstain,
+            &[],
+        )];
+        let error = prepare_effect_operation(
+            &pool,
+            &pool,
+            context,
+            extension_row_id,
+            &token,
+            &changed_advice,
+            effect,
+        )
+        .await
+        .expect_err("an idempotency key must bind the exact policy identity");
+        assert!(matches!(error, ExtensionEffectError::Conflict(_)));
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn restrictive_policy_advice_refuses_before_effect_mutation(pool: PgPool) {
+        use hsm_api_contract::extension_policy::ExtensionPolicyAdviceDecision;
+
+        migrate_reviewed_snapshot(&pool).await;
+
+        let (extension_row_id, context, token) =
+            trusted_effect_authority(&pool, "policy_controlled").await;
+        let effect = prepared(context);
+        let operation_id = effect.operation_id;
+        let advice = [policy_advice(
+            current_policy_input_digest(&pool, context, extension_row_id, &effect).await,
+            "acme.salesforce",
+            ExtensionPolicyAdviceDecision::Deny,
+            &["blocked_customer"],
+        )];
+
+        let error = prepare_effect_operation(
+            &pool,
+            &pool,
+            context,
+            extension_row_id,
+            &token,
+            &advice,
+            effect,
+        )
+        .await
+        .expect_err("restrictive advice must refuse preparation");
+        assert!(matches!(error, ExtensionEffectError::Refused(_)));
+        let counts: (i64, i64) = sqlx::query_as(
+            r#"SELECT
+                   (SELECT count(*) FROM company_extension_effect_operations WHERE company_id=$1),
+                   (SELECT count(*) FROM company_extension_effect_events WHERE company_id=$1)"#,
+        )
+        .bind(context.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 0));
+        let decision: String = sqlx::query_scalar(
+            r#"SELECT payload ->> 'policy_decision'
+                 FROM governance_events
+                WHERE company_id=$1
+                  AND action='authored_extension_effect_policy_refused'
+                  AND subject_id=$2"#,
+        )
+        .bind(context.company_id)
+        .bind(operation_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(decision, "deny");
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn terminal_task_state_is_an_authoritative_denial(pool: PgPool) {
+        migrate_reviewed_snapshot(&pool).await;
+        let (extension_row_id, context, token) = trusted_effect_authority_with_task(
+            &pool,
+            "policy_controlled",
+            Some(("cancelled", false)),
+        )
+        .await;
+
+        let error = prepare_effect_operation(
+            &pool,
+            &pool,
+            context,
+            extension_row_id,
+            &token,
+            &[],
+            prepared(context),
+        )
+        .await
+        .expect_err("terminal task authority must deny a new effect");
+        assert!(matches!(error, ExtensionEffectError::Refused(_)));
+        let operation_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_extension_effect_operations WHERE company_id=$1",
+        )
+        .bind(context.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(operation_count, 0);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn concurrent_task_gate_change_cannot_race_past_prepare(pool: PgPool) {
+        migrate_reviewed_snapshot(&pool).await;
+        let (extension_row_id, context, token) =
+            trusted_effect_authority_with_task(&pool, "policy_controlled", Some(("open", false)))
+                .await;
+        let task_id = context.task_id.unwrap();
+        let mut gate_tx = pool.begin().await.unwrap();
+        sqlx::query("UPDATE tasks SET requires_human=true WHERE company_id=$1 AND id=$2")
+            .bind(context.company_id)
+            .bind(task_id)
+            .execute(&mut *gate_tx)
+            .await
+            .unwrap();
+
+        let prepare_pool = pool.clone();
+        let mut prepare = tokio::spawn(async move {
+            prepare_effect_operation(
+                &prepare_pool,
+                &prepare_pool,
+                context,
+                extension_row_id,
+                &token,
+                &[],
+                prepared(context),
+            )
+            .await
+        });
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(500), &mut prepare)
+                .await
+                .is_err(),
+            "prepare crossed an uncommitted authoritative task-gate change"
+        );
+        gate_tx.commit().await.unwrap();
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), prepare)
+            .await
+            .expect("prepare resumed after task gate commit")
+            .expect("prepare task joined")
+            .expect_err("committed task gate must refuse preparation");
+        assert!(matches!(error, ExtensionEffectError::Refused(_)));
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn duplicate_policy_advisers_fail_before_durable_mutation(pool: PgPool) {
+        use hsm_api_contract::extension_policy::ExtensionPolicyAdviceDecision;
+
+        migrate_reviewed_snapshot(&pool).await;
+
+        let (extension_row_id, context, token) =
+            trusted_effect_authority(&pool, "policy_controlled").await;
+        let effect = prepared(context);
+        let input_digest =
+            current_policy_input_digest(&pool, context, extension_row_id, &effect).await;
+        let duplicate = policy_advice(
+            input_digest,
+            "acme.salesforce",
+            ExtensionPolicyAdviceDecision::Abstain,
+            &[],
+        );
+
+        let error = prepare_effect_operation(
+            &pool,
+            &pool,
+            context,
+            extension_row_id,
+            &token,
+            &[duplicate.clone(), duplicate],
+            effect,
+        )
+        .await
+        .expect_err("duplicate adviser identities must fail closed");
+        assert!(matches!(error, ExtensionEffectError::Invalid(_)));
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            r#"SELECT
+                   (SELECT count(*) FROM company_extension_effect_operations WHERE company_id=$1),
+                   (SELECT count(*) FROM company_extension_effect_events WHERE company_id=$1),
+                   (SELECT count(*) FROM governance_events
+                     WHERE company_id=$1 AND action='authored_extension_effect_policy_refused')"#,
+        )
+        .bind(context.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 0, 0));
     }
 }

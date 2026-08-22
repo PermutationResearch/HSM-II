@@ -99,6 +99,11 @@ async fn post_test_model(
     Path(company_id): Path<Uuid>,
     Json(body): Json<TestModelBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    // Connectivity diagnostic only: this endpoint does not create an
+    // agent-run, worker receipt, or unattended task.  It may probe the
+    // operator-supplied provider/model so the settings UI can report whether
+    // credentials work; production execution is separately fail-closed on a
+    // HostModelBinding.
     let _company_id = company_id;
     let provider = body.provider_key.trim().to_ascii_lowercase();
     if provider.is_empty() {

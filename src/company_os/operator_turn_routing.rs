@@ -154,10 +154,7 @@ pattern!(
 /// Strips one leading greeting so "hi, please answer briefly" is still an
 /// answer request.
 pub fn normalize_pure_answer_request_prompt(text: &str) -> String {
-    LEADING_GREETING
-        .replace(text.trim(), "")
-        .trim()
-        .to_string()
+    LEADING_GREETING.replace(text.trim(), "").trim().to_string()
 }
 
 /// A request for prose, with no work object anywhere in it.
@@ -191,10 +188,8 @@ static SEGMENT_PATH: LazyLock<Regex> = LazyLock::new(|| {
     .expect("segment path pattern compiles")
 });
 static DEEP_REL_FILE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"(?i)[\w.-]+(?:/[\w.-]+)+\.(?:{EXT})(?-u:\b)"
-    ))
-    .expect("deep relative file pattern compiles")
+    Regex::new(&format!(r"(?i)[\w.-]+(?:/[\w.-]+)+\.(?:{EXT})(?-u:\b)"))
+        .expect("deep relative file pattern compiles")
 });
 static BACKTICK_FILEISH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
@@ -203,10 +198,8 @@ static BACKTICK_FILEISH: LazyLock<Regex> = LazyLock::new(|| {
     .expect("backtick fileish pattern compiles")
 });
 static FILE_WITH_EXT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"(?i)(?-u:\b)[\w./-]*[\w.-]+\.(?:{EXT})(?-u:\b)"
-    ))
-    .expect("file with extension pattern compiles")
+    Regex::new(&format!(r"(?i)(?-u:\b)[\w./-]*[\w.-]+\.(?:{EXT})(?-u:\b)"))
+        .expect("file with extension pattern compiles")
 });
 
 pattern!(REL_DOT_PATH, r"(?i)(?:^|[\s(\[{<,])\.{1,2}/[\w./-]+");
@@ -214,7 +207,10 @@ pattern!(
     WELL_KNOWN_MANIFEST,
     r"(?i)(?-u:\b)Cargo\.toml(?-u:\b)|(?-u:\b)package\.json(?-u:\b)|(?-u:\b)pnpm-lock\.yaml(?-u:\b)|(?-u:\b)Dockerfile(?-u:\b)|(?-u:\b)go\.mod(?-u:\b)|(?-u:\b)flake\.nix(?-u:\b)|(?-u:\b)(?:WORKSPACE|MODULE\.bazel)(?-u:\b)"
 );
-pattern!(BACKTICK_PATH_LIKE, r"(?i)`[^`\n]*(?:/|\./|\.\./)[^`\n]{1,240}`");
+pattern!(
+    BACKTICK_PATH_LIKE,
+    r"(?i)`[^`\n]*(?:/|\./|\.\./)[^`\n]{1,240}`"
+);
 pattern!(ANY_BACKTICK_SPAN, r"`[^`\n]{2,260}`");
 pattern!(
     READ_PHRASING_POLITE,
@@ -228,9 +224,18 @@ pattern!(
     READ_PHRASING_CONTENTS,
     r"(?i)(?-u:\b)(what'?s?\s+in|what is in|contents of|content of|look inside|open up|snippet from|paste)(?-u:\b)"
 );
-pattern!(READ_PHRASING_BARE, r#"(?i)(?-u:\b)(read|open|view|show)\s+['"`]?[\w./-]"#);
-pattern!(READ_PHRASING_HEAD_TAIL, r#"(?i)(?-u:\b)(head|tail)\s+['"`]?[\w./-]"#);
-pattern!(READ_PHRASING_GREP, r"(?i)(?-u:\b)(grep|rg)(?-u:\b).{0,160}(?-u:\b)in(?-u:\b)");
+pattern!(
+    READ_PHRASING_BARE,
+    r#"(?i)(?-u:\b)(read|open|view|show)\s+['"`]?[\w./-]"#
+);
+pattern!(
+    READ_PHRASING_HEAD_TAIL,
+    r#"(?i)(?-u:\b)(head|tail)\s+['"`]?[\w./-]"#
+);
+pattern!(
+    READ_PHRASING_GREP,
+    r"(?i)(?-u:\b)(grep|rg)(?-u:\b).{0,160}(?-u:\b)in(?-u:\b)"
+);
 pattern!(
     EDIT_PHRASING_POLITE,
     r"(?i)(?-u:\b)(can you|could you|please)\s+(change|update|edit|modify|patch|fix|replace|rename)(?-u:\b)"
@@ -295,7 +300,10 @@ pattern!(
     SKILLS_CONTEXT,
     r"(?i)(?-u:\b)(integrat|added|merged|paperclip|on[- ]disk|repo)(?-u:\b)"
 );
-pattern!(POLITE_REQUEST, r"(?i)(?-u:\b)(can you|could you|please)(?-u:\b)");
+pattern!(
+    POLITE_REQUEST,
+    r"(?i)(?-u:\b)(can you|could you|please)(?-u:\b)"
+);
 
 pub fn looks_like_skills_or_catalog_question(text: &str) -> bool {
     let trimmed = text.trim();
@@ -560,8 +568,8 @@ pub struct TurnSignals {
 /// must not dispatch a worker just because "explain" is question-shaped.
 pub fn build_turn_signals(text: &str) -> TurnSignals {
     let pure_answer = looks_like_pure_answer_request(text);
-    let execution = !pure_answer
-        && (looks_like_execution_intent(text) || looks_like_coding_tool_intent(text));
+    let execution =
+        !pure_answer && (looks_like_execution_intent(text) || looks_like_coding_tool_intent(text));
     let actionable = !pure_answer && looks_like_actionable_work_turn(text);
     let repo_or_tech = !pure_answer
         && (looks_like_repo_info_question(text)
@@ -725,7 +733,11 @@ pub fn plan_operator_turn(signals: &TurnSignals, inputs: PlanInputs<'_>) -> Turn
         lane,
         reason,
         operator_intent,
-        stream_mode: if on_worker { "worker" } else { "conversational" },
+        stream_mode: if on_worker {
+            "worker"
+        } else {
+            "conversational"
+        },
         route_debug: format!("{}:{}", lane.as_str(), reason),
         route_worker: on_worker,
         execution_intent: lane == TurnLane::WorkerFull
@@ -906,17 +918,26 @@ mod parity_tests {
             for (field, expected, actual) in [
                 (
                     "route_debug",
-                    case["route_debug"].as_str().expect("route_debug").to_string(),
+                    case["route_debug"]
+                        .as_str()
+                        .expect("route_debug")
+                        .to_string(),
                     route.route_debug.clone(),
                 ),
                 (
                     "operator_intent",
-                    case["operator_intent"].as_str().expect("intent").to_string(),
+                    case["operator_intent"]
+                        .as_str()
+                        .expect("intent")
+                        .to_string(),
                     route.operator_intent.as_str().to_string(),
                 ),
                 (
                     "stream_mode",
-                    case["stream_mode"].as_str().expect("stream_mode").to_string(),
+                    case["stream_mode"]
+                        .as_str()
+                        .expect("stream_mode")
+                        .to_string(),
                     route.stream_mode.to_string(),
                 ),
             ] {
@@ -927,13 +948,21 @@ mod parity_tests {
                 }
             }
             for (field, expected, actual) in [
-                ("route_worker", case["route_worker"].as_bool(), route.route_worker),
+                (
+                    "route_worker",
+                    case["route_worker"].as_bool(),
+                    route.route_worker,
+                ),
                 (
                     "execution_intent",
                     case["execution_intent"].as_bool(),
                     route.execution_intent,
                 ),
-                ("coding_intent", case["coding_intent"].as_bool(), route.coding_intent),
+                (
+                    "coding_intent",
+                    case["coding_intent"].as_bool(),
+                    route.coding_intent,
+                ),
                 (
                     "quick_tool_intent",
                     case["quick_tool_intent"].as_bool(),

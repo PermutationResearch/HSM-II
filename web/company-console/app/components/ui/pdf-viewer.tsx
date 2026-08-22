@@ -598,9 +598,7 @@ function PDFViewerPage({
             renderAnnotationLayer={false}
             renderTextLayer={hasSearchQuery}
             devicePixelRatio={
-              typeof window === "undefined"
-                ? 1
-                : Math.min(devicePixelRatioLimit, window.devicePixelRatio || 1)
+              Math.min(devicePixelRatioLimit, globalThis.window?.devicePixelRatio || 1)
             }
             loading={
               <div className="grid place-items-center" style={pageStyle}>

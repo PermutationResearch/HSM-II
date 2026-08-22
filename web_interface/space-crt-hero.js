@@ -1,9 +1,17 @@
-import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js';
-import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/controls/OrbitControls.js';
-import { EffectComposer } from 'https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/postprocessing/RenderPass.js';
-import { ShaderPass } from 'https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/postprocessing/ShaderPass.js';
-import { OutputPass } from 'https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/postprocessing/OutputPass.js';
+// Loaded as a CLASSIC script (not type="module") so browsers that block local module
+// scripts on file:// pages still run it; the three.js modules arrive via dynamic import,
+// which works cross-origin from file:// because the CDN sends CORS headers. The nested
+// bare `import 'three'` inside the jsm examples resolves through the page's import map.
+// The file has no static imports, so website-ii.html may keep loading it as a module.
+(async () => {
+const [THREE, { OrbitControls }, { EffectComposer }, { RenderPass }, { ShaderPass }, { OutputPass }] = await Promise.all([
+  import('https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js'),
+  import('https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/controls/OrbitControls.js'),
+  import('https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/postprocessing/EffectComposer.js'),
+  import('https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/postprocessing/RenderPass.js'),
+  import('https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/postprocessing/ShaderPass.js'),
+  import('https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/postprocessing/OutputPass.js'),
+]);
 
 // ============ DEVICE DETECTION ============
 const isMobile = /Android|iPhone|iPad|iPod|webOS|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent)
@@ -571,14 +579,6 @@ composer.addPass(outputPass);
 // Dot matrix runs at full resolution for crisp patterns
 dotMatrixPass.uniforms.uResolution.value.set(size.width, size.height);
 
-// ============ SCROLL PARALLAX ============
-let scrollY = 0;
-let smoothScrollY = 0;
-
-window.addEventListener('scroll', () => {
-  scrollY = window.scrollY;
-}, { passive: true });
-
 // ============ ANIMATION LOOP ============
 const clock = new THREE.Clock();
 const raycaster = new THREE.Raycaster();
@@ -653,18 +653,6 @@ function animate() {
   mouseWorldTarget.copy(rayOrigin).addScaledVector(rayDir, t);
   mouseWorld.lerp(mouseWorldTarget, mouseDamping);
 
-  // Smooth scroll interpolation for parallax
-  smoothScrollY += (scrollY - smoothScrollY) * 0.1;
-  const vh = Math.max(size.height, 1);
-  const scrollProgress = Math.min(smoothScrollY / vh, 1.0);
-
-  // Parallax: shift camera subtly as user scrolls (3D depth effect)
-  const baseZ = 5;
-  const baseCamY = 0;
-  camera.position.y = baseCamY + scrollProgress * 1.5;
-  camera.position.z = baseZ + scrollProgress * 0.8;
-  controls.target.y = scrollProgress * 0.8;
-
   quadMaterial.uniforms.uMouseSpherePos.value.copy(mouseWorld);
   quadMaterial.uniforms.uMouseSphereRadius.value = mouseSphereRadius;
   quadMaterial.uniforms.uTime.value = elapsed;
@@ -735,3 +723,5 @@ if ('requestIdleCallback' in window) {
 } else {
   setTimeout(() => composer.render(), 200); // Safari fallback
 }
+
+})();

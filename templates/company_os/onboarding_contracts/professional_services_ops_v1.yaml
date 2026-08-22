@@ -1,0 +1,27 @@
+schema_version: 1
+id: professional_services_ops_v1
+vertical: professional_services
+display_name: Professional Services Ops
+description: Client delivery, engagement reporting, and financial controls for service firms.
+kpi_gates:
+  - id: kpi_client_response
+    label: Client response standard defined
+    required: true
+    evidence_hint: Define the acknowledgement or response target for client requests.
+    keyword_any: ["client", "response", "same day", "24h", "sla"]
+  - id: kpi_delivery_review
+    label: Delivery review cadence defined
+    required: true
+    evidence_hint: Define when work is reviewed before client delivery.
+    keyword_any: ["review", "quality", "delivery", "weekly"]
+risk_gates:
+  - id: risk_engagement_authority
+    label: Engagement authority documented
+    required: true
+    evidence_hint: Identify who approves scope, pricing, and client commitments.
+    keyword_any: ["approve", "owner", "partner", "engagement manager"]
+  - id: risk_restricted_client_actions
+    label: Restricted client actions listed
+    required: true
+    evidence_hint: Keep contracts, refunds, pricing, and legal commitments gated.
+    keyword_any: ["contract", "refund", "pricing", "legal", "blocked"]

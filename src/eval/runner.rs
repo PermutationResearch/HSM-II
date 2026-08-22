@@ -2271,7 +2271,8 @@ pub fn compaction_failure_pairs_from(
             if full_turn.error.is_some() || compacted_turn.error.is_some() {
                 continue;
             }
-            let (full_score, compacted_score) = (full_turn.keyword_score, compacted_turn.keyword_score);
+            let (full_score, compacted_score) =
+                (full_turn.keyword_score, compacted_turn.keyword_score);
             let compacted_response = &compacted_turn.response;
             if full_score < divergence_threshold || compacted_score >= divergence_threshold {
                 continue;
@@ -2531,8 +2532,7 @@ mod compaction_pair_tests {
 
     #[test]
     fn snip_session_prefix_bounds() {
-        let mut history: Vec<Message> =
-            (0..6).map(|i| Message::user(format!("m{i}"))).collect();
+        let mut history: Vec<Message> = (0..6).map(|i| Message::user(format!("m{i}"))).collect();
         // Below trigger: untouched.
         assert!(snip_session_prefix(&mut history, 6, 2).is_none());
         assert_eq!(history.len(), 6);
@@ -2667,10 +2667,7 @@ mod compaction_pair_tests {
 
     #[test]
     fn a_keyword_the_full_run_also_missed_is_not_a_compaction_loss() {
-        let tasks = vec![task(
-            "t1",
-            vec![turn("q", &["postgres", "kafka"], 1)],
-        )];
+        let tasks = vec![task("t1", vec![turn("q", &["postgres", "kafka"], 1)])];
         // The full run never said "kafka" either, so only "postgres" was lost.
         let full = metrics(vec![turn_metric("t1", 0, 1.0, "we chose postgres")]);
         let compacted = metrics(vec![turn_metric("t1", 0, 0.0, "not sure")]);
@@ -2725,32 +2722,17 @@ mod compaction_pair_tests {
         let both_fail = metrics(vec![turn_metric("t1", 0, 0.0, "unsure")]);
         let dropped = HashMap::new();
         // Full and compacted both pass: no evidence.
-        assert!(compaction_failure_pairs_from(
-            &tasks,
-            &both_pass,
-            &both_pass,
-            &dropped,
-            0.5
-        )
-        .is_empty());
+        assert!(
+            compaction_failure_pairs_from(&tasks, &both_pass, &both_pass, &dropped, 0.5).is_empty()
+        );
         // Both fail: the loss is not attributable to compaction.
-        assert!(compaction_failure_pairs_from(
-            &tasks,
-            &both_fail,
-            &both_fail,
-            &dropped,
-            0.5
-        )
-        .is_empty());
+        assert!(
+            compaction_failure_pairs_from(&tasks, &both_fail, &both_fail, &dropped, 0.5).is_empty()
+        );
         // Compacted better than full (noise): not a compaction failure.
-        assert!(compaction_failure_pairs_from(
-            &tasks,
-            &both_fail,
-            &both_pass,
-            &dropped,
-            0.5
-        )
-        .is_empty());
+        assert!(
+            compaction_failure_pairs_from(&tasks, &both_fail, &both_pass, &dropped, 0.5).is_empty()
+        );
     }
 
     #[test]

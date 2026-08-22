@@ -42,6 +42,7 @@ pub enum VendorProvider {
     ClaudeCode,
     Codex,
     Gemini,
+    OpenCode,
 }
 
 impl VendorProvider {
@@ -52,6 +53,7 @@ impl VendorProvider {
             "claude_code" | "claude" => Ok(Self::ClaudeCode),
             "codex" | "openai_codex" => Ok(Self::Codex),
             "gemini" | "gemini_cli" => Ok(Self::Gemini),
+            "opencode" | "opencode_cli" => Ok(Self::OpenCode),
             // Not a vendor CLI. Driving an OpenRouter model directly is what
             // the `rlm_repl` backend already does through `model_gateway`;
             // duplicating it here would be a second implementation of a
@@ -63,7 +65,7 @@ impl VendorProvider {
             ),
             other => Err(format!(
                 "unknown vendor CLI provider {other:?}; expected one of \
-                 claude_code, codex, gemini"
+                 claude_code, codex, gemini, opencode"
             )),
         }
     }
@@ -74,6 +76,7 @@ impl VendorProvider {
             Self::ClaudeCode => "claude_code",
             Self::Codex => "codex",
             Self::Gemini => "gemini",
+            Self::OpenCode => "opencode",
         }
     }
 
@@ -86,6 +89,23 @@ impl VendorProvider {
         format!("{VENDOR_CLI_ADAPTER}:{}", self.as_str())
     }
 
+    /// Binds runtime admission to the public Company OS adapter contract.
+    /// Catalog-only providers cannot launch: the manifest must exist, validate,
+    /// and identify the vendor CLI execution mode used by this lane.
+    pub fn validate_manifest(self) -> Result<(), String> {
+        let adapter_name = self.adapter_name();
+        let manifest = super::adapter_protocol::adapter_manifest(&adapter_name)
+            .ok_or_else(|| format!("missing adapter manifest {adapter_name}"))?;
+        manifest.validate()?;
+        if manifest.execution_mode != super::adapter_protocol::AdapterExecutionMode::VendorCli {
+            return Err(format!(
+                "adapter manifest {adapter_name} has incompatible execution mode {:?}",
+                manifest.execution_mode
+            ));
+        }
+        Ok(())
+    }
+
     /// Env var naming the vendor binary. Unset means the provider is not
     /// configured on this host and the lane refuses rather than guessing a path.
     #[must_use]
@@ -94,6 +114,7 @@ impl VendorProvider {
             Self::ClaudeCode => Some("HSM_VENDOR_CLI_CLAUDE_CODE_BIN"),
             Self::Codex => Some("HSM_VENDOR_CLI_CODEX_BIN"),
             Self::Gemini => Some("HSM_VENDOR_CLI_GEMINI_BIN"),
+            Self::OpenCode => Some("HSM_VENDOR_CLI_OPENCODE_BIN"),
         }
     }
 
@@ -104,6 +125,7 @@ impl VendorProvider {
             Self::ClaudeCode => "ANTHROPIC_API_KEY",
             Self::Codex => "OPENAI_API_KEY",
             Self::Gemini => "GEMINI_API_KEY",
+            Self::OpenCode => "OPENROUTER_API_KEY",
         }
     }
 
@@ -115,6 +137,7 @@ impl VendorProvider {
             Self::ClaudeCode => &["anthropic_api_key", "anthropic"],
             Self::Codex => &["openai_api_key", "openai"],
             Self::Gemini => &["gemini_api_key", "google_api_key", "gemini"],
+            Self::OpenCode => &["openrouter_api_key", "openrouter"],
         }
     }
 
@@ -147,6 +170,7 @@ impl VendorProvider {
                 "EditTool",
                 "ShellTool",
             ],
+            Self::OpenCode => &["edit", "write", "patch", "bash", "external_directory"],
             // Codex exposes no documented tool-level disable. That is an
             // efficiency gap, not a containment gap — see the doc comment.
             Self::Codex => &[],
@@ -176,7 +200,7 @@ impl VendorProvider {
     #[must_use]
     pub fn is_enabled(self) -> bool {
         match self {
-            Self::ClaudeCode | Self::Gemini | Self::Codex => true,
+            Self::ClaudeCode | Self::Gemini | Self::Codex | Self::OpenCode => true,
         }
     }
 
@@ -196,7 +220,7 @@ impl VendorProvider {
     pub fn supports_steer(self) -> bool {
         match self {
             Self::ClaudeCode => true,
-            Self::Gemini | Self::Codex => false,
+            Self::Gemini | Self::Codex | Self::OpenCode => false,
         }
     }
 }
@@ -344,6 +368,10 @@ mod tests {
             VendorProvider::parse("gemini_cli").unwrap(),
             VendorProvider::Gemini
         );
+        assert_eq!(
+            VendorProvider::parse("opencode_cli").unwrap(),
+            VendorProvider::OpenCode
+        );
         assert!(VendorProvider::parse("").is_err());
         assert!(VendorProvider::parse("cursor").is_err());
     }
@@ -366,12 +394,18 @@ mod tests {
             VendorProvider::ClaudeCode,
             VendorProvider::Codex,
             VendorProvider::Gemini,
+            VendorProvider::OpenCode,
         ];
         let mut names: Vec<String> = providers.iter().map(|p| p.adapter_name()).collect();
         names.sort();
         names.dedup();
         assert_eq!(names.len(), providers.len());
         assert!(names.iter().all(|n| n.starts_with("vendor_cli:")));
+        for provider in providers {
+            provider
+                .validate_manifest()
+                .expect("every runtime provider must bind to a valid manifest");
+        }
     }
 
     /// Every registered provider is a real CLI with a binary to launch.
@@ -384,8 +418,12 @@ mod tests {
             VendorProvider::ClaudeCode,
             VendorProvider::Codex,
             VendorProvider::Gemini,
+            VendorProvider::OpenCode,
         ] {
-            assert!(provider.is_enabled(), "{provider} is registered but disabled");
+            assert!(
+                provider.is_enabled(),
+                "{provider} is registered but disabled"
+            );
             assert!(
                 provider.binary_env_var().is_some(),
                 "{provider} names no binary"
@@ -429,6 +467,7 @@ mod tests {
             VendorProvider::ClaudeCode,
             VendorProvider::Codex,
             VendorProvider::Gemini,
+            VendorProvider::OpenCode,
         ] {
             let name = provider.api_key_env_var();
             assert!(

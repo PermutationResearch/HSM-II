@@ -564,7 +564,7 @@ async fn sync_catalog(
         super::work_package_governance::SCOPE_TOOLS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -602,6 +602,24 @@ async fn sync_catalog(
     let migrations = ingest_migration_changelog_tx(&mut tx, company_id)
         .await
         .map_err(db_err)?;
+
+    // Catalog sync mutates the durable schema projection and its migration changelog. Keep the
+    // authenticated receipt in this same transaction so a failed commit cannot leave either a
+    // catalog snapshot or an apparent success audit trail behind.
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "schema_catalog_synced",
+        "schema_catalog_source",
+        &os_source.to_string(),
+        json!({
+            "sources": results,
+            "migration_entries": migrations,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(db_err)?;
 
     Ok(Json(json!({
@@ -1169,6 +1187,17 @@ mod sync_catalog_admission_tests {
             "probe schema should contribute exactly one catalog table: {response}"
         );
         assert_eq!(catalog_table_count(&pool, company_id).await, 1);
+        let receipt_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id = $1 AND action = 'schema_catalog_synced'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count catalog sync receipts");
+        assert_eq!(
+            receipt_count, 1,
+            "catalog sync must commit one authenticated receipt"
+        );
         let columns: i64 = sqlx::query_scalar(
             r#"SELECT count(*) FROM schema_catalog_columns c
                JOIN schema_catalog_tables t ON t.id = c.table_id
@@ -1224,5 +1253,101 @@ mod tests {
         assert!(validate_readonly_sql("WITH x AS (SELECT 1) SELECT * FROM x").is_ok());
         assert!(validate_readonly_sql("DELETE FROM tasks").is_err());
         assert!(validate_readonly_sql("SELECT 1; DROP TABLE tasks").is_err());
+    }
+}
+
+#[cfg(test)]
+mod safe_sql_read_only_tests {
+    use super::*;
+    use axum::extract::{Extension, Path, State};
+
+    async fn seed_company(pool: &PgPool) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('analytics-read-only', 'Analytics read only') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("seed company")
+    }
+
+    async fn mutation_auth(
+        pool: &PgPool,
+        company_id: Uuid,
+    ) -> (
+        HeaderMap,
+        Extension<super::super::http_api::VerifiedMutationAdmission>,
+    ) {
+        let bootstrap =
+            super::super::work_package_api::bootstrap_owner_principal(pool, company_id, true)
+                .await
+                .expect("bootstrap analytics owner");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            bootstrap["principal_token"]
+                .as_str()
+                .expect("bootstrap token")
+                .parse()
+                .expect("principal header"),
+        );
+        (
+            headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "owner".to_string(),
+                platform_authority: false,
+            }),
+        )
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn select_cannot_invoke_a_function_with_database_side_effects(pool: PgPool) {
+        sqlx::query("CREATE TABLE analytics_side_effect_probe (value integer NOT NULL)")
+            .execute(&pool)
+            .await
+            .expect("create side-effect probe");
+        sqlx::query(
+            r#"CREATE FUNCTION analytics_mutating_probe() RETURNS integer
+               LANGUAGE plpgsql AS $$
+               BEGIN
+                   INSERT INTO analytics_side_effect_probe(value) VALUES (1);
+                   RETURN 1;
+               END
+               $$"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("create mutating function");
+
+        let company_id = seed_company(&pool).await;
+        let (headers, admission) = mutation_auth(&pool, company_id).await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-schema-catalog-read-only-test"),
+            Some(pool.clone()),
+        );
+
+        let result = safe_sql_query(
+            State(state),
+            Path(company_id),
+            headers,
+            admission,
+            Json(QueryBody {
+                sql: "SELECT analytics_mutating_probe()".to_string(),
+                source_id: None,
+                limit: None,
+            }),
+        )
+        .await;
+
+        assert!(
+            result.is_err(),
+            "a SELECT that performs writes through a function must be refused"
+        );
+        let side_effects: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM analytics_side_effect_probe")
+                .fetch_one(&pool)
+                .await
+                .expect("count side effects");
+        assert_eq!(side_effects, 0, "refused SQL must leave no side effects");
     }
 }

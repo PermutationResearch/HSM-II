@@ -489,7 +489,7 @@ async fn create_generation_http(
         )
     })?;
     lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
-    let (principal, _) =
+    let (principal, governance) =
         revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS).await?;
     let artifact = get_review_artifact_tx(&mut tx, company_id, task_id, run_id, artifact_id)
         .await
@@ -517,6 +517,26 @@ async fn create_generation_http(
                 format!("review intelligence generation failed: {error}"),
             )
         })?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &principal,
+        "review_intelligence_generation_requested",
+        "review_intelligence_generation",
+        &row.id.to_string(),
+        json!({
+            "task_id": task_id,
+            "run_id": run_id,
+            "review_artifact_id": artifact_id,
+            "model_id": &config.model_id,
+            "provider_route": &config.provider_route,
+            "prompt_policy_digest": &config.prompt_policy_digest,
+            "compiler_protocol_version": &config.compiler_protocol_version,
+            "created": created,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         intelligence_error(
             StatusCode::INTERNAL_SERVER_ERROR,

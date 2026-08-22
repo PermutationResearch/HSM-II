@@ -48,7 +48,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use hsm_agent_tools::mcp_config::{McpBuilder, McpServer, McpServerSet, McpTransport};
 use hsm_agent_tools::mcp_protocol::{
-    deferred_entries_for_page, McpClientSession, McpToolCallResult, MCP_MAX_RESULT_BYTES,
+    deferred_entries_for_page, McpClientSession, McpPromptGetResult, McpPromptsPage,
+    McpResourceReadResult, McpResourcesPage, McpToolCallResult, MCP_MAX_RESULT_BYTES,
 };
 use hsm_agent_tools::tool_search::DeferredToolEntry;
 use serde_json::{Map, Value};
@@ -249,6 +250,117 @@ impl McpToolCaller for StdioMcpConnection {
                 self.tool_timeout.as_secs_f64()
             )
         })?
+    }
+}
+
+impl StdioMcpConnection {
+    /// Lists connector resources through the same strict, one-request-at-a-
+    /// time session used for tools. The caller owns cursor pagination.
+    pub async fn list_resources(&self, cursor: Option<&str>) -> Result<McpResourcesPage, String> {
+        let mut io = self.io.lock().await;
+        tokio::time::timeout(self.tool_timeout, async {
+            let request = io
+                .session
+                .resources_list_request(cursor)
+                .map_err(stringify)?;
+            let response = stdio_round_trip(&mut io, &request).await?;
+            io.session
+                .accept_resources_list(&response)
+                .map_err(stringify)
+        })
+        .await
+        .map_err(|_| {
+            format!(
+                "MCP resources/list exceeded {:.1} seconds",
+                self.tool_timeout.as_secs_f64()
+            )
+        })?
+    }
+
+    /// Reads one connector resource URI.
+    pub async fn read_resource(&self, uri: &str) -> Result<McpResourceReadResult, String> {
+        let mut io = self.io.lock().await;
+        tokio::time::timeout(self.tool_timeout, async {
+            let request = io.session.resources_read_request(uri).map_err(stringify)?;
+            let response = stdio_round_trip(&mut io, &request).await?;
+            io.session
+                .accept_resources_read(&response)
+                .map_err(stringify)
+        })
+        .await
+        .map_err(|_| {
+            format!(
+                "MCP resources/read exceeded {:.1} seconds",
+                self.tool_timeout.as_secs_f64()
+            )
+        })?
+    }
+
+    /// Lists connector prompts.
+    pub async fn list_prompts(&self, cursor: Option<&str>) -> Result<McpPromptsPage, String> {
+        let mut io = self.io.lock().await;
+        tokio::time::timeout(self.tool_timeout, async {
+            let request = io.session.prompts_list_request(cursor).map_err(stringify)?;
+            let response = stdio_round_trip(&mut io, &request).await?;
+            io.session.accept_prompts_list(&response).map_err(stringify)
+        })
+        .await
+        .map_err(|_| {
+            format!(
+                "MCP prompts/list exceeded {:.1} seconds",
+                self.tool_timeout.as_secs_f64()
+            )
+        })?
+    }
+
+    /// Expands one named connector prompt.
+    pub async fn get_prompt(
+        &self,
+        name: &str,
+        arguments: Map<String, Value>,
+    ) -> Result<McpPromptGetResult, String> {
+        let mut io = self.io.lock().await;
+        tokio::time::timeout(self.tool_timeout, async {
+            let request = io
+                .session
+                .prompts_get_request(name, arguments)
+                .map_err(stringify)?;
+            let response = stdio_round_trip(&mut io, &request).await?;
+            io.session.accept_prompts_get(&response).map_err(stringify)
+        })
+        .await
+        .map_err(|_| {
+            format!(
+                "MCP prompts/get exceeded {:.1} seconds",
+                self.tool_timeout.as_secs_f64()
+            )
+        })?
+    }
+
+    /// Responds to a server-originated elicitation request. This is a JSON-RPC
+    /// response, not a new request, so it does not consume the client session's
+    /// outstanding-request slot.
+    pub async fn respond_to_elicitation(
+        &self,
+        request_id: u64,
+        action: &str,
+        content: Value,
+    ) -> Result<(), String> {
+        let response = McpClientSession::elicitation_response(request_id, action, content)
+            .map_err(stringify)?;
+        let mut io = self.io.lock().await;
+        tokio::time::timeout(
+            self.tool_timeout,
+            stdio_write_line(&mut io.stdin, &response),
+        )
+        .await
+        .map_err(|_| {
+            format!(
+                "MCP elicitation response exceeded {:.1} seconds",
+                self.tool_timeout.as_secs_f64()
+            )
+        })??;
+        Ok(())
     }
 }
 
@@ -477,6 +589,72 @@ impl McpToolCaller for HttpMcpConnection {
                 self.tool_timeout.as_secs_f64()
             )
         })?
+    }
+}
+
+impl HttpMcpConnection {
+    /// Lists connector resources through the governed JSON-only HTTP session.
+    pub async fn list_resources(&self, cursor: Option<&str>) -> Result<McpResourcesPage, String> {
+        let mut session = self.session.lock().await;
+        let request = session.resources_list_request(cursor).map_err(stringify)?;
+        let response = self
+            .post(&request, true)
+            .await?
+            .ok_or_else(|| "the MCP server returned no resources/list response".to_owned())?;
+        session.accept_resources_list(&response).map_err(stringify)
+    }
+
+    /// Reads one connector resource URI through the governed HTTP session.
+    pub async fn read_resource(&self, uri: &str) -> Result<McpResourceReadResult, String> {
+        let mut session = self.session.lock().await;
+        let request = session.resources_read_request(uri).map_err(stringify)?;
+        let response = self
+            .post(&request, true)
+            .await?
+            .ok_or_else(|| "the MCP server returned no resources/read response".to_owned())?;
+        session.accept_resources_read(&response).map_err(stringify)
+    }
+
+    /// Lists connector prompts through the governed HTTP session.
+    pub async fn list_prompts(&self, cursor: Option<&str>) -> Result<McpPromptsPage, String> {
+        let mut session = self.session.lock().await;
+        let request = session.prompts_list_request(cursor).map_err(stringify)?;
+        let response = self
+            .post(&request, true)
+            .await?
+            .ok_or_else(|| "the MCP server returned no prompts/list response".to_owned())?;
+        session.accept_prompts_list(&response).map_err(stringify)
+    }
+
+    /// Expands one named connector prompt through the governed HTTP session.
+    pub async fn get_prompt(
+        &self,
+        name: &str,
+        arguments: Map<String, Value>,
+    ) -> Result<McpPromptGetResult, String> {
+        let mut session = self.session.lock().await;
+        let request = session
+            .prompts_get_request(name, arguments)
+            .map_err(stringify)?;
+        let response = self
+            .post(&request, true)
+            .await?
+            .ok_or_else(|| "the MCP server returned no prompts/get response".to_owned())?;
+        session.accept_prompts_get(&response).map_err(stringify)
+    }
+
+    /// Responds to a server-originated elicitation request. The server may
+    /// answer with 202/204 because this is a JSON-RPC response, not a request
+    /// that expects another result envelope.
+    pub async fn respond_to_elicitation(
+        &self,
+        request_id: u64,
+        action: &str,
+        content: Value,
+    ) -> Result<(), String> {
+        let response = McpClientSession::elicitation_response(request_id, action, content)
+            .map_err(stringify)?;
+        self.post(&response, false).await.map(|_| ())
     }
 }
 

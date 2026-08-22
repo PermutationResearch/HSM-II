@@ -68,7 +68,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ companyId:
       companyOsServerFetch(dest, {
         method: "POST",
         headers,
-        body: body.bytes.byteLength ? body.bytes : undefined,
+        body: body.bytes.byteLength ? new Uint8Array(body.bytes).buffer : undefined,
         redirect: "manual",
         signal: abort.signal,
       }), req.cookies.get(PRINCIPAL_COMPANY_COOKIE)?.value,

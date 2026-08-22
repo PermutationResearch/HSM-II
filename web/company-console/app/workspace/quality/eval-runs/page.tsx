@@ -19,6 +19,7 @@ import {
 import { Button } from "@/app/components/ui/button";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { cn } from "@/app/lib/utils";
+import { readKnownValue } from "@/app/lib/known-value";
 
 type Run = {
   id: string;
@@ -49,12 +50,12 @@ type KillCriterion = {
   last_fired_at: string | null;
 };
 
-const CMP_LABEL: Record<string, string> = {
+const CMP_LABEL = {
   lt: "<",
   lte: "≤",
   gt: ">",
   gte: "≥",
-};
+} satisfies Record<string, string>;
 
 function fmt(n: number | null, digits = 3): string {
   return n === null || n === undefined ? "—" : n.toFixed(digits);
@@ -193,7 +194,11 @@ export default function EvalRunsDashboard() {
   const scorerVersions = useMemo(
     () =>
       Array.from(
-        new Set(runs.map((r) => r.scorer_version).filter(Boolean) as string[]),
+        new Set(
+          runs
+            .map((r) => r.scorer_version)
+            .filter((version): version is string => Boolean(version)),
+        ),
       ),
     [runs],
   );
@@ -287,7 +292,7 @@ export default function EvalRunsDashboard() {
             {firingCriteria.map((c) => (
               <li key={c.id}>
                 <span className="font-mono">{c.label}</span>: {c.metric}{" "}
-                {CMP_LABEL[c.comparator] ?? c.comparator} {c.threshold} over last{" "}
+                {readKnownValue(CMP_LABEL, c.comparator) ?? c.comparator} {c.threshold} over last{" "}
                 {c.window_n}
                 {c.scorer_version ? ` @${c.scorer_version}` : ""}
                 {c.action ? ` → ${c.action}` : ""}
@@ -487,7 +492,7 @@ export default function EvalRunsDashboard() {
                       {c.label}
                     </td>
                     <td className="px-3 py-2 text-zinc-300">
-                      {c.metric} {CMP_LABEL[c.comparator] ?? c.comparator}{" "}
+                      {c.metric} {readKnownValue(CMP_LABEL, c.comparator) ?? c.comparator}{" "}
                       {c.threshold} · last {c.window_n}
                     </td>
                     <td className="px-3 py-2 text-zinc-400">

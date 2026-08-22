@@ -1322,7 +1322,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(current_role, "hsm_company_runtime");
-        company_os_core::tenant::set_tenant_guc(&mut unsigned, company_id)
+        // Deliberately install only the legacy unsigned GUC here: the
+        // database accessor must reject it, proving a caller cannot spoof a
+        // signed tenant context without company_set_tenant_context().
+        sqlx::query("SELECT set_config('app.current_company_id', $1, true)")
+            .bind(company_id.to_string())
+            .execute(&mut *unsigned)
             .await
             .unwrap();
         let unsigned_tenant: Option<Uuid> = sqlx::query_scalar("SELECT app_current_company_id()")

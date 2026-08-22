@@ -85,12 +85,12 @@ fn validate_strict_quoted(s: &str) -> Result<(), String> {
                 return Err("pipes (|) are not allowed in strict bash policy".into());
             }
             ';' => {
-                return Err("command separators (;) are not allowed in strict bash policy".into())
+                return Err("command separators (;) are not allowed in strict bash policy".into());
             }
             '`' => {
                 return Err(
                     "backtick command substitution is not allowed in strict bash policy".into(),
-                )
+                );
             }
             '>' | '<' => {
                 return Err(

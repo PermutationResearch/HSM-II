@@ -5,6 +5,9 @@
  * when the harness is up, substantive work uses canonical `/run` without operator lane-picking).
  */
 
+import { isRecordValue, isStringValue } from "./json-value";
+import type { JsonObject, JsonValue } from "./json-value";
+
 export type ExecutionProfileId =
   | "auto"
   | "standard"
@@ -24,7 +27,7 @@ export type ExecutionProfileDef = {
   unavailableHelp?: string;
   tier: ExecutionProfileTier;
   requiresBackend?: string;
-  workerBackend: "native_hermes" | "rlm_repl" | null;
+  workerBackend: "hsm_native_worker" | "rlm_repl" | null;
   ralphIterations: number;
   workerLane: "worker_lite" | "worker_full";
   useAutoRouting?: boolean;
@@ -51,9 +54,9 @@ export const EXECUTION_PROFILES: ExecutionProfileDef[] = [
     label: "Everyday agent work",
     description: "Runs tasks through the normal built-in Company OS worker.",
     useWhen: "Everyday work when you want the simplest, most predictable path.",
-    backendName: "Native ReAct worker",
+    backendName: "HSM native worker",
     tier: "operator",
-    workerBackend: "native_hermes",
+    workerBackend: "hsm_native_worker",
     ralphIterations: 0,
     workerLane: "worker_full",
   },
@@ -75,9 +78,9 @@ export const EXECUTION_PROFILES: ExecutionProfileDef[] = [
     label: "Code + review cycle",
     description: "Adds reviewer passes before the result is treated as done.",
     useWhen: "Changes where you want Company OS to add extra critique before accepting the output.",
-    backendName: "Native worker + reviewer",
+    backendName: "HSM native worker + reviewer",
     tier: "team_lead",
-    workerBackend: "native_hermes",
+    workerBackend: "hsm_native_worker",
     ralphIterations: 2,
     workerLane: "worker_full",
   },
@@ -90,7 +93,7 @@ export const EXECUTION_PROFILES: ExecutionProfileDef[] = [
     unavailableHelp: "Use a native or deep-code runtime lane; the legacy harness cannot own Company execution.",
     tier: "team_lead",
     requiresBackend: "claude_harness",
-    workerBackend: "native_hermes",
+    workerBackend: "hsm_native_worker",
     ralphIterations: 0,
     workerLane: "worker_full",
   },
@@ -143,29 +146,34 @@ export function operatorTierFromPowerMode(powerMode: boolean, traceRouterOn: boo
   return "operator";
 }
 
-export function normalizeExecutionProfileId(raw: unknown): ExecutionProfileId {
-  if (typeof raw !== "string") return DEFAULT_EXECUTION_PROFILE;
-  const id = raw.trim() as ExecutionProfileId;
-  return EXECUTION_PROFILES.some((p) => p.id === id) ? id : DEFAULT_EXECUTION_PROFILE;
+export function normalizeExecutionProfileId(raw: string | undefined): ExecutionProfileId {
+  if (!raw?.trim()) return DEFAULT_EXECUTION_PROFILE;
+  const id = raw.trim();
+  return EXECUTION_PROFILES.find((p) => p.id === id)?.id ?? DEFAULT_EXECUTION_PROFILE;
 }
 
 export function readExecutionProfileFromStorage(companyId: string | null): ExecutionProfileId {
-  if (typeof window === "undefined" || !companyId) return DEFAULT_EXECUTION_PROFILE;
+  if (!globalThis.window || !companyId) return DEFAULT_EXECUTION_PROFILE;
   try {
     const raw = localStorage.getItem(EXECUTION_PROFILE_STORAGE_KEY);
     if (!raw) return DEFAULT_EXECUTION_PROFILE;
-    const map = JSON.parse(raw) as Record<string, string>;
-    return normalizeExecutionProfileId(map[companyId]);
+    const parsed: JsonValue = JSON.parse(raw);
+    const map = isRecordValue(parsed) ? parsed : {};
+    return normalizeExecutionProfileId(isStringValue(map[companyId]) ? map[companyId] : undefined);
   } catch {
     return DEFAULT_EXECUTION_PROFILE;
   }
 }
 
 export function writeExecutionProfileToStorage(companyId: string, profileId: ExecutionProfileId): void {
-  if (typeof window === "undefined") return;
+  if (!globalThis.window) return;
   try {
     const raw = localStorage.getItem(EXECUTION_PROFILE_STORAGE_KEY);
-    const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    let map: JsonObject = {};
+    if (raw) {
+      const parsed: JsonValue = JSON.parse(raw);
+      if (isRecordValue(parsed)) map = parsed;
+    }
     map[companyId] = profileId;
     localStorage.setItem(EXECUTION_PROFILE_STORAGE_KEY, JSON.stringify(map));
   } catch {
@@ -185,8 +193,9 @@ export function parseExecutionProfileCookie(cookieHeader: string | null | undefi
     if (part.slice(0, eq).trim() !== EXECUTION_PROFILE_COOKIE_KEY) continue;
     try {
       const decoded = decodeURIComponent(part.slice(eq + 1));
-      const o = JSON.parse(decoded) as { profileId?: string };
-      return normalizeExecutionProfileId(o.profileId);
+      const parsed: JsonValue = JSON.parse(decoded);
+      const profileId = isRecordValue(parsed) && isStringValue(parsed.profileId) ? parsed.profileId : undefined;
+      return normalizeExecutionProfileId(profileId);
     } catch {
       return DEFAULT_EXECUTION_PROFILE;
     }
@@ -203,7 +212,7 @@ export function registryRow(registry: RegistryBackendRow[], id: string): boolean
 export function profileAvailability(
   profile: ExecutionProfileDef,
   registry: RegistryBackendRow[],
-): { ok: boolean; reason?: string } {
+) {
   if (profile.isAuto) return { ok: true };
   if (!profile.requiresBackend) return { ok: true };
   if (registryRow(registry, profile.requiresBackend)) return { ok: true };
@@ -227,7 +236,7 @@ export type ExecutionProfileDispatch = {
   profileLabel: string;
   /** Human lane shown in chat rail, e.g. "Auto · Harness /run". */
   resolvedLane: string;
-  workerBackend: "rlm_repl" | "native_hermes";
+  workerBackend: "rlm_repl" | "hsm_native_worker";
   ralphIterations: number;
   workerLane: "worker_lite" | "worker_full";
   useAutoRouting: boolean;
@@ -237,7 +246,7 @@ export type ExecutionProfileDispatch = {
 
 export type AutoLaneInputs = {
   registry: RegistryBackendRow[];
-  fallbackBackend: "rlm_repl" | "native_hermes";
+  fallbackBackend: "rlm_repl" | "hsm_native_worker";
   harnessHealthy: boolean;
   executorHealthy: boolean;
   ralphIterationsFromPower: number;
@@ -247,12 +256,11 @@ export type AutoLaneInputs = {
 /** Infra-aware routing (server + client preview). */
 export function resolveAutoExecutionLane(inputs: AutoLaneInputs): ExecutionProfileDispatch {
   if (inputs.ralphIterationsFromPower > 0) {
-    const p = profileById("review_loop");
     return {
       profileId: "auto",
       profileLabel: "Auto",
       resolvedLane: `Ralph ×${Math.min(5, inputs.ralphIterationsFromPower)}`,
-      workerBackend: "native_hermes",
+      workerBackend: "hsm_native_worker",
       ralphIterations: Math.min(5, inputs.ralphIterationsFromPower),
       workerLane: "worker_full",
       useAutoRouting: false,
@@ -268,7 +276,7 @@ export function resolveAutoExecutionLane(inputs: AutoLaneInputs): ExecutionProfi
       profileId: "auto",
       profileLabel: "Auto",
       resolvedLane: "Harness /run",
-      workerBackend: inputs.fallbackBackend === "rlm_repl" ? "rlm_repl" : "native_hermes",
+      workerBackend: inputs.fallbackBackend === "rlm_repl" ? "rlm_repl" : "hsm_native_worker",
       ralphIterations: 0,
       workerLane: "worker_full",
       useAutoRouting: false,
@@ -295,7 +303,7 @@ export function resolveAutoExecutionLane(inputs: AutoLaneInputs): ExecutionProfi
     profileId: "auto",
     profileLabel: "Auto",
     resolvedLane: "Native ReAct",
-    workerBackend: "native_hermes",
+    workerBackend: "hsm_native_worker",
     ralphIterations: 0,
     workerLane: "worker_full",
     useAutoRouting: false,
@@ -308,7 +316,7 @@ export function resolveExecutionProfileDispatch(params: {
   profileId: ExecutionProfileId;
   tier: ExecutionProfileTier;
   registry: RegistryBackendRow[];
-  fallbackBackend: "rlm_repl" | "native_hermes";
+  fallbackBackend: "rlm_repl" | "hsm_native_worker";
   harnessHealthy?: boolean;
   executorHealthy?: boolean;
   ralphIterationsFromPower?: number;

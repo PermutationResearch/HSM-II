@@ -1,6 +1,9 @@
 "use client";
 
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { asObject } from "@/app/lib/runtime-contract";
+import { isBooleanValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonValue, JsonObject } from "@/app/lib/json-value";
 
 export type GovernancePolicy = {
   enforce_delegation: boolean;
@@ -30,6 +33,25 @@ export type Delegation = {
   expires_at?: string | null;
 };
 
+export type DelegationExpiryAlert = {
+  id: string;
+  delegation_id: string;
+  grantor: string;
+  grantee: string;
+  action_scope: string;
+  expires_at: string;
+  threshold_seconds: number;
+  remaining_seconds: number;
+  as_of: string;
+  created_at: string;
+  actionable: boolean;
+};
+
+export type DelegationExpiryWarningWindow = {
+  threshold_seconds: number;
+  created_at?: string;
+};
+
 export type IssuedToken = PrincipalToken & {
   token: string;
   rotated_authenticated_token?: boolean;
@@ -48,26 +70,27 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: { "content-type": "application/json", ...init?.headers },
   });
-  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  const body = asObject(await response.json().catch(() => ({}))) ?? {};
   if (!response.ok) {
-    const message = typeof body.error === "string" ? body.error : `Governance request failed (${response.status})`;
+    const message = isStringValue(body.error) ? body.error : `Governance request failed (${response.status})`;
     throw new Error(message);
   }
+  // SAFETY: each request caller supplies the endpoint-owned response type for this parsed JSON object.
   return body as T;
 }
 
-function policyValue(value: unknown): boolean {
-  if (typeof value === "boolean") return value;
-  if (value && typeof value === "object" && "effective" in value) {
-    return (value as { effective?: unknown }).effective === true;
+function policyValue(value: JsonValue): boolean {
+  if (isBooleanValue(value)) return value;
+  if (isRecordValue(value)) {
+    return value.effective === true;
   }
   return false;
 }
 
-function policySource(value: unknown): string | undefined {
-  if (!value || typeof value !== "object" || !("source" in value)) return undefined;
-  const source = (value as { source?: unknown }).source;
-  return typeof source === "string" ? source : undefined;
+function policySource(value: JsonValue): string | undefined {
+  if (!isRecordValue(value)) return undefined;
+  const source = value.source;
+  return isStringValue(source) ? source : undefined;
 }
 
 export function useGovernancePolicy(apiBase: string, companyId: string | null) {
@@ -75,7 +98,9 @@ export function useGovernancePolicy(apiBase: string, companyId: string | null) {
     queryKey: ["hsm", "governance-policy", apiBase, companyId],
     enabled: !!companyId,
     queryFn: async () => {
-      const body = await request<{ policy?: Record<string, unknown> }>(`${root(apiBase, companyId!)}/policy`);
+      const id = companyId;
+      if (!id) throw new Error("Company is required to load governance policy");
+      const body = await request<{ policy?: JsonObject }>(`${root(apiBase, id)}/policy`);
       const policy = body.policy ?? {};
       return {
         enforce_delegation: policyValue(policy.enforce_delegation),
@@ -91,12 +116,15 @@ export function usePrincipalTokens(apiBase: string, companyId: string | null) {
   const query = useInfiniteQuery({
     queryKey: ["hsm", "principal-tokens", apiBase, companyId],
     enabled: !!companyId,
+    // SAFETY: React Query uses a nullable cursor for the first and subsequent pages.
     initialPageParam: null as string | null,
     queryFn: ({ pageParam }) => {
+      const id = companyId;
+      if (!id) throw new Error("Company is required to load principal tokens");
       const params = new URLSearchParams({ limit: "200" });
       if (pageParam) params.set("cursor", pageParam);
       return request<{ tokens?: PrincipalToken[]; next_cursor?: string | null; usable_admin_token_count?: number }>(
-        `${root(apiBase, companyId!)}/principal-tokens?${params}`,
+        `${root(apiBase, id)}/principal-tokens?${params}`,
       );
     },
     getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
@@ -112,17 +140,54 @@ export function useDelegations(apiBase: string, companyId: string | null) {
   const query = useInfiniteQuery({
     queryKey: ["hsm", "delegations", apiBase, companyId],
     enabled: !!companyId,
+    // SAFETY: React Query uses a nullable cursor for the first and subsequent pages.
     initialPageParam: null as string | null,
     queryFn: ({ pageParam }) => {
+      const id = companyId;
+      if (!id) throw new Error("Company is required to load delegations");
       const params = new URLSearchParams({ limit: "200" });
       if (pageParam) params.set("cursor", pageParam);
       return request<{ delegations?: Delegation[]; next_cursor?: string | null }>(
-        `${root(apiBase, companyId!)}/delegations?${params}`,
+        `${root(apiBase, id)}/delegations?${params}`,
       );
     },
     getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
   });
   return { ...query, data: query.data?.pages.flatMap((page) => page.delegations ?? []) };
+}
+
+export function useDelegationExpiryAlerts(apiBase: string, companyId: string | null) {
+  const query = useInfiniteQuery({
+    queryKey: ["hsm", "delegation-expiry-alerts", apiBase, companyId],
+    enabled: !!companyId,
+    // SAFETY: React Query uses a nullable cursor for the first and subsequent pages.
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) => {
+      const id = companyId;
+      if (!id) throw new Error("Company is required to load delegation expiry alerts");
+      const params = new URLSearchParams({ limit: "200" });
+      if (pageParam) params.set("cursor", pageParam);
+      return request<{ alerts?: DelegationExpiryAlert[]; next_cursor?: string | null }>(
+        `${root(apiBase, id)}/delegation-expiry-alerts?${params}`,
+      );
+    },
+    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+  });
+  return { ...query, data: query.data?.pages.flatMap((page) => page.alerts ?? []) };
+}
+
+export function useDelegationExpiryWarningWindows(apiBase: string, companyId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "delegation-expiry-warning-windows", apiBase, companyId],
+    enabled: !!companyId,
+    queryFn: () => {
+      const id = companyId;
+      if (!id) throw new Error("Company is required to load delegation expiry windows");
+      return request<{ windows?: DelegationExpiryWarningWindow[]; default_threshold_seconds?: number }>(
+        `${root(apiBase, id)}/delegation-expiry-warning-windows`,
+      );
+    },
+  });
 }
 
 export function useGovernanceMutations(
@@ -133,11 +198,12 @@ export function useGovernanceMutations(
   const queryClient = useQueryClient();
   const base = companyId ? root(apiBase, companyId) : "";
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["hsm"] });
-  const governedBody = (payload?: unknown) => ({
-    ...(payload && typeof payload === "object" ? payload : {}),
-    ...(auth?.principal ? { actor: auth.principal } : {}),
-  });
-  const post = <T,>(path: string, payload?: unknown) =>
+  const governedBody = <Payload extends object>(payload?: Payload) => {
+    const body = payload ? { ...payload } : {};
+    if (auth?.principal) return { ...body, actor: auth.principal };
+    return body;
+  };
+  const post = <T, Payload extends object = Record<never, never>>(path: string, payload?: Payload) =>
     request<T>(`${base}${path}`, { method: "POST", body: JSON.stringify(governedBody(payload)) });
 
   return {
@@ -171,6 +237,17 @@ export function useGovernanceMutations(
     }),
     revokeDelegation: useMutation({
       mutationFn: (delegationId: string) => post(`/delegations/${encodeURIComponent(delegationId)}/revoke`),
+      onSuccess: invalidate,
+    }),
+    updateDelegationExpiryWarningWindow: useMutation({
+      mutationFn: (payload: { thresholdSeconds: number; enabled: boolean; actor?: string }) =>
+        request(`${base}/delegation-expiry-warning-windows`, {
+          method: "PATCH",
+          body: JSON.stringify(governedBody({
+            threshold_seconds: payload.thresholdSeconds,
+            enabled: payload.enabled,
+          })),
+        }),
       onSuccess: invalidate,
     }),
   };

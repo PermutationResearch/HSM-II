@@ -65,9 +65,14 @@ impl TurnExecutor for EvalTurnExecutor {
             ));
         }
 
+        let input_messages = request.messages.clone();
         drop(events.emit(
             AgentEventKind::ModelCallStarted,
-            json!({ "surface": self.surface, "model": request.model }),
+            json!({
+                "surface": self.surface,
+                "model": request.model,
+                "input": {"messages": input_messages, "tools": []}
+            }),
         ));
         let response = tokio::select! {
             biased;

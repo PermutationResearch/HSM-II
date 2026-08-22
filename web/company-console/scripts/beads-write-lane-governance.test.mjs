@@ -48,6 +48,25 @@ test("route source no longer reads an actor out of the payload", () => {
   assert.match(routeSource, /forbiddenIdentityKey\(payload\)/);
 });
 
+test("every Console Beads mutation executes through the governed project wrapper", () => {
+  const builder = routeSource.slice(
+    routeSource.indexOf("function buildBeadsAction"),
+    routeSource.indexOf("function actionString", routeSource.indexOf("function buildBeadsAction") + 1),
+  );
+  assert.match(routeSource, /scripts[\\/]br-governed\.mjs/);
+  assert.match(builder, /command:\s*process\.execPath/);
+  assert.doesNotMatch(builder, /command:\s*"br"/);
+});
+
+test("Console Doctor uses corrected dependency and ranking semantics", () => {
+  const builder = routeSource.slice(
+    routeSource.indexOf("function buildBeadsAction"),
+    routeSource.indexOf("function actionString", routeSource.indexOf("function buildBeadsAction") + 1),
+  );
+  assert.match(builder, /verify-beads-ranking-consistency\.mjs/);
+  assert.match(builder, /case "doctor":\s*return rankingDoctor\(\)/);
+});
+
 // ── Principal session resolution (fail closed) ───────────────────────────────
 
 test("cookie parsing extracts the principal session and rejects malformed ids", () => {

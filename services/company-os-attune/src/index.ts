@@ -86,9 +86,8 @@ script the host's renderer, and it stays open until the host app is quit — det
 sidecar does not close it. Use --launch only on a machine you trust, and quit the host when
 you are done. Attunements themselves are applied at runtime only: no bundle is modified.
 
-\`run\` injects into an Electron host over CDP. \`overlay\` is the native-host adaptation:
-apps without Chromium (the ChatGPT/Codex desktop app is native Swift) cannot be attached
-to, so the same attunement renders in a floating always-on-top panel instead.`;
+\`run\` injects into an Electron host over CDP. \`overlay\` is the native-host adaptation for
+apps without Chromium, rendering the same attunement in a floating always-on-top panel.`;
 
 async function commandHosts(): Promise<void> {
   for (const host of Object.values(HOSTS)) {
@@ -199,11 +198,12 @@ async function commandRun(flags: Args["flags"]): Promise<void> {
     flags.launch && !flagString(flags, "port") ? await freeLoopbackPort() : resolvePort(flags, hostKey);
 
   const directory = await resolveAttunementDirectory(attunementName, DEFAULT_ROOT);
+  const attunement = await loadAttunement(directory);
   const config = resolveBridgeConfig();
   const bridge = new CompanyOsReadBridge(config);
   // Before --launch, not after: quitting and relaunching the operator's app only to discover
   // Company OS is unreachable is a far worse trade than checking first.
-  await assertReady(bridge, config, flags);
+  if (attunement.manifest.requiresCompanyOs !== false) await assertReady(bridge, config, flags);
 
   if (flags.launch) {
     if (!hostKey) throw new Error("--launch requires --host");
@@ -238,9 +238,10 @@ async function commandOverlay(flags: Args["flags"]): Promise<void> {
   const attunementName = flagString(flags, "attunement");
   if (!attunementName) throw new Error("--attunement is required");
   const directory = await resolveAttunementDirectory(attunementName, DEFAULT_ROOT);
+  const attunement = await loadAttunement(directory);
   const config = resolveBridgeConfig();
   const bridge = new CompanyOsReadBridge(config);
-  await assertReady(bridge, config, flags);
+  if (attunement.manifest.requiresCompanyOs !== false) await assertReady(bridge, config, flags);
 
   const explicitPort = flagString(flags, "port");
   const server = new OverlayServer({
@@ -252,7 +253,6 @@ async function commandOverlay(flags: Args["flags"]): Promise<void> {
   });
   await server.start();
 
-  const attunement = await loadAttunement(directory);
   const panel = flags["no-window"]
     ? undefined
     : await launchOverlayHost(

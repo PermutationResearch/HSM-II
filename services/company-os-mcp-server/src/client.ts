@@ -1,3 +1,5 @@
+import { createHash, randomUUID } from "node:crypto";
+
 export type JsonValue =
   | string
   | number
@@ -301,9 +303,337 @@ function assertPhoneHandoffMetadataSafe(value: JsonObject | undefined, field: st
   if (value) visit(value, field);
 }
 
+type ListAgentRunsParams = WithCompany & {
+  task_id?: string;
+  status?: string;
+  limit?: number;
+  offset?: number;
+};
+
+type RunStoryParams = WithCompany & { run_id: string };
+
+type FrameTimelineParams = WithCompany & { run_id: string };
+
+type FrameDiffParams = WithCompany & {
+  run_id: string;
+  from_frame_id: string;
+  to_frame_id: string;
+};
+
+type FramePreviewParams = WithCompany & {
+  run_id: string;
+  frame_id: string;
+  operation: "rewind" | "fork" | "replay";
+};
+
+type SteerRunParams = WithConfirm &
+  WithCompany & {
+    run_id: string;
+    text: string;
+  };
+
+export type RuntimeControlOperation =
+  | "interrupt"
+  | "cancel_queued_input"
+  | "permission_response"
+  | "permission_preview"
+  | "set_model"
+  | "inspect_context"
+  | "rewind_preview"
+  | "rewind_apply"
+  | "stop_task"
+  | "mcp_status"
+  | "mcp_reconnect"
+  | "mcp_toggle"
+  | "elicitation_response";
+
+type RuntimeControlParams = WithConfirm &
+  WithCompany & {
+    run_id: string;
+    operation: RuntimeControlOperation;
+    idempotency_key: string;
+    request_id?: string;
+    key_id?: string;
+    proof?: string;
+    issued_at_ms?: number;
+    expires_at_ms?: number;
+    payload?: JsonObject;
+  };
+
+function canonicalControlJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalControlJson);
+  if (value && typeof value === "object") {
+    const object = value as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(object)
+        .sort()
+        .map((key) => [key, canonicalControlJson(object[key])]),
+    );
+  }
+  return value;
+}
+
+function runtimeControlRequestDigest(input: {
+  schema: string;
+  request_id: string;
+  run_id: string;
+  operation: RuntimeControlOperation;
+  idempotency_key: string;
+  principal: { subject: string; authority: string; capability: string };
+  authentication: {
+    scheme: string;
+    key_id: string;
+    issued_at_ms: number;
+    expires_at_ms: number;
+  };
+  payload: JsonObject;
+}): string {
+  const canonical = JSON.stringify(canonicalControlJson(input));
+  return `sha256:${createHash("sha256").update(canonical).digest("hex")}`;
+}
+
+function runtimeControlCapability(operation: RuntimeControlOperation): string {
+  switch (operation) {
+    case "interrupt":
+    case "cancel_queued_input":
+      return "run:interrupt";
+    case "permission_response":
+      return "run:permission";
+    case "permission_preview":
+      return "run:permission_read";
+    case "set_model":
+      return "run:model_change";
+    case "inspect_context":
+      return "run:context_read";
+    case "rewind_preview":
+      return "run:rewind_preview";
+    case "rewind_apply":
+      return "run:rewind_apply";
+    case "stop_task":
+      return "task:stop";
+    case "mcp_status":
+      return "mcp:read";
+    case "mcp_reconnect":
+    case "mcp_toggle":
+      return "mcp:manage";
+    case "elicitation_response":
+      return "run:elicitation";
+  }
+}
+
+function runtimeControlNeedsConfirmation(operation: RuntimeControlOperation): boolean {
+  return !["inspect_context", "permission_preview", "mcp_status", "rewind_preview"].includes(operation);
+}
+
+type McpLifecycleAction = "enable" | "disable" | "reconnect" | "oauth_begin";
+type OperatorUtility = "doctor" | "status" | "usage" | "cost" | "mcp" | "context" | "stats";
+
 export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
+  // These helpers are the one route implementation for the canonical read
+  // surfaces. The short operator names below are vocabulary aliases, not
+  // client-side projections or alternate authority paths.
+  const listAgentRuns = (params: ListAgentRunsParams) => {
+    const companyId = client.requireCompanyId(params.company_id);
+    return client.get(`/api/company/companies/${encode(companyId)}/agent-runs`, {
+      query: {
+        task_id: params.task_id,
+        status: params.status,
+        limit: params.limit,
+        offset: params.offset,
+      },
+    });
+  };
+
+  const readRunStory = (params: RunStoryParams) => {
+    const companyId = client.requireCompanyId(params.company_id);
+    return client.get(
+      `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/story`,
+    );
+  };
+
+  const readFrameTimeline = (params: FrameTimelineParams) => {
+    const companyId = client.requireCompanyId(params.company_id);
+    return client.get(
+      `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/workflow-frames/timeline`,
+    );
+  };
+
+  const readFrameDiff = (params: FrameDiffParams) => {
+    const companyId = client.requireCompanyId(params.company_id);
+    return client.get(
+      `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/workflow-frames/diff`,
+      { query: { from_frame_id: params.from_frame_id, to_frame_id: params.to_frame_id } },
+    );
+  };
+
+  const readFramePreview = (params: FramePreviewParams) => {
+    const companyId = client.requireCompanyId(params.company_id);
+    return client.get(
+      `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/workflow-frames/${encode(params.frame_id)}/operations/preview`,
+      { query: { operation: params.operation } },
+    );
+  };
+
+  const steerRun = (params: SteerRunParams) => {
+    requireConfirmation(client, "steering a live Company OS run", params);
+    const companyId = client.requireCompanyId(params.company_id);
+    return client.post(
+      `/api/company/companies/${encode(companyId)}/runs/${encode(params.run_id)}/steer`,
+      { text: params.text },
+      { principalCompanyId: companyId },
+    );
+  };
+
   return {
     company_os_health: () => client.get("/api/company/health"),
+
+    company_os_operator_vocabulary: () => client.get("/api/company/operator-vocabulary"),
+
+    company_os_operator_utilities: () => client.get("/api/company/operator-utilities"),
+
+    company_os_operator_utility: (
+      params: WithCompany & {
+        utility: OperatorUtility;
+        run_id?: string;
+        limit?: number;
+      },
+    ) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/operator/${encode(params.utility)}`,
+        { query: { run_id: params.run_id, limit: params.limit } },
+      );
+    },
+
+    company_os_mcp_connectors: (params: WithCompany) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(`/api/company/companies/${encode(companyId)}/mcp/connectors`);
+    },
+
+    company_os_mcp_connector: (params: WithCompany & { connector_id: string }) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/mcp/connectors/${encode(params.connector_id)}`,
+      );
+    },
+
+    company_os_mcp_resources: (params: WithCompany & { connector_id: string }) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/mcp/connectors/${encode(params.connector_id)}/resources`,
+      );
+    },
+
+    company_os_mcp_prompts: (params: WithCompany & { connector_id: string }) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/mcp/connectors/${encode(params.connector_id)}/prompts`,
+      );
+    },
+
+    company_os_mcp_lifecycle: (
+      params: WithConfirm &
+        WithCompany & {
+          connector_id: string;
+          action: McpLifecycleAction;
+          idempotency_key?: string;
+          response?: JsonObject;
+        },
+    ) => {
+      requireConfirmation(client, `MCP connector ${params.action}`, params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/mcp/connectors/${encode(params.connector_id)}/lifecycle`,
+        {
+          action: params.action,
+          idempotency_key: params.idempotency_key,
+          response: params.response,
+        },
+        { principalCompanyId: companyId },
+      );
+    },
+
+    company_os_mcp_elicitation: (
+      params: WithConfirm & WithCompany & {
+        connector_id: string;
+        idempotency_key?: string;
+        response?: JsonObject;
+      },
+    ) => {
+      requireConfirmation(client, "MCP elicitation response", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/mcp/connectors/${encode(params.connector_id)}/elicitation`,
+        {
+          action: "elicitation_response",
+          idempotency_key: params.idempotency_key,
+          response: params.response,
+        },
+        { principalCompanyId: companyId },
+      );
+    },
+
+    /**
+     * One typed, idempotent bridge for the bidirectional runtime-control
+     * protocol. The Company OS API performs the transport admission check;
+     * this adapter only supplies the caller-bound principal and never treats a
+     * provider refusal as a successful effect.
+     */
+    company_os_runtime_control: (params: RuntimeControlParams) => {
+      if (runtimeControlNeedsConfirmation(params.operation)) {
+        requireConfirmation(client, `runtime control ${params.operation}`, params);
+      }
+      const companyId = client.requireCompanyId(params.company_id);
+      const now = Date.now();
+      const requestId = params.request_id?.trim() || randomUUID();
+      const issuedAt = params.issued_at_ms ?? now - 1_000;
+      const expiresAt = params.expires_at_ms ?? now + 60_000;
+      if (!Number.isSafeInteger(issuedAt) || !Number.isSafeInteger(expiresAt) || expiresAt <= issuedAt) {
+        throw new Error("runtime control authentication window must be a valid increasing millisecond range");
+      }
+      const payload = params.payload ?? {};
+      const principal = {
+        subject: client.actor,
+        authority: "company_os_mcp",
+        capability: runtimeControlCapability(params.operation),
+      };
+      const authentication = {
+        scheme: "verified_mutation_admission",
+        key_id: params.key_id?.trim() || "company-os-mcp-transport",
+        issued_at_ms: issuedAt,
+        expires_at_ms: expiresAt,
+      };
+      const requestDigest = runtimeControlRequestDigest({
+        schema: "hsm.company_os.runtime_control.v1",
+        request_id: requestId,
+        run_id: params.run_id,
+        operation: params.operation,
+        idempotency_key: params.idempotency_key,
+        principal,
+        authentication,
+        payload,
+      });
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/control`,
+        {
+          schema: "hsm.company_os.runtime_control.v1",
+          request_id: requestId,
+          run_id: params.run_id,
+          operation: params.operation,
+          idempotency_key: params.idempotency_key,
+          principal,
+          authentication: {
+            ...authentication,
+            // The verified principal header is the authenticating transport
+            // proof. This field is an opaque non-secret correlation marker.
+            proof: params.proof?.trim() || `transport:${requestId}`,
+            request_digest: requestDigest,
+          },
+          payload,
+        },
+        { principalCompanyId: companyId },
+      );
+    },
 
     company_os_list_companies: () => client.get("/api/company/companies"),
 
@@ -317,12 +647,38 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       return client.get(`/api/company/companies/${encode(companyId)}/dashboard`);
     },
 
-    company_os_list_tasks: (
-      params: WithCompany & { state?: string; agent?: string; limit?: number; offset?: number },
-    ) => {
+    company_os_list_tasks: (params: WithCompany & { state?: string; agent?: string; limit?: number; offset?: number }) => {
       const companyId = client.requireCompanyId(params.company_id);
       return client.get(`/api/company/companies/${encode(companyId)}/tasks`, {
         query: { state: params.state, agent: params.agent, limit: params.limit, offset: params.offset },
+      });
+    },
+
+    company_os_create_task: (
+      params: WithConfirm &
+        WithCompany & {
+          title: string;
+          specification?: string;
+          owner_persona?: string;
+          priority?: number;
+          capability_refs?: JsonValue[];
+          source?: string;
+          source_ref?: string;
+          dedupe_keys?: string[];
+        },
+    ) => {
+      requireConfirmation(client, "creating a governed Company OS task", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(`/api/company/companies/${encode(companyId)}/tasks`, {
+        title: params.title,
+        specification: params.specification,
+        owner_persona: params.owner_persona,
+        priority: params.priority,
+        capability_refs: params.capability_refs,
+        source: params.source,
+        source_ref: params.source_ref,
+        dedupe_keys: params.dedupe_keys,
+        actor: client.actor,
       });
     },
 
@@ -330,30 +686,109 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       params: WithCompany & { task_id: string; after_seq?: number; limit?: number },
     ) => {
       const companyId = client.requireCompanyId(params.company_id);
-      return client.get(
-        `/api/company/companies/${encode(companyId)}/tasks/${encode(params.task_id)}/events`,
-        { query: { after_seq: params.after_seq, limit: params.limit } },
-      );
-    },
-
-    company_os_list_agent_runs: (
-      params: WithCompany & { task_id?: string; status?: string; limit?: number; offset?: number },
-    ) => {
-      const companyId = client.requireCompanyId(params.company_id);
-      return client.get(`/api/company/companies/${encode(companyId)}/agent-runs`, {
-        query: {
-          task_id: params.task_id,
-          status: params.status,
-          limit: params.limit,
-          offset: params.offset,
-        },
+      return client.get(`/api/company/companies/${encode(companyId)}/tasks/${encode(params.task_id)}/events`, {
+        query: { after_seq: params.after_seq, limit: params.limit },
+        principalCompanyId: companyId,
       });
     },
 
+    company_os_append_task_evidence: (
+      params: WithConfirm &
+        WithCompany & {
+          task_id: string;
+          summary: string;
+          operation_id: string;
+          verification: JsonObject;
+          actor?: string;
+        },
+    ) => {
+      requireConfirmation(client, "recording verified operation evidence in the canonical task trail", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(
+        `/api/company/tasks/${encode(params.task_id)}/stigmergic-note`,
+        {
+          text: params.summary,
+          actor: params.actor?.trim() || client.actor,
+          meta: {
+            kind: "mcp_operation_evidence",
+            operation_id: params.operation_id,
+            verification: params.verification,
+          },
+        },
+        { principalCompanyId: companyId },
+      );
+    },
+
+    company_os_list_agent_runs: listAgentRuns,
+
+    // Smithers-inspired short names delegate to the same server-authoritative
+    // read handler; they do not create a second projection or route.
+    company_os_ps: listAgentRuns,
+
     company_os_get_agent_run: (params: WithCompany & { run_id: string }) => {
       const companyId = client.requireCompanyId(params.company_id);
-      return client.get(
-        `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}`,
+      return client.get(`/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}`);
+    },
+
+    company_os_run_story: readRunStory,
+    company_os_inspect: readRunStory,
+    company_os_what: readRunStory,
+    company_os_why: readRunStory,
+
+    company_os_workflow_frame_timeline: readFrameTimeline,
+    company_os_timeline: readFrameTimeline,
+
+    company_os_workflow_frame_diff: readFrameDiff,
+    company_os_diff: readFrameDiff,
+
+    company_os_workflow_frame_operation_preview: readFramePreview,
+    company_os_preview: readFramePreview,
+    // Rewind and replay are intentionally preview-only aliases until their
+    // governed successor execution paths settle. They never mutate history.
+    company_os_rewind: (params: WithCompany & { run_id: string; frame_id: string }) =>
+      readFramePreview({ ...params, operation: "rewind" }),
+    company_os_replay: (params: WithCompany & { run_id: string; frame_id: string }) =>
+      readFramePreview({ ...params, operation: "replay" }),
+    company_os_steer: steerRun,
+
+    company_os_prepare_successor_fork: (
+      params: WithConfirm &
+        WithCompany & {
+          run_id: string;
+          frame_id: string;
+          source_checkpoint_id: string;
+          branches: Array<{ label: string; workspace_slug: string; budget_scope: string }>;
+        },
+    ) => {
+      requireConfirmation(client, "preparing a governed successor fork", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/workflow-frames/${encode(params.frame_id)}/successor/prepare`,
+        {
+          source_checkpoint_id: params.source_checkpoint_id,
+          branches: params.branches,
+        },
+        { principalCompanyId: companyId },
+      );
+    },
+
+    company_os_select_run_fork_winner: (
+      params: WithConfirm &
+        WithCompany & {
+          fork_id: string;
+          winner_branch_id: string;
+          rationale: string;
+        },
+    ) => {
+      requireConfirmation(client, "selecting a governed run-fork winner", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/run-forks/${encode(params.fork_id)}/select`,
+        {
+          winner_branch_id: params.winner_branch_id,
+          rationale: params.rationale,
+        },
+        { principalCompanyId: companyId },
       );
     },
 
@@ -381,6 +816,7 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       const companyId = client.requireCompanyId(params.company_id);
       return client.get(`/api/company/companies/${encode(companyId)}/beads/outbox`, {
         query: { status: params.status, operation: params.operation, limit: params.limit },
+        principalCompanyId: companyId,
       });
     },
 
@@ -390,6 +826,7 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       const companyId = client.requireCompanyId(params.company_id);
       return client.get(
         `/api/company/companies/${encode(companyId)}/beads/outbox/${encode(params.operation_id)}`,
+        { principalCompanyId: companyId },
       );
     },
 
@@ -530,10 +967,14 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       params: WithConfirm & { item_id: string; suggested_reply: string; agent_name?: string },
     ) => {
       requireConfirmation(client, "proposing a phone follow-up email for human approval", params);
-      return client.post(`/api/company/email/operator-queue/${encode(params.item_id)}/propose-reply`, {
-        suggested_reply: params.suggested_reply,
-        agent_name: params.agent_name?.trim() || "voicecommander",
-      });
+      return client.post(
+        `/api/company/email/operator-queue/${encode(params.item_id)}/propose-reply`,
+        {
+          suggested_reply: params.suggested_reply,
+          agent_name: params.agent_name?.trim() || "voicecommander",
+        },
+        { principalCompanyId: client.defaultCompanyId },
+      );
     },
 
     company_os_record_task_decision: (

@@ -1,10 +1,10 @@
 //! Production LLM Client with Multi-Provider Support
 //!
-//! Supports OpenAI, OpenRouter (OpenAI-compatible), SGLang (OpenAI-compatible), xAI (OpenAI-compatible), Gemini (OpenAI-compatible), Anthropic, and Ollama with automatic failover,
+//! Supports OpenAI, OpenRouter (OpenAI-compatible), SGLang (OpenAI-compatible), vLLM (OpenAI-compatible), xAI (OpenAI-compatible), Gemini (OpenAI-compatible), Anthropic, and Ollama with automatic failover,
 //! retry logic, and comprehensive observability.
 //!
 //! **Provider order (fallback chain):** set `HSM_LLM_PROVIDER_ORDER` to a comma-separated
-//! list: `openai`, `openrouter`, `sglang`, `xai`, `gemini`, `anthropic`, `ollama` (case-insensitive). Example:
+//! list: `openai`, `openrouter`, `sglang`, `vllm`, `xai`, `gemini`, `anthropic`, `ollama` (case-insensitive). Example:
 //! `HSM_LLM_PROVIDER_ORDER=ollama,openai` tries local Ollama first, then OpenAI. When unset,
 //! available cloud providers are tried first, then Ollama (always included by default).
 
@@ -91,6 +91,76 @@ fn env_truthy_llm(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+const REPUTATION_INSPECT_MAX_CHARS: usize = 4_000;
+
+fn sensitive_external_model_text(request: &LlmRequest) -> Option<String> {
+    if !env_truthy_llm("HSM_REPUTATION_INSPECT_SENSITIVE") {
+        return None;
+    }
+    let mut bounded = String::new();
+    for message in &request.messages {
+        if message.external_source.is_none() || message.role.eq_ignore_ascii_case("system") {
+            continue;
+        }
+        let remaining = REPUTATION_INSPECT_MAX_CHARS.saturating_sub(bounded.chars().count());
+        if remaining == 0 {
+            break;
+        }
+        if !bounded.is_empty() {
+            bounded.push('\n');
+        }
+        bounded.extend(message.content.chars().take(remaining));
+    }
+    (!bounded.is_empty()).then(|| crate::harness::redact_secrets(&bounded))
+}
+
+async fn observe_sensitive_external_model_request(client: &Client, request: &LlmRequest) {
+    let Some(prompt) = sensitive_external_model_text(request) else {
+        return;
+    };
+    let api_key = match std::env::var("HSM_REPUTATION_API_KEY") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => return,
+    };
+    let base = std::env::var("HSM_REPUTATION_API_URL")
+        .or_else(|_| std::env::var("HSM_SENTINEL_REPUTATION_URL"))
+        .unwrap_or_else(|_| "http://127.0.0.1:8091".into());
+    match client
+        .post(format!("{}/inspect", base.trim_end_matches('/')))
+        .header("x-api-key", api_key)
+        .json(&json!({
+            "prompt": prompt,
+            "routePath": "/company-os/external-model",
+            "method": "POST",
+            "mode": "observe",
+            "shadowMode": true
+        }))
+        .send()
+        .await
+    {
+        Ok(response) => {
+            let status = response.status();
+            let metadata = response.json::<Value>().await.ok();
+            info!(
+                target: "hsm_reputation",
+                http_status = status.as_u16(),
+                receipt_id = metadata.as_ref()
+                    .and_then(|value| value.pointer("/receipt/receiptId"))
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("unavailable"),
+                would_have_blocked = metadata.as_ref()
+                    .and_then(|value| value.get("wouldHaveBlocked"))
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false),
+                "sensitive external-model request observed"
+            );
+        }
+        Err(error) => {
+            warn!(target: "hsm_reputation", %error, "sensitive model inspection unavailable")
+        }
+    }
+}
+
 /// When `HSM_ANTHROPIC_EAGER_TOOL_STREAMING=1`, set `eager_input_streaming: true` on each entry in `body["tools"]`.
 /// No-op if `tools` is absent (Hermes-style string prompts do not populate it yet).
 fn apply_anthropic_eager_tool_streaming(body: &mut Value) {
@@ -110,11 +180,71 @@ fn apply_anthropic_eager_tool_streaming(body: &mut Value) {
 /// One configured upstream (OpenAI, OpenRouter, Anthropic, Ollama).
 #[derive(Clone, Debug)]
 struct ProviderSlot {
-    /// Human/log label: `openai`, `openrouter`, `sglang`, `xai`, `gemini`, `anthropic`, `ollama`.
+    /// Human/log label: `openai`, `openrouter`, `sglang`, `vllm`, `xai`, `gemini`, `anthropic`, `ollama`.
     label: &'static str,
     transport: LlmProvider,
     api_key: String,
     base_url: String,
+}
+
+/// Redacted provider composition used by the Company OS runtime projector.
+///
+/// This intentionally derives from the same slot resolver that `LlmClient::new`
+/// uses.  Keeping the projection beside that resolver prevents the inspection
+/// command from growing a second provider-order implementation that can drift
+/// from the runtime which actually boots.
+pub(crate) fn canonical_provider_composition() -> Vec<Value> {
+    let slots = LlmProvider::slots_from_env();
+    let governed_provider = GovernedModelPolicy::from_environment()
+        .ok()
+        .flatten()
+        .map(|policy| policy.provider);
+    let default_model = std::env::var("DEFAULT_LLM_MODEL")
+        .unwrap_or_else(|_| crate::model_config::resolve_model_from_env("gpt-4o-mini"));
+
+    slots
+        .into_iter()
+        .enumerate()
+        .map(|(order, slot)| {
+            let effective = governed_provider
+                .as_deref()
+                .is_none_or(|provider| provider == slot.label);
+            json!({
+                "order": order,
+                "id": slot.label,
+                "listed": true,
+                "configured": true,
+                "effective": effective,
+                "availability": "configured",
+                "credential": if slot.api_key.trim().is_empty() { "none" } else { "<set:redacted>" },
+                "endpoint": redact_provider_endpoint(&slot.base_url),
+                "model": default_model,
+                "transport": format!("{:?}", slot.transport),
+                "source": "src/llm/client.rs::LlmProvider::slots_from_env",
+            })
+        })
+        .collect()
+}
+
+fn redact_provider_endpoint(raw: &str) -> String {
+    let value = raw.trim().trim_end_matches('/');
+    let lower = value.to_ascii_lowercase();
+    if value.contains('@')
+        || [
+            "key=",
+            "token=",
+            "secret=",
+            "password=",
+            "authorization=",
+            "bearer=",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        "<set:redacted>".into()
+    } else {
+        value.to_owned()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -243,6 +373,36 @@ impl LlmProvider {
         ))
     }
 
+    fn try_vllm() -> Option<(Self, String, String)> {
+        let configured = std::env::var("HSM_LLM_PROVIDER_ORDER")
+            .map(|value| {
+                value
+                    .split(',')
+                    .any(|token| token.trim().eq_ignore_ascii_case("vllm"))
+            })
+            .unwrap_or(false)
+            || std::env::var("HSM_AGENT_CHAT_PROVIDER")
+                .map(|value| value.trim().eq_ignore_ascii_case("vllm"))
+                .unwrap_or(false)
+            || std::env::var("HSM_VLLM_BASE_URL")
+                .map(|value| !value.trim().is_empty())
+                .unwrap_or(false);
+        if !configured {
+            return None;
+        }
+        let api_key = std::env::var("HSM_VLLM_API_KEY")
+            .or_else(|_| std::env::var("OPENAI_API_KEY"))
+            .unwrap_or_else(|_| "local-vllm".to_string());
+        let raw_base = std::env::var("HSM_VLLM_BASE_URL")
+            .or_else(|_| std::env::var("OPENAI_BASE_URL"))
+            .unwrap_or_else(|_| "http://127.0.0.1:8000/v1".to_string());
+        Some((
+            LlmProvider::OpenAi,
+            api_key,
+            Self::normalize_openai_compatible_base_url(raw_base),
+        ))
+    }
+
     fn try_xai() -> Option<(Self, String, String)> {
         let api_key = std::env::var("XAI_API_KEY").ok()?;
         let base_url =
@@ -288,7 +448,9 @@ impl LlmProvider {
                                     base_url,
                                 });
                             } else {
-                                warn!("HSM_LLM_PROVIDER_ORDER lists openai but OPENAI_API_KEY is unset");
+                                warn!(
+                                    "HSM_LLM_PROVIDER_ORDER lists openai but OPENAI_API_KEY is unset"
+                                );
                             }
                         }
                         "openrouter" => {
@@ -300,7 +462,9 @@ impl LlmProvider {
                                     base_url,
                                 });
                             } else {
-                                warn!("HSM_LLM_PROVIDER_ORDER lists openrouter but OPENROUTER_API_KEY is unset");
+                                warn!(
+                                    "HSM_LLM_PROVIDER_ORDER lists openrouter but OPENROUTER_API_KEY is unset"
+                                );
                             }
                         }
                         "sglang" | "nemotron_sglang" => {
@@ -317,6 +481,20 @@ impl LlmProvider {
                                 );
                             }
                         }
+                        "vllm" => {
+                            if let Some((transport, api_key, base_url)) = Self::try_vllm() {
+                                providers.push(ProviderSlot {
+                                    label: "vllm",
+                                    transport,
+                                    api_key,
+                                    base_url,
+                                });
+                            } else {
+                                warn!(
+                                    "HSM_LLM_PROVIDER_ORDER lists vllm but vLLM config could not be resolved"
+                                );
+                            }
+                        }
                         "xai" => {
                             if let Some((transport, api_key, base_url)) = Self::try_xai() {
                                 providers.push(ProviderSlot {
@@ -326,9 +504,7 @@ impl LlmProvider {
                                     base_url,
                                 });
                             } else {
-                                warn!(
-                                    "HSM_LLM_PROVIDER_ORDER lists xai but XAI_API_KEY is unset"
-                                );
+                                warn!("HSM_LLM_PROVIDER_ORDER lists xai but XAI_API_KEY is unset");
                             }
                         }
                         "anthropic" => {
@@ -340,7 +516,9 @@ impl LlmProvider {
                                     base_url,
                                 });
                             } else {
-                                warn!("HSM_LLM_PROVIDER_ORDER lists anthropic but ANTHROPIC_API_KEY is unset");
+                                warn!(
+                                    "HSM_LLM_PROVIDER_ORDER lists anthropic but ANTHROPIC_API_KEY is unset"
+                                );
                             }
                         }
                         "gemini" => {
@@ -352,7 +530,9 @@ impl LlmProvider {
                                     base_url,
                                 });
                             } else {
-                                warn!("HSM_LLM_PROVIDER_ORDER lists gemini but GEMINI_API_KEY/GOOGLE_API_KEY is unset");
+                                warn!(
+                                    "HSM_LLM_PROVIDER_ORDER lists gemini but GEMINI_API_KEY/GOOGLE_API_KEY is unset"
+                                );
                             }
                         }
                         "ollama" => {
@@ -365,7 +545,7 @@ impl LlmProvider {
                             });
                         }
                         _ => warn!(
-                            "HSM_LLM_PROVIDER_ORDER: unknown provider {:?}, expected openai|openrouter|sglang|xai|gemini|anthropic|ollama",
+                            "HSM_LLM_PROVIDER_ORDER: unknown provider {:?}, expected openai|openrouter|sglang|vllm|xai|gemini|anthropic|ollama",
                             t
                         ),
                     }
@@ -397,6 +577,14 @@ impl LlmProvider {
         if let Some((transport, api_key, base_url)) = Self::try_sglang() {
             providers.push(ProviderSlot {
                 label: "sglang",
+                transport,
+                api_key,
+                base_url,
+            });
+        }
+        if let Some((transport, api_key, base_url)) = Self::try_vllm() {
+            providers.push(ProviderSlot {
+                label: "vllm",
                 transport,
                 api_key,
                 base_url,
@@ -499,6 +687,18 @@ pub fn resolve_risk_based_model(
 pub struct Message {
     pub role: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_source: Option<ExternalContentSource>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalContentSource {
+    CustomerEmail,
+    CompanyMemory,
+    Connector,
+    WebContent,
+    UntrustedToolOutput,
 }
 
 impl Message {
@@ -506,6 +706,7 @@ impl Message {
         Self {
             role: "system".to_string(),
             content: content.into(),
+            external_source: None,
         }
     }
 
@@ -513,6 +714,7 @@ impl Message {
         Self {
             role: "user".to_string(),
             content: content.into(),
+            external_source: None,
         }
     }
 
@@ -520,6 +722,15 @@ impl Message {
         Self {
             role: "assistant".to_string(),
             content: content.into(),
+            external_source: None,
+        }
+    }
+
+    pub fn external(source: ExternalContentSource, content: impl Into<String>) -> Self {
+        Self {
+            role: "user".to_string(),
+            content: content.into(),
+            external_source: Some(source),
         }
     }
 }
@@ -634,6 +845,72 @@ pub struct MetricsSnapshot {
     pub avg_latency_ms: u64,
 }
 
+fn provider_slot_matches_binding(
+    slot_label: &str,
+    binding: &crate::company_os::host_model_binding::HostModelBinding,
+) -> bool {
+    let provider = binding.provider.trim().to_ascii_lowercase();
+    let slot = slot_label.trim().to_ascii_lowercase();
+    // Host bindings use the transport/provider identity, not a vendor
+    // executable label. Vendor-host bindings are consumed by the vendor shim
+    // and therefore deliberately do not guess an inference transport here.
+    matches!(
+        provider.as_str(),
+        "openai" | "openrouter" | "anthropic" | "gemini" | "ollama" | "sglang" | "vllm" | "xai"
+    ) && provider == slot
+}
+
+fn validate_host_model_request(
+    request_model: &str,
+) -> Result<Option<crate::company_os::host_model_binding::HostModelBinding>> {
+    let Some(binding) = crate::company_os::model_gateway::active_host_model_binding() else {
+        return Ok(None);
+    };
+    binding
+        .validate_for_event()
+        .map_err(|error| anyhow!("host model binding refused before provider dispatch: {error}"))?;
+    if request_model.trim() != binding.effective_model {
+        return Err(anyhow!(
+            "host-bound LLM request model contradicts its immutable effective model (requested={:?}, effective={:?})",
+            request_model,
+            binding.effective_model
+        ));
+    }
+    Ok(Some(binding))
+}
+
+fn validate_host_model_response(
+    provider_label: &str,
+    binding: &crate::company_os::host_model_binding::HostModelBinding,
+    response: &LlmResponse,
+) -> Result<()> {
+    if !provider_slot_matches_binding(provider_label, binding) {
+        return Err(anyhow!(
+            "host-bound provider response contradicts its immutable provider (slot={provider_label:?}, binding={:?})",
+            binding.provider
+        ));
+    }
+    let reported = response.model.trim();
+    if reported.is_empty() || reported.eq_ignore_ascii_case("unknown") {
+        return Err(anyhow!(
+            "host-bound provider did not report a usable model identity"
+        ));
+    }
+    let exact = reported == binding.effective_model;
+    let openrouter_wrapper_equivalent = provider_label.eq_ignore_ascii_case("openrouter")
+        && binding
+            .effective_model
+            .strip_prefix("openrouter/")
+            .is_some_and(|model| model == reported);
+    if !exact && !openrouter_wrapper_equivalent {
+        return Err(anyhow!(
+            "host-bound provider reported a contradictory model (reported={reported:?}, effective={:?})",
+            binding.effective_model
+        ));
+    }
+    Ok(())
+}
+
 impl LlmClient {
     #[cfg(test)]
     pub(crate) fn openai_compatible_for_test(base_url: String) -> Self {
@@ -674,10 +951,14 @@ impl LlmClient {
     }
 
     fn selected_provider_slots(&self) -> impl Iterator<Item = &ProviderSlot> {
-        self.providers.iter().filter(|slot| {
+        let host_binding = crate::company_os::model_gateway::active_host_model_binding();
+        self.providers.iter().filter(move |slot| {
             self.governed_model_policy
                 .as_ref()
                 .is_none_or(|policy| slot.label == policy.provider)
+                && host_binding
+                    .as_ref()
+                    .is_none_or(|binding| provider_slot_matches_binding(slot.label, binding))
         })
     }
 
@@ -751,6 +1032,7 @@ impl LlmClient {
     /// Send chat completion request with automatic failover
     #[instrument(skip(self, request))]
     pub async fn chat(&self, mut request: LlmRequest) -> Result<LlmResponse> {
+        let host_binding = validate_host_model_request(&request.model)?;
         if let Some(policy) = self.governed_model_policy.as_ref() {
             policy
                 .selection()
@@ -806,6 +1088,16 @@ impl LlmClient {
             }
         }
 
+        if self.providers.iter().any(|slot| {
+            slot.label != "ollama"
+                && self
+                    .governed_model_policy
+                    .as_ref()
+                    .is_none_or(|policy| slot.label == policy.provider)
+        }) {
+            observe_sensitive_external_model_request(&self.http, &request).await;
+        }
+
         let start = std::time::Instant::now();
         let mut last_error = None;
 
@@ -822,6 +1114,19 @@ impl LlmClient {
                 .await
             {
                 Ok(response) => {
+                    let response = if let Some(binding) = host_binding.as_ref() {
+                        validate_host_model_response(slot.label, binding, &response)?;
+                        LlmResponse {
+                            // Provider APIs may report an OpenRouter wrapper
+                            // without its `openrouter/` prefix. Receipts use
+                            // the immutable admitted effective model after
+                            // that bounded equivalence check.
+                            model: binding.effective_model.clone(),
+                            ..response
+                        }
+                    } else {
+                        response
+                    };
                     if let Some(policy) = self.governed_model_policy.as_ref() {
                         policy
                             .selection()
@@ -937,6 +1242,19 @@ impl LlmClient {
     ) -> Result<
         Pin<Box<dyn Stream<Item = anyhow::Result<crate::llm::streaming::LlmStreamEvent>> + Send>>,
     > {
+        let host_binding = validate_host_model_request(&request.model)?;
+        // The normalized streaming event does not expose the provider's
+        // selected model until its terminal `Done` frame.  Returning deltas
+        // before that observation would let a contradictory provider stream
+        // leak output under the admitted model's receipt.  Refuse the
+        // unverifiable path rather than silently weakening host authority;
+        // attended vendor hosts stream through their own harness, while
+        // Company fallback runs use the receipt-bound non-streaming path.
+        if host_binding.is_some() {
+            return Err(anyhow!(
+                "host-bound streaming is unavailable until provider model identity can be verified before the first delta"
+            ));
+        }
         if self.governed_model_policy.is_some() {
             return Err(anyhow!(
                 "streaming is disabled in Governed Analytics until exact provider-reported model identity can be receipt-bound"
@@ -963,8 +1281,15 @@ impl LlmClient {
             }
         }
 
+        if self
+            .selected_provider_slots()
+            .any(|slot| slot.label != "ollama")
+        {
+            observe_sensitive_external_model_request(&self.http, &request).await;
+        }
+
         let mut last_error = None;
-        for slot in &self.providers {
+        for slot in self.selected_provider_slots() {
             match self
                 .post_stream_request(
                     &request,
@@ -1310,6 +1635,12 @@ impl LlmClient {
     /// If a cloud-only model id leaks into an Ollama call, swap to a local fallback.
     fn ollama_model_id(&self, model: &str) -> String {
         let m = model.trim();
+        // A host-bound run is already admitted to one exact effective model.
+        // Never recover an unavailable tag by silently selecting a different
+        // installed Ollama model on this path.
+        if crate::company_os::model_gateway::active_host_model_binding().is_some() {
+            return m.to_string();
+        }
         if self.governed_model_policy.is_some() {
             return m.to_string();
         }
@@ -1492,22 +1823,32 @@ impl LlmClient {
         // answers 404 "model ... not found"; recover once by asking the daemon
         // what it actually serves instead of failing the provider outright.
         if response.status().as_u16() == 404 {
-            let error_text = read_response_text_limited(response).await.unwrap_or_default();
-            if let Some(installed) = self.installed_ollama_chat_model(base_url).await {
-                if installed != model {
-                    warn!(
-                        requested = %model,
-                        installed = %installed,
-                        "Ollama model not installed; retrying with installed chat model"
-                    );
-                    let retry = self
-                        .http
-                        .post(&url)
-                        .header("Content-Type", "application/json")
-                        .json(&chat_body(&installed))
-                        .send()
-                        .await?;
-                    return self.handle_response(retry, LlmProvider::Ollama).await;
+            let error_text = read_response_text_limited(response)
+                .await
+                .unwrap_or_default();
+            // A bound run is admitted to one immutable model.  Retrying with
+            // whichever local tag happens to be installed would turn a
+            // provider error into an unrecorded model substitution, so that
+            // recovery is available only to unbound development calls.
+            if allow_ollama_model_recovery(
+                crate::company_os::model_gateway::active_host_model_binding().is_some(),
+            ) {
+                if let Some(installed) = self.installed_ollama_chat_model(base_url).await {
+                    if installed != model {
+                        warn!(
+                            requested = %model,
+                            installed = %installed,
+                            "Ollama model not installed; retrying with installed chat model"
+                        );
+                        let retry = self
+                            .http
+                            .post(&url)
+                            .header("Content-Type", "application/json")
+                            .json(&chat_body(&installed))
+                            .send()
+                            .await?;
+                        return self.handle_response(retry, LlmProvider::Ollama).await;
+                    }
                 }
             }
             return Err(anyhow!("Ollama model {model} unavailable: {error_text}"));
@@ -1846,9 +2187,43 @@ fn pick_installed_chat_model(tags: &Value) -> Option<String> {
     best.map(|(_, name)| name)
 }
 
+fn allow_ollama_model_recovery(active_host_binding: bool) -> bool {
+    !active_host_binding
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn with_vllm_environment<T>(run: impl FnOnce() -> T) -> T {
+        let _guard = ENV_LOCK.lock().expect("environment test lock");
+        let names = [
+            "HSM_AGENT_CHAT_PROVIDER",
+            "HSM_LLM_PROVIDER_ORDER",
+            "HSM_VLLM_API_KEY",
+            "HSM_VLLM_BASE_URL",
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+        ];
+        let previous: Vec<_> = names
+            .iter()
+            .map(|name| ((*name).to_string(), std::env::var(name).ok()))
+            .collect();
+        for name in names {
+            std::env::remove_var(name);
+        }
+        let result = run();
+        for (name, value) in previous {
+            if let Some(value) = value {
+                std::env::set_var(name, value);
+            } else {
+                std::env::remove_var(name);
+            }
+        }
+        result
+    }
 
     fn test_client() -> LlmClient {
         LlmClient {
@@ -1880,6 +2255,12 @@ mod tests {
     }
 
     #[test]
+    fn bound_ollama_runs_never_recover_by_substituting_an_installed_tag() {
+        assert!(!allow_ollama_model_recovery(true));
+        assert!(allow_ollama_model_recovery(false));
+    }
+
+    #[test]
     fn operational_clients_preserve_the_full_provider_chain() {
         let mut client = test_client();
         client.providers = vec![
@@ -1902,6 +2283,22 @@ mod tests {
             vec!["openrouter", "ollama"]
         );
         assert_eq!(client.ollama_model_id("openai/gpt-5.2"), "qwen3.5:4b");
+    }
+
+    #[test]
+    fn vllm_provider_uses_the_canonical_openai_compatible_transport() {
+        with_vllm_environment(|| {
+            std::env::set_var("HSM_LLM_PROVIDER_ORDER", "vllm");
+            std::env::set_var("HSM_VLLM_BASE_URL", "http://127.0.0.1:8123");
+            std::env::set_var("HSM_VLLM_API_KEY", "test-vllm");
+
+            let slots = LlmProvider::slots_from_env();
+            assert_eq!(slots.len(), 1);
+            assert_eq!(slots[0].label, "vllm");
+            assert_eq!(slots[0].transport, LlmProvider::OpenAi);
+            assert_eq!(slots[0].api_key, "test-vllm");
+            assert_eq!(slots[0].base_url, "http://127.0.0.1:8123/v1");
+        });
     }
 
     #[test]

@@ -24,7 +24,7 @@ flowchart TB
   Op["Operator / meta-harness"]
   Next["Company Console"]
   Intel["hsm_intel_context.py\n codegraph · graphjin · graphify"]
-  Worker["rlm_repl or native_hermes"]
+  Worker["hsm_native_worker or rlm_repl"]
   OpenRouter["OpenRouter openai/gpt-oss-120b:free"]
   Tools["hsm_console rlm-tools + company_*"]
   Ax["claude-harness /run-ax"]

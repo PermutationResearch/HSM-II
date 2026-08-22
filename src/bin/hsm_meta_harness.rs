@@ -243,8 +243,8 @@ fn sample_config(rng: &mut StdRng) -> HsmRunnerConfig {
         // Held at the default rather than sampled: this harness never runs the
         // paired collector, and sampling the divergence threshold would vary a
         // knob that cannot affect its objective.
-        compaction_pair_divergence_threshold:
-            HsmRunnerConfig::default().compaction_pair_divergence_threshold,
+        compaction_pair_divergence_threshold: HsmRunnerConfig::default()
+            .compaction_pair_divergence_threshold,
     }
 }
 

@@ -125,6 +125,6 @@ test(
     assert.ok(evidence.command_contract.length >= 4);
     assert.ok(evidence.command_contract.every((entry) => entry.command.startsWith("cm ")));
     // playbook_total is a real integer read from cm stats.
-    assert.equal(typeof evidence.playbook_total, "number");
+    assert.ok(Number.isFinite(evidence.playbook_total));
   },
 );

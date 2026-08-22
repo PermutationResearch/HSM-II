@@ -1,4 +1,5 @@
 import type { SopExampleDocument, SopGovernanceEvent, SopPhase } from "./sop-examples-types";
+import { isRecordValue } from "@/app/lib/json-value";
 
 export function linesToList(text: string): string[] {
   return text
@@ -194,9 +195,10 @@ export function validateSopDocument(
 }
 
 export function parseSopDocumentJson(raw: string): SopExampleDocument {
-  const j = JSON.parse(raw) as unknown;
-  if (!j || typeof j !== "object") throw new Error("Not a JSON object");
-  const o = j as Record<string, unknown>;
+  const parsed = JSON.parse(raw);
+  const o = isRecordValue(parsed) ? parsed : null;
+  if (!o) throw new Error("Not a JSON object");
   if (o.kind !== "hsm.sop_reference.v1") throw new Error('Expected kind "hsm.sop_reference.v1"');
-  return normalizeSopDocument(j as SopExampleDocument);
+  // SAFETY: the kind discriminator selects the persisted SOP schema before normalization applies its field defaults.
+  return normalizeSopDocument(o as SopExampleDocument);
 }

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm.local/schemas/company_os_operator_vocabulary.v1.json",
+  "title": "Company OS operator vocabulary v1",
+  "description": "Server-authored operator intents and their current evidence/authority disposition. This contract grants no mutation authority.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "version", "verbs"],
+  "properties": {
+    "schema": { "const": "hsm.company_os.operator_vocabulary.v1" },
+    "version": { "const": 1 },
+    "verbs": {
+      "type": "array",
+      "minItems": 14,
+      "maxItems": 14,
+      "items": { "$ref": "#/$defs/verb" }
+    }
+  },
+  "$defs": {
+    "verb": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verb", "disposition", "authority", "evidence", "reason"],
+      "properties": {
+        "verb": { "type": "string", "minLength": 1, "pattern": "^[a-z]+$" },
+        "disposition": {
+          "enum": ["read_only", "governed", "preview_only", "unsupported"]
+        },
+        "authority": { "type": "string", "minLength": 1 },
+        "evidence": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

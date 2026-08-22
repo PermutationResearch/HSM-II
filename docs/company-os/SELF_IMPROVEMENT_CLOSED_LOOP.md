@@ -26,12 +26,17 @@ Driven each tick from `automation_tick` →
    (`record_failure_event`, classified by `classify_failure`).
 2. **Generate** — `generate_proposals` drains unaddressed failures into
    `self_improvement_proposals`. The patch is produced by `synthesize_patch`
-   (a real optimizer path: reads the failure evidence and calls the configured
-   model when `HSM_SI_LLM_PROPOSALS=1`) and falls back to a deterministic
-   evidence-informed `proposal_template`. The failure evidence — previously
-   discarded — now shapes both the patch and the rationale.
+   (an optional free-text optimizer path: reads the failure evidence and calls
+   the configured model when `HSM_SI_LLM_PROPOSALS=1`) or by the deterministic
+   finite-language template selector described below. The failure evidence —
+   previously discarded — shapes the patch rationale.
 3. **Replay-gate** — `replay_proposal_core`: statistical recurrence check +
-   trace-replay eval. High-impact surfaces (`system_policy`,
+   stored-trace invariant evaluation. The persisted stage name remains
+   `trace_replay` for compatibility, but the current evaluator does **not**
+   execute the candidate patch against the task. It proves that frozen target
+   traces and configured checks are present and compatible; it is not
+   counterfactual evidence that the patch caused an improvement. High-impact
+   surfaces (`system_policy`,
    `global_system_prompt`) and reasoning errors are hard-blocked. Proposals on
    the `compaction_guideline` surface dispatch through their deterministic
    marker-loss replay in the same governed transaction; the background cycle
@@ -65,6 +70,58 @@ Driven each tick from `automation_tick` →
    applied artifact; it does not change task admission or Flywheel selector
    weights.
 
+## The quality ratchet (why the loop cannot settle at a level nobody chose)
+
+Every gate above compares the system against its own recent self: the
+incumbent model's latest score, the failure count in the week before a patch,
+a baseline the proposer nominated. Each comparison is individually defensible,
+and their composition drifts downward without any single step ever failing —
+because the standard is a function of already-degraded performance. The gates
+cannot detect that; they are the mechanism.
+
+`company_quality_ratchet` (migration `20260806150000`, module
+`src/company_os/quality_ratchet.rs`) supplies the missing absolute term: the
+best level ever **demonstrated**, per company and metric. Gates spend their
+tolerance against that fixed high-water mark instead of against the previous
+step, so an allowance of 0.05 means "0.05 off the best we have ever been", not
+"0.05 per swap, forever".
+
+- **Monotonic by construction.** `observe` has no downward path. A worse
+  measurement is `Held`, not a new standard.
+- **Lowering is a human act.** `direction = 'release'` requires a non-automated
+  actor and a stated reason, enforced by a database trigger rather than by the
+  handlers — the writer being guarded against is this loop. The operator path
+  is `POST /api/company/companies/:id/quality-ratchet/release`, which binds the
+  admitted principal as the actor (never a body field).
+- **Bounds are instrument-scoped.** Eval-derived metrics pin to
+  `company_eval_dataset_content_hash`; failure-class counts and improvement-run
+  metrics pin to an instrument-independent sentinel, because no eval pack
+  measures them. Editing the packs therefore cannot retire a bound the packs
+  were never the instrument for.
+- **Editing the packs is an event.** Any change to a company's pack content
+  writes `company_eval_instrument_log` plus a `warn` governance receipt naming
+  every bound the change left unverified. "Make the test easier" is still
+  possible; it is no longer quiet.
+
+Two measurement fixes came with it, and both changed real numbers:
+
+- **Effectiveness windows are now commensurate.** `pre_failure_count` is a
+  7-day count and `post` was counted from the apply forward — about 24 hours
+  under the default maturation window. Dividing one by the other credited every
+  patch with the ~7x ratio: a patch that changed nothing scored ~0.857 and
+  cleared the 0.5 rollback bar comfortably. `post` is now scaled to the
+  baseline's window before the score is computed; the raw count is preserved in
+  `evidence.measurement.post_raw_count`.
+- **Kill criteria bind.** They were evaluated only by `scripts/eval_scheduler.sh`,
+  which logged a warning and continued, and no gate read the `firing` column.
+  They are now evaluated on the automation tick and block model adoption.
+
+A patch that clears the relative bar while its failure class is still worse
+than the class's demonstrated floor is **kept** — rolling back a partial
+improvement leaves the class worse still — but it writes a
+`failure_class_above_demonstrated_floor` receipt, so it reads as unfinished
+work rather than as a success.
+
 ### Compaction-guideline process boundary
 
 `hsm-eval --hsm-compaction-pairs-out <path>
@@ -80,6 +137,7 @@ the snapshot. Apply and ineffective-rule rollback both refresh it atomically.
 
 | Env | Default | Effect |
 |---|---|---|
+| `HSM_QUALITY_RATCHET_TOLERANCE` | 0.05 | slack a gate allows against the demonstrated high-water mark |
 | `HSM_SELF_IMPROVEMENT_AUTO_CYCLE` | on | master switch for generation, replay, and effectiveness measurement |
 | `HSM_SI_CYCLE_LIMIT` | 10 | proposals generated/replayed (and, when opted in, applied) per company per tick |
 | `HSM_SELF_IMPROVEMENT_AUTONOMOUS_APPLY` | off | opt in to daemon application of eligible low-impact proposals |
@@ -101,7 +159,47 @@ the snapshot. Apply and ineffective-rule rollback both refresh it atomically.
   canonical task admission.
 - Every internal receipt this loop writes sets `origin='system'` explicitly
   (the table defaults to `external`; see [[ATG_TASK_GRAPH]]).
+- No automated actor can lower a quality bound. The only downward path is an
+  attributed human release with a reason, and the bound history is append-only,
+  so the record of how the standard moved cannot be rewritten.
+- A quality bound is never compared across instruments. When the instrument
+  changes, the previous bound stops being enforceable and the carried claim is
+  reported as unverified — absence of comparable evidence, not absence of a
+  standard.
 - Individual generate, replay, apply, and effectiveness operation errors are
   logged and skipped where their call sites handle them. Company enumeration
   and per-company proposal/ready-queue query failures propagate and fail the
   current cycle; the loop is not globally fail-soft.
+
+## Weakest-valid template selection
+
+The default deterministic template path implements the selection rule from
+[Bennett, "The Optimal Choice of Hypothesis Is the Weakest, Not the Shortest"](https://arxiv.org/abs/2301.12987)
+inside a small, explicitly enumerated guardrail language:
+
+1. A statement is represented by a set of atoms.
+2. Its extension is derived mechanically as every statement in the finite
+   language that contains those atoms.
+3. A candidate is valid only when its extension, restricted to the observed
+   task situations, equals the task's correct decisions.
+4. Among valid candidates, the selector chooses the one with maximum extension
+   cardinality. Prompt bytes, token count, and atom count are diagnostics only
+   and never determine the choice.
+
+The selected proposal persists a `hypothesis_selection` receipt containing the
+language version, candidate validity, extension cardinalities, maximizers, and
+authority boundary. The receipt explicitly limits the claim to the curated
+finite language. It makes no theorem-level generalization claim because real
+Company OS parent tasks are not known to be uniformly distributed—the
+theorem's key prior assumption.
+
+Free-text optimizer output has no server-enumerated language, so its extension
+cannot be computed honestly. Such proposals persist `status=not_computed` and
+make no weakness or generalization claim. They still pass through the normal
+replay, approval, effectiveness, and rollback controls.
+
+This selector ranks proposals; it does not grant instruction, application,
+admission, or promotion authority. A real candidate-effect gate still requires
+a canonical shadow re-execution that injects the exact candidate and compares
+it with a bound baseline. The historical `trace_replay` stage does not yet do
+that and must not be cited as such.

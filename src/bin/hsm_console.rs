@@ -6,15 +6,17 @@
 //! cd web/company-console && npm run dev   # NEXT_PUBLIC_API_BASE=http://127.0.0.1:3847
 //! ```
 //!
-//! Profile: env `HSMII_PROFILE`, or `--hsm-profile` / `-R`. Avoid spelling the long flag `--profile`
-//! — clap 4.5+ infers a `-p` short from that name and collides with `--port -p`.
+//! Profile: env `HSMII_PROFILE`, or `--profile` / `-R` (`--hsm-profile` remains a compatibility
+//! alias). The explicit `-R` short keeps `-p` available for the HTTP port.
 
+use std::fs;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
 use clap::Parser;
+use hsm_api_contract::canonical_input_digest;
 use tokio::sync::Mutex;
 use tracing_subscriber::EnvFilter;
 
@@ -22,28 +24,10 @@ use hyper_stigmergy::console::{console_router, ConsoleState};
 use hyper_stigmergy::paperclip::IntelligenceLayer;
 use hyper_stigmergy::personal::resolve_hsmii_home;
 
-#[derive(Parser, Debug)]
-#[command(name = "hsm-console")]
-struct Args {
-    /// HTTP listen port (`-p` / `--port`).
-    #[arg(short = 'p', long = "port", default_value = "3847")]
-    listen_port: u16,
-    #[arg(long = "host", default_value = "127.0.0.1")]
-    bind_host: String,
-    #[arg(short = 'c', long = "config")]
-    config: Option<std::path::PathBuf>,
-    /// HSMII profile (`~/.hsmii/profiles/<name>/`). Same as other bins’ `--profile`, but the flag is
-    /// spelled `--hsm-profile` here so `-p` can stay the HTTP port.
-    #[arg(short = 'R', long = "hsm-profile")]
-    hsm_profile: Option<String>,
-    /// Apply Company OS migrations and exit without starting HTTP or background workers.
-    #[arg(long = "migrate-only")]
-    migrate_only: bool,
-    /// Print the resolved configuration contract (which env files are read, and
-    /// which declared variables they supply) and exit. Values are never printed.
-    #[arg(long = "config-check")]
-    config_check: bool,
-}
+#[path = "hsm_console/hsm_console_cli.rs"]
+mod hsm_console_cli;
+
+use hsm_console_cli::Args;
 
 #[cfg(unix)]
 async fn shutdown_signal() -> &'static str {
@@ -136,6 +120,82 @@ async fn main() -> anyhow::Result<()> {
         std::process::exit(if unsatisfied == 0 { 0 } else { 1 });
     }
 
+    if args.dump_composition {
+        let snapshot = hyper_stigmergy::company_os::runtime_composition::current();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "composition": snapshot.manifest_json(),
+                "digest": snapshot.digest,
+            }))?
+        );
+        return Ok(());
+    }
+
+    if args.dump_profile {
+        let profile = hyper_stigmergy::company_os::runtime_composition::layered_current();
+        println!("{}", serde_json::to_string_pretty(&profile)?);
+        return Ok(());
+    }
+
+    if let Some(path) = args.profile_diff {
+        let bytes = fs::read(&path)
+            .with_context(|| format!("read redacted composition baseline {}", path.display()))?;
+        let baseline: serde_json::Value = serde_json::from_slice(&bytes)
+            .with_context(|| format!("parse redacted composition baseline {}", path.display()))?;
+        let (baseline_document, baseline_kind, before_digest) = if baseline
+            .get("schema")
+            .and_then(serde_json::Value::as_str)
+            == Some(hyper_stigmergy::company_os::runtime_composition::PROFILE_SCHEMA)
+        {
+            hyper_stigmergy::company_os::runtime_composition::validate_redacted_profile(&baseline)
+                .map_err(anyhow::Error::msg)?;
+            let digest = baseline
+                .get("digest")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            (
+                baseline
+                    .get("effective")
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("layered profile has no effective document"))?,
+                "layered_profile",
+                digest,
+            )
+        } else {
+            hyper_stigmergy::company_os::runtime_composition::validate_redacted_composition(
+                &baseline,
+            )
+            .map_err(anyhow::Error::msg)?;
+            (
+                baseline.clone(),
+                "composition",
+                canonical_input_digest(&baseline),
+            )
+        };
+        let (after_document, after_kind, after_digest) = if baseline_kind == "layered_profile" {
+            let profile = hyper_stigmergy::company_os::runtime_composition::layered_current();
+            (profile.effective, "layered_profile", profile.digest)
+        } else {
+            let composition = hyper_stigmergy::company_os::runtime_composition::current();
+            (composition.document, "composition", composition.digest)
+        };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema": "company_os.runtime_composition_diff.v1",
+                "before_kind": baseline_kind,
+                "after_kind": after_kind,
+                "before_digest": before_digest,
+                "after_digest": after_digest,
+                "changes": hyper_stigmergy::company_os::runtime_composition::composition_diff(&baseline_document, &after_document),
+                "governance": {"diagnostic_only": true, "activation": "runtime_policy_activation"}
+            }))?
+        );
+        return Ok(());
+    }
+
     let home = resolve_hsmii_home(args.config, args.hsm_profile.as_deref());
 
     if args.migrate_only {
@@ -196,8 +256,16 @@ async fn main() -> anyhow::Result<()> {
             state.clone(),
         ));
         tracing::info!("Company OS native worker reclaimer started");
-        hyper_stigmergy::company_os::start_oauth_refresh_worker(pool.clone());
-        tracing::info!("Company OS OAuth token refresh worker started (2-min interval)");
+        unattended_workers.retain(hyper_stigmergy::company_os::start_oauth_refresh_worker(
+            pool.clone(),
+        ));
+        tracing::info!(
+            "Company OS OAuth token refresh worker evaluated (HSM_OAUTH_REFRESH_WORKER=0 disables)"
+        );
+        unattended_workers.retain(hyper_stigmergy::company_os::reputation_outbox::start(
+            pool.clone(),
+        ));
+        tracing::info!("Company OS verified reputation-outcome dispatcher started");
         unattended_workers.retain(hyper_stigmergy::company_os::start_daemon_scheduler(
             pool.clone(),
         ));

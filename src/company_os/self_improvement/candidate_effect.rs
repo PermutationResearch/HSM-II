@@ -8,6 +8,12 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 pub(super) const EVALUATOR_VERSION: &str = "hsm.si.candidate-effect/v1";
+// This module is an offline/shadow evaluation lane, not a Company run or an
+// unattended worker turn.  It intentionally accepts the model pinned in the
+// immutable evaluation plan so candidate-vs-baseline parity can be measured;
+// it writes only bounded score/digest evidence and never a run receipt or
+// external effect.  Production worker/advisor paths use HostModelBinding and
+// are not allowed to call this executor as a routing shortcut.
 const SHADOW_SYSTEM: &str = "You are executing one inert Company OS evaluation case. Return only the best textual answer to the user task. You have no tools and no authority to mutate company state.";
 const MAX_TOKENS: usize = 400;
 const TEMPERATURE: f64 = 0.0;

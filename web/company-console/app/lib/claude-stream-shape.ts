@@ -7,13 +7,14 @@
  */
 
 import { randomUUID } from "crypto";
+import { isNumberValue, isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 
 const TEXT_BLOCK_INDEX = 0;
 
-export type AnthropicStreamEvent = Record<string, unknown>;
+export type AnthropicStreamEvent = JsonObject;
 
 /** message_start — reset UI accumulation for a new assistant message */
-export function anthropicMessageStart(model: string): AnthropicStreamEvent {
+export function anthropicMessageStart(model: string) {
   return {
     type: "message_start",
     message: {
@@ -29,7 +30,7 @@ export function anthropicMessageStart(model: string): AnthropicStreamEvent {
   };
 }
 
-export function anthropicContentBlockStartText(): AnthropicStreamEvent {
+export function anthropicContentBlockStartText() {
   return {
     type: "content_block_start",
     index: TEXT_BLOCK_INDEX,
@@ -37,7 +38,7 @@ export function anthropicContentBlockStartText(): AnthropicStreamEvent {
   };
 }
 
-export function anthropicTextDelta(text: string): AnthropicStreamEvent {
+export function anthropicTextDelta(text: string) {
   return {
     type: "content_block_delta",
     index: TEXT_BLOCK_INDEX,
@@ -45,28 +46,28 @@ export function anthropicTextDelta(text: string): AnthropicStreamEvent {
   };
 }
 
-export function anthropicContentBlockStop(): AnthropicStreamEvent {
+export function anthropicContentBlockStop() {
   return {
     type: "content_block_stop",
     index: TEXT_BLOCK_INDEX,
   };
 }
 
-export function anthropicMessageDelta(): AnthropicStreamEvent {
+export function anthropicMessageDelta() {
   return {
     type: "message_delta",
     delta: { stop_reason: null, stop_sequence: null },
   };
 }
 
-export function anthropicMessageStop(): AnthropicStreamEvent {
+export function anthropicMessageStop() {
   return { type: "message_stop" };
 }
 
 export function wrapSdkStreamEvent(
   event: AnthropicStreamEvent,
   sessionId?: string,
-): Record<string, unknown> {
+) {
   return {
     type: "stream_event",
     event,
@@ -85,15 +86,15 @@ export type CompletedToolUse = {
 
 /** Parse streamed assistant text from an Anthropic stream `event` object. */
 export function extractAnthropicStreamTextEffect(
-  event: unknown,
+  event: JsonValue | undefined,
 ): "reset" | { append: string } | null {
-  const o = event as Record<string, unknown> | null;
-  if (!o || typeof o !== "object") return null;
-  const typ = typeof o.type === "string" ? o.type : "";
+  const o = isRecordValue(event) ? event : null;
+  if (!o) return null;
+  const typ = isStringValue(o.type) ? o.type : "";
   if (typ === "message_start") return "reset";
   if (typ === "content_block_delta") {
-    const d = o.delta as Record<string, unknown> | undefined;
-    if (d && d.type === "text_delta" && typeof d.text === "string") {
+    const d = isRecordValue(o.delta) ? o.delta : null;
+    if (d && d.type === "text_delta" && isStringValue(d.text)) {
       return { append: d.text };
     }
   }
@@ -126,31 +127,31 @@ export class AnthropicToolUseWireAssembler {
    * Clears tool buffer on `message_start`. Returns a completed tool when `content_block_stop`
    * closes a `tool_use` block we were tracking.
    */
-  consume(event: unknown): AnthropicCompletedToolUseWire | null {
-    const o = event as Record<string, unknown> | null;
-    if (!o || typeof o !== "object") return null;
-    const typ = typeof o.type === "string" ? o.type : "";
+  consume(event: JsonValue | undefined): AnthropicCompletedToolUseWire | null {
+    const o = isRecordValue(event) ? event : null;
+    if (!o) return null;
+    const typ = isStringValue(o.type) ? o.type : "";
     if (typ === "message_start") {
       this.reset();
       return null;
     }
     const idxRaw = o.index;
-    const idx = typeof idxRaw === "number" ? idxRaw : Number(idxRaw);
+    const idx = isNumberValue(idxRaw) ? idxRaw : Number(idxRaw);
     if (!Number.isFinite(idx)) return null;
 
     if (typ === "content_block_start") {
-      const cb = o.content_block as Record<string, unknown> | undefined;
+      const cb = isRecordValue(o.content_block) ? o.content_block : null;
       if (cb && cb.type === "tool_use") {
-        const id = typeof cb.id === "string" ? cb.id : "";
-        const name = typeof cb.name === "string" ? cb.name : "";
+        const id = isStringValue(cb.id) ? cb.id : "";
+        const name = isStringValue(cb.name) ? cb.name : "";
         this.byIndex.set(idx, { id, name, json: "" });
       }
       return null;
     }
 
     if (typ === "content_block_delta") {
-      const d = o.delta as Record<string, unknown> | undefined;
-      if (!d || d.type !== "input_json_delta" || typeof d.partial_json !== "string") return null;
+      const d = isRecordValue(o.delta) ? o.delta : null;
+      if (!d || d.type !== "input_json_delta" || !isStringValue(d.partial_json)) return null;
       const cur = this.byIndex.get(idx);
       if (!cur) return null;
       cur.json += d.partial_json;
@@ -178,7 +179,7 @@ export function anthropicContentBlockStartToolUse(
   index: number,
   toolUseId: string,
   name: string,
-): AnthropicStreamEvent {
+) {
   return {
     type: "content_block_start",
     index,
@@ -191,7 +192,7 @@ export function anthropicContentBlockStartToolUse(
   };
 }
 
-export function anthropicToolUseInputJsonDelta(index: number, partialJson: string): AnthropicStreamEvent {
+export function anthropicToolUseInputJsonDelta(index: number, partialJson: string) {
   return {
     type: "content_block_delta",
     index,
@@ -199,7 +200,7 @@ export function anthropicToolUseInputJsonDelta(index: number, partialJson: strin
   };
 }
 
-export function anthropicContentBlockStopIndex(index: number): AnthropicStreamEvent {
+export function anthropicContentBlockStopIndex(index: number) {
   return {
     type: "content_block_stop",
     index,

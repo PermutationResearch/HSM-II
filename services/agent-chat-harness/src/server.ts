@@ -7,6 +7,7 @@ import * as http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { deleteSession, getSessionHistory, listSessions, parseNdjsonLines, streamAgentChatRun } from './runner.js';
 import type { AgentChatRunRequest } from './types.js';
+import { validateHostModelBinding } from './host-model-binding.js';
 
 const PORT = parseInt(process.env['HSM_AGENT_CHAT_HARNESS_PORT'] ?? '3849', 10);
 const HOST = process.env['HSM_AGENT_CHAT_HARNESS_HOST'] ?? '127.0.0.1';
@@ -60,6 +61,15 @@ async function handleRun(req: http.IncomingMessage, res: http.ServerResponse): P
 
   const hasTurn =
     Boolean((runReq.message ?? '').trim()) || Boolean(runReq.notes && runReq.notes.length > 0);
+  try {
+    validateHostModelBinding(runReq.host_model_binding);
+  } catch (error) {
+    json(res, 400, {
+      error: 'host_model_binding_required',
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return;
+  }
   if (
     !runReq.run_id?.trim() ||
     !runReq.company_id?.trim() ||

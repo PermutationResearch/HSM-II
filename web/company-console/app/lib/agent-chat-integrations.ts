@@ -1,6 +1,6 @@
 /**
  * Company OS worker backend resolver. The default one-command stack uses HSM-II's native
- * ReAct worker (`native_hermes` is the historical backend token, not an external runtime).
+ * ReAct worker (`native_hermes` is the historical compatibility token, not an external runtime).
  *
  * `smol_code` is **not** a console protocol. Use `HSM_META_HARNESS_EXECUTE=smol_code` for meta-harness
  * Python turns only (`scripts/meta-harness/smol_code_turn.py`).
@@ -10,7 +10,7 @@ import {
   looksLikeExecutionIntent,
 } from "@/app/lib/agent-chat-server";
 
-export type ConsoleWorkerBackend = "native_hermes" | "rlm_repl";
+export type ConsoleWorkerBackend = "hsm_native_worker" | "rlm_repl";
 
 /** @deprecated Console no longer dispatches smol_code; kept for telemetry reads of old runs. */
 export type LegacyConsoleWorkerBackend = ConsoleWorkerBackend | "smol_code";
@@ -30,9 +30,16 @@ export function defaultOllamaChatModel(): string {
 
 function normalizeForcedBackend(raw: string): ConsoleWorkerBackend | null {
   const v = raw.trim().toLowerCase();
-  if (!v || v === "auto") return "native_hermes";
+  if (!v || v === "auto") return "hsm_native_worker";
   if (v === "rlm_repl" || v === "rlm") return "rlm_repl";
-  if (v === "native_hermes" || v === "react" || v === "hermes" || v === "native") return "native_hermes";
+  if (
+    v === "native_hermes" ||
+    v === "hsm_native_worker" ||
+    v === "company_react_worker" ||
+    v === "react" ||
+    v === "hermes" ||
+    v === "native"
+  ) return "hsm_native_worker";
   // Legacy smol_code / code_agent → rlm_repl (same tools via executor + tools.call; model via gateway/Ollama).
   if (v === "smol_code" || v === "code_agent") return "rlm_repl";
   return null;
@@ -58,7 +65,7 @@ export function resolveConsoleWorkerBackend(skillSlug: string, prompt: string): 
     return "rlm_repl";
   }
 
-  return "native_hermes";
+  return "hsm_native_worker";
 }
 
 export function integrationRuntimeLabel(backend: ConsoleWorkerBackend): string {

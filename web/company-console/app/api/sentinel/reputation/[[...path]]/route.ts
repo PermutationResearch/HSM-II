@@ -66,8 +66,8 @@ async function proxy(req: NextRequest, path: string[] = []): Promise<NextRespons
   }
 }
 
-function authGuard(req: NextRequest): NextResponse | null {
-  if (!verifyOperatorToken(req)) return unauthorizedResponse("json") as NextResponse;
+function authGuard(req: NextRequest): Response | null {
+  if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
   return null;
 }
 

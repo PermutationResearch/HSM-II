@@ -28,6 +28,12 @@ pub struct ExecuteTaskWorkerRequest {
     pub worker_lane: Option<String>,
     #[serde(default)]
     pub resume_if_stale: bool,
+    /// Immutable host-authority snapshot.  The root Company OS validates this
+    /// JSON against `hsm.company_os.host_model_binding.v1` before execution;
+    /// keeping the wire contract as JSON avoids coupling this transport crate
+    /// to the server's admission implementation.
+    #[serde(default)]
+    pub host_model_binding: Option<Value>,
 }
 
 /// Company-scoped response to an executor elicitation owned by an admitted
@@ -86,6 +92,30 @@ pub struct PatchTaskStateRequest {
     pub state: String,
     #[serde(default)]
     pub actor: String,
+    /// Optional optimistic-concurrency fence from the task-state event log.
+    /// Internal daemon callers omit this for compatibility with older servers.
+    #[serde(default)]
+    pub expected_version: Option<i64>,
+}
+
+/// `PATCH /api/company/tasks/:task_id/context`
+///
+/// Updates the replayable metadata fields on the task projection. The
+/// optional version is an optimistic-concurrency fence from
+/// `company_task_metadata_events`; omitting it preserves compatibility with
+/// older clients while successful responses return the committed version.
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+pub struct PatchTaskContextRequest {
+    #[serde(default)]
+    pub specification: Option<String>,
+    #[serde(default)]
+    pub workspace_attachment_paths: Option<Vec<String>>,
+    #[serde(default)]
+    pub capability_refs: Option<Vec<Value>>,
+    #[serde(default)]
+    pub actor: Option<String>,
+    #[serde(default)]
+    pub expected_version: Option<i64>,
 }
 
 /// `POST /api/company/tasks/:task_id/stigmergic-note`
@@ -123,7 +153,7 @@ pub struct RegisterDaemonRequest {
     pub daemon_version: Option<String>,
     #[serde(default)]
     pub metadata: Value,
-    /// e.g. `ollama`, `vllm`, `native_hermes` — mesh executor node advertises GPU inference.
+    /// e.g. `ollama`, `vllm`, `hsm_native_worker` — mesh executor node advertises GPU inference.
     #[serde(default)]
     pub execution_backend: Option<String>,
     #[serde(default)]
@@ -234,5 +264,34 @@ mod tests {
     fn checkout_ttl_defaults_to_3600_when_missing() {
         let parsed: CheckoutTaskRequest = serde_json::from_str(r#"{"agent_ref":"demo"}"#).unwrap();
         assert_eq!(parsed.ttl_sec, 3600);
+    }
+
+    #[test]
+    fn task_state_expected_version_is_optional_and_round_trips() {
+        let omitted: PatchTaskStateRequest =
+            serde_json::from_str(r#"{"state":"blocked","actor":"agent"}"#).unwrap();
+        assert_eq!(omitted.expected_version, None);
+
+        let pinned: PatchTaskStateRequest = serde_json::from_value(serde_json::json!({
+            "state": "done",
+            "actor": "owner",
+            "expected_version": 7
+        }))
+        .unwrap();
+        assert_eq!(pinned.expected_version, Some(7));
+    }
+
+    #[test]
+    fn task_context_expected_version_is_optional_and_round_trips() {
+        let omitted: PatchTaskContextRequest =
+            serde_json::from_str(r#"{"specification":"context"}"#).unwrap();
+        assert_eq!(omitted.expected_version, None);
+
+        let pinned: PatchTaskContextRequest = serde_json::from_value(serde_json::json!({
+            "specification": "new context",
+            "expected_version": 4
+        }))
+        .unwrap();
+        assert_eq!(pinned.expected_version, Some(4));
     }
 }

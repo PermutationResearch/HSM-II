@@ -97,23 +97,20 @@ export function OnboardingWizard(props: Props) {
     setObLoading,
     obDraft,
     setObDraft,
-    obApplyLoading,
-    setObApplyLoading,
     obApplyMsg,
     setObApplyMsg,
     obNextQuestion,
     setErr,
-    onApplySuccess,
   } = props;
   const [contracts, setContracts] = useState<PackContract[]>([]);
   const [selectedPack, setSelectedPack] = useState("");
-  const [bootstrapToken, setBootstrapToken] = useState<{ principal: string; principal_token: string } | null>(null);
 
   useEffect(() => {
     let alive = true;
     (async () => {
       try {
         const r = await fetch(`${api}/api/company/onboarding/contracts`);
+        // SAFETY: the onboarding contracts route owns this optional PackContract collection envelope.
         const j = (await r.json()) as { contracts?: PackContract[] };
         if (!r.ok) return;
         if (!alive) return;
@@ -167,8 +164,11 @@ export function OnboardingWizard(props: Props) {
         }),
       });
       const j = await r.json();
-      if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
-      setObDraft((j as { draft: OnboardDraft }).draft);
+      // SAFETY: the onboarding draft route returns the documented draft/error envelope; the success branch requires a draft before storing it.
+      const typed = j as { draft?: OnboardDraft; error?: string };
+      if (!r.ok) throw new Error(typed.error ?? r.statusText);
+      if (!typed.draft) throw new Error("Onboarding draft response was missing a draft");
+      setObDraft(typed.draft);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -181,18 +181,11 @@ export function OnboardingWizard(props: Props) {
       <h1 className="mb-2 text-lg font-medium text-white">Onboarding wizard</h1>
       <p className="mb-4 max-w-3xl text-sm text-gray-500">
         Chat-driven intake converts business language into draft workflows, policy rules, SLA defaults,
-        and ownership. Review, quick-edit, then approve all.
+        and ownership. Review the draft here, then continue in Company Passport for evidence, controls, and commissioning.
       </p>
       {obApplyMsg && (
         <div className="mb-4 rounded border border-emerald-900/50 bg-emerald-950/30 px-3 py-2 text-sm text-emerald-200">
           {obApplyMsg}
-        </div>
-      )}
-      {bootstrapToken && (
-        <div className="mb-4 rounded border border-amber-500/50 bg-amber-500/10 p-3 text-sm text-amber-100">
-          <div className="font-semibold">Store this one-time owner token now</div>
-          <code className="mt-2 block select-all overflow-x-auto rounded bg-black/30 p-2 font-mono text-xs">{bootstrapToken.principal_token}</code>
-          <button type="button" className="mt-2 rounded border border-amber-300/40 px-3 py-1" onClick={async () => { await navigator.clipboard.writeText(bootstrapToken.principal_token); }}>Copy {bootstrapToken.principal} token</button>
         </div>
       )}
       <ActionBar>
@@ -401,40 +394,18 @@ export function OnboardingWizard(props: Props) {
             type="button"
             className="rounded bg-[#10b981] px-3 py-1 text-sm font-semibold text-white transition-colors hover:bg-[#059669] disabled:cursor-not-allowed disabled:opacity-40"
             disabled={
-              obApplyLoading ||
               (obDraft.missing_critical_items?.length ?? 0) > 0 ||
               unsatisfiedRequiredGates.length > 0
             }
-            onClick={async () => {
-              if (!obDraft) return;
-              setErr(null);
-              setObApplyMsg(null);
-              setObApplyLoading(true);
-              try {
-                const r = await fetch(`${api}/api/company/onboarding/apply`, {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ draft: obDraft }),
-                });
-                const j = await r.json();
-                if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
-                const cid = (j as { company_id?: string }).company_id;
-                const governance = (j as { bootstrap?: { governance?: { owner_principal?: string; principal_token?: string } } }).bootstrap?.governance;
-                if (governance?.principal_token) setBootstrapToken({ principal: governance.owner_principal ?? "owner", principal_token: governance.principal_token });
-                setObApplyMsg(`Applied onboarding draft${cid ? ` · company_id ${cid}` : ""}.`);
-                if (cid) await onApplySuccess(cid);
-              } catch (e) {
-                setErr(e instanceof Error ? e.message : String(e));
-              } finally {
-                setObApplyLoading(false);
-              }
+            onClick={() => {
+              window.location.assign("/workspace/companies/new");
             }}
           >
-            {obApplyLoading ? "Applying..." : "Approve all"}
+            Continue in Company Passport
           </button>
           {!!obDraft.missing_critical_items.length && (
             <div className="mt-2 text-xs text-amber-300">
-              Approve all is blocked until missing critical items are resolved:{" "}
+                  Commissioning is unavailable until missing critical items are resolved:{" "}
               {obDraft.missing_critical_items.join(", ")}
             </div>
           )}

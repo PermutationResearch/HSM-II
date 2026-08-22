@@ -464,10 +464,14 @@ mod tests {
         let candidate = json!({ "score": 0.6, "source_run_id": "r1" });
         let unbounded = BoundVerdict::Unbounded;
         let metrics_fail = json!({ "retest_passed": false });
-        assert!(
-            require_promotion_evidence(&baseline, &candidate, &metrics_fail, &gate, &unbounded)
-                .is_err()
-        );
+        assert!(require_promotion_evidence(
+            &baseline,
+            &candidate,
+            &metrics_fail,
+            &gate,
+            &unbounded
+        )
+        .is_err());
         let metrics_ok = json!({
             "retest_passed": true,
             "trace_id": "t1",

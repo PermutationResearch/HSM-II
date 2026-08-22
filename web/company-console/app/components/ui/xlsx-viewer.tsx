@@ -28,7 +28,6 @@ import { Button } from "@/app/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
@@ -533,14 +532,15 @@ const WorkbookSheetTabsInner = React.memo(function WorkbookSheetTabsInner({
   const getPreviewPosition = React.useCallback(
     (sheetIndex: number) => {
       const item = itemRefs.current[sheetIndex]
-      if (!item || typeof window === "undefined") {
+      const browserWindow = globalThis.window
+      if (!item || !browserWindow) {
         return { left: 0, top: 0 }
       }
 
       const itemRect = item.getBoundingClientRect()
       const centeredLeft = itemRect.left + itemRect.width / 2 - previewWidth / 2
       const minLeft = 8
-      const maxLeft = Math.max(minLeft, window.innerWidth - previewWidth - 8)
+      const maxLeft = Math.max(minLeft, browserWindow.innerWidth - previewWidth - 8)
       const left = Math.max(minLeft, Math.min(centeredLeft, maxLeft))
       const top = Math.max(8, itemRect.top - previewHeight - previewGap)
 
@@ -687,7 +687,7 @@ const WorkbookSheetTabsInner = React.memo(function WorkbookSheetTabsInner({
           </div>
         </ScrollArea>
       </Tabs>
-      {typeof document !== "undefined" &&
+      {globalThis.document &&
       previewSheet &&
       visiblePreviewIndex !== null &&
       previewUrl
@@ -709,7 +709,7 @@ const WorkbookSheetTabsInner = React.memo(function WorkbookSheetTabsInner({
                 />
               </div>
             </div>,
-            document.body
+            globalThis.document.body
           )
         : null}
     </div>

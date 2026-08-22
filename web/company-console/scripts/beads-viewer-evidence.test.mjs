@@ -17,9 +17,9 @@ test("sidecar status exposes bv robot-next, robot-triage, and robot-plan", { ski
   assert.ok(bv, "beads_viewer dependency present");
   assert.equal(bv.installed, true);
   // All three robot surfaces the bead requires must be probed.
-  assert.equal(typeof bv.robot_next_available, "boolean");
-  assert.equal(typeof bv.robot_triage_available, "boolean");
-  assert.equal(typeof bv.robot_plan_available, "boolean");
+  assert.ok([true, false].includes(bv.robot_next_available));
+  assert.ok([true, false].includes(bv.robot_triage_available));
+  assert.ok([true, false].includes(bv.robot_plan_available));
   if (bv.robot_plan_available) {
     assert.ok(Array.isArray(bv.robot_plan?.plan?.tracks), "robot-plan yields execution tracks");
   }

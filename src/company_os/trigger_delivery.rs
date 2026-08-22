@@ -5,7 +5,7 @@
 //! `filter_spec.webhook_secret` — required for unauthenticated webhook ingress (header `X-Company-OS-Trigger-Secret`).
 
 use axum::{
-    extract::{Path, State},
+    extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
     Json, Router,
@@ -19,17 +19,22 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::next_task_display_number_tx;
-use super::work_package_governance::{redact_secret_text, redact_text, redact_value};
+use super::work_package_governance::{
+    redact_secret_text, redact_text, redact_value, with_governance,
+};
 use super::{no_db, verify_company};
 
-#[derive(Clone, Debug)]
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct TriggerDeliveryContext {
     pub event_payload: Option<Value>,
     /// When true, skip interval gating (manual/webhook).
     pub force: bool,
+    /// Set by the authenticated manual route so the task insert and its
+    /// governance receipt share one transaction. Scheduler/webhook callers
+    /// leave these unset and retain their existing system delivery event.
+    pub authenticated_actor: Option<String>,
+    pub governance: Option<Value>,
 }
-
 
 #[derive(Clone, Debug)]
 pub struct TriggerDeliveryOutcome {
@@ -313,6 +318,45 @@ pub(crate) async fn deliver_subscription(
 
     match insert_res {
         Ok(task_id) => {
+            if let (Some(actor), Some(governance)) =
+                (ctx.authenticated_actor.as_deref(), ctx.governance.as_ref())
+            {
+                let receipt = sqlx::query(
+                    r#"INSERT INTO governance_events
+                       (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+                       VALUES ($1, $2, 'trigger_subscription_delivered', 'trigger_subscription', $3, $4, 'info', 'system')"#,
+                )
+                .bind(sub.company_id)
+                .bind(actor)
+                .bind(sub.id.to_string())
+                .bind(SqlxJson(with_governance(
+                    json!({
+                        "task_id": task_id,
+                        "title": title,
+                        "trigger_kind": sub.trigger_kind,
+                    }),
+                    governance,
+                )))
+                .execute(&mut *tx)
+                .await;
+                if let Err(error) = receipt {
+                    let msg = error.to_string();
+                    let _ = tx.rollback().await;
+                    log_delivery(
+                        pool,
+                        sub.company_id,
+                        sub.id,
+                        "error",
+                        json!({ "error": msg, "code": "trigger_receipt_failed" }),
+                    )
+                    .await;
+                    return TriggerDeliveryOutcome {
+                        outcome: "error".into(),
+                        detail: json!({ "error": msg, "code": "trigger_receipt_failed" }),
+                        task_id: None,
+                    };
+                }
+            }
             if let Err(e) = tx.commit().await {
                 let msg = e.to_string();
                 log_delivery(
@@ -343,14 +387,16 @@ pub(crate) async fn deliver_subscription(
                 "trigger_kind": sub.trigger_kind,
             });
             log_delivery(pool, sub.company_id, sub.id, "success", detail.clone()).await;
-            emit_governance_trigger(
-                pool,
-                sub.company_id,
-                sub.id,
-                "trigger_delivered",
-                json!({ "task_id": task_id, "title": title }),
-            )
-            .await;
+            if ctx.authenticated_actor.is_none() {
+                emit_governance_trigger(
+                    pool,
+                    sub.company_id,
+                    sub.id,
+                    "trigger_delivered",
+                    json!({ "task_id": task_id, "title": title }),
+                )
+                .await;
+            }
             tracing::info!(
                 target: "hsm_trigger_delivery",
                 subscription_id = %sub.id,
@@ -407,22 +453,6 @@ pub(crate) async fn deliver_subscription(
     }
 }
 
-pub async fn deliver_subscription_by_id(
-    pool: &PgPool,
-    company_id: Uuid,
-    subscription_id: Uuid,
-    ctx: TriggerDeliveryContext,
-) -> Result<TriggerDeliveryOutcome, sqlx::Error> {
-    let Some(sub) = load_subscription(pool, company_id, subscription_id).await? else {
-        return Ok(TriggerDeliveryOutcome {
-            outcome: "skipped".into(),
-            detail: json!({ "reason": "subscription_not_found" }),
-            task_id: None,
-        });
-    };
-    Ok(deliver_subscription(pool, &sub, ctx).await)
-}
-
 pub async fn trigger_subscription_tick(pool: &PgPool) -> Result<(), sqlx::Error> {
     let subs = sqlx::query_as::<_, TriggerSubRow>(
         r#"SELECT id, company_id, trigger_kind, action_type, action_payload, filter_spec,
@@ -457,31 +487,88 @@ struct ManualDeliverBody {
     event: Option<Value>,
 }
 
+/// The manual trigger handler releases the central guard before entering the
+/// delivery code. This short admission transaction preserves the canonical
+/// company serialization and rechecks the principal; the delivery transaction
+/// then owns its task/idempotency writes without holding a pooled connection
+/// across any follow-up logging.
+async fn admit_manual_trigger_delivery(
+    st: &ConsoleState,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
+    company_id: Uuid,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    admission.require_company(company_id)?;
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        admission.company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    let result = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        headers,
+        admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
+    Ok(result)
+}
+
 async fn post_manual_trigger_deliver(
     State(st): State<ConsoleState>,
     Path((company_id, subscription_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ManualDeliverBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let result = deliver_subscription_by_id(
+    let (actor, governance) =
+        admit_manual_trigger_delivery(&st, &headers, &admission, company_id).await?;
+    let Some(subscription) = load_subscription(pool, company_id, subscription_id)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?
+    else {
+        return Ok(Json(json!({
+            "outcome": "skipped",
+            "detail": {"reason":"subscription_not_found"},
+            "task_id": null,
+        })));
+    };
+    let result = deliver_subscription(
         pool,
-        company_id,
-        subscription_id,
+        &subscription,
         TriggerDeliveryContext {
             event_payload: body.event,
             force: true,
+            authenticated_actor: Some(actor),
+            governance: Some(governance),
         },
     )
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    .await;
     Ok(Json(json!({
         "outcome": result.outcome,
         "detail": result.detail,
@@ -558,6 +645,7 @@ async fn post_webhook_trigger_deliver(
         TriggerDeliveryContext {
             event_payload,
             force: true,
+            ..Default::default()
         },
     )
     .await;

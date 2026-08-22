@@ -4,6 +4,7 @@ import test from 'node:test'
 import {
   acquireSyncProcessLock,
   beadsEpochSourceRevision,
+  canonicalGateSummary,
   canonicalBeadsSnapshotDigest,
   planFullSnapshotProjection,
   projectionCapabilityRefs,
@@ -29,6 +30,25 @@ test('only explicitly labelled Beads opt into unattended Company OS execution', 
   assert.equal(ordinary.some((entry) => entry.kind === 'mode' && entry.ref === 'unattended'), false)
   assert.equal(unattended.some((entry) => entry.kind === 'mode' && entry.ref === 'unattended'), true)
   assert.equal(unattended.some((entry) => entry.kind === 'ticket' && entry.ref === 'hsm-proof'), true)
+})
+
+test('projection evidence exposes the canonical claim-eligibility gate fields', () => {
+  assert.deepEqual(canonicalGateSummary([]), {
+    status: 'not_recorded',
+    all_required_passed: true,
+    critical: 0,
+    passed: 0,
+    failed: 0,
+    total: 0,
+  })
+  assert.deepEqual(canonicalGateSummary([{ passed: true }, { passed: false }]), {
+    status: 'failing',
+    all_required_passed: false,
+    critical: 1,
+    passed: 1,
+    failed: 1,
+    total: 2,
+  })
 })
 
 test('projection script anchors runtime paths to its repository, not the caller cwd', () => {
@@ -229,6 +249,35 @@ test('stable Beads epoch retries mixed readiness and gates then returns one pers
   )
 })
 
+test('proof-scoped epoch excludes every issue, readiness row, priority, and gate outside its unique label', async () => {
+  const gateReads = []
+  const scoped = await readStableBeadsEpoch({
+    projectionScopeLabel: 'mcp-five-loop-proof-scope-abc123',
+    readFullSnapshot: async () => ({ issues: [
+      { id: 'proof-bead', labels: ['company-os-auto', 'mcp-five-loop-proof-scope-abc123'] },
+      { id: 'unrelated-bead', labels: ['company-os-auto'] },
+    ] }),
+    readReadyIssues: async () => ({ issues: [
+      { id: 'proof-bead' },
+      { id: 'unrelated-bead' },
+    ] }),
+    readPriorities: async () => ({ items: [
+      { issue_id: 'proof-bead', score: 10 },
+      { issue_id: 'unrelated-bead', score: 99 },
+    ] }),
+    readGates: async (issue) => {
+      gateReads.push(issue.id)
+      return { results: [{ passed: issue.id === 'proof-bead' }] }
+    },
+  })
+
+  assert.deepEqual(scoped.snapshot.issues.map((issue) => issue.id), ['proof-bead'])
+  assert.deepEqual(scoped.readyIssues.map((issue) => issue.id), ['proof-bead'])
+  assert.deepEqual(scoped.priorities.map((entry) => entry.issue_id), ['proof-bead'])
+  assert.deepEqual(Object.keys(scoped.gatesByIssue), ['proof-bead'])
+  assert.deepEqual([...new Set(gateReads)], ['proof-bead'])
+})
+
 test('stable Beads epoch fails closed when every observation changes', async () => {
   let revision = 0
   await assert.rejects(
@@ -287,6 +336,28 @@ test('projection is an idempotent no-op when task state already matches', () => 
 
   assert.deepEqual(plan.updates, [])
   assert.deepEqual(plan.deferred, [])
+})
+
+test('a governed in-progress Bead keeps its single execution projection runnable', () => {
+  const snapshot = {
+    scope: 'all',
+    complete: true,
+    issues: [{ id: 'bead-1', status: 'in_progress', updated_at: '2026-07-30T12:00:00Z' }],
+  }
+  const reopen = planFullSnapshotProjection(input({
+    snapshot,
+    tasks: [{ id: 'task-1', state: 'blocked' }],
+  }))
+  assert.deepEqual(reopen.updates.map((entry) => [entry.fromState, entry.toState]), [
+    ['blocked', 'open'],
+  ])
+
+  const running = planFullSnapshotProjection(input({
+    snapshot,
+    tasks: [{ id: 'task-1', state: 'in_progress' }],
+  }))
+  assert.deepEqual(running.updates, [])
+  assert.equal(running.observations[0].desiredExecutionState, 'in_progress')
 })
 
 test('projection preserves every linked task for one Bead and its exact canonical status', () => {

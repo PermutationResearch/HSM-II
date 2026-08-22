@@ -1,5 +1,30 @@
 // ─── Request / session (parity with services/claude-harness/src/types.ts layout) ───
 
+export type HostModelBindingSource =
+  | 'codex_host'
+  | 'claude_host'
+  | 'zeron_selected'
+  | 'company_adopted_fallback';
+
+export type HostModelFallbackPolicy = 'deny' | 'company_adopted';
+
+/** Immutable host authority captured once for this AgentChat run. */
+export interface HostModelBinding {
+  readonly schema: 'hsm.company_os.host_model_binding.v1';
+  readonly provider: string;
+  /** Historical requested model identity; for host selections it equals effective_model. */
+  readonly model: string;
+  readonly effective_model: string;
+  readonly source: HostModelBindingSource;
+  readonly attestation: {
+    readonly authority: string;
+    readonly reference: string;
+  };
+  readonly fallback_policy: HostModelFallbackPolicy;
+  readonly fallback_reason?: string;
+  readonly requested_model?: string | null;
+}
+
 /** Operator note — matches `AgentChatRequestBody` in `agent-chat-stream-server.ts`. */
 export type StigNote = { at: string; actor: string; text: string };
 
@@ -23,6 +48,8 @@ export interface AgentChatRunRequest {
   role?: string;
   /** When true, matches meta-harness `forceWorkerDispatch` (worker telemetry in NDJSON). */
   force_worker_dispatch?: boolean;
+  /** Required host-selected authority; unattended callers must send an adopted fallback. */
+  host_model_binding: HostModelBinding;
   /** Stream abort timeout (default from `HSM_AGENT_CHAT_HARNESS_TIMEOUT_MS`). */
   timeout_ms?: number;
 }
@@ -57,6 +84,22 @@ export type ConsoleRuntimeEvent = {
 export type ConsoleRuntimeRawEvent = {
   type: 'runtime_raw';
   text: string;
+};
+
+export type ConsoleUsageEvent = {
+  type: 'usage';
+  provider?: string;
+  model?: string;
+  requested_model?: string | null;
+  effective_model?: string;
+  model_source?: string;
+  fallback_reason?: string;
+  host_model_binding?: HostModelBinding;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+  cost_usd?: number | null;
+  [k: string]: unknown;
 };
 
 export type ConsoleStreamEvent = {
@@ -108,6 +151,7 @@ export type ConsoleNdjsonLine =
   | ConsolePhaseEvent
   | ConsoleRuntimeEvent
   | ConsoleRuntimeRawEvent
+  | ConsoleUsageEvent
   | ConsoleStreamEvent
   | ConsoleDoneEvent
   | ConsoleFinalAnswerEvent
@@ -150,6 +194,8 @@ export interface AgentChatSessionRecord {
   company_id: string;
   task_id: string;
   persona: string;
+  /** Exact immutable authority sent to the Console; never recomputed on replay. */
+  host_model_binding: HostModelBinding;
   updated_at: string;
   /** Wall-clock duration of the streaming fetch in milliseconds. */
   elapsed_ms: number;
@@ -158,6 +204,24 @@ export interface AgentChatSessionRecord {
   fetch_error?: string;
   /** Derived turn metrics — populated after stream ends. */
   summary?: AgentChatTurnSummary;
+  /** Receipt projection kept with the harness session for replay/accounting. */
+  run_receipt?: AgentChatRunReceipt;
+}
+
+export interface AgentChatRunReceipt {
+  readonly schema: 'hsm.company_os.agent_chat_run_receipt.v1';
+  readonly host_model_binding: HostModelBinding;
+  readonly provider: string;
+  readonly requested_model: string | null;
+  readonly effective_model: string;
+  readonly source: HostModelBindingSource;
+  readonly fallback_reason: string | null;
+  readonly usage: {
+    readonly prompt_tokens: number | null;
+    readonly completion_tokens: number | null;
+    readonly total_tokens: number | null;
+  };
+  readonly cost_usd: number | null;
 }
 
 /** @alias AgentChatSessionRecord — claude-harness names this shape "session history". */

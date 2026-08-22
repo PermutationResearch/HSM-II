@@ -126,7 +126,7 @@ async fn create_contributor(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -158,6 +158,22 @@ async fn create_contributor(
         };
         (status, Json(json!({ "error": msg })))
     })?;
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "dead_star_contributor_created",
+        "dead_star_contributor",
+        &row.id.to_string(),
+        json!({
+            "schema": "company_os.dead_star_contributor_created.v1",
+            "contributor_name": name,
+            "royalty_rate_bps": rate,
+        }),
+        &governance,
+    )
+    .await?;
 
     tx.commit().await.map_err(|error| {
         (
@@ -242,7 +258,7 @@ async fn patch_contributor(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -283,6 +299,20 @@ async fn patch_contributor(
             Json(json!({ "error": "contributor not found" })),
         ));
     };
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "dead_star_contributor_updated",
+        "dead_star_contributor",
+        &row.id.to_string(),
+        json!({
+            "schema": "company_os.dead_star_contributor_updated.v1",
+            "status": row.status,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -332,7 +362,7 @@ async fn review_with_contributor(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -418,6 +448,24 @@ async fn review_with_contributor(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "dead_star_review_recorded",
+        "dead_star_royalty_event",
+        &event_id.to_string(),
+        json!({
+            "schema": "company_os.dead_star_review_recorded.v1",
+            "contributor_id": contributor.id,
+            "task_id": body.task_id,
+            "verdict": &verdict.verdict,
+            "score": verdict.score,
+        }),
+        &governance,
+    )
+    .await?;
 
     tx.commit().await.map_err(|error| {
         (
@@ -551,7 +599,7 @@ async fn accrue_royalty(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -579,6 +627,24 @@ async fn accrue_royalty(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "dead_star_royalty_accrued",
+        "dead_star_royalty_event",
+        &event_id.to_string(),
+        json!({
+            "schema": "company_os.dead_star_royalty_accrued.v1",
+            "contributor_id": contrib_id,
+            "task_id": body.task_id,
+            "amount_usd": body.amount_usd,
+            "event_kind": &kind,
+        }),
+        &governance,
+    )
+    .await?;
 
     tx.commit().await.map_err(|error| {
         (
@@ -698,6 +764,7 @@ struct SettleBody {
 async fn settle_event(
     State(st): State<ConsoleState>,
     Path(event_id): Path<Uuid>,
+    headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<SettleBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -705,6 +772,10 @@ async fn settle_event(
         return Err(no_db());
     };
 
+    // Resolve the tenant without retaining a row lock, then repeat the authoritative
+    // company binding inside the canonical handler-owned transaction below. This keeps
+    // the required lock order (company authority before mutable rows) for a route whose
+    // path carries only the global event id.
     let company_id: Uuid =
         sqlx::query_scalar("SELECT company_id FROM dead_star_royalty_events WHERE id=$1")
             .bind(event_id)
@@ -723,6 +794,31 @@ async fn settle_event(
                 )
             })?;
     admission.require_company(company_id)?;
+
+    let mut tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let settlement_meta = if body.settlement_meta.is_null() {
+        json!({})
+    } else {
+        body.settlement_meta
+    };
     let updated = sqlx::query_scalar::<_, Uuid>(
         r#"UPDATE dead_star_royalty_events
            SET settlement_status = 'settled',
@@ -732,13 +828,9 @@ async fn settle_event(
            RETURNING id"#,
     )
     .bind(event_id)
-    .bind(if body.settlement_meta.is_null() {
-        json!({})
-    } else {
-        body.settlement_meta
-    })
+    .bind(&settlement_meta)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -753,6 +845,28 @@ async fn settle_event(
             Json(json!({ "error": "event not found or already settled" })),
         ));
     }
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "dead_star_royalty_event_settled",
+        "dead_star_royalty_event",
+        &event_id.to_string(),
+        json!({
+            "schema": "company_os.dead_star_royalty_event_settled.v1",
+            "settlement_meta": &settlement_meta,
+        }),
+        &governance,
+    )
+    .await?;
+
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
 
     Ok(Json(json!({ "ok": true })))
 }

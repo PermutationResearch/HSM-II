@@ -84,6 +84,31 @@ pub(crate) async fn seed_selection_test_author(
     .fetch_one(&mut *tx)
     .await
     .expect("load selection test token");
+    let grantor_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_agents(company_id,name,role,status)
+           VALUES($1,'selection-validation-root','owner','active')
+           ON CONFLICT(company_id,name) DO UPDATE SET role='owner',status='active'
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("seed selection validation grantor");
+    sqlx::query(
+        r#"INSERT INTO company_delegations(
+               company_id,grantor,grantee,action_scope,expires_at,
+               grantor_kind,grantor_id,grantee_kind,grantee_id
+           ) VALUES($1,'selection-validation-root','selection-test-author',$2,
+                    now()+interval '1 hour','company_agent',$3,'company_agent',$4)
+           ON CONFLICT DO NOTHING"#,
+    )
+    .bind(company_id)
+    .bind(SCOPE_VALIDATION)
+    .bind(grantor_id)
+    .bind(principal_id)
+    .execute(&mut *tx)
+    .await
+    .expect("grant selection validation scope");
     tx.commit()
         .await
         .expect("commit selection test author seed");

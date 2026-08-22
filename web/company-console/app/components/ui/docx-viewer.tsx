@@ -20,6 +20,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react"
 
 import { cn } from "@/app/lib/utils"
+import { isStringValue } from "@/app/lib/json-value"
 import { Button } from "@/app/components/ui/button"
 import {
   DocumentViewerThumbnailSidebar,
@@ -128,9 +129,7 @@ async function downloadDocxFile({
 }
 
 function getNextZoomScale(currentZoomScale: number, direction: 1 | -1) {
-  const currentIndex = ZOOM_OPTIONS.indexOf(
-    currentZoomScale as (typeof ZOOM_OPTIONS)[number]
-  )
+  const currentIndex = ZOOM_OPTIONS.findIndex((value) => value === currentZoomScale)
   let fallbackIndex = -1
 
   if (direction > 0) {
@@ -203,7 +202,7 @@ function useControllableDarkMode({
 
 function isDocxPaddingWarning(args: unknown[]) {
   return (
-    typeof args[0] === "string" &&
+    isStringValue(args[0]) &&
     args[0].includes(DOCX_PADDING_WARNING_TEXT) &&
     args.some((arg) => String(arg).includes("padding"))
   )

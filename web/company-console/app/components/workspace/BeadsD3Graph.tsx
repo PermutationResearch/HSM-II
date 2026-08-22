@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import * as d3 from "d3";
+import { isBooleanValue, isNumberValue, isStringValue } from "@/app/lib/json-value";
 
 export type BeadsD3Node = {
   id: string;
@@ -41,32 +42,32 @@ type SimEdge = d3.SimulationLinkDatum<SimNode> & {
 
 function attrString(node: BeadsD3Node, key: string): string | undefined {
   const value = node.attributes?.[key];
-  if (typeof value === "string" && value.trim()) return value.trim();
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  if (typeof value === "boolean") return String(value);
+  if (isStringValue(value) && value.trim()) return value.trim();
+  if (isNumberValue(value) && Number.isFinite(value)) return String(value);
+  if (isBooleanValue(value)) return String(value);
   return undefined;
 }
 
 function attrNumber(node: BeadsD3Node, key: string): number {
   const value = node.attributes?.[key];
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim()) {
+  if (isNumberValue(value) && Number.isFinite(value)) return value;
+  if (isStringValue(value) && value.trim()) {
     const parsed = Number(value);
     if (Number.isFinite(parsed)) return parsed;
   }
   return 0;
 }
 
-function nodeStatusColor(status?: unknown): string {
-  const value = String(status ?? "").toLowerCase();
+function nodeStatusColor(status?: string): string {
+  const value = status?.toLowerCase() ?? "";
   if (value.includes("blocked")) return "#f59e0b";
   if (value.includes("progress")) return "#38bdf8";
   if (value.includes("closed") || value.includes("done")) return "#94a3b8";
   return "#10b981";
 }
 
-function relationColor(relation?: unknown): string {
-  const value = String(relation ?? "").toLowerCase();
+function relationColor(relation?: string): string {
+  const value = relation?.toLowerCase() ?? "";
   if (value.includes("block")) return "#f59e0b";
   if (value.includes("depend")) return "#38bdf8";
   if (value.includes("parent") || value.includes("child")) return "#a78bfa";
@@ -81,6 +82,11 @@ function roleStroke(node: BeadsD3Node): string {
   if (role === "authority") return "#a78bfa";
   if (role === "keystone") return "#10b981";
   return nodeStatusColor(attrString(node, "status"));
+}
+
+function endpointCoordinate(endpoint: string | SimNode, axis: "x" | "y", fallback: number): number {
+  if (isStringValue(endpoint)) return fallback;
+  return endpoint[axis] ?? fallback;
 }
 
 export function BeadsD3Graph({
@@ -258,25 +264,25 @@ export function BeadsD3Graph({
     const refreshFocus = () => {
       const focus = hoveredRef.current ?? selectedRef.current;
       const neighbors = new Set(simEdges.filter((edge) => {
-        const source = typeof edge.source === "string" ? edge.source : edge.source.id;
-        const target = typeof edge.target === "string" ? edge.target : edge.target.id;
+        const source = isStringValue(edge.source) ? edge.source : edge.source.id;
+        const target = isStringValue(edge.target) ? edge.target : edge.target.id;
         return source === focus || target === focus;
       }).flatMap((edge) => [
-        typeof edge.source === "string" ? edge.source : edge.source.id,
-        typeof edge.target === "string" ? edge.target : edge.target.id,
+        isStringValue(edge.source) ? edge.source : edge.source.id,
+        isStringValue(edge.target) ? edge.target : edge.target.id,
       ]));
 
       node.attr("opacity", (nodeDatum) => !focus || neighbors.has(nodeDatum.id) ? 1 : 0.35);
       link.attr("stroke-opacity", (edge) => {
         if (!focus) return 0.42;
-        const source = typeof edge.source === "string" ? edge.source : edge.source.id;
-        const target = typeof edge.target === "string" ? edge.target : edge.target.id;
+        const source = isStringValue(edge.source) ? edge.source : edge.source.id;
+        const target = isStringValue(edge.target) ? edge.target : edge.target.id;
         return source === focus || target === focus ? 0.66 : 0.12;
       });
       edgeLabel.attr("opacity", (edge) => {
         if (!focus) return 0.68;
-        const source = typeof edge.source === "string" ? edge.source : edge.source.id;
-        const target = typeof edge.target === "string" ? edge.target : edge.target.id;
+        const source = isStringValue(edge.source) ? edge.source : edge.source.id;
+        const target = isStringValue(edge.target) ? edge.target : edge.target.id;
         return source === focus || target === focus ? 0.86 : 0.12;
       });
     };
@@ -291,13 +297,13 @@ export function BeadsD3Graph({
 
     simulation.on("tick", () => {
       link
-        .attr("x1", (edge) => (edge.source as SimNode).x ?? width / 2)
-        .attr("y1", (edge) => (edge.source as SimNode).y ?? height / 2)
-        .attr("x2", (edge) => (edge.target as SimNode).x ?? width / 2)
-        .attr("y2", (edge) => (edge.target as SimNode).y ?? height / 2);
+        .attr("x1", (edge) => endpointCoordinate(edge.source, "x", width / 2))
+        .attr("y1", (edge) => endpointCoordinate(edge.source, "y", height / 2))
+        .attr("x2", (edge) => endpointCoordinate(edge.target, "x", width / 2))
+        .attr("y2", (edge) => endpointCoordinate(edge.target, "y", height / 2));
       edgeLabel
-        .attr("x", (edge) => (((edge.source as SimNode).x ?? width / 2) + ((edge.target as SimNode).x ?? width / 2)) / 2)
-        .attr("y", (edge) => (((edge.source as SimNode).y ?? height / 2) + ((edge.target as SimNode).y ?? height / 2)) / 2);
+        .attr("x", (edge) => (endpointCoordinate(edge.source, "x", width / 2) + endpointCoordinate(edge.target, "x", width / 2)) / 2)
+        .attr("y", (edge) => (endpointCoordinate(edge.source, "y", height / 2) + endpointCoordinate(edge.target, "y", height / 2)) / 2);
       node.attr("transform", (nodeDatum) => `translate(${nodeDatum.x ?? width / 2},${nodeDatum.y ?? height / 2})`);
       refreshFocus();
     });
@@ -318,8 +324,8 @@ export function BeadsD3Graph({
     });
     svg.selectAll<SVGLineElement, SimEdge>("line").attr("stroke-opacity", (edge) => {
       if (!focus) return 0.42;
-      const source = typeof edge.source === "string" ? edge.source : edge.source.id;
-      const target = typeof edge.target === "string" ? edge.target : edge.target.id;
+      const source = isStringValue(edge.source) ? edge.source : edge.source.id;
+      const target = isStringValue(edge.target) ? edge.target : edge.target.id;
       return source === focus || target === focus ? 0.66 : 0.12;
     });
   }, [focusedIds, hoveredNodeId, selectedNodeId]);

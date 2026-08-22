@@ -179,6 +179,11 @@ Deeper references:
 - Trace-to-skill promotion: `docs/company-os/trace-to-skill-promotion-contract.md`
 - Eval pack scoring and promotion gates: `docs/company-os/eval-pack-and-scoring-contract.md`
 
+When a tool is broken, a command is flaky, or an approach reaches a dead end,
+record it immediately with the `papercut` tool. If that tool is unavailable,
+run `tools/omp-extensions/bin/papercut "what failed"`. Never include secrets or
+credentials. OMP stores the append-only log at `~/.omp/agent/papercuts.md`.
+
 ## Agent OS Program
 
 Portable file pack for the principal-architect protocol:
@@ -208,12 +213,10 @@ brew install pkgconf zstd
 
 Use these defaults for Company OS engineering work.
 
-### Runtime Consolidation Freeze
+### Runtime Consolidation (freeze lifted 2026-07-22)
 
-- Canonical program: `docs/plans/2026-07-22-runtime-consolidation-canonical-cutover.md`; Beads epic `hsm-th1`.
-- Until foundation gate `hsm-th1.3` closes, any major new execution mode, provider protocol, language binding, alternate agent loop, protocol server, or structured-runtime promotion must have a `runtime-expansion` Bead that depends on `hsm-th1.3`.
-- Crash recovery, sandboxing, validation, security fixes, defect repairs, tests, observability, documentation, and consolidation are exempt and may continue.
-- Follow `br` dependency readiness and `bv` triage. Do not bypass the freeze through priority, chat instructions, or advisory Flywheel scoring.
+- The freeze ended when foundation gate `hsm-th1.3` closed on 2026-07-22 (minimal hsm-agent-core kernel frozen and approved). New execution modes, protocols, and bindings no longer need a blocking dependency on it.
+- The cutover program is still open: canonical plan `docs/plans/2026-07-22-runtime-consolidation-canonical-cutover.md`, Beads epic `hsm-th1` (remaining children: `hsm-th1.8` Gate 7 cutover, `hsm-th1.9`). Label major runtime-expansion work `runtime-expansion` so it stays visible to the program, and follow `br` dependency readiness and `bv` triage as usual.
 
 ### Shared Working Tree
 

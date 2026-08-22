@@ -3,6 +3,14 @@
  */
 
 import { companyOsUrl } from "@/app/lib/company-api-url";
+import {
+  isBooleanValue,
+  isNumberValue,
+  isRecordValue,
+  isStringValue,
+  type JsonObject,
+  type JsonValue,
+} from "@/app/lib/json-value";
 import type { HsmMemoryArtifact } from "@/app/lib/hsm-api-types";
 
 export type NotebookSource = {
@@ -31,22 +39,83 @@ function pickExcerpt(text: string, max = 280): string {
   return `${t.slice(0, max - 1)}…`;
 }
 
-function artifactTitle(a: HsmMemoryArtifact): string {
-  return (a.title || a.source_uri || a.storage_uri || a.id).trim();
-}
-
-function apiErr(j: Record<string, unknown>, fallback: string): string {
+function apiErr(j: JsonObject, fallback: string): string {
   const e = j.error;
-  return typeof e === "string" && e.trim() ? e : fallback;
+  return isStringValue(e) && e.trim() ? e : fallback;
 }
 
-async function readJson(r: Response): Promise<Record<string, unknown>> {
+async function readJson(r: Response): Promise<JsonObject> {
   try {
-    const j = await r.json();
-    return j && typeof j === "object" && !Array.isArray(j) ? (j as Record<string, unknown>) : {};
+    const j: JsonValue = await r.json();
+    return isRecordValue(j) ? j : {};
   } catch {
     return {};
   }
+}
+
+const EXTRACTION_STATUSES: ReadonlySet<string> = new Set([
+  "queued",
+  "extracting",
+  "chunked",
+  "summarized",
+  "indexed",
+  "retry_waiting",
+  "failed",
+  "dead_letter",
+]);
+
+function isExtractionStatus(value: JsonValue | undefined): value is HsmMemoryArtifact["extraction_status"] {
+  return isStringValue(value) && EXTRACTION_STATUSES.has(value);
+}
+
+function optionalString(value: JsonValue | undefined): string | null {
+  return isStringValue(value) ? value : null;
+}
+
+function parseArtifact(value: JsonValue): HsmMemoryArtifact | null {
+  if (!isRecordValue(value)) return null;
+  if (
+    !isStringValue(value.id) ||
+    !isStringValue(value.company_id) ||
+    !isStringValue(value.media_type) ||
+    !isStringValue(value.source_type) ||
+    !isExtractionStatus(value.extraction_status) ||
+    !isNumberValue(value.retry_count) ||
+    !isBooleanValue(value.contains_pii) ||
+    !isStringValue(value.created_at) ||
+    !isStringValue(value.updated_at)
+  ) {
+    return null;
+  }
+  const metadata = isRecordValue(value.metadata) ? value.metadata : undefined;
+  return {
+    id: value.id,
+    company_id: value.company_id,
+    memory_id: optionalString(value.memory_id),
+    media_type: value.media_type,
+    source_type: value.source_type,
+    source_uri: optionalString(value.source_uri),
+    storage_uri: optionalString(value.storage_uri),
+    title: optionalString(value.title),
+    checksum: optionalString(value.checksum),
+    size_bytes: isNumberValue(value.size_bytes) ? value.size_bytes : null,
+    extraction_status: value.extraction_status,
+    extraction_provider: optionalString(value.extraction_provider),
+    retry_count: value.retry_count,
+    last_error: optionalString(value.last_error),
+    document_date: optionalString(value.document_date),
+    event_date: optionalString(value.event_date),
+    valid_from: optionalString(value.valid_from),
+    valid_to: optionalString(value.valid_to),
+    entity_type: optionalString(value.entity_type),
+    entity_id: optionalString(value.entity_id),
+    contains_pii: value.contains_pii,
+    redacted_text: optionalString(value.redacted_text),
+    extracted_text: optionalString(value.extracted_text),
+    metadata,
+    created_at: value.created_at,
+    updated_at: value.updated_at,
+  };
 }
 
 /** All ingested artifacts in the company notebook (newest first). */
@@ -59,7 +128,11 @@ export async function fetchNotebookArtifactCatalog(
   );
   const j = await readJson(r);
   if (!r.ok) throw new Error(apiErr(j, `artifacts ${r.status}`));
-  const rows = Array.isArray(j.artifacts) ? (j.artifacts as HsmMemoryArtifact[]) : [];
+  const rows = Array.isArray(j.artifacts)
+    ? j.artifacts
+        .map(parseArtifact)
+        .filter((artifact): artifact is HsmMemoryArtifact => artifact !== null)
+    : [];
   return rows.sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
 
@@ -94,20 +167,20 @@ export async function fetchNotebookSourcesForQuery(
   const sources: NotebookSource[] = [];
   let idx = 0;
   for (const m of matches) {
-    if (!m || typeof m !== "object") continue;
-    const row = m as Record<string, unknown>;
-    const id = typeof row.id === "string" ? row.id : `match-${idx}`;
+    if (!isRecordValue(m)) continue;
+    const row = m;
+    const id = isStringValue(row.id) ? row.id : `match-${idx}`;
     const chunks = Array.isArray(row.supporting_chunks) ? row.supporting_chunks : [];
-    const first = chunks[0] as Record<string, unknown> | undefined;
-    const text = typeof first?.text === "string" ? first.text : "";
+    const first = isRecordValue(chunks[0]) ? chunks[0] : null;
+    const text = isStringValue(first?.text) ? first.text : "";
     const label =
-      typeof first?.source_label === "string"
+      isStringValue(first?.source_label)
         ? first.source_label
-        : typeof first?.modality === "string"
+        : isStringValue(first?.modality)
           ? first.modality
           : null;
     const matchedVia = Array.isArray(row.matched_via)
-      ? row.matched_via.filter((x): x is string => typeof x === "string")
+      ? row.matched_via.filter(isStringValue)
       : undefined;
     if (!text.trim()) continue;
     idx += 1;

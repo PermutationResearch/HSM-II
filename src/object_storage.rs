@@ -126,6 +126,21 @@ fn company_level_key(
     )
 }
 
+fn spill_object_key(cfg: &S3Config, company_id: Uuid, locator: &str) -> String {
+    let prefix = cfg.key_prefix.trim().trim_matches('/');
+    let safe_locator: String = locator
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{prefix}/company/{company_id}/agent-tool-result-spill/{safe_locator}.txt")
+}
+
 #[cfg(feature = "s3-object-storage")]
 async fn put_bytes_at_key(key: &str, body: &[u8]) -> Result<BlobPutResult, String> {
     let cfg = load_s3_config()?;
@@ -208,6 +223,89 @@ pub async fn delete_object(_bucket_name: &str, _key: &str) -> Result<(), String>
     Err("S3 object storage support is not compiled; enable s3-object-storage".to_string())
 }
 
+/// Read one object from the configured S3-compatible store.
+///
+/// The caller supplies the indexed bucket and key rather than allowing the
+/// request to select an arbitrary object. `max_bytes` is a memory-safety
+/// backstop; callers must still verify the returned length and digest against
+/// the tenant-scoped Postgres index before exposing bytes to a principal.
+#[cfg(feature = "s3-object-storage")]
+pub async fn get_object(bucket_name: &str, key: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let cfg = load_s3_config()?;
+    let region = s3::Region::Custom {
+        region: cfg.region.clone(),
+        endpoint: cfg.endpoint.clone(),
+    };
+    let credentials = s3::creds::Credentials::new(
+        Some(&cfg.access_key),
+        Some(&cfg.secret_key),
+        None,
+        None,
+        None,
+    )
+    .map_err(|e| format!("s3 credentials: {e}"))?;
+    let mut bucket =
+        s3::Bucket::new(bucket_name, region, credentials).map_err(|e| format!("s3 bucket: {e}"))?;
+    if cfg.force_path_style {
+        bucket = bucket.with_path_style();
+    }
+    // Use an inclusive byte range rather than an unrestricted GET. A HEAD
+    // followed by GET only checks the limit after the client has already
+    // received the body, and a concurrent overwrite can invalidate the HEAD
+    // result. The caller still verifies the indexed length and digest after
+    // this bounded read, so a changed object cannot be exposed as valid.
+    if max_bytes == 0 {
+        let (head, head_status) = bucket
+            .head_object(key)
+            .await
+            .map_err(|e| format!("s3 head_object: {e}"))?;
+        if head_status == 404 {
+            return Err(format!(
+                "s3 head_object: object not found ({bucket_name}/{key})"
+            ));
+        }
+        if !(200..300).contains(&head_status) {
+            return Err(format!("s3 head_object status {head_status}"));
+        }
+        if head.content_length != Some(0) {
+            return Err(format!(
+                "s3 zero-byte read requires an empty object, got {:?}",
+                head.content_length
+            ));
+        }
+        return Ok(Vec::new());
+    }
+    let response = bucket
+        .get_object_range(key, 0, Some((max_bytes - 1) as u64))
+        .await
+        .map_err(|e| format!("s3 get_object_range: {e}"))?;
+    let status = response.status_code();
+    if status == 404 {
+        return Err(format!(
+            "s3 get_object_range: object not found ({bucket_name}/{key})"
+        ));
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("s3 get_object_range status {status}"));
+    }
+    if response.as_slice().len() > max_bytes {
+        return Err(format!(
+            "s3 get_object exceeded read limit: {} > {max_bytes} bytes",
+            response.as_slice().len()
+        ));
+    }
+    Ok(response.to_vec())
+}
+
+#[cfg(not(feature = "s3-object-storage"))]
+pub async fn get_object(
+    _bucket_name: &str,
+    _key: &str,
+    _max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    Err("S3 object storage support is not compiled; enable s3-object-storage".to_string())
+}
+
 /// Task-scoped JSON blob (agent-chat turns, per-task traces).
 pub async fn put_json_blob(
     company_id: Uuid,
@@ -233,6 +331,19 @@ pub async fn put_company_blob(
     put_bytes_at_key(&key, body).await
 }
 
+/// Deterministic object-store write for a governed agent tool-result spill.
+/// The caller records the returned pointer in `company_blob_artifacts` and a
+/// governance receipt in the same tenant transaction after this succeeds.
+pub async fn put_spill_blob(
+    company_id: Uuid,
+    locator: &str,
+    body: &[u8],
+) -> Result<BlobPutResult, String> {
+    let cfg = load_s3_config()?;
+    let key = spill_object_key(&cfg, company_id, locator);
+    put_bytes_at_key(&key, body).await
+}
+
 #[derive(Debug, Deserialize)]
 pub struct BlobStoreRequest {
     pub company_id: uuid::Uuid,
@@ -245,6 +356,8 @@ pub struct BlobStoreRequest {
     #[serde(default)]
     pub label: Option<String>,
     pub body: String,
+    #[serde(default)]
+    pub body_base64: Option<String>,
     #[serde(default)]
     pub content_type: Option<String>,
     #[serde(default)]

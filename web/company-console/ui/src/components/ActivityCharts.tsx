@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { HsmTask } from "../hooks/useHsmCompanyDashboard";
 
 const DAY_BUCKET_COUNT = 14;
+const PRIORITY_LEVELS = [0, 1, 2, 3] as const;
 
 type LegendItem = {
   color: string;
@@ -241,7 +242,7 @@ export function PriorityChart({
 }) {
   const pri = [0, 0, 0, 0];
   for (const t of tasks) {
-    const p = typeof t.priority === "number" ? Math.min(3, Math.max(0, t.priority)) : 1;
+    const p = Math.min(3, Math.max(0, t.priority ?? 1));
     pri[p] += 1;
   }
   const values = pri;
@@ -251,7 +252,12 @@ export function PriorityChart({
         values={values}
         colors={["#D71921", "#D4A843", "#999999", "#4A9E5C"]}
         onSegmentClick={
-          onPriorityClick ? (i) => onPriorityClick(i as 0 | 1 | 2 | 3) : undefined
+          onPriorityClick
+            ? (i) => {
+                const level = PRIORITY_LEVELS[i];
+                if (level !== undefined) onPriorityClick(level);
+              }
+            : undefined
         }
         segmentTitles={["Priority 0", "Priority 1", "Priority 2", "Priority 3"].map(
           (label, i) => `${label}: ${pri[i]} tasks`

@@ -7,6 +7,8 @@ import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { capabilityRefsFromTask } from "@/app/components/TaskListPanel";
+import { WorkflowAuthoringPreview } from "@/app/components/workspace/WorkflowAuthoringPreview";
+import { WorkflowDefinitionCatalog } from "@/app/components/workspace/WorkflowDefinitionCatalog";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import type { HsmTaskRow } from "@/app/lib/hsm-api-types";
 import { buildIssueSpecFromPlan, buildIssueTitleFromPlan, isDoneTask, isPlanTask } from "@/app/lib/workspace-issue";
@@ -31,7 +33,7 @@ type WorkflowTask = HsmTaskRow & {
   nextLabel: string;
 };
 
-const STAGE_CHIPS: Record<WorkflowKind, StageInfo[]> = {
+const STAGE_CHIPS = {
   explore_plan_build: [
     { label: "Explore", tone: "violet" },
     { label: "Plan", tone: "sky" },
@@ -43,7 +45,7 @@ const STAGE_CHIPS: Record<WorkflowKind, StageInfo[]> = {
     { label: "Plan", tone: "sky" },
     { label: "Build", tone: "emerald" },
   ],
-};
+} satisfies Record<WorkflowKind, StageInfo[]>;
 
 const FILTER_OPTIONS = [
   { value: "active", label: "Active" },
@@ -327,7 +329,8 @@ function SummaryCard({ label, value, hint }: { label: string; value: number; hin
 }
 
 export default function WorkflowsPage() {
-  const { apiBase, companyId } = useWorkspace();
+  const { apiBase, companyId, companies } = useWorkspace();
+  const companySlug = companies.find((company) => company.id === companyId)?.slug;
   const { data: tasksRaw = [], isLoading, refetch } = useCompanyTasks(apiBase, companyId);
   const [filter, setFilter] = useState<FilterValue>("active");
 
@@ -392,6 +395,9 @@ export default function WorkflowsPage() {
   if (!companyId) {
     return <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">No company selected.</div>;
   }
+  if (!companySlug) {
+    return <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">Company scope is unavailable; workflow links are paused.</div>;
+  }
 
   return (
     <div className="space-y-6">
@@ -418,6 +424,10 @@ export default function WorkflowsPage() {
           ))}
         </div>
       </div>
+
+      <WorkflowAuthoringPreview apiBase={apiBase} companyId={companyId} />
+
+      <WorkflowDefinitionCatalog apiBase={apiBase} companyId={companyId} companySlug={companySlug} />
 
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         <SummaryCard label="Needs attention" value={counts.needsAttention} hint="Blocked or waiting on a person." />

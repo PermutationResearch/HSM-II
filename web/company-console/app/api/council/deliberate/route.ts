@@ -17,6 +17,7 @@
 import { NextRequest } from "next/server";
 import { readCompanyRuntimeChatBackend } from "@/app/lib/agent-chat-server";
 import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
+import { isNumberValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 import { asObject } from "@/app/lib/runtime-contract";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 
@@ -37,21 +38,43 @@ interface RequestBody {
   rounds?: number;
 }
 
-function parseBody(raw: unknown): RequestBody | null {
+function parseCouncilAgent(raw: JsonValue): CouncilAgent | null {
+  const agent = asObject(raw);
+  if (!agent || !isStringValue(agent.name)) return null;
+  const name = agent.name.trim();
+  if (!name) return null;
+  const optionalText = (value: JsonValue): string | null | undefined => {
+    if (value === null) return null;
+    if (!isStringValue(value)) return undefined;
+    return value.trim() || null;
+  };
+  return {
+    name,
+    role: optionalText(agent.role),
+    title: optionalText(agent.title),
+    capabilities: optionalText(agent.capabilities),
+  };
+}
+
+function parseBody(raw: JsonValue): RequestBody | null {
   const o = asObject(raw);
   if (!o) return null;
-  const companyId = typeof o.company_id === "string" ? o.company_id.trim() : "";
-  const query = typeof o.query === "string" ? o.query.trim() : "";
+  const companyId = isStringValue(o.company_id) ? o.company_id.trim() : "";
+  const query = isStringValue(o.query) ? o.query.trim() : "";
   if (!companyId || !query) return null;
-  const agents = Array.isArray(o.agents) ? (o.agents as CouncilAgent[]).filter((a) => a?.name) : [];
+  const agents = Array.isArray(o.agents)
+    ? o.agents
+        .map(parseCouncilAgent)
+        .filter((agent): agent is CouncilAgent => agent !== null)
+    : [];
   if (agents.length === 0) return null;
   return {
     company_id: companyId,
     query,
-    context: typeof o.context === "string" ? o.context.trim() || null : null,
-    prior_context: typeof o.prior_context === "string" ? o.prior_context.trim() || null : null,
+    context: isStringValue(o.context) ? o.context.trim() || null : null,
+    prior_context: isStringValue(o.prior_context) ? o.prior_context.trim() || null : null,
     agents,
-    rounds: typeof o.rounds === "number" ? Math.min(Math.max(1, o.rounds), 3) : 1,
+    rounds: isNumberValue(o.rounds) ? Math.min(Math.max(1, o.rounds), 3) : 1,
   };
 }
 
@@ -61,7 +84,7 @@ async function streamAgentTurn(
   userMessage: string,
   agentName: string,
   companyId: string,
-  writeLine: (obj: Record<string, unknown>) => Promise<void>,
+  writeLine: (obj: JsonObject) => Promise<void>,
 ): Promise<string> {
   const backend = readCompanyRuntimeChatBackend(companyId);
   const res = await companyOsServerFetch(`${backend.baseUrl}/chat/completions`, {
@@ -100,19 +123,20 @@ async function streamAgentTurn(
     for (const line of lines) {
       const trimmed = line.replace(/^data:\s*/, "").trim();
       if (!trimmed || trimmed === "[DONE]") continue;
-      let evObj: Record<string, unknown> | null;
+      let evObj: JsonObject | null;
       try {
-        evObj = asObject(JSON.parse(trimmed) as unknown);
+        const parsed: JsonValue = JSON.parse(trimmed);
+        evObj = asObject(parsed);
       } catch {
         continue;
       }
       const runtimeError = asObject(evObj?.error);
-      if (typeof runtimeError?.message === "string" && runtimeError.message.trim()) {
+      if (isStringValue(runtimeError?.message) && runtimeError.message.trim()) {
         throw new Error(runtimeError.message.trim());
       }
       const choices = Array.isArray(evObj?.choices) ? evObj.choices : [];
       const delta = asObject(asObject(choices[0])?.delta);
-      const token = typeof delta?.content === "string" ? delta.content : "";
+      const token = isStringValue(delta?.content) ? delta.content : "";
       if (token) {
         full += token;
         await writeLine({ type: "token", agent: agentName, delta: token });
@@ -132,14 +156,14 @@ export async function POST(req: NextRequest) {
   if (!verifyOperatorToken(req)) {
     return unauthorizedResponse("ndjson");
   }
-  const raw = await req.json().catch(() => null);
+  const raw: JsonValue = await req.json().catch(() => null);
   const body = parseBody(raw);
 
   const encoder = new TextEncoder();
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const writer = writable.getWriter();
 
-  const writeLine = async (obj: Record<string, unknown>) => {
+  const writeLine = async (obj: JsonObject) => {
     await writer.write(encoder.encode(`${JSON.stringify(obj)}\n`));
   };
 

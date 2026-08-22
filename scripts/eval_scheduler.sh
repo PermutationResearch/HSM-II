@@ -124,7 +124,7 @@ PY
 }
 
 record_run() {
-    local cid="$1" log_file="$2" started="$3" pack_file="$4"
+    local cid="$1" log_file="$2" started="$3" pack_file="$4" dataset_hash="$5"
     local candidate summary_file sver thr sql
     candidate="$(grep -oE 'Evaluating candidate: [^ ]+' "${log_file}" 2>/dev/null | tail -1 | sed 's/.*: //')"
     if [[ -z "${candidate}" ]]; then
@@ -138,9 +138,9 @@ record_run() {
     fi
     sver="$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo unknown)"
     thr="${HSM_EVAL_PASS_THRESHOLD:-0.75}"
-    sql="$("${PYTHON}" - "${cid}" "${candidate}" "${sver}" "${thr}" "${started}" "${summary_file}" <<'PY'
+    sql="$("${PYTHON}" - "${cid}" "${candidate}" "${sver}" "${thr}" "${started}" "${summary_file}" "${dataset_hash}" <<'PY'
 import json, sys
-cid, candidate, sver, thr, started, path = sys.argv[1:7]
+cid, candidate, sver, thr, started, path, dataset_hash = sys.argv[1:8]
 s = json.load(open(path))
 def num(x):
     try: return float(x)
@@ -151,13 +151,17 @@ thrf = float(thr)
 passed = mean is not None and mean >= thrf
 lit = lambda v: "NULL" if v is None else repr(v)
 summ = json.dumps(s).replace("'", "''")
+# Dataset pin captured at pack-export time (see company_eval_dataset_content_hash).
+# Strict hex-64 validation: anything else (psql failure, empty) records NULL.
+dh = dataset_hash.strip().lower()
+dhlit = f"'{dh}'" if len(dh) == 64 and all(c in "0123456789abcdef" for c in dh) else "NULL"
 print(
     "INSERT INTO company_eval_runs "
     "(company_id,candidate,scorer_version,n_tasks,mean_score,finalize_rate,"
-    "error_rate,pass_threshold,passed,summary,started_at,finished_at) VALUES ("
+    "error_rate,pass_threshold,passed,summary,started_at,finished_at,dataset_content_hash) VALUES ("
     f"'{cid}','{candidate}','{sver}',{n},{lit(mean)},{lit(fin)},{lit(err)},"
     f"{thrf},{str(passed).upper()}::bool,'{summ}'::jsonb,"
-    f"NULLIF('{started}','')::timestamptz,now());"
+    f"NULLIF('{started}','')::timestamptz,now(),{dhlit});"
 )
 PY
 )"
@@ -217,6 +221,10 @@ for cid in "${COMPANIES[@]}"; do
         rc_any=1
         continue
     fi
+    # Pin the dataset content the run is about to score against, captured NOW
+    # (run start) so a mid-run pack edit is visible as drift against this pin.
+    # Best-effort: an empty hash records NULL, never fails the run.
+    dataset_hash="$(psql "${DBURL}" -tAc "SELECT company_eval_dataset_content_hash('${cid}');" 2>/dev/null | tr -d '[:space:]')"
     # Validate the fetched pack and report task count.
     if ! ntasks="$("${PYTHON}" - "${pack_file}" <<'PY'
 import json, sys
@@ -249,7 +257,7 @@ PY
         echo "[scheduler] ${cid} — finished OK"
     fi
     # Record the run regardless of pass/fail (a failing run is still history).
-    record_run "${cid}" "${log_file}" "${run_started}" "${pack_file}"
+    record_run "${cid}" "${log_file}" "${run_started}" "${pack_file}" "${dataset_hash}"
 done
 
 echo "[scheduler] done"

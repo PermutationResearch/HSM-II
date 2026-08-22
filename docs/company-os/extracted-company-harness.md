@@ -12,7 +12,7 @@ Codex / Claude Code **shape** without requiring their CLIs:
 |--------|----------------|
 | Thin operator chat | Next `agent-chat` (routing, memory, skills) |
 | Extracted harness | `services/claude-harness` **`POST /run`** with **`driver=company`** |
-| Agent loop | `hsm_console` **`execute-worker`** → `rlm_repl` or `native_hermes` |
+| Agent loop | `hsm_console` **`execute-worker`** → `rlm_repl` or `hsm_native_worker` |
 | Model | Whatever the gateway serves — **Ollama**, **OpenRouter**, etc. (`HSM_AGENT_CHAT_MODEL`) |
 | Telemetry | **`CompletionEvent`** NDJSON (same contract as Claude Code harness) |
 

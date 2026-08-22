@@ -1,0 +1,841 @@
+<title>HSM-II Company OS — Investor Brief</title>
+
+<script>
+document.documentElement.classList.add('js');
+// Standalone file has no <head> of its own; without this, phones lay the deck
+// out at 980px and scale it down.
+if (!document.querySelector('meta[name="viewport"]')) {
+  var vp = document.createElement('meta');
+  vp.name = 'viewport';
+  vp.content = 'width=device-width, initial-scale=1, viewport-fit=cover';
+  document.head.appendChild(vp);
+}
+</script>
+
+<style>
+/* ─────────────────────────────────────────────────────────────
+   HSM-II COMPANY OS — INVESTOR BRIEF
+   Visual direction: mission-control at night / audit ledger by day.
+   Display face is monospace on purpose — this is an operating
+   system, and the OS's native typeface is the one it prints in.
+   ───────────────────────────────────────────────────────────── */
+
+:root {
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, "Cascadia Mono", "Roboto Mono", Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+
+  --t-hero: clamp(2.05rem, 6.4vw, 5.6rem);
+  --t-xl:   clamp(1.75rem, 4.1vw, 3.4rem);
+  --t-lg:   clamp(1.3rem, 2.3vw, 2rem);
+  --t-md:   clamp(1rem, 1.35vw, 1.28rem);
+  --t-sm:   clamp(.9rem, 1.05vw, 1.02rem);
+  --t-xs:   .72rem;
+
+  --gut: clamp(1.4rem, 5.6vw, 6.5rem);
+  --col: 82rem;
+
+  /* control room (default + dark) */
+  --ground:      #0A0D13;
+  --ground-2:    #10141C;
+  --panel:       #141A25;
+  --rule:        #253044;
+  --rule-soft:   #19202D;
+  --text:        #E9EBF1;
+  --text-2:      #98A0B2;
+  --text-3:      #5F6980;
+  --accent:      #FFA426;
+  --accent-wash: rgba(255, 164, 38, .11);
+  --on-accent:   #0A0D13;
+  --pass:        #55BC93;
+  --fail:        #E06B58;
+  --graticule:   rgba(148, 163, 194, .045);
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --ground:      #EDEFF3;
+    --ground-2:    #F6F7F9;
+    --panel:       #FFFFFF;
+    --rule:        #C6CEDA;
+    --rule-soft:   #DCE1E9;
+    --text:        #0A0D13;
+    --text-2:      #4C5567;
+    --text-3:      #7C8698;
+    --accent:      #A85A00;
+    --accent-wash: rgba(168, 90, 0, .07);
+    --on-accent:   #FFFFFF;
+    --pass:        #1C7A55;
+    --fail:        #AE3627;
+    --graticule:   rgba(28, 40, 62, .05);
+  }
+}
+
+:root[data-theme="light"] {
+  --ground:      #EDEFF3;
+  --ground-2:    #F6F7F9;
+  --panel:       #FFFFFF;
+  --rule:        #C6CEDA;
+  --rule-soft:   #DCE1E9;
+  --text:        #0A0D13;
+  --text-2:      #4C5567;
+  --text-3:      #7C8698;
+  --accent:      #A85A00;
+  --accent-wash: rgba(168, 90, 0, .07);
+  --on-accent:   #FFFFFF;
+  --pass:        #1C7A55;
+  --fail:        #AE3627;
+  --graticule:   rgba(28, 40, 62, .05);
+}
+
+:root[data-theme="dark"] {
+  --ground:      #0A0D13;
+  --ground-2:    #10141C;
+  --panel:       #141A25;
+  --rule:        #253044;
+  --rule-soft:   #19202D;
+  --text:        #E9EBF1;
+  --text-2:      #98A0B2;
+  --text-3:      #5F6980;
+  --accent:      #FFA426;
+  --accent-wash: rgba(255, 164, 38, .11);
+  --on-accent:   #0A0D13;
+  --pass:        #55BC93;
+  --fail:        #E06B58;
+  --graticule:   rgba(148, 163, 194, .045);
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+
+body {
+  background: var(--ground);
+  color: var(--text);
+  font-family: var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ── deck shell ───────────────────────────────────────────── */
+
+.deck {
+  position: fixed;
+  inset: 0;
+  overflow-y: scroll;
+  overflow-x: hidden;
+  scroll-snap-type: y mandatory;
+  overscroll-behavior: contain;
+  background-image:
+    linear-gradient(var(--graticule) 1px, transparent 1px),
+    linear-gradient(90deg, var(--graticule) 1px, transparent 1px);
+  background-size: 88px 88px, 88px 88px;
+}
+
+.slide {
+  position: relative;
+  min-height: 100svh;
+  scroll-snap-align: start;
+  display: grid;
+  align-content: center;
+  padding: clamp(4.5rem, 11vh, 7.5rem) var(--gut) clamp(4rem, 9vh, 6rem);
+  border-bottom: 1px solid var(--rule-soft);
+}
+
+.slide > .frame {
+  width: 100%;
+  max-width: var(--col);
+  display: grid;
+  gap: clamp(1.1rem, 2.2vh, 1.9rem);
+}
+
+/* registration marks — print/ledger vernacular */
+.slide::before,
+.slide::after {
+  content: "";
+  position: absolute;
+  width: 14px; height: 14px;
+  border: 1px solid var(--accent);
+  opacity: .5;
+  pointer-events: none;
+}
+.slide::before { top: clamp(1.6rem, 4vh, 2.6rem); left: calc(var(--gut) - 1.5rem); border-right: 0; border-bottom: 0; }
+.slide::after  { bottom: clamp(1.6rem, 4vh, 2.6rem); right: calc(var(--gut) - 1.5rem); border-left: 0; border-top: 0; }
+
+/* Phones can't hold a dense slide at readable type, so the deck stops behaving
+   like a deck and behaves like a document: no snapping, slides grow to fit. */
+@media (max-width: 760px) {
+  .deck { scroll-snap-type: none; }
+  .slide { min-height: auto; padding-top: 5rem; padding-bottom: 3.2rem; }
+  .slide:first-of-type { min-height: 100svh; }
+  .slide::before, .slide::after { display: none; }
+  br.wide { display: none; }  /* hand-set line breaks only help the wide layout */
+}
+
+/* short viewports: buy back vertical room so a slide still fits one screen */
+@media (max-height: 800px) {
+  .slide { padding-top: clamp(3.4rem, 9vh, 5rem); padding-bottom: clamp(2.8rem, 7vh, 4rem); }
+  .slide > .frame { gap: clamp(.75rem, 1.7vh, 1.35rem); }
+}
+
+/* ── HUD ──────────────────────────────────────────────────── */
+
+.hud {
+  position: fixed;
+  z-index: 10;
+  font-family: var(--mono);
+  font-size: var(--t-xs);
+  letter-spacing: .16em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  pointer-events: none;
+}
+.hud-mark { top: clamp(1.3rem, 3.4vh, 2.2rem); left: var(--gut); }
+.hud-mark b { color: var(--text-2); font-weight: 600; }
+.hud-mark i { color: var(--accent); font-style: normal; }
+.hud-idx  { top: clamp(1.3rem, 3.4vh, 2.2rem); right: var(--gut); font-variant-numeric: tabular-nums; }
+.hud-idx u { color: var(--accent); text-decoration: none; }
+
+.rail {
+  position: fixed;
+  left: 0; bottom: 0;
+  height: 2px; width: 100%;
+  background: var(--rule-soft);
+  z-index: 11;
+}
+.rail-fill {
+  height: 100%; width: 0;
+  background: var(--accent);
+  transition: width .25s ease-out;
+}
+
+.hint {
+  position: fixed;
+  bottom: clamp(1.1rem, 3vh, 1.9rem);
+  left: var(--gut);
+  z-index: 10;
+  font-family: var(--mono);
+  font-size: var(--t-xs);
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  transition: opacity .5s ease;
+}
+.hint kbd {
+  font: inherit;
+  border: 1px solid var(--rule);
+  padding: .12em .45em;
+  color: var(--text-2);
+}
+.hint.gone { opacity: 0; }
+
+@media (max-width: 700px) {
+  .hud-mark span.long { display: none; }
+  .hint { display: none; }
+}
+
+/* ── type ─────────────────────────────────────────────────── */
+
+.eyebrow {
+  font-family: var(--mono);
+  font-size: var(--t-xs);
+  letter-spacing: .22em;
+  text-transform: uppercase;
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  gap: .8rem;
+}
+.eyebrow::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--rule);
+  max-width: 8rem;
+}
+
+h1 {
+  font-family: var(--mono);
+  font-size: var(--t-hero);
+  line-height: .99;
+  letter-spacing: -.035em;
+  font-weight: 600;
+  margin: 0;
+  text-wrap: balance;
+}
+h2 {
+  font-family: var(--mono);
+  font-size: var(--t-xl);
+  line-height: 1.06;
+  letter-spacing: -.028em;
+  font-weight: 600;
+  margin: 0;
+  max-width: 24ch;
+  text-wrap: balance;
+}
+h2.wide { max-width: 32ch; }
+
+.lede {
+  font-size: var(--t-lg);
+  line-height: 1.42;
+  color: var(--text-2);
+  max-width: 46ch;
+  margin: 0;
+  font-weight: 380;
+}
+p.body {
+  font-size: var(--t-md);
+  line-height: 1.62;
+  color: var(--text-2);
+  max-width: 62ch;
+  margin: 0;
+}
+.kicker {
+  font-family: var(--mono);
+  font-size: var(--t-sm);
+  line-height: 1.55;
+  color: var(--text);
+  max-width: 60ch;
+  margin: 0;
+  padding-left: 1rem;
+  border-left: 2px solid var(--accent);
+}
+strong { color: var(--text); font-weight: 600; }
+em { font-style: normal; color: var(--accent); }
+code {
+  font-family: var(--mono);
+  font-size: .88em;
+  color: var(--text);
+  background: var(--accent-wash);
+  padding: .1em .38em;
+  border-radius: 2px;
+}
+
+/* ── components ───────────────────────────────────────────── */
+
+.cols {
+  display: grid;
+  gap: clamp(1.2rem, 3vw, 2.6rem);
+  grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
+  margin-top: .6rem;
+}
+.cols.two { grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); }
+
+.cell { display: grid; gap: .55rem; align-content: start; border-top: 1px solid var(--rule); padding-top: .95rem; }
+.cell h3 {
+  font-family: var(--mono);
+  font-size: var(--t-sm);
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  font-weight: 600;
+  margin: 0;
+  color: var(--text);
+}
+.cell p { margin: 0; font-size: var(--t-sm); line-height: 1.58; color: var(--text-2); }
+.cell .tag {
+  font-family: var(--mono);
+  font-size: var(--t-xs);
+  letter-spacing: .18em;
+  color: var(--accent);
+}
+
+.stats {
+  display: grid;
+  margin-top: .35rem;
+  gap: 0 clamp(1.2rem, 3vw, 2.6rem);
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+}
+.stat { border-top: 1px solid var(--rule); padding: 1rem 0 1.15rem; display: grid; gap: .3rem; }
+.stat b {
+  font-family: var(--mono);
+  font-size: clamp(1.6rem, 3.1vw, 2.7rem);
+  letter-spacing: -.04em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--text);
+}
+.stat b.hi { color: var(--accent); }
+.stat span {
+  font-family: var(--mono);
+  font-size: var(--t-xs);
+  letter-spacing: .16em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+
+ul.list { list-style: none; margin: 0; padding: 0; display: grid; gap: .1rem; max-width: 96ch; }
+/* Marker sits in a fixed gutter, absolutely placed: a grid cell here would both
+   swallow inline <strong> as its own track and size the gutter per-row. */
+ul.list li {
+  position: relative;
+  padding: .72rem 0 .72rem 5.25rem;
+  border-top: 1px solid var(--rule-soft);
+  font-size: var(--t-sm);
+  line-height: 1.55;
+  color: var(--text-2);
+}
+ul.list li::before {
+  content: attr(data-k);
+  position: absolute;
+  left: 0;
+  top: .82rem;
+  font-family: var(--mono);
+  font-size: var(--t-xs);
+  letter-spacing: .14em;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 560px) {
+  ul.list li { padding: 1.95rem 0 .8rem; }
+  ul.list li::before { top: .72rem; }
+}
+
+.note {
+  font-family: var(--mono);
+  font-size: var(--t-xs);
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  line-height: 1.7;
+  margin: 0;
+}
+
+.pillrow { display: flex; flex-wrap: wrap; gap: .5rem; }
+.pill {
+  font-family: var(--mono);
+  font-size: var(--t-xs);
+  letter-spacing: .13em;
+  text-transform: uppercase;
+  color: var(--text-2);
+  border: 1px solid var(--rule);
+  padding: .42em .8em;
+  border-radius: 2px;
+}
+.pill.on { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+
+.quote {
+  font-family: var(--mono);
+  font-size: clamp(1.5rem, 3.6vw, 3rem);
+  line-height: 1.14;
+  letter-spacing: -.03em;
+  font-weight: 500;
+  margin: 0;
+  max-width: 26ch;
+  text-wrap: balance;
+}
+.quote em { color: var(--accent); }
+
+/* ── loop diagram ─────────────────────────────────────────── */
+
+.diagram { width: 100%; overflow-x: auto; padding-bottom: .4rem; }
+.diagram svg { display: block; width: 100%; min-width: 40rem; height: auto; }
+.node-box { fill: var(--panel); stroke: var(--rule); stroke-width: 1; }
+.node-box.gate { stroke: var(--accent); }
+.node-label {
+  font-family: var(--mono);
+  font-size: 15px;
+  letter-spacing: .13em;
+  font-weight: 600;
+  fill: var(--text);
+}
+.node-sub { font-family: var(--mono); font-size: 10.5px; letter-spacing: .1em; fill: var(--text-3); }
+.wire { fill: none; stroke: var(--rule); stroke-width: 1; }
+.wire.repair { stroke: var(--fail); stroke-dasharray: 4 4; }
+.wire-label { font-family: var(--mono); font-size: 10.5px; letter-spacing: .16em; fill: var(--fail); }
+.flow-dot.main { fill: var(--accent); }
+.flow-dot.repair { fill: var(--fail); }
+
+/* ── reveal ───────────────────────────────────────────────── */
+
+.js .reveal {
+  opacity: 0;
+  transform: translateY(15px);
+  transition: opacity .62s cubic-bezier(.22,.68,.2,1), transform .62s cubic-bezier(.22,.68,.2,1);
+}
+.js .slide.is-live .reveal { opacity: 1; transform: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .js .reveal { opacity: 1; transform: none; transition: none; }
+  .flow-dot { display: none; }
+  .rail-fill { transition: none; }
+}
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+</style>
+
+<div class="hud hud-mark"><b>HSM&#8209;II</b> <i>/</i> COMPANY OS <span class="long"><i>/</i> INVESTOR BRIEF</span></div>
+<div class="hud hud-idx"><u id="idx">01</u> / 15</div>
+<div class="rail"><div class="rail-fill" id="railFill"></div></div>
+<div class="hint" id="hint"><kbd>&darr;</kbd> <kbd>space</kbd> to advance</div>
+
+<main class="deck" id="deck" tabindex="-1">
+
+  <!-- 01 ─────────────────────────────────────────────────── -->
+  <section class="slide">
+    <div class="frame">
+      <p class="eyebrow reveal">Permutation Research &middot; August 2026</p>
+      <h1 class="reveal">AI can answer. <br class="wide">It still can&rsquo;t be <br class="wide">held accountable.</h1>
+      <p class="lede reveal">HSM&#8209;II <strong>Company OS</strong> is the governed operating layer that turns agent output into work a company can own, verify, and reuse.</p>
+      <div class="pillrow reveal" style="margin-top:.5rem">
+        <span class="pill on">Rust</span>
+        <span class="pill">Postgres control plane</span>
+        <span class="pill">Local&#8209;first</span>
+        <span class="pill">Model&#8209;agnostic</span>
+        <span class="pill">MIT core</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 02 ─────────────────────────────────────────────────── -->
+  <section class="slide">
+    <div class="frame">
+      <p class="eyebrow reveal">First principles</p>
+      <h2 class="wide reveal">A company doesn&rsquo;t run on answers. It runs on work that has an owner, a gate, a budget, and a memory.</h2>
+      <p class="body reveal">Strip any functioning company down to its mechanics and you find four invariants. Every unit of work is owned by a named person. Nothing consequential ships without a second pair of eyes. Spend is bounded <em>before</em> it is spent. And what was learned last quarter is available to whoever needs it this quarter.</p>
+      <p class="kicker reveal">Effectively every agent framework shipped in the last three years satisfies zero of the four. They optimize the middle of the loop &mdash; the reasoning &mdash; and leave the parts that make work legitimate to a human with a spreadsheet.</p>
+    </div>
+  </section>
+
+  <!-- 03 ─────────────────────────────────────────────────── -->
+  <section class="slide">
+    <div class="frame">
+      <p class="eyebrow reveal">The gap</p>
+      <h2 class="reveal">Three things that break the moment the run ends.</h2>
+      <div class="cols reveal">
+        <div class="cell">
+          <span class="tag">01</span>
+          <h3>Nothing is owned</h3>
+          <p>The transcript ends. There is no task, no DRI, no due date, no dependency. The work exists only in a log nobody reads twice, and the follow&#8209;up is somebody&rsquo;s good intentions.</p>
+        </div>
+        <div class="cell">
+          <span class="tag">02</span>
+          <h3>Nothing is verified</h3>
+          <p>The agent grades its own homework. Self&#8209;review is the single most reliable way for wrong agent output to reach production while looking finished.</p>
+        </div>
+        <div class="cell">
+          <span class="tag">03</span>
+          <h3>Nothing is remembered</h3>
+          <p>The tenth run costs exactly what the first one did. There is no compounding, only repetition &mdash; billed per token, every time.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 04 ─────────────────────────────────────────────────── -->
+  <section class="slide">
+    <div class="frame">
+      <p class="eyebrow reveal">The thesis</p>
+      <p class="quote reveal">An answer becomes <em>work</em> the moment a different party can verify it &mdash; and the company can still see why, a year later.</p>
+      <p class="body reveal" style="margin-top:.8rem">Every design decision in HSM&#8209;II is downstream of that one sentence. Not a better prompt. Not a bigger context window. A control plane that makes verification and provenance structural rather than optional.</p>
+    </div>
+  </section>
+
+  <!-- 05 ─────────────────────────────────────────────────── -->
+  <section class="slide">
+    <div class="frame">
+      <p class="eyebrow reveal">The product</p>
+      <h2 class="wide reveal">One loop. Five phases. Every unit of work runs it.</h2>
+
+      <div class="diagram reveal" role="img" aria-label="The five-phase operating loop: Signal, Frame, Execute, Gate, Compound, with a Repair branch returning from Gate to Frame.">
+        <svg viewBox="0 0 1200 268" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <path id="mainPath" d="M 8 98 H 1192" />
+            <path id="repairPath" d="M 848 132 V 196 Q 848 212 832 212 H 368 Q 352 212 352 196 V 132" />
+            <filter id="lamp" x="-140%" y="-140%" width="380%" height="380%">
+              <feGaussianBlur stdDeviation="5" result="b" />
+              <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+            </filter>
+          </defs>
+
+          <path class="wire" d="M 188 98 H 268 M 436 98 H 516 M 684 98 H 764 M 932 98 H 1012" />
+          <use href="#repairPath" class="wire repair" />
+          <text class="wire-label" x="600" y="238" text-anchor="middle">REPAIR &nbsp;&middot;&nbsp; RE-ENTER WITH CONTEXT REHYDRATED FROM POSTGRES</text>
+
+          <g>
+            <rect class="node-box" x="20"   y="64" width="168" height="68" rx="2" />
+            <text class="node-label" x="104"  y="96"  text-anchor="middle">SIGNAL</text>
+            <text class="node-sub"   x="104"  y="115" text-anchor="middle">OWNER ASSIGNED</text>
+          </g>
+          <g>
+            <rect class="node-box" x="268"  y="64" width="168" height="68" rx="2" />
+            <text class="node-label" x="352"  y="96"  text-anchor="middle">FRAME</text>
+            <text class="node-sub"   x="352"  y="115" text-anchor="middle">COUNCIL CHALLENGES</text>
+          </g>
+          <g>
+            <rect class="node-box" x="516"  y="64" width="168" height="68" rx="2" />
+            <text class="node-label" x="600"  y="96"  text-anchor="middle">EXECUTE</text>
+            <text class="node-sub"   x="600"  y="115" text-anchor="middle">SPEND BOUNDED</text>
+          </g>
+          <g>
+            <rect class="node-box gate" x="764" y="64" width="168" height="68" rx="2" />
+            <text class="node-label" x="848"  y="96"  text-anchor="middle">GATE</text>
+            <text class="node-sub"   x="848"  y="115" text-anchor="middle">SEPARATE VERIFIER</text>
+          </g>
+          <g>
+            <rect class="node-box" x="1012" y="64" width="168" height="68" rx="2" />
+            <text class="node-label" x="1096" y="96"  text-anchor="middle">COMPOUND</text>
+            <text class="node-sub"   x="1096" y="115" text-anchor="middle">SKILL PROMOTED</text>
+          </g>
+
+          <circle class="flow-dot main" r="5.5" filter="url(#lamp)">
+            <animateMotion dur="7s" repeatCount="indefinite" rotate="0">
+              <mpath href="#mainPath" />
+            </animateMotion>
+          </circle>
+
+          <circle class="flow-dot repair" r="4.5" opacity="0">
+            <animateMotion dur="7s" repeatCount="indefinite"
+                           keyPoints="0;0;1;1" keyTimes="0;0.72;0.95;1" calcMode="linear">
+              <mpath href="#repairPath" />
+            </animateMotion>
+            <animate attributeName="opacity" dur="7s" repeatCount="indefinite"
+                     values="0;0;1;1;0" keyTimes="0;0.72;0.74;0.94;0.96" />
+          </circle>
+        </svg>
+      </div>
+
+      <p class="body reveal">Every phase has a <strong>hard exit condition</strong>. No owner, no exit from Signal. Over budget, no exit from Execute. Open approval, no exit from Gate. Two failures in a row escalate to a human, automatically, with the reason attached.</p>
+    </div>
+  </section>
+
+  <!-- 06 ─────────────────────────────────────────────────── -->
+  <section class="slide">
+    <div class="frame">
+      <p class="eyebrow reveal">The part everyone else skips</p>
+      <h2 class="reveal">A <em>different</em> agent has to sign.</h2>
+      <div class="cols two reveal">
+        <p class="body">The Gate is a separate verifier, not the worker&rsquo;s own review pass. It is structurally enforced on handoffs, promotions, outbound email, eval review, and self&#8209;improvement applies &mdash; the five places where a self&#8209;approving agent does real damage. Nothing closes while an approval is open.<br><br>This is unglamorous, and it is the entire difference between a demo and something a company can actually delegate to.</p>
+        <ul class="list">
+          <li data-k="GATE">Separate&#8209;verifier enforcement, in the execution path rather than in a policy doc</li>
+          <li data-k="SPEND">Hard&#8209;stop budgets checked at task checkout &mdash; the agent cannot proceed past its limit</li>
+          <li data-k="SIGN">Ed25519&#8209;signed governance events, with validity judged at record time, never by a client clock</li>
+          <li data-k="LEDGER">Append&#8209;only event ledgers enforced by Postgres triggers and grants, not by application code that can be bypassed</li>
+          <li data-k="HUMAN">Human gates that <strong>pause the run</strong> rather than warn after the money moved</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 07 ─────────────────────────────────────────────────── -->
+  <section class="slide">
+    <div class="frame">
+      <p class="eyebrow reveal">The flywheel</p>
+      <h2 class="wide reveal">The tenth time costs a fraction of the first.</h2>
+      <div class="cols reveal">
+        <div class="cell"><span class="tag">HARVEST</span><p>Successful execution traces are captured with their full evidence chain.</p></div>
+        <div class="cell"><span class="tag">DISTILL</span><p>Repeated patterns become named, versioned skills with content hashes.</p></div>
+        <div class="cell"><span class="tag">GATE</span><p>A consensus jury must pass a skill before any agent is allowed to use it.</p></div>
+        <div class="cell"><span class="tag">COMPOUND</span><p>The next agent to hit that problem loads the skill instead of reasoning from scratch.</p></div>
+      </div>
+      <p class="body reveal">Skills are hash&#8209;locked. If the content changes, the skill is treated as modified and has to pass the Gate again before it can be used. Retrieval combines embedding similarity, context relevance, and graph centrality &mdash; so a skill promoted last week is reachable by every agent in the company today.</p>
+      <p class="kicker reveal">This is the asset. Models are rented and re&#8209;rented every quarter. The operating context is <em>owned</em>, and it appreciates.</p>
+    </div>
+  </section>
+
+  <!-- 08 ─────────────────────────────────────────────────── -->
+  <section class="slide">
+    <div class="frame">
+      <p class="eyebrow reveal">What it actually is</p>
+      <h2 class="wide reveal">A Postgres control plane, not a prompt template.</h2>
+      <div class="cols reveal">
+        <div class="cell"><h3>Org &amp; ownership</h3><p>Agents with roles, DRI assignment, reporting structure, capability refs.</p></div>
+        <div class="cell"><h3>Task &amp; goal ledger</h3><p>Lifecycle&#8209;tracked work with dependencies, blockers, and evidence.</p></div>
+        <div class="cell"><h3>Budgets &amp; spend</h3><p>Per&#8209;role monthly limits, per&#8209;agent spend ledger, enforcement at checkout.</p></div>
+        <div class="cell"><h3>Governance</h3><p>Every approval, escalation, and phase failure recorded and signed.</p></div>
+        <div class="cell"><h3>Layered memory</h3><p>Hypergraph world model, company memory, append&#8209;only task trail, skills.</p></div>
+        <div class="cell"><h3>Receipts</h3><p>Run traces with context used, tool calls, policy decisions, and outcome.</p></div>
+      </div>
+      <p class="kicker reveal">Context lives in Postgres, not in a context window. An agent that loses its session re&#8209;enters with a <em>single call</em> and reconstructs its world deterministically. The answer to context decay was never a bigger window &mdash; it was durable storage queried on demand.</p>
+    </div>
+  </section>
+
+  <!-- 09 ─────────────────────────────────────────────────── -->
+  <section class="slide">
+    <div class="frame">
+      <p class="eyebrow reveal">Built, not sketched</p>
+      <h2 class="reveal">This exists today and you can read all of it.</h2>
+      <div class="stats reveal">
+        <div class="stat"><b class="hi">530,502</b><span>Lines of Rust<br>across 833 files</span></div>
+        <div class="stat"><b>3,437</b><span>Tests in the<br>Rust tree</span></div>
+        <div class="stat"><b>221</b><span>Postgres<br>migrations</span></div>
+        <div class="stat"><b>130</b><span>Governed<br>company tools</span></div>
+      </div>
+      <div class="stats reveal">
+        <div class="stat"><b>128</b><span>REST route<br>paths</span></div>
+        <div class="stat"><b>103,167</b><span>Lines of console<br>TypeScript</span></div>
+        <div class="stat"><b>58</b><span>Operator console<br>surfaces</span></div>
+        <div class="stat"><b class="hi">MIT</b><span>Open core,<br>enterprise on top</span></div>
+      </div>
+      <p class="note reveal">Counted from the repository at HEAD, 6 August 2026. Every tool call, approval, and spend event in the list above has a table behind it.</p>
+    </div>
+  </section>
+
+  <!-- 10 ─────────────────────────────────────────────────── -->
+  <section class="slide">
+    <div class="frame">
+      <p class="eyebrow reveal">The experiment</p>
+      <h2 class="wide reveal">We tested the thesis somewhere it could actually be falsified.</h2>
+      <p class="body reveal">YC&#8209;Bench drops an agent into a discrete&#8209;event business simulation and makes it run a company for a full simulated year with no human in the loop. It starts with <strong>$200,000</strong> and eight employees. Payroll escalates on every completed task. <strong>35% of clients are adversarial</strong> and inflate scope after acceptance. And the agent&rsquo;s memory is wiped <strong>every 20 turns</strong>.</p>
+      <p class="kicker reveal">That last mechanic is the whole argument. Either the operating layer carries the company across the wipe, or nothing does.</p>
+      <p class="body reveal"><strong>The setup:</strong> 18 company packs run through the identical simulation &mdash; same model, same random seeds, same engine. The single variable was the operating context loaded into the agent.</p>
+    </div>
+  </section>
+
+  <!-- 11 ─────────────────────────────────────────────────── -->
+  <section class="slide">
+    <div class="frame">
+      <p class="eyebrow reveal">The result</p>
+      <h2 class="reveal">186 runs. 18 companies. Every one profitable on average.</h2>
+      <div class="stats reveal">
+        <div class="stat"><b class="hi">18 / 18</b><span>Packs with a positive<br>average return</span></div>
+        <div class="stat"><b>$388K</b><span>Average final balance<br>on $200K start</span></div>
+        <div class="stat"><b>5.9&times;</b><span>Best single run<br>($1,189,275)</span></div>
+        <div class="stat"><b class="hi">$0.00</b><span>Total compute cost<br>across all 186 runs</span></div>
+      </div>
+      <p class="body reveal">All 186 runs used a free&#8209;tier model. Not a frontier model, not a fine&#8209;tune, not an expensive reranker. The entire benchmark is reproducible by anyone with an OpenRouter account and the command in our README.</p>
+    </div>
+  </section>
+
+  <!-- 12 ─────────────────────────────────────────────────── -->
+  <section class="slide">
+    <div class="frame">
+      <p class="eyebrow reveal">What it proves</p>
+      <h2 class="wide reveal">Best pack to worst: a $354,000 spread.</h2>
+      <p class="body reveal">Same model. Same random seeds. Same engine. The top pack averaged <strong>3.0&times;</strong>, the bottom <strong>1.3&times;</strong>. The only difference was whether the operating context carried <em>mechanical if/then rules</em> instead of philosophy &mdash; not &ldquo;be disciplined about clients,&rdquo; but &ldquo;check failure history before every acceptance; block permanently on any failure.&rdquo;</p>
+      <p class="quote reveal" style="margin-top:.6rem">The gap is not the model. <br class="wide">It&rsquo;s the <em>operating layer</em>.</p>
+      <p class="kicker reveal">Which is exactly the thing a model vendor cannot sell you &mdash; and exactly the thing that compounds inside your company instead of inside theirs.</p>
+    </div>
+  </section>
+
+  <!-- 13 ─────────────────────────────────────────────────── -->
+  <section class="slide">
+    <div class="frame">
+      <p class="eyebrow reveal">Why now &middot; who buys</p>
+      <h2 class="wide reveal">AI that answers is a tool. AI that acts is a liability &mdash; until somebody owns the consequence.</h2>
+      <div class="cols two reveal">
+        <div class="cell">
+          <h3>The buyer</h3>
+          <p>Teams that need to delegate without losing control &mdash; the ones who already tried agents, found them impressive and unaccountable, and quietly pulled them back to &ldquo;draft only.&rdquo;</p>
+          <div class="pillrow" style="margin-top:.8rem">
+            <span class="pill">Customer support</span>
+            <span class="pill">Ops</span>
+            <span class="pill">Founder chief&#8209;of&#8209;staff</span>
+            <span class="pill">Engineering triage</span>
+          </div>
+        </div>
+        <div class="cell">
+          <h3>Why it&rsquo;s defensible</h3>
+          <p>Local&#8209;first: it runs on Postgres the customer owns. Model&#8209;agnostic: Ollama, Anthropic, OpenAI, OpenRouter, or anything compatible, with automatic failover, so no provider is a single point of failure. And the value accrues to the company&rsquo;s own operating context &mdash; which is portable, inspectable, and not ours to hold hostage.</p>
+        </div>
+      </div>
+      <p class="kicker reveal">The bet: the operating layer is the durable position, because the model layer commoditizes on a quarterly cadence and the accountability layer does not.</p>
+    </div>
+  </section>
+
+  <!-- 14 ─────────────────────────────────────────────────── -->
+  <section class="slide">
+    <div class="frame">
+      <p class="eyebrow reveal">The honest slide</p>
+      <h2 class="reveal">What we have <em>not</em> proven.</h2>
+      <ul class="list reveal">
+        <li data-k="01">Only <strong>14 of 186 runs</strong> survived the full simulated year. The averages are real; the survival rate is low, and a simulation is not revenue.</li>
+        <li data-k="02">Customer proof metrics and pricing validation are <strong>not yet collected</strong>. That gap is written down in our own sales documentation, not discovered by a diligence process.</li>
+        <li data-k="03">Four subsystems are built and tested but have <strong>never been run against the real external dependency</strong> they target. We keep a ledger naming each one, with an aging clock and a hard cap on how far work can go before one real call.</li>
+        <li data-k="04">A production security and deployment review for enterprise buyers is <strong>outstanding</strong>.</li>
+      </ul>
+      <p class="kicker reveal">A system that gates its agents on evidence has to gate itself the same way. If we told you the roadmap was clean, you should discount everything on the previous thirteen slides.</p>
+    </div>
+  </section>
+
+  <!-- 15 ─────────────────────────────────────────────────── -->
+  <section class="slide">
+    <div class="frame">
+      <p class="eyebrow reveal">The ask</p>
+      <h2 class="reveal">Three things, in priority order.</h2>
+      <ul class="list reveal">
+        <li data-k="01"><strong>Five design partners</strong> &mdash; each with one workflow that currently dies in somebody&rsquo;s inbox after &ldquo;I&rsquo;ll follow up.&rdquo;</li>
+        <li data-k="02"><strong>Capital</strong> to move the loop from simulation&#8209;proven to customer&#8209;proven, and to close the four unproven arcs by name.</li>
+        <li data-k="03"><strong>Introductions</strong> to teams that already tried agents and pulled them back. They have the sharpest version of the problem and the shortest path to yes.</li>
+      </ul>
+      <p class="quote reveal" style="margin-top:.7rem;max-width:36ch">ChatGPT helps a person think. <br class="wide">Company OS helps a company <em>operate</em>.</p>
+      <p class="note reveal" style="margin-top:.4rem">HSM&#8209;II Company OS &middot; Permutation Research &middot; MIT core, enterprise on top</p>
+    </div>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  var deck = document.getElementById('deck');
+  var slides = Array.prototype.slice.call(deck.querySelectorAll('.slide'));
+  var idxEl = document.getElementById('idx');
+  var fill = document.getElementById('railFill');
+  var hint = document.getElementById('hint');
+  var current = 0;
+
+  function light(slide) {
+    if (slide.classList.contains('is-live')) return;
+    var items = slide.querySelectorAll('.reveal');
+    for (var i = 0; i < items.length; i++) {
+      items[i].style.transitionDelay = (i * 78) + 'ms';
+    }
+    slide.classList.add('is-live');
+  }
+
+  // Reveal on approach, so content is already in place by the time it lands.
+  var reveals = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) { if (e.isIntersecting) light(e.target); });
+  }, { root: deck, rootMargin: '0px 0px -12% 0px' });
+
+  // A thin band across the middle of the viewport decides which slide is
+  // "current" — unlike a visibility threshold, this still works for a slide
+  // taller than the screen, which is every dense slide on a phone.
+  var band = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (!e.isIntersecting) return;
+      current = slides.indexOf(e.target);
+      idxEl.textContent = String(current + 1).padStart(2, '0');
+      fill.style.width = ((current + 1) / slides.length * 100) + '%';
+    });
+  }, { root: deck, rootMargin: '-45% 0px -45% 0px', threshold: 0 });
+
+  slides.forEach(function (s) { reveals.observe(s); band.observe(s); });
+
+  var calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  function go(n) {
+    var target = Math.max(0, Math.min(slides.length - 1, n));
+    var top = slides[target].offsetTop;
+    // Explicit scrollTo beats scrollIntoView here: the deck is a fixed-position
+    // scroller, and we want an instant fallback if the tab can't animate.
+    if (deck.scrollTo) {
+      deck.scrollTo({ top: top, behavior: calm.matches ? 'auto' : 'smooth' });
+    } else {
+      deck.scrollTop = top;
+    }
+    if (hint) hint.classList.add('gone');
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    switch (e.key) {
+      case 'ArrowDown': case 'ArrowRight': case 'PageDown': case 'n':
+        e.preventDefault(); go(current + 1); break;
+      case ' ':
+        e.preventDefault(); go(current + (e.shiftKey ? -1 : 1)); break;
+      case 'ArrowUp': case 'ArrowLeft': case 'PageUp': case 'p':
+        e.preventDefault(); go(current - 1); break;
+      case 'Home':
+        e.preventDefault(); go(0); break;
+      case 'End':
+        e.preventDefault(); go(slides.length - 1); break;
+    }
+  });
+
+  deck.addEventListener('scroll', function () {
+    if (deck.scrollTop > 40 && hint) hint.classList.add('gone');
+  }, { passive: true });
+
+  deck.focus({ preventScroll: true });
+})();
+</script>

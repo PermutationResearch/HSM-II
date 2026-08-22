@@ -25,7 +25,7 @@ company_os_apply_base_harness_profile() {
   export HSM_LLM_PROVIDER_ORDER="${HSM_LLM_PROVIDER_ORDER:-openrouter}"
   export HSM_WORKER_ALLOW_FREE="${HSM_WORKER_ALLOW_FREE:-1}"
   export HSM_OPENROUTER_STACK="${HSM_OPENROUTER_STACK:-1}"
-  export HSM_EXECUTE_WORKER_BACKEND="${HSM_EXECUTE_WORKER_BACKEND:-native_hermes}"
+  export HSM_EXECUTE_WORKER_BACKEND="${HSM_EXECUTE_WORKER_BACKEND:-hsm_native_worker}"
   export HSM_EXECUTOR="${HSM_EXECUTOR:-0}"
   if [[ "${HSM_EXECUTE_WORKER_BACKEND}" == "rlm_repl" ]]; then
     export HSM_EXECUTOR=1
@@ -55,7 +55,7 @@ company_os_apply_ollama_eval_profile() {
   export HSM_AGENT_CHAT_MODEL="$OLLAMA_MODEL"
   export DEFAULT_LLM_MODEL="$OLLAMA_MODEL"
   export HSM_AGENT_CHAT_PROVIDER=ollama
-  export HSM_EXECUTE_WORKER_BACKEND=native_hermes
+  export HSM_EXECUTE_WORKER_BACKEND=hsm_native_worker
   export HSM_EXECUTOR=0
   export HSM_MEMORY_RERANK_BRIDGE=0
   export HSM_MEMORY_EMBED_ENABLED=0

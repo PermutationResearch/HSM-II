@@ -216,6 +216,107 @@ async fn historical_worker_dispatch_rows_are_receipted_and_never_gain_authority(
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn delayed_retry_appends_truthful_stale_cancellation_receipt(pool: sqlx::PgPool) {
+    let company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name) VALUES('worker-delayed-retry','Worker delayed retry') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let task_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'task','in_progress',1) RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let run_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO agent_runs(
+               company_id,task_id,external_system,status,started_at,meta
+           ) VALUES(
+               $1,$2,'worker-dispatch','running',now()-interval '23 hours',
+               '{"task_lifecycle_authority":"none","result_classification":"observational_nonterminal"}'::jsonb
+           ) RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let first: (i64, i64) =
+        sqlx::query_as("SELECT * FROM company_reconcile_worker_dispatch_lifecycle_authority()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(first, (1, 0));
+
+    let first_action: String = sqlx::query_scalar(
+        "SELECT reconciliation_action FROM company_agent_run_lifecycle_classification_receipts WHERE run_id=$1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(first_action, "classified_observational");
+
+    sqlx::query("UPDATE agent_runs SET started_at=now()-interval '25 hours' WHERE id=$1")
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let delayed: (i64, i64) =
+        sqlx::query_as("SELECT * FROM company_reconcile_worker_dispatch_lifecycle_authority()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(delayed, (0, 1));
+
+    let run: (String, Option<String>) =
+        sqlx::query_as("SELECT status,finished_at::text FROM agent_runs WHERE id=$1")
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(run.0, "cancelled");
+    assert!(run.1.is_some());
+
+    let actions: Vec<String> = sqlx::query_scalar(
+        r#"SELECT reconciliation_action
+           FROM company_agent_run_lifecycle_classification_receipts
+           WHERE run_id=$1
+           ORDER BY created_at,id"#,
+    )
+    .bind(run_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        actions,
+        vec![
+            "classified_observational".to_owned(),
+            "cancelled_stale_observational_without_outcome_inference".to_owned(),
+        ]
+    );
+
+    let replay: (i64, i64) =
+        sqlx::query_as("SELECT * FROM company_reconcile_worker_dispatch_lifecycle_authority()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(replay, (0, 1));
+    let receipt_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM company_agent_run_lifecycle_classification_receipts WHERE run_id=$1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(receipt_count, 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn worker_dispatch_writer_must_be_explicitly_observational(pool: sqlx::PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('worker-writer-boundary','Worker writer boundary') RETURNING id",

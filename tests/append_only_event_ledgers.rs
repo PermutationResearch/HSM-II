@@ -102,11 +102,12 @@ async fn hitl_override_records_cannot_be_rewritten_or_erased(pool: PgPool) {
     )
     .await;
 
-    let row = sqlx::query("SELECT human_override, os_decision FROM hitl_override_events WHERE id=$1")
-        .bind(event_id)
-        .fetch_one(&pool)
-        .await
-        .expect("the override survives both refused mutations");
+    let row =
+        sqlx::query("SELECT human_override, os_decision FROM hitl_override_events WHERE id=$1")
+            .bind(event_id)
+            .fetch_one(&pool)
+            .await
+            .expect("the override survives both refused mutations");
     assert_eq!(row.get::<String, _>("human_override"), "allow");
     assert_eq!(row.get::<String, _>("os_decision"), "deny");
 }
@@ -126,11 +127,12 @@ async fn run_execution_events_cannot_be_rewritten_or_erased(pool: PgPool) {
 
     // The insert trigger requires the event sequence to match the parent's
     // reserved value, so read it rather than assuming zero.
-    let next_seq = sqlx::query_scalar::<_, i64>("SELECT next_event_seq FROM agent_runs WHERE id=$1")
-        .bind(run_id)
-        .fetch_one(&pool)
-        .await
-        .expect("read the reserved sequence");
+    let next_seq =
+        sqlx::query_scalar::<_, i64>("SELECT next_event_seq FROM agent_runs WHERE id=$1")
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the reserved sequence");
 
     sqlx::query(
         "INSERT INTO run_execution_events(run_id,company_id,event_seq,event_type)
@@ -401,7 +403,10 @@ async fn royalty_identity_and_amount_stay_immutable(pool: PgPool) {
     .await
     .expect("the royalty survives");
     assert_eq!(row.get::<String, _>("settlement_status"), "pending");
-    assert!(row.get::<bool, _>("amount_intact"), "the amount was rewritten");
+    assert!(
+        row.get::<bool, _>("amount_intact"),
+        "the amount was rewritten"
+    );
 }
 
 // ── Coverage of the set itself ───────────────────────────────────────────────

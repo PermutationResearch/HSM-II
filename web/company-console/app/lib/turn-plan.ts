@@ -3,13 +3,14 @@
  * Produced before any model/worker call; logged on every turn for replay and ops.
  */
 import type { FallbackReason } from "@/app/lib/fallback-reason";
+import type { JsonObject } from "@/app/lib/json-value";
 
 export const TURN_PLAN_SCHEMA_VERSION = "1" as const;
 
 export type TurnLane = "chat" | "worker_lite" | "worker_full";
 export type OperatorIntent = "ask" | "inspect" | "execute";
 export type HarnessMode = "canonical_run" | "direct_execute_fallback" | "none";
-export type WorkerBackendPlan = "rlm_repl" | "native_hermes";
+export type WorkerBackendPlan = "rlm_repl" | "hsm_native_worker";
 export type StreamMode = "conversational" | "worker";
 export type WorkMode =
   | "research_brief"
@@ -44,12 +45,20 @@ export type TurnPlanV1 = {
   stream_mode: StreamMode;
   work_mode: WorkMode;
   context_budget: ContextBudget;
-  artifact_schema: Record<string, unknown>;
-  cheap_grader: Record<string, unknown>;
-  promotion_gate: Record<string, unknown>;
+  artifact_schema: JsonObject;
+  cheap_grader: JsonObject;
+  promotion_gate: JsonObject;
   run_id: string | null;
   route_debug: string;
   fallback_reason?: FallbackReason;
+};
+
+export type LegacyRouteDecision = {
+  routeWorker: boolean;
+  executionIntent: boolean;
+  codingIntent: boolean;
+  quickToolIntent: boolean;
+  reason: string;
 };
 
 /** Map TurnPlan lane → execute-worker mechanical envelope. */
@@ -76,9 +85,9 @@ export type PlanTurnParams = {
   workerBackend: WorkerBackendPlan | null;
   workMode: WorkMode;
   contextBudget: ContextBudget;
-  artifactSchema: Record<string, unknown>;
-  cheapGrader: Record<string, unknown>;
-  promotionGate: Record<string, unknown>;
+  artifactSchema: JsonObject;
+  cheapGrader: JsonObject;
+  promotionGate: JsonObject;
   runId?: string | null;
   intelSources?: string[];
   harnessCanonicalPreferred: boolean;
@@ -105,12 +114,13 @@ export function planOperatorTurn(params: PlanTurnParams): TurnPlanV1 {
   } else if (s.execution || (s.quickTool && s.coding)) {
     lane = "worker_full";
     reason = s.quickTool ? "quick_tool_execution" : "execution_or_coding_intent";
-  } else if (s.actionable && s.coding) {
-    lane = "worker_full";
-    reason = "actionable_coding_work";
   } else if (s.repoOrTech || s.actionable) {
-    lane = "worker_lite";
-    reason = s.repoOrTech ? "repo_or_system_inspect" : "actionable_ambiguous";
+    lane = s.actionable && s.coding ? "worker_full" : "worker_lite";
+    reason = s.actionable
+      ? s.coding
+        ? "actionable_coding_work"
+        : "actionable_ambiguous"
+      : "repo_or_system_inspect";
   } else if (
     process.env.HSM_OPERATOR_CHAT_WORKER_FIRST === "1" &&
     params.hasChatBackend &&
@@ -119,12 +129,6 @@ export function planOperatorTurn(params: PlanTurnParams): TurnPlanV1 {
   ) {
     lane = "worker_lite";
     reason = "ollama_no_chat_tools_conservative";
-  } else if (process.env.HSM_OPERATOR_CHAT_WORKER_FIRST === "1" && s.actionable && !s.chitchat) {
-    lane = "worker_lite";
-    reason = "worker_first_actionable";
-  } else if (!params.hasChatBackend && s.actionable) {
-    lane = "worker_lite";
-    reason = "no_chat_backend_actionable";
   } else if (s.capabilityOnly && s.chitchat) {
     lane = "chat";
     reason = "short_capability_or_chitchat";
@@ -164,13 +168,7 @@ export function planOperatorTurn(params: PlanTurnParams): TurnPlanV1 {
   };
 }
 
-export function turnPlanToLegacyRoute(plan: TurnPlanV1): {
-  routeWorker: boolean;
-  executionIntent: boolean;
-  codingIntent: boolean;
-  quickToolIntent: boolean;
-  reason: string;
-} {
+export function turnPlanToLegacyRoute(plan: TurnPlanV1): LegacyRouteDecision {
   const routeWorker = plan.lane !== "chat";
   return {
     routeWorker,

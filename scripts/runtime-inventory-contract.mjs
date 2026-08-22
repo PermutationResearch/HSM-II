@@ -19,6 +19,47 @@ const allowedDecisions = new Set([
   "retire",
 ]);
 
+// ── Retirement deadlines ────────────────────────────────────────────────────
+//
+// WHY THIS EXISTS. `owner` + `decision` already say who retires a duplicate and
+// what the outcome is. Neither says *when*. A duplicate path with no date is a
+// duplicate forever: no gate fails, so nothing has to move, and the inventory
+// degrades into a description of the status quo rather than a plan against it.
+// Every row whose decision carries a retirement obligation must therefore name
+// a date and the gate that owns the removal, and this contract fails once that
+// date passes.
+//
+// SLIPPAGE IS LEGAL, NEVER SILENT. Real schedules move. A date can only move by
+// appending an attributed `extensions` entry — who granted it, why, and from
+// what to what. Each hop is capped, and the running total is printed in the
+// report, so a path that has slipped four times looks nothing like one that has
+// slipped once. That asymmetry is the ratchet: keeping a duplicate alive stays
+// possible but gets progressively more expensive to justify.
+//
+// TIME IS AN INPUT, NOT AN AMBIENT FACT. `HSM_RUNTIME_INVENTORY_TODAY` overrides
+// "now" so the contract's own tests can pin a date instead of drifting into
+// failure the day a fixture deadline passes.
+const {
+  RETIREMENT_OBLIGED,
+  checkRetirementClock,
+  resolveToday,
+} = await import("./lib/retirement-clock.mjs");
+const warnings = [];
+const { today, raw: todayRaw } = resolveToday();
+if (!today) {
+  failures.push(`HSM_RUNTIME_INVENTORY_TODAY is not an ISO yyyy-mm-dd date: ${todayRaw}`);
+}
+
+/** Fold one row's clock result into the script-level failure/warning lists. */
+function applyRetirementClock(key, row, obliged) {
+  const result = checkRetirementClock(key, row, obliged, today);
+  failures.push(...result.failures);
+  warnings.push(...result.warnings);
+  return result.slipped;
+}
+
+const retirementSlippage = {};
+
 if (inventory.schema !== "hsm.runtime_inventory.v1") {
   failures.push(`unexpected inventory schema: ${inventory.schema}`);
 }
@@ -40,6 +81,8 @@ for (const [category, rows] of Object.entries(inventory.inventories ?? {})) {
     }
     if (!row.owner?.trim()) failures.push(`${key} has no owner`);
     if (!row.migration?.trim()) failures.push(`${key} has no migration decision`);
+    const slipped = applyRetirementClock(key, row, RETIREMENT_OBLIGED.has(row.decision));
+    if (slipped > 0) retirementSlippage[key] = slipped;
     if (row.status === "removed") {
       // A removed row keeps its history but its path must stay deleted so a
       // retired runtime cannot silently reappear.
@@ -192,9 +235,24 @@ for (const row of catalog.binaries ?? []) {
     failures.push(`${row.file} target ${row.target} has no valid runtime decision mapping`);
   }
   if (!row.notes?.trim()) failures.push(`${row.file} has no migration/isolation note`);
+  // A binary inherits its obligation from the target it is consolidating into,
+  // so the clock is keyed off decision_map rather than a field on the row.
+  const binarySlipped = applyRetirementClock(
+    `binary:${row.file}`,
+    row,
+    RETIREMENT_OBLIGED.has(decision),
+  );
+  if (binarySlipped > 0) retirementSlippage[`binary:${row.file}`] = binarySlipped;
 }
 
-const allowedCoreDependencies = new Set(["serde", "serde_json", "thiserror", "tokio"]);
+const allowedCoreDependencies = new Set([
+  "event-listener",
+  "futures-channel",
+  "futures-util",
+  "serde",
+  "serde_json",
+  "thiserror",
+]);
 const coreDependencies = (corePackage?.dependencies ?? [])
   .filter((dependency) => dependency.kind === null)
   .map((dependency) => dependency.name)
@@ -244,6 +302,7 @@ const allowedCorePublicTypes = [
   "Agent",
   "AgentBuilder",
   "AgentError",
+  "AgentRuntime",
   "AgentEvent",
   "AgentEventKind",
   "AgentEvents",
@@ -374,7 +433,12 @@ for (const file of runtimeSourceFiles) {
   }
 }
 
-const expectedCliWorkspaceDependencies = ["hsm-agent-core", "hsm-agent-runtime", "hsm-agent-transport"];
+const expectedCliWorkspaceDependencies = [
+  "hsm-agent-core",
+  "hsm-agent-provider-http",
+  "hsm-agent-runtime",
+  "hsm-agent-transport",
+];
 const cliWorkspaceDependencies = (cliPackage?.dependencies ?? [])
   .filter((dependency) => dependency.kind === null && dependency.path)
   .map((dependency) => dependency.name)
@@ -415,6 +479,7 @@ const expectedCompanyCoreDependencies = [
   "chrono",
   "serde",
   "serde_json",
+  "sha2",
   "sqlx",
   "uuid",
 ];
@@ -428,7 +493,7 @@ const companyApiDependencies = (companyApiPackage?.dependencies ?? [])
   .filter((dependency) => dependency.kind === null)
   .map((dependency) => dependency.name)
   .sort();
-const expectedCompanyApiDependencies = ["company-os-core", "hsm-api-contract", "serde_json"];
+const expectedCompanyApiDependencies = ["company-os-core", "hsm-api-contract", "serde", "serde_json"];
 if (JSON.stringify(companyApiDependencies) !== JSON.stringify(expectedCompanyApiDependencies)) {
   failures.push(
     `company-os-api direct dependencies changed: expected ${expectedCompanyApiDependencies.join(", ")}; got ${companyApiDependencies.join(", ")}`,
@@ -602,7 +667,8 @@ const legacyPersonalEdgeBudgets = new Map([
   ["src/bin/hsm_console.rs", 1],
   ["src/console/mod.rs", 9],
   ["src/company_os/company_ralph.rs", 7],
-  ["src/company_os/http_api.rs", 6],
+  ["src/company_os/http_companies.rs", 3],
+  ["src/company_os/http_ops.rs", 2],
   ["src/company_os/http_worker.rs", 4],
   ["src/company_os/mod.rs", 4],
   ["src/company_os/native_runtime_adapter.rs", 6],
@@ -663,6 +729,7 @@ const codingWorkerAdapter = readFileSync(join(root, "src/company_os/coding_worke
 const codingWorkerRuntime = readFileSync(join(root, "src/company_os/coding_worker_runtime.rs"), "utf8");
 const httpWorker = readFileSync(join(root, "src/company_os/http_worker.rs"), "utf8");
 const httpApi = readFileSync(join(root, "src/company_os/http_api.rs"), "utf8");
+const httpCompanies = readFileSync(join(root, "src/company_os/http_companies.rs"), "utf8");
 if (!/orchestrator:\s*WorkerRunOrchestrator/.test(codingWorkerAdapter)) {
   failures.push("production coding-worker adapter does not own an API WorkerRunOrchestrator");
 }
@@ -673,7 +740,7 @@ if (!/ExecuteTaskWorkerRequest as ExecuteTaskWorkerBody/.test(httpWorker)) {
   failures.push("live execute-worker HTTP body is not owned by company-os-api");
 }
 if (!/company_os_api::http::EXECUTE_WORKER_PATH/.test(httpWorker)
-    || !/company_os_api::http::COMPANY_RUNTIME_CHAT_PATH/.test(httpApi)) {
+    || !/company_os_api::http::COMPANY_RUNTIME_CHAT_PATH/.test(`${httpApi}\n${httpCompanies}`)) {
   failures.push("live Company OS routers do not consume API-owned route contracts");
 }
 
@@ -766,6 +833,13 @@ const report = {
   api_contract_source_files: apiContractSourceFiles.length,
   forbidden_default_adapter_packages: resolvedForbiddenDefaultAdapters,
   legacy_personal_agent_edges: legacyPersonalEdges,
+  retirement_as_of: today ? today.toISOString().slice(0, 10) : null,
+  // Ranked so a reviewer sees which duplicates keep buying time, not just that
+  // some did. A row that appears here repeatedly across commits is the signal.
+  retirement_slippage_days: Object.fromEntries(
+    Object.entries(retirementSlippage).sort((a, b) => b[1] - a[1]),
+  ),
+  retirement_warnings: warnings,
   failures,
   passed: failures.length === 0,
 };

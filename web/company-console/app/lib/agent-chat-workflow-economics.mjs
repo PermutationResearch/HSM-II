@@ -1,3 +1,5 @@
+import { isRecordValue, isStringValue } from "./runtime-value-predicates.mjs";
+
 const ECONOMICS_INTENT =
   /\b(unit economics|workflow economics|margin|break[- ]?even|payback|cost per workflow|cost per successful|human review|review time|labor rate|willingness to pay|procurement friction)\b/i;
 
@@ -217,16 +219,16 @@ export function planWorkflowEconomicsFromNotes(notes) {
     .filter(
       (note) =>
         note &&
-        typeof note === "object" &&
-        typeof note.actor === "string" &&
-        typeof note.text === "string",
+        isRecordValue(note) &&
+        isStringValue(note.actor) &&
+        isStringValue(note.text),
     )
     .slice(-12);
   const operatorTurns = conversation
     .filter(
       (note) =>
         note.actor === "operator" &&
-        typeof note.text === "string",
+        isStringValue(note.text),
     )
     .slice(-6);
   const latest = operatorTurns.at(-1)?.text?.trim() ?? "";
@@ -268,7 +270,7 @@ export function planWorkflowEconomicsFromNotes(notes) {
 }
 
 function object(value) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  return isRecordValue(value) ? value : null;
 }
 
 function economicsPayload(payload) {
@@ -280,7 +282,7 @@ export function renderWorkflowEconomicsReply(payload) {
   const root = object(payload) ?? {};
   if (root.status === "needs_input") {
     const missing = Array.isArray(root.missing_fields)
-      ? root.missing_fields.filter((item) => typeof item === "string")
+      ? root.missing_fields.filter(isStringValue)
       : [];
     return {
       status: "needs_input",
@@ -294,7 +296,7 @@ export function renderWorkflowEconomicsReply(payload) {
     const resolved = object(root.resolved_workflow);
     const snapshot = object(resolved?.evidence_snapshot);
     const confirmation = object(root.confirmation);
-    const nonce = typeof confirmation?.nonce === "string" ? confirmation.nonce : "";
+    const nonce = isStringValue(confirmation?.nonce) ? confirmation.nonce : "";
     if (!nonce) {
       return {
         status: "integrity_error",
@@ -328,7 +330,7 @@ export function renderWorkflowEconomicsReply(payload) {
       numericSources: [],
     };
   }
-  const inputDigest = typeof calculator.input_digest === "string" ? calculator.input_digest : "";
+  const inputDigest = isStringValue(calculator.input_digest) ? calculator.input_digest : "";
   const outputs = Array.isArray(calculator.outputs) ? calculator.outputs : [];
   const lines = [];
   const numericSources = [];
@@ -336,7 +338,7 @@ export function renderWorkflowEconomicsReply(payload) {
     const output = object(rawOutput);
     const value = object(output?.value);
     const derivation = object(output?.derivation);
-    if (!output || !value || value.state !== "known" || typeof value.decimal !== "string") continue;
+    if (!output || !value || value.state !== "known" || !isStringValue(value.decimal)) continue;
     if (!inputDigest || derivation?.input_digest !== inputDigest) {
       return {
         status: "integrity_error",

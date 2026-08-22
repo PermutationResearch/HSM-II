@@ -76,8 +76,17 @@ async fn exact_fixture(
     ValidatedReviewMap,
     ReviewDeliveryPreview,
     Uuid,
+    String,
 ) {
     let artifact = seed_artifact(pool).await;
+    let owner_token = seed_owner(pool, artifact.company_id).await;
+    let owner_token_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM company_principal_tokens WHERE company_id=$1 AND principal='review-owner'",
+    )
+    .bind(artifact.company_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     sqlx::query(
         r#"INSERT INTO company_connectors
            (company_id,connector_key,label,provider_key,base_url,policy,status)
@@ -191,7 +200,9 @@ async fn exact_fixture(
             reason: "Reviewer confirmed this finding".into(),
             evidence_refs: vec!["review://finding/exact".into()],
         },
-        "reviewer",
+        owner_token_id,
+        &owner_token,
+        "review-owner",
     )
     .await
     .unwrap();
@@ -236,7 +247,7 @@ async fn exact_fixture(
         },
     )
     .unwrap();
-    (artifact, manifest, map, preview, outcome_id)
+    (artifact, manifest, map, preview, outcome_id, owner_token)
 }
 
 async fn attest_human(pool: &PgPool, company_id: Uuid, actor: &str) -> Uuid {
@@ -297,7 +308,8 @@ async fn attest_human(pool: &PgPool, company_id: Uuid, actor: &str) -> Uuid {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explicitly(pool: PgPool) {
-    let (artifact, manifest, review_map, preview, finding_outcome_id) = exact_fixture(&pool).await;
+    let (artifact, manifest, review_map, preview, finding_outcome_id, owner_token) =
+        exact_fixture(&pool).await;
     let reading = compile_reading_diff(
         &artifact.patch,
         &manifest,
@@ -385,7 +397,6 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     assert_eq!(disclosed.tests_and_gates.state, "skipped");
     assert_eq!(disclosed.traces.state, "missing");
     assert!(!disclosed.no_known_blockers);
-    let owner_token = seed_owner(&pool, artifact.company_id).await;
     let owner_token_id = attest_human(&pool, artifact.company_id, "review-owner").await;
     let mut demotion = pool.begin().await.unwrap();
     sqlx::query(
@@ -542,7 +553,9 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
             reason: "Finding was fixed before task promotion".into(),
             evidence_refs: vec!["review://finding/fixed".into()],
         },
-        "reviewer",
+        owner_token_id,
+        &owner_token,
+        "review-owner",
     )
     .await
     .unwrap();

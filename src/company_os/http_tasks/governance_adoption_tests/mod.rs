@@ -864,6 +864,115 @@ async fn task_create_context_and_spawn_require_tasks_delegation(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn task_context_metadata_version_is_an_optimistic_concurrency_fence(pool: PgPool) {
+    let (company_id, task_id) = test_company_and_task(&pool, "task-context-metadata-cas").await;
+    let state = ConsoleState::new(
+        std::path::PathBuf::from("/tmp/hsm-task-context-metadata-cas"),
+        Some(pool.clone()),
+    );
+    let token = owner_headers(&pool, company_id, "owner").await;
+    let token_value = token
+        .get(super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let request = |expected_version: i64, specification: &str| {
+        Request::builder()
+            .method(Method::PATCH)
+            .uri(format!("/api/company/tasks/{task_id}/context"))
+            .header("content-type", "application/json")
+            .header(
+                super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                token_value.as_str(),
+            )
+            .body(Body::from(
+                json!({
+                    "specification": specification,
+                    "expected_version": expected_version,
+                    "actor": "owner"
+                })
+                .to_string(),
+            ))
+            .unwrap()
+    };
+
+    let first = router()
+        .with_state(state.clone())
+        .oneshot(request(1, "first context"))
+        .await
+        .unwrap();
+    let first_status = first.status();
+    let first_body: Value =
+        serde_json::from_slice(&to_bytes(first.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+    assert_eq!(first_status, StatusCode::OK);
+    assert_eq!(first_body["aggregate_version"], 2);
+
+    let stale = router()
+        .with_state(state)
+        .oneshot(request(1, "stale context"))
+        .await
+        .unwrap();
+    let stale_status = stale.status();
+    let stale_body: Value =
+        serde_json::from_slice(&to_bytes(stale.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+    assert_eq!(stale_status, StatusCode::CONFLICT);
+    assert_eq!(stale_body["code"], "task_metadata_version_stale");
+
+    let specification: String = sqlx::query_scalar("SELECT specification FROM tasks WHERE id=$1")
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let event_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM company_task_metadata_events WHERE company_id=$1 AND task_id=$2",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(specification, "first context");
+    assert_eq!(event_count, 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn task_metadata_read_endpoint_returns_replayed_snapshot_and_version(pool: PgPool) {
+    let (company_id, task_id) = test_company_and_task(&pool, "task-metadata-read").await;
+    sqlx::query("UPDATE tasks SET title='replayed title', specification='replayed specification' WHERE id=$1")
+        .bind(task_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let state = ConsoleState::new(
+        std::path::PathBuf::from("/tmp/hsm-task-metadata-read"),
+        Some(pool),
+    );
+    let response = router()
+        .with_state(state)
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/company/tasks/{task_id}/metadata"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
+            .unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["company_id"], company_id.to_string());
+    assert_eq!(body["task_id"], task_id.to_string());
+    assert_eq!(body["aggregate_version"], 2);
+    assert_eq!(body["deleted"], false);
+    assert_eq!(body["metadata"]["title"], "replayed title");
+    assert_eq!(body["metadata"]["specification"], "replayed specification");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn harness_constitution_spawned_subagent_cannot_delegate(pool: PgPool) {
     let (company_id, root_task_id) =
         test_company_and_task(&pool, "nested-subagent-spawn-forbidden").await;
@@ -1240,6 +1349,8 @@ async fn duplicate_task_decision_does_not_mutate_task(pool: PgPool) {
             decision_mode: "auto".into(),
             actor: "operator".into(),
             reason: "first".into(),
+            webauthn_ceremony_id: None,
+            webauthn_response: None,
         }),
     )
     .await
@@ -1253,6 +1364,8 @@ async fn duplicate_task_decision_does_not_mutate_task(pool: PgPool) {
             decision_mode: "blocked".into(),
             actor: "operator".into(),
             reason: "must not apply".into(),
+            webauthn_ceremony_id: None,
+            webauthn_response: None,
         }),
     )
     .await;
@@ -1310,6 +1423,8 @@ async fn recovery_proposal_decisions_append_atomic_lifecycle_events(pool: PgPool
             decision_mode: "auto".into(),
             actor: "owner".into(),
             reason: "retry".into(),
+            webauthn_ceremony_id: None,
+            webauthn_response: None,
         }),
     )
     .await
@@ -1324,6 +1439,8 @@ async fn recovery_proposal_decisions_append_atomic_lifecycle_events(pool: PgPool
             decision_mode: "blocked".into(),
             actor: "owner".into(),
             reason: "operator refused stale recovery".into(),
+            webauthn_ceremony_id: None,
+            webauthn_response: None,
         }),
     )
     .await
@@ -1416,6 +1533,8 @@ async fn human_decision_auto_release_uses_readiness_before_claim_settlement(pool
             decision_mode: "auto".into(),
             actor: "owner".into(),
             reason: "release linked work for server-owned claim preparation".into(),
+            webauthn_ceremony_id: None,
+            webauthn_response: None,
         }),
     )
     .await
@@ -1474,6 +1593,8 @@ async fn human_decision_cannot_release_a_dependency_blocked_task(pool: PgPool) {
             decision_mode: "auto".into(),
             actor: "owner".into(),
             reason: "release".into(),
+            webauthn_ceremony_id: None,
+            webauthn_response: None,
         }),
     )
     .await
@@ -1581,6 +1702,49 @@ async fn direct_authoritative_state_requires_an_authenticated_owner_or_admin(poo
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn terminal_state_patch_commits_event_before_the_terminal_authority_fence(pool: PgPool) {
+    let (company_id, task_id) =
+        test_company_and_task(&pool, "task-terminal-event-authority-order").await;
+    let state = ConsoleState::new(
+        std::path::PathBuf::from("/tmp/hsm-task-terminal-event-authority-order"),
+        Some(pool.clone()),
+    );
+    let headers = owner_headers(&pool, company_id, "owner").await;
+
+    let closed = patch_task_state(
+        State(state),
+        Path(task_id),
+        headers,
+        Json(PatchTaskStateBody {
+            state: "done".into(),
+            actor: "owner".into(),
+            reason: Some("terminal event ordering proof".into()),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("terminal settlement and its evidence must commit atomically");
+
+    assert_eq!(closed.0["task"]["state"], "done");
+    let persisted: (String, i64, i64) = sqlx::query_as(
+        r#"SELECT task.state,task.next_event_seq,count(event.id)
+           FROM tasks task
+           LEFT JOIN task_events event
+             ON event.company_id=task.company_id
+            AND event.task_id=task.id
+            AND event.event_type='state_change'
+           WHERE task.company_id=$1 AND task.id=$2
+           GROUP BY task.state,task.next_event_seq"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(persisted, ("done".into(), 1, 1));
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn projection_state_patch_is_snapshot_cas_revisioned_and_atomic(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "projection-state-cas").await;
     let state = ConsoleState::new(
@@ -1596,17 +1760,23 @@ async fn projection_state_patch_is_snapshot_cas_revisioned_and_atomic(pool: PgPo
             state: "blocked".into(),
             actor: "owner".into(),
             expected_state: Some("waiting_admin".into()),
+            expected_version: Some(1),
             reason: Some("stale projection".into()),
             source_revision: Some("git:stale;bead:stale".into()),
+            source_channel_id: None,
+            source_message_id: None,
+            webauthn_ceremony_id: None,
+            webauthn_response: None,
         }),
     )
     .await
     .expect_err("stale snapshot must not mutate task state");
     assert_eq!(stale.0, StatusCode::CONFLICT);
     assert_eq!(stale.1 .0["code"], "task_state_snapshot_stale");
+    assert_eq!(stale.1 .0["current_version"], 1);
 
     let revision = "git:0123456789abcdef0123456789abcdef01234567;bead:2026-07-30T12:00:00Z";
-    let _ = patch_task_state(
+    let fresh = patch_task_state(
         State(state.clone()),
         Path(task_id),
         headers.clone(),
@@ -1614,12 +1784,35 @@ async fn projection_state_patch_is_snapshot_cas_revisioned_and_atomic(pool: PgPo
             state: "blocked".into(),
             actor: "owner".into(),
             expected_state: Some("open".into()),
+            expected_version: Some(1),
             reason: Some("canonical full-snapshot projection".into()),
             source_revision: Some(revision.into()),
+            source_channel_id: None,
+            source_message_id: None,
+            webauthn_ceremony_id: None,
+            webauthn_response: None,
         }),
     )
     .await
     .expect("fresh projection transition");
+    assert_eq!(fresh.0["aggregate_version"], 2);
+
+    let stale_version = patch_task_state(
+        State(state.clone()),
+        Path(task_id),
+        headers.clone(),
+        Json(PatchTaskStateBody {
+            state: "cancelled".into(),
+            actor: "owner".into(),
+            expected_version: Some(1),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect_err("a stale event-log version must not mutate task state");
+    assert_eq!(stale_version.0, StatusCode::CONFLICT);
+    assert_eq!(stale_version.1 .0["code"], "task_state_version_stale");
+    assert_eq!(stale_version.1 .0["current_version"], 2);
 
     let receipt_payload: SqlxJson<Value> = sqlx::query_scalar(
         r#"SELECT payload FROM governance_events
@@ -1668,8 +1861,13 @@ async fn projection_state_patch_is_snapshot_cas_revisioned_and_atomic(pool: PgPo
             state: "cancelled".into(),
             actor: "owner".into(),
             expected_state: Some("blocked".into()),
+            expected_version: None,
             reason: Some("must roll back".into()),
             source_revision: Some("git:rollback;bead:rollback".into()),
+            source_channel_id: None,
+            source_message_id: None,
+            webauthn_ceremony_id: None,
+            webauthn_response: None,
         }),
     )
     .await

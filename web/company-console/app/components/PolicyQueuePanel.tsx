@@ -9,6 +9,7 @@ import {
   queueTabMeta,
   type QueueView,
 } from "../lib/inboxPlainLanguage";
+import { isNumberValue, isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
 
 export type { QueueView } from "../lib/inboxPlainLanguage";
 
@@ -72,12 +73,12 @@ type ReputationSnapshot = {
   route: "ready" | "review" | "approval";
 };
 
-function scoreFromPayload(payload: unknown): number | null {
-  if (!payload || typeof payload !== "object") return null;
-  const obj = payload as Record<string, unknown>;
+function scoreFromPayload(payload: JsonValue | undefined): number | null {
+  const obj = isRecordValue(payload) ? payload : null;
+  if (!obj) return null;
   for (const key of ["score", "reputation", "confidence", "trust_score"]) {
     const value = obj[key];
-    if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
+    if (isNumberValue(value) && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
   }
   return null;
 }
@@ -95,8 +96,9 @@ function ReputationBadge({ query }: { query: string }) {
     })
       .then(async (res) => {
         const payload = await res.json().catch(() => ({}));
-        const score = scoreFromPayload(payload);
-        const verdict = typeof payload.verdict === "string" ? payload.verdict.toLowerCase() : "";
+        const object = isRecordValue(payload) ? payload : {};
+        const score = scoreFromPayload(object);
+        const verdict = isStringValue(object.verdict) ? object.verdict.toLowerCase() : "";
         const route =
           score != null && score < 0.4
             ? "approval"
@@ -237,7 +239,8 @@ export function PolicyQueuePanel(props: Props) {
         body: JSON.stringify(body),
       });
       const j = await r.json();
-      if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+      const error = isRecordValue(j) && isStringValue(j.error) ? j.error : r.statusText;
+      if (!r.ok) throw new Error(error);
       await refresh();
     } catch (e) {
       setCoErr(e instanceof Error ? e.message : String(e));
@@ -433,7 +436,7 @@ export function PolicyQueuePanel(props: Props) {
       {/* ── Automation rules (collapsed) ── */}
       <details
         open={showRules}
-        onToggle={(e) => setShowRules((e.target as HTMLDetailsElement).open)}
+        onToggle={(e) => setShowRules(e.currentTarget.open)}
         className="rounded-xl border border-[#21262D] bg-[#0D1117]"
       >
         <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-3 text-sm font-medium text-[#8B949E] transition-colors hover:text-[#c9d1d9] [&::-webkit-details-marker]:hidden">
@@ -509,7 +512,8 @@ export function PolicyQueuePanel(props: Props) {
                     }),
                   });
                   const j = await r.json();
-                  if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                  const error = isRecordValue(j) && isStringValue(j.error) ? j.error : r.statusText;
+                  if (!r.ok) throw new Error(error);
                   await loadCompanyOs();
                 } catch (e) {
                   setCoErr(e instanceof Error ? e.message : String(e));
@@ -543,11 +547,12 @@ export function PolicyQueuePanel(props: Props) {
                     body: JSON.stringify({
                       action_type: coPolicyAction.trim(),
                       risk_level: coPolicyRisk.trim(),
-                      amount: Number.isFinite(amount as number) ? amount : undefined,
+                      amount: amount !== undefined && Number.isFinite(amount) ? amount : undefined,
                     }),
                   });
                   const j = await r.json();
-                  if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                  const error = isRecordValue(j) && isStringValue(j.error) ? j.error : r.statusText;
+                  if (!r.ok) throw new Error(error);
                   setCoPolicyEvalRes(JSON.stringify(j, null, 2));
                 } catch (e) {
                   setCoErr(e instanceof Error ? e.message : String(e));

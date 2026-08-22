@@ -45,7 +45,10 @@ When `HSM_TRACE2SKILL_REFLEX=1` (default on), failed execute-worker traces auto-
 2. `trace2skill_bridge` creates a **proposed** row with `source_outcome != success` and structured taxonomy (missing_script, missing_file, stale_endpoint, shell_nonzero_exit, …).
 3. Operator **re-runs** the task: `POST .../trace-skill-promotions/{id}/re-run` with `{ "task_id": "..." }`.
 4. When the re-run trace flushes, `re_run_outcome` is set on the promotion.
-5. **Approve** requires successful re-run for failure proposals (`require_re_run_success` defaults true).
+5. **Approve** always requires an exact successful re-run, three matching
+   successful traces from distinct tasks, and `regression_eval_run_id` pinned
+   to the exact skill body, scorer, and dataset revisions. The legacy
+   `require_re_run_success` flag cannot disable the gate.
 
 Console: `/workspace/quality/reflex` (Reflex queue panel).
 

@@ -76,7 +76,10 @@ impl Tool for CompanySchemaCatalogTool {
             "{}/api/company/companies/{company_id}/schema-catalog/sources",
             company_api_base()
         );
-        match self.client.get(&url).send().await {
+        match super::company_os_tools::apply_company_bearer(self.client.get(&url))
+            .send()
+            .await
+        {
             Ok(r) if r.status().is_success() => {
                 ToolOutput::success(r.text().await.unwrap_or_default())
             }
@@ -148,7 +151,10 @@ impl Tool for CompanySchemaSearchTool {
         if let Some(lim) = p.get("limit").and_then(|v| v.as_i64()) {
             url.push_str(&format!("&limit={lim}"));
         }
-        match self.client.get(&url).send().await {
+        match super::company_os_tools::apply_company_bearer(self.client.get(&url))
+            .send()
+            .await
+        {
             Ok(r) if r.status().is_success() => {
                 ToolOutput::success(r.text().await.unwrap_or_default())
             }
@@ -222,7 +228,10 @@ impl Tool for CompanySchemaDescribeTool {
         if let Some(sid) = p.get("source_id").and_then(|v| v.as_str()) {
             url.push_str(&format!("&source_id={}", urlencoding::encode(sid)));
         }
-        match self.client.get(&url).send().await {
+        match super::company_os_tools::apply_company_bearer(self.client.get(&url))
+            .send()
+            .await
+        {
             Ok(r) if r.status().is_success() => {
                 ToolOutput::success(r.text().await.unwrap_or_default())
             }
@@ -355,7 +364,10 @@ impl Tool for CompanySqlQueryTool {
             "{}/api/company/companies/{company_id}/{route}",
             company_api_base()
         );
-        match self.client.post(&url).json(&body).send().await {
+        match super::company_os_tools::apply_company_bearer(self.client.post(&url).json(&body))
+            .send()
+            .await
+        {
             Ok(r) if r.status().is_success() => {
                 ToolOutput::success(r.text().await.unwrap_or_default())
             }
@@ -430,7 +442,10 @@ impl Tool for CompanySchemaEvolutionTool {
             url.push('?');
             url.push_str(&qs.join("&"));
         }
-        match self.client.get(&url).send().await {
+        match super::company_os_tools::apply_company_bearer(self.client.get(&url))
+            .send()
+            .await
+        {
             Ok(r) if r.status().is_success() => {
                 ToolOutput::success(r.text().await.unwrap_or_default())
             }

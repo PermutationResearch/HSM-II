@@ -378,3 +378,114 @@ a held drag beyond the visible window edge against a long rendered response.
   the same file exist under `.claude/worktrees/{exciting-heisenberg,
   nostalgic-sinoussi-ad4472,objective-mccarthy}`, and the pre-revert main-tree
   logic survives minified in `target/recovery/`.
+
+## 2026-08-20 — A provider preset must replace the route, not just its label
+
+- Evidence: Company OS was launched with an Ollama chat-provider preset, but sourced env files
+  retained `HSM_LLM_PROVIDER_ORDER=vllm,...` and `HSM_OPENROUTER_STACK=1`. The launcher printed
+  `Chat backend: openrouter` and automation entered vLLM retries even though the operator had
+  selected local-only Ollama. MCP health later confirmed that setting both the provider and the
+  provider order yields the intended single route: `llm_providers=["ollama"]`,
+  `primary_provider="ollama"`, model `qwen2.5:1.5b`.
+- Guardrail: treat an explicit host/provider preset as an atomic routing decision. Validate its
+  value, replace the complete provider order, and prevent lower-precedence stack presets from
+  overriding it. Never verify routing from a display label alone; check the effective provider
+  list/model through runtime health before allowing unattended work.
+- Changed rule and proof: `scripts/company-os-up.sh` now applies that atomic precedence, pinned by
+  `node --test scripts/company-os-supervision.test.mjs` (9/9) and the live MCP health readback.
+
+## 2026-08-21 — Never replace host-model affinity with a daemon fallback
+
+- Evidence: after restarting Company OS with explicit `ollama/qwen2.5:1.5b`, I described that
+  launcher fallback as though it governed the whole Company OS session. That obscured the user's
+  repeated requirement: interactive Company OS work must use the model selected by its active
+  host—Codex in Codex, Claude in Claude, and the selected local/OpenRouter/OMP route in Zeron or
+  OMP.
+- Guardrail: distinguish execution authority from background availability every time model routing
+  is reported. Codex and Claude remain host-executed unless they provide a real callable callback
+  or broker grant; MCP client identity alone is not model authority. An explicit daemon model is
+  permitted only as a governed unattended fallback and must always be labelled
+  `background-runtime-only`, never as the host session's model.
+- Verification rule: inspect the verified host-model resolver and provider-broker grant before
+  changing runtime configuration, then prove both precedence cases: a host-attested/picker-selected
+  model wins when callable, and the background fallback is used only when no host binding exists.
+
+## 2026-08-21 — Keep provider-neutral event model fields effective
+
+- Evidence: a Company harness event copied `HostModelBinding.model`, but an explicit fallback may
+  retain the requested model there while routing to `effective_model`. That made lightweight event
+  consumers disagree with the receipt/v2 projection even though the binding itself was correct.
+- Guardrail: provider-neutral event `model` always means the effective routed model; preserve the
+  requested value only in `requested_model` and the immutable binding. Harness and vendor tests,
+  `cargo check --tests`, and `git diff --check` are the proof gates.
+
+## 2026-08-21 — Keep rich runtime-control seams compile-checked under the shared tree
+
+- Evidence: the first post-edit Rust library check found an `i64` JSON-number dereference in
+  `runtime_control_http.rs`; the first test-target check then found private test helpers not
+  imported into the nested module and a SQLx single-column `query_as` tuple omission. Each was
+  fixed at the narrow seam. The library check and focused rustfmt/diff checks are green; the
+  monolithic test target reaches linking but is SIGKILLed by the environment.
+- Guardrail: after adding a private HTTP projection, compile both the library and test target,
+  explicitly import sibling helpers in nested tests, and use `(T,)` for SQLx single-column rows.
+  Report a linker/resource termination as an unexecuted test target, not as a passing suite.
+
+## 2026-08-22 — “Company OS policy” means execute the governed product path
+
+- Evidence: repeated replies treated Company OS as an unknown concept or stopped at “MCP tools are
+  unavailable,” while the operator was asking for the actual Zeron-selected provider, Company OS
+  admission, scoped tool call, and receipt to run together. The successful proof was concrete:
+  Ox Alpha called `company_os_health` once in the shipped app, returned the real service value, and
+  Company OS recorded the matching provider/model/tool receipt.
+- Guardrail: when the Company OS policy is selected, do not answer with a generic product
+  clarification or a capability disclaimer until the local governed path has been inspected.
+  Verify the selected provider/model, server admission, exact MCP catalog, real tool result, and
+  ledger receipt. If one boundary fails, repair or report that exact boundary; never substitute a
+  direct lane, fabricate READY, or describe configuration as though it were execution.
+
+## 2026-08-22 — Prove governed tools across adapter cold and warm paths
+
+- Evidence: Pi's first successful MCP session used the generic `mcp` proxy, while later sessions
+  loaded the adapter cache and emitted `company_os_health` as a direct tool. Both calls worked, but
+  receipt normalization initially recognized neither Pi wire shape, leaving a false zero-tool
+  summary despite a real result.
+- Guardrail: for adapters that promote cached MCP tools, test both the cold proxy envelope and the
+  warm direct-tool envelope. A governed turn is complete only when the rendered result, exact
+  provider/model binding, and receipt tool identity agree; UI success alone is insufficient.
+
+## 2026-08-22 — Never use catalog size as model policy
+
+- Evidence: Pi advertised only 4 of its 10 built-in Codex models and 3 of its 23 Claude models;
+  OMP capped source/global rows so authoritative cached subscription models could never reach the
+  picker. All six harness/source routes existed, but “choose any supported model” was therefore
+  false at the operator interface.
+- Guardrail: compose governed model choices behind one `catalog_for_harness` seam. Preserve every
+  authoritative provider-qualified row, use a harness-matched static manifest/cache fallback only
+  when authoritative discovery is absent, and solve large menus with UI search/grouping rather
+  than truncation. Pin exact-set and no-truncation regressions, then compare pinned manifests with
+  the installed harness registry before shipping.
+
+## 2026-08-22 — Provider refusal text is part of the governed product contract
+
+- Evidence: the Company OS broker correctly refused an exhausted Codex subscription before any
+  provider prompt or MCP call, but the desktop classified the refusal as generic and forced the
+  full cause into a fixed one-line ellipsis. The operator saw `exit code 78` instead of the reset
+  instant and could not distinguish healthy fail-closed governance from broken routing.
+- Guardrail: controlled broker stderr must survive into both provider-error classification and the
+  transcript. Recognize subscription exhaustion as non-retryable billing, prefer the broker's
+  actionable cause over nested ACP/process preambles, show it without truncation, and state whether
+  a provider turn or MCP call started. Lock the wording with a classifier test and a transcript-row
+  test before changing the UI.
+
+## 2026-08-22 — Readiness belongs to the exact execution composition
+
+- Evidence: Claude was ready through OMP while the same Claude subscription required login through
+  Pi; Codex was authenticated but quota-exhausted through OMP; OpenRouter/Ox Alpha was ready both
+  directly and through Pi. A provider-level “Claude available/unavailable” flag would therefore
+  hide a working lane or enable a broken one.
+- Guardrail: probe, display, rank, default, and enforce readiness by exact harness + provider/model
+  identity. Authoritative login/quota states block before Company OS admission, provider launch,
+  MCP setup, or receipt creation; unknown probe state remains selectable because uncertainty is not
+  an outage. Preserve exact reset timestamps and never silently substitute another composition.
+- Verification rule: pair typed readiness parser tests with a picker default/ranking presentation
+  test and a fake-broker execution test that succeeds only when refusal occurs before admission.

@@ -21,19 +21,19 @@ type LabCapabilityStatusGridProps = {
   className?: string;
 };
 
-const STATUS_STYLE: Record<LabCapabilityStatus, string> = {
+const STATUS_STYLE = {
   local: "border-emerald-500/35 bg-emerald-500/10 text-emerald-200",
   "env-gated": "border-sky-500/35 bg-sky-500/10 text-sky-200",
   "provider-required": "border-amber-500/40 bg-amber-500/10 text-amber-100",
   disabled: "border-zinc-500/35 bg-zinc-500/10 text-zinc-300",
-};
+} satisfies Record<LabCapabilityStatus, string>;
 
-const STATUS_ICON: Record<LabCapabilityStatus, typeof CheckCircle2> = {
+const STATUS_ICON = {
   local: CheckCircle2,
   "env-gated": ServerCog,
   "provider-required": AlertTriangle,
   disabled: Lock,
-};
+} satisfies Record<LabCapabilityStatus, typeof CheckCircle2>;
 
 function canToggleLane(lane: LabCapabilityLane): boolean {
   return lane.status === "local" || lane.status === "env-gated";

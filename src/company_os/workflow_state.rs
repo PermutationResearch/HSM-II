@@ -200,7 +200,7 @@ async fn create_workflow(
         super::work_package_governance::SCOPE_WORKFLOW,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -242,6 +242,22 @@ async fn create_workflow(
             )
         }
     })?;
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "workflow_created",
+        "workflow_state",
+        &row.id.to_string(),
+        json!({
+            "workflow_key": &row.workflow_key,
+            "phase": &row.phase,
+            "parent_workflow_id": row.parent_workflow_id,
+        }),
+        &governance,
+    )
+    .await?;
 
     tx.commit().await.map_err(|error| {
         (
@@ -454,7 +470,7 @@ async fn transition_workflow(
         super::work_package_governance::SCOPE_WORKFLOW,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -552,6 +568,22 @@ async fn transition_workflow(
     .execute(&mut *tx)
     .await;
 
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "workflow_transitioned",
+        "workflow_state",
+        &row.id.to_string(),
+        json!({
+            "from_phase": &from_phase,
+            "to_phase": &to_phase,
+            "trigger_kind": body.trigger_kind.as_deref().unwrap_or("manual"),
+        }),
+        &governance,
+    )
+    .await?;
+
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -598,7 +630,7 @@ async fn assign_workflow(
         super::work_package_governance::SCOPE_WORKFLOW,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -627,8 +659,27 @@ async fn assign_workflow(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
-    // Commit before the match: the handler ends in a match rather than a trailing `Ok(..)`, which
-    // is why this one could not be migrated mechanically.
+    let Some(row) = row else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "workflow not found" })),
+        ));
+    };
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "workflow_assigned",
+        "workflow_state",
+        &row.id.to_string(),
+        json!({
+            "held_by": &row.held_by,
+            "awaiting": &row.awaiting,
+        }),
+        &governance,
+    )
+    .await?;
+
     tx.commit().await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -636,13 +687,7 @@ async fn assign_workflow(
         )
     })?;
 
-    match row {
-        Some(r) => Ok(Json(json!({ "workflow": r }))),
-        None => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "workflow not found" })),
-        )),
-    }
+    Ok(Json(json!({ "workflow": row })))
 }
 
 // ── Child workflow ────────────────────────────────────────────────────────────

@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "packs": [
+    {
+      "id": "property_management",
+      "version": 1,
+      "label": "Property management",
+      "reference_implementation": "Gestion Velora",
+      "workflows": ["maintenance intake", "monthly verification pack", "finance reconciliation", "resident communications", "AGM preparation"],
+      "required_sources": ["banking", "invoice register", "maintenance log"],
+      "default_controls": ["external communications require approval", "payments require approval", "fines and legal notices are blocked", "budget and access changes are blocked"]
+    },
+    {
+      "id": "professional_services",
+      "version": 1,
+      "label": "Professional services",
+      "workflows": ["client intake", "delivery review", "time and expense reconciliation", "client reporting"],
+      "required_sources": ["client register", "engagement terms"],
+      "default_controls": ["external communications require approval", "contracts and refunds require approval", "pricing changes are blocked"]
+    },
+    {
+      "id": "retail_ecommerce",
+      "version": 1,
+      "label": "Retail and ecommerce",
+      "workflows": ["customer intake", "order exception review", "refund preparation", "inventory and performance reporting"],
+      "required_sources": ["orders", "payments"],
+      "default_controls": ["customer messages require approval", "refunds require approval", "payout and pricing changes are blocked"]
+    },
+    {
+      "id": "general_business",
+      "version": 1,
+      "label": "General business",
+      "workflows": ["inbox triage", "exception follow-up", "monthly operating review"],
+      "required_sources": ["operating register"],
+      "default_controls": ["external communications require approval", "money, legal, contract, budget, access, and physical actions are blocked"]
+    }
+  ]
+}

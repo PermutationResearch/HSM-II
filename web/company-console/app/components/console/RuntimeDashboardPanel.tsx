@@ -14,8 +14,6 @@
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertCircle,
-  Bot,
-  Circle,
   Cpu,
   Loader2,
   Power,
@@ -26,6 +24,8 @@ import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { getConsoleApiBase } from "@/app/lib/console-api-base";
 import { Badge } from "@/app/components/ui/badge";
 import { cn } from "@/app/lib/utils";
+import { isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonObject, JsonValue } from "@/app/lib/json-value";
 
 type Daemon = {
   id: string;
@@ -38,7 +38,7 @@ type Daemon = {
   status: string;
   computed_status: "online" | "idle" | "offline" | "error";
   daemon_version: string | null;
-  metadata: Record<string, unknown>;
+  metadata: JsonObject;
   registered_at: string;
   last_heartbeat_at: string;
   seconds_since_heartbeat: number;
@@ -57,14 +57,71 @@ type ReputationSnapshot = {
   route: "ready" | "review" | "approval";
 };
 
-function scoreFromPayload(payload: unknown): number | null {
-  if (!payload || typeof payload !== "object") return null;
-  const obj = payload as Record<string, unknown>;
+function scoreFromPayload(payload: JsonValue | null): number | null {
+  const obj = isRecordValue(payload) ? payload : null;
+  if (!obj) return null;
   for (const key of ["score", "reputation", "confidence", "trust_score"]) {
     const value = obj[key];
-    if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
+    if (isNumberValue(value) && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
   }
   return null;
+}
+
+function readJsonValue(response: Response): Promise<JsonValue | null> {
+  return response.json().catch(() => null);
+}
+
+const DAEMON_STATUSES: ReadonlySet<string> = new Set(["online", "idle", "offline", "error"]);
+
+function daemonStatus(value: JsonValue | undefined): Daemon["computed_status"] {
+  if (!isStringValue(value) || !DAEMON_STATUSES.has(value)) return "offline";
+  if (value === "online") return "online";
+  if (value === "idle") return "idle";
+  if (value === "error") return "error";
+  return "offline";
+}
+
+function stringList(value: JsonValue | undefined): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => isStringValue(item)) : [];
+}
+
+function finiteNumber(value: JsonValue | undefined, fallback: number): number {
+  return isNumberValue(value) && Number.isFinite(value) ? value : fallback;
+}
+
+function parseDaemon(value: JsonValue): Daemon {
+  if (!isRecordValue(value) || !isStringValue(value.id) || !isStringValue(value.device_id) || !isStringValue(value.agent_ref)) {
+    throw new Error("runtime daemon response contained an invalid daemon");
+  }
+  return {
+    id: value.id,
+    device_id: value.device_id,
+    agent_ref: value.agent_ref,
+    host: isStringValue(value.host) ? value.host : null,
+    platform: isStringValue(value.platform) ? value.platform : null,
+    detected_clis: stringList(value.detected_clis),
+    poll_interval_secs: finiteNumber(value.poll_interval_secs, 0),
+    status: isStringValue(value.status) ? value.status : "unknown",
+    computed_status: daemonStatus(value.computed_status),
+    daemon_version: isStringValue(value.daemon_version) ? value.daemon_version : null,
+    metadata: isRecordValue(value.metadata) ? value.metadata : {},
+    registered_at: isStringValue(value.registered_at) ? value.registered_at : "",
+    last_heartbeat_at: isStringValue(value.last_heartbeat_at) ? value.last_heartbeat_at : "",
+    seconds_since_heartbeat: finiteNumber(value.seconds_since_heartbeat, 0),
+  };
+}
+
+function parseDaemonResponse(value: JsonValue | null): DaemonResponse {
+  if (!isRecordValue(value) || !Array.isArray(value.daemons)) {
+    throw new Error("runtime daemon response was malformed");
+  }
+  const daemons = value.daemons.map(parseDaemon);
+  return {
+    daemons,
+    total: finiteNumber(value.total, daemons.length),
+    online: finiteNumber(value.online, daemons.filter((daemon) => daemon.computed_status === "online").length),
+    cli_inventory: stringList(value.cli_inventory),
+  };
 }
 
 function useReputation(query: string, enabled: boolean) {
@@ -72,9 +129,10 @@ function useReputation(query: string, enabled: boolean) {
     queryKey: ["hsm", "sentinel", "reputation", query],
     queryFn: async () => {
       const r = await fetch(`/api/sentinel/reputation/reputation?query=${encodeURIComponent(query)}`, { cache: "no-store" });
-      const payload = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+      const payload = await readJsonValue(r);
+      const payloadObject = isRecordValue(payload) ? payload : null;
       const score = scoreFromPayload(payload);
-      const verdict = typeof payload.verdict === "string" ? payload.verdict : r.ok ? "unknown" : "unavailable";
+      const verdict = isStringValue(payloadObject?.verdict) ? payloadObject.verdict : r.ok ? "unknown" : "unavailable";
       const v = verdict.toLowerCase();
       const route =
         score != null && score < 0.4
@@ -97,7 +155,7 @@ function useDaemons(apiBase: string, companyId: string | null) {
     queryFn: async () => {
       const r = await fetch(`${apiBase}/api/company/companies/${companyId}/runtime/daemons`);
       if (!r.ok) throw new Error(`daemons ${r.status}`);
-      return r.json() as Promise<DaemonResponse>;
+      return parseDaemonResponse(await readJsonValue(r));
     },
     enabled: !!companyId,
     refetchInterval: 5_000,

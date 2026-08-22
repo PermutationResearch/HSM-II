@@ -3,6 +3,7 @@ use axum::{
     body::{to_bytes, Body},
     http::{HeaderValue, Method, Request},
 };
+use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
 async fn request(
@@ -67,6 +68,7 @@ async fn control_request_with_token(
     token: Option<&str>,
     action: &str,
     reason: &str,
+    readiness: Option<(Uuid, Uuid)>,
 ) -> (StatusCode, Value) {
     let mut request = Request::builder()
         .method(Method::POST)
@@ -82,6 +84,8 @@ async fn control_request_with_token(
                 "max_score_gap":5,
                 "blast_radius_bps":500,
                 "approval_expires_at":Utc::now()+chrono::Duration::hours(1),
+                "review_artifact_id":readiness.map(|(artifact_id, _)| artifact_id),
+                "calibration_candidate_id":readiness.map(|(_, candidate_id)| candidate_id),
             })
             .to_string(),
         ))
@@ -193,6 +197,152 @@ async fn seed_company(pool: &PgPool, slug: &str) -> (Uuid, ConsoleState) {
         Some(pool.clone()),
     );
     (company_id, state)
+}
+
+async fn seed_canary_readiness(pool: &PgPool, company_id: Uuid) -> (Uuid, Uuid) {
+    let task_id: Uuid = match sqlx::query_scalar(
+        "SELECT id FROM tasks WHERE company_id=$1 ORDER BY created_at,id LIMIT 1",
+    )
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+    {
+        Some(task_id) => task_id,
+        None => sqlx::query_scalar(
+            r#"INSERT INTO tasks(
+                   company_id,title,state,display_number,owner_persona,priority,capability_refs
+               ) VALUES(
+                   $1,'independent canary review','open',
+                   (SELECT COALESCE(max(display_number),0)+1 FROM tasks WHERE company_id=$1),
+                   'owner',0,'[]'
+               ) RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+    };
+    let run_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_runs(id,company_id,task_id,status) VALUES(gen_random_uuid(),$1,$2,'success') RETURNING id",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let repository_id = Uuid::new_v4();
+    let publication_request_id = Uuid::new_v4();
+    let workspace_slug = format!("flywheel-canary-review-{company_id}");
+    let commit_id = "c".repeat(40);
+    let content_digest = "d".repeat(64);
+    let patch = "canary readiness review artifact";
+    let patch_digest = format!("{:x}", Sha256::digest(patch.as_bytes()));
+    let changed_file_proof = json!({
+        "snapshot": {"backend":"git"},
+        "paths": ["src/canary.rs"],
+        "ignored_paths": []
+    });
+    let artifact_id: Uuid = {
+        let mut ledger = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE hsm_vcs_ledger_owner")
+            .execute(&mut *ledger)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_vcs_repositories(
+                   company_id,repository_id,canonical_root,backend,root_device,root_inode,generation
+               ) VALUES($1,$2,$3,'git',1,1,1)"#,
+        )
+        .bind(company_id)
+        .bind(repository_id)
+        .bind(format!("/tmp/flywheel-canary-review-{repository_id}"))
+        .execute(&mut *ledger)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_vcs_broker_publications(
+                   company_id,request_id,repository_id,repository_generation,task_id,run_id,
+                   agent_id,workspace_generation,workspace_slug,backend,state,content_digest,
+                   vcs_commit_id,successor_device,successor_inode,completed_at
+               ) VALUES($1,$2,$3,1,$4,$5,'independent-reviewer',1,$6,'git','completed',
+                        $7,$8,1,2,clock_timestamp())"#,
+        )
+        .bind(company_id)
+        .bind(publication_request_id)
+        .bind(repository_id)
+        .bind(task_id)
+        .bind(run_id)
+        .bind(&workspace_slug)
+        .bind(&content_digest)
+        .bind(&commit_id)
+        .execute(&mut *ledger)
+        .await
+        .unwrap();
+        let artifact_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_vcs_review_artifacts(
+                   company_id,publication_request_id,patch,patch_digest,changed_file_proof,
+                   changed_file_proof_key,files,workspace_capability_fingerprint
+               ) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(publication_request_id)
+        .bind(patch)
+        .bind(&patch_digest)
+        .bind(SqlxJson(changed_file_proof))
+        .bind("e".repeat(64))
+        .bind(SqlxJson(json!([{"path":"src/canary.rs"}])))
+        .bind("f".repeat(64))
+        .fetch_one(&mut *ledger)
+        .await
+        .unwrap();
+        ledger.commit().await.unwrap();
+        artifact_id
+    };
+    let candidate_id: Uuid = {
+        let mut review = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE hsm_review_ledger_owner")
+            .execute(&mut *review)
+            .await
+            .unwrap();
+        let candidate_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_review_policy_candidates(
+                   company_id,review_artifact_id,task_id,run_id,patch_digest,candidate_digest,
+                   pattern_fingerprint,delta,support_outcome_ids,counterexample_outcome_ids,
+                   held_out_eval,eval_pack_digest,eligible,refusal_reasons,created_by
+               ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'{}','{}',$9,$10,true,'{}',
+                        'independent-reviewer') RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(artifact_id)
+        .bind(task_id)
+        .bind(run_id)
+        .bind(&patch_digest)
+        .bind("a".repeat(64))
+        .bind("b".repeat(64))
+        .bind(SqlxJson(json!({
+            "pattern_fingerprint":"b".repeat(64),
+            "action":"suppress_exact_pattern",
+            "rationale":"independent canary readiness fixture"
+        })))
+        .bind(SqlxJson(json!({
+            "pack_digest":"c".repeat(64),
+            "artifact_count":8,
+            "semantic_anchors":50,
+            "retained_semantic_anchors":50,
+            "forbidden_omissions":0,
+            "baseline_false_positives":7,
+            "candidate_false_positives":3,
+            "baseline_accepted_yield":12,
+            "candidate_accepted_yield":12
+        })))
+        .fetch_one(&mut *review)
+        .await
+        .unwrap();
+        review.commit().await.unwrap();
+        candidate_id
+    };
+    (artifact_id, candidate_id)
 }
 
 async fn seed_pair(pool: &PgPool, company_id: Uuid) -> (Uuid, Uuid) {
@@ -523,7 +673,8 @@ async fn assert_unsafe_case_falls_back(pool: &PgPool, case: UnsafeCanaryCase, in
     let ranked = rank_ready_tasks(pool, company_id, None, 20).await.unwrap();
     assert!(!ranked.is_empty(), "{case:?} removed the entire frontier");
     let requested = ranked[0].task_id;
-    let (approval_status, approval) = approve(state.clone(), company_id, "exclusion matrix").await;
+    let (approval_status, approval) =
+        approve(pool, state.clone(), company_id, "exclusion matrix").await;
     assert_eq!(approval_status, StatusCode::CREATED, "{case:?}: {approval}");
     seed_denominator(pool, company_id, requested, 19).await;
     let (status, decision) = selection_request(
@@ -624,7 +775,13 @@ async fn persist_forged_canary_assignment(
     }
 }
 
-async fn approve(state: ConsoleState, company_id: Uuid, reason: &str) -> (StatusCode, Value) {
+async fn approve(
+    pool: &PgPool,
+    state: ConsoleState,
+    company_id: Uuid,
+    reason: &str,
+) -> (StatusCode, Value) {
+    let readiness = seed_canary_readiness(pool, company_id).await;
     control_request(
         state,
         company_id,
@@ -635,6 +792,8 @@ async fn approve(state: ConsoleState, company_id: Uuid, reason: &str) -> (Status
             "max_score_gap":5,
             "blast_radius_bps":500,
             "approval_expires_at":Utc::now()+chrono::Duration::hours(1),
+            "review_artifact_id":readiness.0,
+            "calibration_candidate_id":readiness.1,
         }),
     )
     .await
@@ -666,6 +825,7 @@ async fn prepare_live_canary_for_kill(
     let ranked = rank_ready_tasks(pool, company_id, None, 20).await.unwrap();
     let requested = ranked[0].task_id;
     let (approval_status, approval) = approve(
+        pool,
         state.clone(),
         company_id,
         &format!("approve {label} rollback proof"),
@@ -906,6 +1066,7 @@ async fn approved_canary_seals_exact_assignment_and_daily_blast_radius(pool: PgP
     seed_denominator(&pool, company_id, first, 7).await;
 
     let (approval_status, approval) = approve(
+        &pool,
         state.clone(),
         company_id,
         "operator approves one bounded low-risk canary",
@@ -1295,6 +1456,7 @@ async fn canary_control_requires_authenticated_owner_and_is_tenant_scoped(pool: 
         None,
         "approve",
         "anonymous control attempt",
+        None,
     )
     .await;
     assert_eq!(anonymous_status, StatusCode::UNAUTHORIZED, "{anonymous}");
@@ -1306,6 +1468,7 @@ async fn canary_control_requires_authenticated_owner_and_is_tenant_scoped(pool: 
         Some(&worker_token),
         "approve",
         "worker control attempt",
+        None,
     )
     .await;
     assert_eq!(worker_status, StatusCode::FORBIDDEN, "{worker}");
@@ -1317,6 +1480,7 @@ async fn canary_control_requires_authenticated_owner_and_is_tenant_scoped(pool: 
         Some(&owner_token),
         "approve",
         "cross-tenant control attempt",
+        None,
     )
     .await;
     assert_eq!(
@@ -1325,6 +1489,7 @@ async fn canary_control_requires_authenticated_owner_and_is_tenant_scoped(pool: 
         "{cross_tenant}"
     );
     let (other_owner_status, other_owner) = approve(
+        &pool,
         other_state,
         other_company_id,
         "independent tenant control row",
@@ -1332,6 +1497,7 @@ async fn canary_control_requires_authenticated_owner_and_is_tenant_scoped(pool: 
     .await;
     assert_eq!(other_owner_status, StatusCode::CREATED, "{other_owner}");
 
+    let readiness = seed_canary_readiness(&pool, company_id).await;
     let (owner_status, owner) = control_request_with_token(
         state,
         company_id,
@@ -1339,6 +1505,7 @@ async fn canary_control_requires_authenticated_owner_and_is_tenant_scoped(pool: 
         Some(&owner_token),
         "approve",
         "authenticated owner approval",
+        Some(readiness),
     )
     .await;
     assert_eq!(owner_status, StatusCode::CREATED, "{owner}");
@@ -1370,7 +1537,7 @@ async fn canary_control_requires_authenticated_owner_and_is_tenant_scoped(pool: 
 #[sqlx::test(migrations = "./migrations")]
 async fn database_rejects_forged_control_receipt_and_control_mutation(pool: PgPool) {
     let (company_id, state) = seed_company(&pool, "flywheel-canary-control-binding").await;
-    let (status, approval) = approve(state, company_id, "exact receipt binding").await;
+    let (status, approval) = approve(&pool, state, company_id, "exact receipt binding").await;
     assert_eq!(status, StatusCode::CREATED, "{approval}");
     let control_id = Uuid::parse_str(approval["control"]["id"].as_str().unwrap()).unwrap();
     let receipt_id = Uuid::parse_str(approval["control"]["receiptId"].as_str().unwrap()).unwrap();
@@ -1389,7 +1556,7 @@ async fn database_rejects_forged_control_receipt_and_control_mutation(pool: PgPo
         r#"SELECT
              has_table_privilege(current_user,'company_flywheel_exploration_canary_controls','INSERT'),
              has_function_privilege(current_user,
-               'company_apply_flywheel_canary_control(uuid,text,text,text,bigint,smallint,timestamptz)',
+               'company_apply_flywheel_canary_control(uuid,text,text,text,bigint,smallint,timestamptz,uuid,uuid)',
                'EXECUTE'),
              has_table_privilege(current_user,
                'company_flywheel_canary_admin_authorities','SELECT')"#,
@@ -1411,7 +1578,7 @@ async fn database_rejects_forged_control_receipt_and_control_mutation(pool: PgPo
         .unwrap();
     let forged_hash_control = sqlx::query(
         r#"SELECT company_apply_flywheel_canary_control(
-               $1,$2,'revoke','stored hash is not bearer proof',NULL,NULL,NULL
+               $1,$2,'revoke','stored hash is not bearer proof',NULL,NULL,NULL,NULL,NULL
            )"#,
     )
     .bind(company_id)
@@ -1444,46 +1611,46 @@ async fn database_rejects_forged_control_receipt_and_control_mutation(pool: PgPo
     .await;
     let attacker_token = "runtime-minted-canary-admin-token";
     if let Ok(attacker_id) = attacker_agent {
-    sqlx::query("SAVEPOINT forged_runtime_admin")
-        .execute(&mut *runtime)
-        .await
-        .unwrap();
-    // The invariant is "a runtime identity cannot self-enroll as canary admin",
-    // NOT "it is stopped at one particular step". The runtime used to be able to
-    // mint itself a token and was refused at the control call; the definer-grant
-    // narrowing (REVOKE INSERT ON company_principal_tokens FROM hsm_company_runtime)
-    // now stops it one step earlier. Both outcomes satisfy this test, so assert
-    // the invariant and let either gate be the one that holds — otherwise
-    // tightening the posture reads as a regression here.
-    let minted = sqlx::query(
-        r#"INSERT INTO company_principal_tokens(
+        sqlx::query("SAVEPOINT forged_runtime_admin")
+            .execute(&mut *runtime)
+            .await
+            .unwrap();
+        // The invariant is "a runtime identity cannot self-enroll as canary admin",
+        // NOT "it is stopped at one particular step". The runtime used to be able to
+        // mint itself a token and was refused at the control call; the definer-grant
+        // narrowing (REVOKE INSERT ON company_principal_tokens FROM hsm_company_runtime)
+        // now stops it one step earlier. Both outcomes satisfy this test, so assert
+        // the invariant and let either gate be the one that holds — otherwise
+        // tightening the posture reads as a regression here.
+        let minted = sqlx::query(
+            r#"INSERT INTO company_principal_tokens(
                company_id,principal,token_hash,created_by,principal_kind,principal_id
            ) VALUES($1,'runtime-attacker',$2,'runtime-attacker','company_agent',$3)"#,
-    )
-    .bind(company_id)
-    .bind(crate::company_os::work_package_governance::hash_principal_token(attacker_token))
-    .bind(attacker_id)
-    .execute(&mut *runtime)
-    .await;
-    if minted.is_ok() {
-        let forged_runtime_admin = sqlx::query(
-            r#"SELECT company_apply_flywheel_canary_control(
-                   $1,$2,'revoke','runtime identity cannot self-enroll',NULL,NULL,NULL
-               )"#,
         )
         .bind(company_id)
-        .bind(attacker_token)
+        .bind(crate::company_os::work_package_governance::hash_principal_token(attacker_token))
+        .bind(attacker_id)
         .execute(&mut *runtime)
         .await;
-        assert!(
-            forged_runtime_admin.is_err(),
-            "a runtime-minted admin and bearer token authorized canary control"
-        );
-    }
-    sqlx::query("ROLLBACK TO SAVEPOINT forged_runtime_admin")
-        .execute(&mut *runtime)
-        .await
-        .unwrap();
+        if minted.is_ok() {
+            let forged_runtime_admin = sqlx::query(
+                r#"SELECT company_apply_flywheel_canary_control(
+                   $1,$2,'revoke','runtime identity cannot self-enroll',NULL,NULL,NULL,NULL,NULL
+               )"#,
+            )
+            .bind(company_id)
+            .bind(attacker_token)
+            .execute(&mut *runtime)
+            .await;
+            assert!(
+                forged_runtime_admin.is_err(),
+                "a runtime-minted admin and bearer token authorized canary control"
+            );
+        }
+        sqlx::query("ROLLBACK TO SAVEPOINT forged_runtime_admin")
+            .execute(&mut *runtime)
+            .await
+            .unwrap();
     }
     sqlx::query("ROLLBACK TO SAVEPOINT forged_runtime_agent")
         .execute(&mut *runtime)
@@ -1544,7 +1711,7 @@ async fn concurrent_selection_race_mints_at_most_one_daily_canary(pool: PgPool) 
     let (company_id, state) = seed_company(&pool, "flywheel-canary-daily-race").await;
     let (first, _second) = seed_pair(&pool, company_id).await;
     let requested = rank_ready_tasks(&pool, company_id, None, 20).await.unwrap()[0].task_id;
-    let (approval_status, approval) = approve(state.clone(), company_id, "daily race").await;
+    let (approval_status, approval) = approve(&pool, state.clone(), company_id, "daily race").await;
     assert_eq!(approval_status, StatusCode::CREATED, "{approval}");
     seed_denominator(&pool, company_id, first, 19).await;
 
@@ -1585,7 +1752,8 @@ async fn concurrent_revocation_serializes_with_selection_and_stays_killed(pool: 
     let (company_id, state) = seed_company(&pool, "flywheel-canary-revoke-race").await;
     let (first, _second) = seed_pair(&pool, company_id).await;
     let requested = rank_ready_tasks(&pool, company_id, None, 20).await.unwrap()[0].task_id;
-    let (approval_status, approval) = approve(state.clone(), company_id, "revoke race").await;
+    let (approval_status, approval) =
+        approve(&pool, state.clone(), company_id, "revoke race").await;
     assert_eq!(approval_status, StatusCode::CREATED, "{approval}");
     seed_denominator(&pool, company_id, first, 19).await;
 
@@ -1644,7 +1812,7 @@ async fn database_recomputes_canary_policy_propensities_and_rng(pool: PgPool) {
     let (first, _second) = seed_pair(&pool, company_id).await;
     let candidates = rank_ready_tasks(&pool, company_id, None, 20).await.unwrap();
     let requested = candidates[0].task_id;
-    let (approval_status, approval) = approve(state, company_id, "forgery matrix").await;
+    let (approval_status, approval) = approve(&pool, state, company_id, "forgery matrix").await;
     assert_eq!(approval_status, StatusCode::CREATED, "{approval}");
     seed_denominator(&pool, company_id, first, 19).await;
     let candidates = rank_ready_tasks(&pool, company_id, None, 20).await.unwrap();
@@ -1745,8 +1913,13 @@ async fn revocation_is_a_synchronous_deterministic_kill_switch(pool: PgPool) {
     let (company_id, state) = seed_company(&pool, "flywheel-canary-revoke").await;
     let (first, _second) = seed_pair(&pool, company_id).await;
     let requested = rank_ready_tasks(&pool, company_id, None, 20).await.unwrap()[0].task_id;
-    let (approval_status, approval) =
-        approve(state.clone(), company_id, "short-lived canary approval").await;
+    let (approval_status, approval) = approve(
+        &pool,
+        state.clone(),
+        company_id,
+        "short-lived canary approval",
+    )
+    .await;
     assert_eq!(approval_status, StatusCode::CREATED, "{approval}");
     let control_id = approval["control"]["id"].as_str().unwrap();
     seed_denominator(&pool, company_id, first, 19).await;

@@ -43,7 +43,7 @@ test("seeded discovery returns a fully-shaped v1 document", () => {
   assert.ok(document.credentials.length > 0);
   for (const credential of document.credentials) {
     assert.ok(Array.isArray(credential.envVars));
-    assert.equal(typeof credential.required, "boolean");
+    assert.ok([true, false].includes(credential.required));
   }
 
   assert.ok(document.toolBlueprints.length > 0);

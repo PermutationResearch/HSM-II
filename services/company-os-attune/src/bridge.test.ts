@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { test } from "node:test";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { CompanyOsReadBridge, READ_QUERIES } from "./bridge.js";
 
 const COMPANY = "11111111-1111-1111-1111-111111111111";
@@ -144,4 +147,195 @@ test("requires a company id when none is configured", async () => {
   const response = await bridge({ defaultCompanyId: undefined }).handle({ callId: "c", query: "tasks" });
   assert.equal(response.ok, false);
   assert.match((response as { error: string }).error, /companyId" is required/);
+});
+
+test("local project reads expose bounded files and Beads without network access", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "attune-project-"));
+  await mkdir(path.join(root, ".beads"), { recursive: true });
+  await mkdir(path.join(root, "src"), { recursive: true });
+  await mkdir(path.join(root, "node_modules", "ignored"), { recursive: true });
+  await writeFile(path.join(root, "src", "main.ts"), "export const answer = 42;\n");
+  await writeFile(path.join(root, "node_modules", "ignored", "index.js"), "nope");
+  await writeFile(
+    path.join(root, ".beads", "issues.jsonl"),
+    `${JSON.stringify({ id: "demo-1", title: "Ship board", status: "in_progress", priority: 1 })}\n`,
+  );
+
+  const fetchImpl = (async () => {
+    throw new Error("local reads must not use fetch");
+  }) as unknown as typeof fetch;
+  const client = bridge({ projectRoot: root }, fetchImpl);
+  const tasks = (await client.read("beads_tasks")) as { tasks: Array<Record<string, unknown>> };
+  assert.deepEqual(tasks.tasks[0], {
+    id: "demo-1",
+    title: "Ship board",
+    status: "in_progress",
+    priority: 1,
+    issue_type: undefined,
+    assignee: undefined,
+    external_ref: undefined,
+    labels: undefined,
+    updated_at: undefined,
+    dependency_count: undefined,
+    source_repo: undefined,
+    source_repo_path: undefined,
+  });
+  const files = (await client.read("project_files")) as { files: Array<{ path: string }> };
+  assert.ok(files.files.some((entry) => entry.path === "src/main.ts"));
+  assert.ok(!files.files.some((entry) => entry.path.startsWith("node_modules")));
+  const file = (await client.read("project_file", { path: "src/main.ts" })) as { content: string };
+  assert.match(file.content, /answer = 42/);
+  await assert.rejects(() => client.read("project_file", { path: "../outside" }), /escapes/);
+});
+
+test("local Bead detail returns a bounded newest-first history", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "attune-bead-detail-"));
+  await mkdir(path.join(root, ".beads"), { recursive: true });
+  const comments = Array.from({ length: 12 }, (_value, index) => ({
+    id: index + 1,
+    author: index % 2 === 0 ? "codex" : "cno",
+    text: `Update ${index + 1}`,
+    created_at: `2026-08-08T${String(index).padStart(2, "0")}:00:00Z`,
+  }));
+  await writeFile(
+    path.join(root, ".beads", "issues.jsonl"),
+    `${JSON.stringify({
+      id: "demo-1",
+      title: "Ship detail inspector",
+      status: "in_progress",
+      updated_at: "2026-08-08T12:00:00Z",
+      comments,
+    })}\n`,
+  );
+
+  const detail = (await bridge({ projectRoot: root }).read("bead_detail", { issueId: "demo-1" })) as {
+    history: Array<{ text: string }>;
+    latestUpdate: { text: string };
+  };
+  assert.equal(detail.history.length, 8);
+  assert.equal(detail.history[0].text, "Update 12");
+  assert.equal(detail.history[7].text, "Update 5");
+  assert.equal(detail.latestUpdate.text, "Update 12");
+});
+
+test("local Bead detail resolves unfinished blocking dependencies", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "attune-bead-blockers-"));
+  await mkdir(path.join(root, ".beads"), { recursive: true });
+  const issues = [
+    {
+      id: "demo-1",
+      title: "Ship detail inspector",
+      status: "in_progress",
+      dependencies: [
+        { depends_on_id: "demo-open", type: "blocks" },
+        { depends_on_id: "demo-done", type: "blocks" },
+        { depends_on_id: "demo-related", type: "related" },
+      ],
+    },
+    { id: "demo-open", title: "Verify live click", status: "open" },
+    { id: "demo-done", title: "Add bridge read", status: "closed" },
+    { id: "demo-related", title: "Polish styles", status: "open" },
+  ];
+  await writeFile(
+    path.join(root, ".beads", "issues.jsonl"),
+    `${issues.map((issue) => JSON.stringify(issue)).join("\n")}\n`,
+  );
+
+  const detail = (await bridge({ projectRoot: root }).read("bead_detail", { issueId: "demo-1" })) as {
+    blockers: Array<Record<string, unknown>>;
+  };
+  assert.deepEqual(detail.blockers, [
+    { id: "demo-open", title: "Verify live click", status: "open", type: "blocks" },
+  ]);
+});
+
+test("local Bead detail derives the next action from the latest update", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "attune-bead-next-"));
+  await mkdir(path.join(root, ".beads"), { recursive: true });
+  await writeFile(
+    path.join(root, ".beads", "issues.jsonl"),
+    `${JSON.stringify({
+      id: "demo-1",
+      title: "Ship detail inspector",
+      status: "in_progress",
+      comments: [
+        {
+          author: "codex",
+          text: "CHECKPOINT: the bridge is green. Remaining: click a card and run the live smoke.",
+          created_at: "2026-08-08T18:00:00Z",
+        },
+      ],
+    })}\n`,
+  );
+
+  const detail = (await bridge({ projectRoot: root }).read("bead_detail", { issueId: "demo-1" })) as {
+    nextAction: string;
+  };
+  assert.equal(detail.nextAction, "Remaining: click a card and run the live smoke.");
+});
+
+test("Codex project ids resolve through the host-owned project registry", async () => {
+  const container = await mkdtemp(path.join(tmpdir(), "attune-codex-projects-"));
+  const alpha = path.join(container, "alpha");
+  const beta = path.join(container, "beta");
+  for (const [root, id] of [
+    [alpha, "alpha-1"],
+    [beta, "beta-1"],
+  ]) {
+    await mkdir(path.join(root, ".beads"), { recursive: true });
+    await writeFile(
+      path.join(root, ".beads", "issues.jsonl"),
+      `${JSON.stringify({ id, title: `Task for ${id}`, status: "open" })}\n`,
+    );
+  }
+  const stateFile = path.join(container, "codex-state.json");
+  await writeFile(
+    stateFile,
+    JSON.stringify({
+      "selected-project": { type: "local", projectId: "project-alpha" },
+      "local-projects": {
+        "project-alpha": { id: "project-alpha", name: "Alpha", rootPaths: [alpha] },
+        "project-beta": { id: "project-beta", name: "Beta", rootPaths: [beta] },
+      },
+    }),
+  );
+
+  const client = bridge({ codexStateFile: stateFile });
+  const selected = (await client.read("project")) as Record<string, unknown>;
+  assert.deepEqual(selected, { projectId: "project-alpha", name: "Alpha", root: alpha });
+
+  const betaTasks = (await client.read("beads_tasks", { projectId: "project-beta" })) as {
+    root: string;
+    tasks: Array<{ id: string }>;
+  };
+  assert.equal(betaTasks.root, beta);
+  assert.equal(betaTasks.tasks[0].id, "beta-1");
+
+  await assert.rejects(
+    () => client.read("project_files", { projectId: "project-unknown" }),
+    /not present in the Codex project registry/,
+  );
+});
+
+test("a registered Codex project without a Beads ledger returns an empty board", async () => {
+  const container = await mkdtemp(path.join(tmpdir(), "attune-codex-no-beads-"));
+  const projectRoot = path.join(container, "plain-project");
+  await mkdir(projectRoot, { recursive: true });
+  const stateFile = path.join(container, "codex-state.json");
+  await writeFile(
+    stateFile,
+    JSON.stringify({
+      "selected-project": { type: "local", projectId: "plain" },
+      "local-projects": {
+        plain: { id: "plain", name: "Plain project", rootPaths: [projectRoot] },
+      },
+    }),
+  );
+
+  const result = (await bridge({ codexStateFile: stateFile }).read("beads_tasks")) as {
+    tasks: unknown[];
+    ledgerPresent: boolean;
+  };
+  assert.deepEqual(result.tasks, []);
+  assert.equal(result.ledgerPresent, false);
 });

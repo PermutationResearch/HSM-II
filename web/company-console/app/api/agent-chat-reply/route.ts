@@ -46,6 +46,7 @@ import {
   upsertThreadSessionState,
   workerLoopStateForStatus,
   serverForceWorkerDispatch,
+  type AgentAdapterConfig,
 } from "@/app/lib/agent-chat-server";
 import {
   buildChatCompletionRequest,
@@ -61,11 +62,25 @@ import {
 } from "@/app/lib/agent-chat-temporal";
 import { evaluateStrictActionPolicy, rateLimitFromRequest, strictSecurityEnabled } from "@/app/lib/strict-security";
 import { asObject } from "@/app/lib/runtime-contract";
+import {
+  isNumberValue,
+  isRecordValue,
+  isStringValue,
+  type JsonObject,
+  type JsonValue,
+} from "@/app/lib/json-value";
 import { extractReplyFromChatCompletionPayload } from "@/app/lib/llm-text-content";
 import {
   companyOsServerFetch,
   withCompanyOsPrincipal,
 } from "@/app/lib/company-os-server-auth";
+import {
+  bindingEventFields,
+  bindingRunReceipt,
+  resolveAgentChatHostModelBinding,
+  validateObservedHostModel,
+} from "@/app/lib/agent-chat-stream-server";
+import { parseHostModelBinding, type HostModelBinding } from "@/app/lib/host-model-binding";
 
 const fetch = companyOsServerFetch;
 const PRINCIPAL_COOKIE = "hsm_principal_token";
@@ -74,12 +89,12 @@ const PRINCIPAL_COMPANY_COOKIE = "hsm_principal_company_id";
 /** Allow long worker turns (skill dispatch + execute-worker telemetry). */
 export const maxDuration = 360;
 
-function logBestEffortFailure(context: string, error: unknown): void {
+function logBestEffortFailure<T>(context: string, error: T): void {
   const detail = error instanceof Error ? error.message : String(error);
   console.warn(`[agent-chat-reply] ${context}: ${detail}`);
 }
 
-async function fetchJsonOrNull(url: string, context: string): Promise<unknown | null> {
+async function fetchJsonOrNull(url: string, context: string): Promise<JsonValue | null> {
   try {
     const res = await fetch(url);
     return await res.json();
@@ -99,6 +114,14 @@ interface RequestBody {
   role?: string;
   notes: StigNote[];
   forceWorkerDispatch?: boolean;
+  /** Immutable host authority; unattended callers must send an explicit Company fallback. */
+  hostModelBinding?: HostModelBinding;
+}
+
+function parseStigNote<T>(value: T): StigNote | null {
+  const note = asObject(value);
+  if (!note || !isStringValue(note.at) || !isStringValue(note.actor) || !isStringValue(note.text)) return null;
+  return { at: note.at, actor: note.actor, text: note.text };
 }
 
 const OPERATOR_WORKER_TIMEOUT_MS = Math.min(
@@ -144,12 +167,12 @@ function requestBodyTooLarge(req: NextRequest): boolean {
 }
 
 function notesWithinBounds(notes: StigNote[]): boolean {
-  return notes.every((note) => typeof note?.text === "string" && note.text.length <= MAX_NOTE_TEXT_CHARS);
+  return notes.every((note) => isStringValue(note?.text) && note.text.length <= MAX_NOTE_TEXT_CHARS);
 }
 
 export async function POST(req: NextRequest) {
   if (!verifyOperatorToken(req)) {
-    return unauthorizedResponse("json") as NextResponse;
+    return unauthorizedResponse("json");
   }
   return withCompanyOsPrincipal(
     req.cookies.get(PRINCIPAL_COOKIE)?.value,
@@ -175,12 +198,18 @@ async function handlePost(req: NextRequest) {
   const bodyObj = asObject(bodyRaw);
   const body: RequestBody | null = bodyObj
     ? {
-        taskId: typeof bodyObj.taskId === "string" ? bodyObj.taskId : "",
-        persona: typeof bodyObj.persona === "string" ? bodyObj.persona : "",
-        companyId: typeof bodyObj.companyId === "string" ? bodyObj.companyId.trim() : "",
-        title: typeof bodyObj.title === "string" ? bodyObj.title : undefined,
-        role: typeof bodyObj.role === "string" ? bodyObj.role : undefined,
-        notes: Array.isArray(bodyObj.notes) ? (bodyObj.notes as StigNote[]) : [],
+        taskId: isStringValue(bodyObj.taskId) ? bodyObj.taskId : "",
+        persona: isStringValue(bodyObj.persona) ? bodyObj.persona : "",
+        companyId: isStringValue(bodyObj.companyId) ? bodyObj.companyId.trim() : "",
+        title: isStringValue(bodyObj.title) ? bodyObj.title : undefined,
+        role: isStringValue(bodyObj.role) ? bodyObj.role : undefined,
+        notes: Array.isArray(bodyObj.notes)
+          ? bodyObj.notes.map(parseStigNote).filter((note): note is StigNote => note !== null)
+          : [],
+        hostModelBinding:
+          bodyObj.host_model_binding === undefined && bodyObj.hostModelBinding === undefined
+            ? undefined
+            : parseHostModelBinding(bodyObj.host_model_binding ?? bodyObj.hostModelBinding) ?? undefined,
         forceWorkerDispatch: serverForceWorkerDispatch(bodyObj.forceWorkerDispatch === true),
       }
     : null;
@@ -196,6 +225,48 @@ async function handlePost(req: NextRequest) {
       { status: 400 },
     );
   }
+
+  // Resolve and validate the immutable authority before any deterministic
+  // tool, worker, or LLM branch can create a run. A missing/contradictory
+  // binding is a hard request failure; no ambient environment model is used.
+  let hostModelBinding: HostModelBinding;
+  const rawBinding = bodyObj?.host_model_binding ?? bodyObj?.hostModelBinding;
+  if (rawBinding !== undefined && !body.hostModelBinding) {
+    return NextResponse.json({ error: "host_model_binding_invalid" }, { status: 400 });
+  }
+  try {
+    hostModelBinding = await resolveAgentChatHostModelBinding(body.companyId, body.hostModelBinding);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return NextResponse.json(
+      { error: "host_model_authority_invalid", message },
+      { status: message.includes("required") ? 400 : 409 },
+    );
+  }
+  type ChatUsage = { prompt_tokens: number; completion_tokens: number; total_tokens: number };
+  let turnUsage: ChatUsage | null = null;
+  let turnCostUsd: number | null = null;
+  const recordProviderResponse = (payload: JsonObject): void => {
+    validateObservedHostModel(hostModelBinding, isStringValue(payload.model) ? payload.model : null);
+    const usage = isRecordValue(payload.usage) ? payload.usage : null;
+    if (usage) {
+      const next: ChatUsage = {
+        prompt_tokens: isNumberValue(usage.prompt_tokens) ? usage.prompt_tokens : 0,
+        completion_tokens: isNumberValue(usage.completion_tokens) ? usage.completion_tokens : 0,
+        total_tokens: isNumberValue(usage.total_tokens) ? usage.total_tokens : 0,
+      };
+      turnUsage = turnUsage
+        ? {
+            prompt_tokens: turnUsage.prompt_tokens + next.prompt_tokens,
+            completion_tokens: turnUsage.completion_tokens + next.completion_tokens,
+            total_tokens: turnUsage.total_tokens + next.total_tokens,
+          }
+        : next;
+    }
+    if (isNumberValue(payload.cost_usd)) turnCostUsd = payload.cost_usd;
+    const hsm = asObject(payload._hsm);
+    if (hsm && isNumberValue(hsm.cost_usd)) turnCostUsd = hsm.cost_usd;
+  };
 
   const { taskId, persona, companyId, notes } = body;
   const powerMode = parsePowerModeCookieHeader(req.headers.get("cookie"));
@@ -228,11 +299,13 @@ async function handlePost(req: NextRequest) {
       tool_evidence: true,
       tool_name: "sentinel_reputation",
       execution_verified: true,
+      ...bindingEventFields(hostModelBinding),
+      run_receipt: bindingRunReceipt(hostModelBinding),
     });
   }
 
   let agentRegistryId: string | undefined;
-  let agentAdapterConfig: Record<string, unknown> | null = null;
+  let agentAdapterConfig: AgentAdapterConfig | null = null;
   let detectedSkill: string | null = null;
 
   if (companyId) {
@@ -261,6 +334,7 @@ async function handlePost(req: NextRequest) {
       skillSlug: detectedSkill,
       powerMode,
       cookieHeader: req.headers.get("cookie"),
+      hostModelBinding,
       externalSystem: "worker-dispatch",
       persistAgentNote: true,
       // Validation/build skills may run cargo check or npm build — at least 4 min; env can raise further (capped above).
@@ -329,6 +403,8 @@ async function handlePost(req: NextRequest) {
       worker_evidence: result.workerEvidence,
       execution_verified: result.executionVerified,
       finalized: result.finalized,
+      ...bindingEventFields(hostModelBinding),
+      run_receipt: bindingRunReceipt(hostModelBinding),
     });
   }
 
@@ -512,13 +588,14 @@ async function handlePost(req: NextRequest) {
         externalSystem: "optimize-chat",
         executionMode: "pending",
         summary: `Optimize command: ${lastOperatorText.slice(0, 140)}`,
+        hostModelBinding,
       });
       if (!optimizeRunId) {
         return NextResponse.json({ error: "Failed to create optimize run" }, { status: 502 });
       }
 
       let endpoint = `${UPSTREAM}/api/optimize`;
-      let optimizeBody: Record<string, unknown> = {
+      let optimizeBody: JsonObject = {
         artifact: {
           kind: "company_task",
           company_id: companyId,
@@ -543,8 +620,8 @@ async function handlePost(req: NextRequest) {
       const optRaw = await optRes.json().catch(() => ({}));
       const optObj = asObject(optRaw);
       const optJson = {
-        error: typeof optObj?.error === "string" ? optObj.error : undefined,
-        result: typeof optObj?.result === "string" ? optObj.result : undefined,
+        error: isStringValue(optObj?.error) ? optObj.error : undefined,
+        result: isStringValue(optObj?.result) ? optObj.result : undefined,
       };
       if (!optRes.ok) {
         await finalizeAgentRun(
@@ -610,12 +687,14 @@ async function handlePost(req: NextRequest) {
         run_id: optimizeRunId,
         skill: `optimize:${optimize.kind}`,
         context_notes: noteData.context_notes,
+        ...bindingEventFields(hostModelBinding),
+        run_receipt: bindingRunReceipt(hostModelBinding),
       });
     }
   }
 
   if (!detectedSkill && companyId) {
-    const chatBackend = readCompanyRuntimeChatBackend(companyId);
+    const chatBackend = readCompanyRuntimeChatBackend(companyId, hostModelBinding);
     const { routeWorker, executionIntent, codingIntent, quickToolIntent, reason: workerRouteReason } =
       operatorChatShouldRouteWorker({
         lastOperatorText,
@@ -641,6 +720,7 @@ async function handlePost(req: NextRequest) {
         skillSlug: "operator-chat",
         powerMode,
         cookieHeader: req.headers.get("cookie"),
+        hostModelBinding,
         externalSystem: "worker-dispatch-chat",
         persistAgentNote: true,
         waitForTelemetryMs:
@@ -705,11 +785,13 @@ async function handlePost(req: NextRequest) {
         execution_verified: result.executionVerified,
         finalized: result.finalized,
         streaming: true,
+        ...bindingEventFields(hostModelBinding),
+        run_receipt: bindingRunReceipt(hostModelBinding),
       });
     }
   }
 
-  const chatBackend = readCompanyRuntimeChatBackend(companyId);
+  const chatBackend = readCompanyRuntimeChatBackend(companyId, hostModelBinding);
 
   // Match streaming route: OpenRouter `:free` and small local models use thin system prompts + tighter enrichment.
   const thin = isThinHarnessModel(chatBackend.model);
@@ -731,8 +813,10 @@ async function handlePost(req: NextRequest) {
           )
         : Promise.resolve(null),
     ]);
-    const addon = (taskCtxData as { combined_system_addon?: string } | null)?.combined_system_addon ?? "";
-    const compactDigest = (threadData as { compact_digest?: string } | null)?.compact_digest ?? "";
+    const taskContext = asObject(taskCtxData);
+    const threadContext = asObject(threadData);
+    const addon = isStringValue(taskContext?.combined_system_addon) ? taskContext.combined_system_addon : "";
+    const compactDigest = isStringValue(threadContext?.compact_digest) ? threadContext.compact_digest : "";
     const addonCap = thin ? 600 : 2800;
     const digestCap = thin ? 400 : 1800;
     const compact = [
@@ -781,6 +865,7 @@ async function handlePost(req: NextRequest) {
         lastOperatorText,
         maxTokens: detectedSkill ? 1024 : 768,
         temperature: detectedSkill ? 0.35 : 0.55,
+        onResponse: recordProviderResponse,
       });
     } catch {
       replyPrebuilt = null;
@@ -812,6 +897,8 @@ async function handlePost(req: NextRequest) {
       context_notes: noteObj?.context_notes,
       execution_mode: "conversational_llm_temporal_two_pass",
       finalized: true,
+      ...bindingEventFields(hostModelBinding),
+      run_receipt: bindingRunReceipt(hostModelBinding, turnUsage, turnCostUsd),
     });
   }
 
@@ -838,9 +925,19 @@ async function handlePost(req: NextRequest) {
 
   const dataRaw = await llmRes.json().catch(() => ({}));
   const dataObj = asObject(dataRaw);
+  try {
+    if (dataObj) recordProviderResponse(dataObj);
+    else throw new Error("Company Runtime returned an invalid completion payload");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return NextResponse.json(
+      { error: "host_model_authority_invalid", message, ...bindingEventFields(hostModelBinding) },
+      { status: 502 },
+    );
+  }
   const errorObj = asObject(dataObj?.error);
   const data = {
-    error: typeof errorObj?.message === "string" ? { message: errorObj.message } : undefined,
+    error: isStringValue(errorObj?.message) ? { message: errorObj.message } : undefined,
     content: isOpenAiCompatibleBackend(chatBackend)
       ? extractChatCompletionText(dataObj)
       : extractReplyFromChatCompletionPayload(dataObj),
@@ -872,7 +969,7 @@ async function handlePost(req: NextRequest) {
   const noteObj = asObject(noteRaw);
   const noteData = {
     context_notes: noteObj?.context_notes,
-    error: typeof noteObj?.error === "string" ? noteObj.error : undefined,
+    error: isStringValue(noteObj?.error) ? noteObj.error : undefined,
   };
 
   return NextResponse.json({
@@ -883,5 +980,7 @@ async function handlePost(req: NextRequest) {
     run_id: runId ?? undefined,
     skill: detectedSkill ?? undefined,
     context_notes: noteData.context_notes,
+    ...bindingEventFields(hostModelBinding),
+    run_receipt: bindingRunReceipt(hostModelBinding, turnUsage, turnCostUsd),
   });
 }

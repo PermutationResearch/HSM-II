@@ -10,6 +10,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { companyOsUrl } from "@/app/lib/company-api-url";
+import { isRecordValue } from "@/app/lib/json-value";
 
 type Correlation = {
   id: string;
@@ -32,10 +33,17 @@ type CloseReadiness = {
   ready: boolean;
 };
 
-async function fetchJson<T>(url: string): Promise<T> {
+type RunCorrelationEnvelope = {
+  run?: { task_id?: string | null };
+  task_id?: string | null;
+};
+
+async function fetchJson<T extends object>(url: string): Promise<T> {
   const res = await fetch(url, { cache: "no-store" });
-  const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const raw = await res.json().catch(() => ({}));
+  const json = isRecordValue(raw) ? raw : {};
   if (!res.ok) throw new Error(String(json.error ?? res.statusText));
+  // SAFETY: each caller supplies the endpoint-owned envelope contract and the response has been reduced to a JSON object above.
   return json as T;
 }
 
@@ -114,7 +122,7 @@ export function BeadCorrelationPanel({ beadId }: { beadId: string }) {
       </div>
       {readiness.error || correlations.error ? (
         <p className="mt-2 text-xs text-muted-foreground">
-          Correlation ledger unavailable: {String((readiness.error ?? correlations.error) as Error)}
+          Correlation ledger unavailable: {String(readiness.error ?? correlations.error)}
         </p>
       ) : rows.length === 0 ? (
         <p className="mt-2 text-xs text-muted-foreground">
@@ -146,12 +154,12 @@ export function RunBeadCorrelationCard({ runId }: { runId: string }) {
     queryKey: ["hsm", "run-for-correlation", companyId, runId],
     enabled: Boolean(companyId && runId),
     queryFn: () =>
-      fetchJson<{ run?: { task_id?: string | null } } & { task_id?: string | null }>(
+      fetchJson<RunCorrelationEnvelope>(
         companyOsUrl(apiBase, `/api/company/companies/${companyId}/agent-runs/${encodeURIComponent(runId)}`),
       ),
   });
-  const taskId = (run.data as { run?: { task_id?: string | null } } | undefined)?.run?.task_id
-    ?? (run.data as { task_id?: string | null } | undefined)?.task_id
+  const taskId = run.data?.run?.task_id
+    ?? run.data?.task_id
     ?? null;
 
   const correlations = useQuery({

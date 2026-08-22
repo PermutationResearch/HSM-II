@@ -10,7 +10,41 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { companyOsUrl } from "@/app/lib/company-api-url";
+import { isStringValue } from "@/app/lib/json-value";
+import type { JsonObject } from "@/app/lib/json-value";
 import { useOperatorInbox } from "@/app/lib/hsm-queries";
+import { WebAuthnHumanApprovalPanel } from "@/app/components/workspace/WebAuthnHumanApprovalPanel";
+import {
+  decisionAuthenticationStartBody,
+  getPasskey,
+  type WebAuthnDecisionTarget,
+  type WebAuthnJson,
+} from "@/app/lib/webauthn-client";
+
+async function requestDecisionAssertion(
+  apiBase: string,
+  companyId: string,
+  target: WebAuthnDecisionTarget,
+): Promise<{ webauthn_ceremony_id: string; webauthn_response: WebAuthnJson }> {
+  const result = await fetch(
+    companyOsUrl(apiBase, `/api/company/companies/${companyId}/hitl/webauthn/authentication/start`),
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "x-hsm-company-id": companyId },
+      body: JSON.stringify(decisionAuthenticationStartBody(target)),
+    },
+  );
+  // SAFETY: the WebAuthn start endpoint owns this response contract; ceremony_id and public_key are checked below.
+  const started = (await result.json().catch(() => ({}))) as WebAuthnJson & { error?: string };
+  if (!result.ok) throw new Error(started.error ?? `WebAuthn approval ${result.status}`);
+  if (!started.ceremony_id || !started.public_key) throw new Error("WebAuthn approval response is incomplete");
+  return {
+    webauthn_ceremony_id: String(started.ceremony_id),
+    // SAFETY: the start response's checked public_key is the browser WebAuthn request JSON.
+    webauthn_response: await getPasskey(started.public_key as WebAuthnJson),
+  };
+}
 
 export default function WorkspaceApprovalsPage() {
   const qc = useQueryClient();
@@ -46,6 +80,7 @@ export default function WorkspaceApprovalsPage() {
       const r = await fetch(
         companyOsUrl(apiBase, `/api/company/companies/${companyId}/agent-runs?operator_inbox=true&limit=30`),
       );
+      // SAFETY: the operator-inbox endpoint owns this run-list response contract.
       const j = (await r.json().catch(() => ({}))) as {
         runs?: Array<{
           id: string;
@@ -54,7 +89,7 @@ export default function WorkspaceApprovalsPage() {
           summary?: string | null;
           external_system?: string;
           started_at?: string;
-          meta?: Record<string, unknown>;
+          meta?: JsonObject;
         }>;
         error?: string;
       };
@@ -67,15 +102,26 @@ export default function WorkspaceApprovalsPage() {
 
   const decideTask = useMutation({
     mutationFn: async ({ taskId, decision_mode }: { taskId: string; decision_mode: "auto" | "blocked" }) => {
+      if (!companyId) throw new Error("Select a company before approving a task");
+      const reason = decision_mode === "auto" ? "approved_in_ui" : "rejected_in_ui";
+      const assertion = await requestDecisionAssertion(apiBase, companyId, {
+        kind: "task_decision",
+        taskId,
+        decisionMode: decision_mode,
+        reason,
+      });
       const r = await fetch(companyOsUrl(apiBase, `/api/company/tasks/${taskId}/decision`), {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           decision_mode,
           actor: "approvals_ui",
-          reason: decision_mode === "auto" ? "approved_in_ui" : "rejected_in_ui",
+          reason,
+          ...assertion,
         }),
       });
+      // SAFETY: the decision endpoint owns this small error envelope.
       const j = (await r.json().catch(() => ({}))) as { error?: string };
       if (!r.ok) throw new Error(j.error ?? `decision ${r.status}`);
       return j;
@@ -87,17 +133,71 @@ export default function WorkspaceApprovalsPage() {
     },
   });
 
+  const approveChannelCompletion = useMutation({
+    mutationFn: async ({
+      taskId,
+      sourceChannelId,
+      sourceMessageId,
+    }: {
+      taskId: string;
+      sourceChannelId: string;
+      sourceMessageId: string;
+    }) => {
+      if (!companyId) throw new Error("Select a company before approving completion");
+      const assertion = await requestDecisionAssertion(apiBase, companyId, {
+        kind: "task_state_decision",
+        taskId,
+        state: "done",
+        sourceChannelId,
+        sourceMessageId,
+      });
+      const response = await fetch(companyOsUrl(apiBase, `/api/company/tasks/${taskId}/state`), {
+        method: "PATCH",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          state: "done",
+          actor: "approvals_ui",
+          reason: "approved_channel_completion",
+          source_channel_id: sourceChannelId,
+          source_message_id: sourceMessageId,
+          ...assertion,
+        }),
+      });
+      // SAFETY: the completion endpoint owns this small error envelope.
+      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) throw new Error(body.error ?? `completion decision ${response.status}`);
+      return body;
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["hsm", "operator-inbox", apiBase, companyId] });
+      void qc.invalidateQueries({ queryKey: ["hsm", "tasks", apiBase, companyId] });
+      void qc.invalidateQueries({ queryKey: ["hsm", "ops-overview", apiBase, companyId] });
+    },
+  });
+
   const decideEmail = useMutation({
     mutationFn: async ({ itemId, decision }: { itemId: string; decision: "approve" | "reject" }) => {
+      if (!companyId) throw new Error("Select a company before approving an email");
+      const reason = decision === "approve" ? "approved_in_ui" : "rejected_in_ui";
+      const assertion = await requestDecisionAssertion(apiBase, companyId, {
+        kind: "email_decision",
+        itemId,
+        decision,
+        reason,
+      });
       const r = await fetch(companyOsUrl(apiBase, `/api/company/email/operator-queue/${itemId}/decision`), {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           decision,
           actor: "company_owner",
-          reason: decision === "approve" ? "approved_in_ui" : "rejected_in_ui",
+          reason,
+          ...assertion,
         }),
       });
+      // SAFETY: the email decision endpoint owns this small error envelope.
       const j = (await r.json().catch(() => ({}))) as { error?: string };
       if (!r.ok) throw new Error(j.error ?? `email decision ${r.status}`);
       return j;
@@ -159,6 +259,8 @@ export default function WorkspaceApprovalsPage() {
         </CardContent>
       </Card>
 
+      <WebAuthnHumanApprovalPanel apiBase={apiBase} companyId={companyId} />
+
       {(operatorInbox.data?.lanes?.length ?? 0) > 0 ? (
         <Card className="pc-panel border-admin-border">
           <CardHeader className="pb-2">
@@ -208,7 +310,13 @@ export default function WorkspaceApprovalsPage() {
                         No tasks waiting for approval.
                       </p>
                     )
-                  : taskItems.map((task) => (
+                  : taskItems.map((task) => {
+                      const completionMatch = /^channel_decision_request:([0-9a-f-]{36}):([0-9a-f-]{36})$/i.exec(
+                        String(task.status_reason ?? ""),
+                      );
+                      const sourceChannelId = completionMatch?.[1];
+                      const sourceMessageId = completionMatch?.[2];
+                      return (
                       <div
                         key={task.id}
                         data-approval-task-row={String(task.id)}
@@ -241,10 +349,20 @@ export default function WorkspaceApprovalsPage() {
                             <Button
                               variant="secondary"
                               size="xs"
-                              disabled={decideTask.isPending}
-                              onClick={() => decideTask.mutate({ taskId: String(task.id), decision_mode: "auto" })}
+                              disabled={decideTask.isPending || approveChannelCompletion.isPending}
+                              onClick={() => {
+                                if (sourceChannelId && sourceMessageId) {
+                                  approveChannelCompletion.mutate({
+                                    taskId: String(task.id),
+                                    sourceChannelId,
+                                    sourceMessageId,
+                                  });
+                                } else {
+                                  decideTask.mutate({ taskId: String(task.id), decision_mode: "auto" });
+                                }
+                              }}
                             >
-                              Approve
+                              {sourceMessageId ? "Approve done" : "Approve"}
                             </Button>
                             <Button
                               variant="destructive"
@@ -260,7 +378,8 @@ export default function WorkspaceApprovalsPage() {
                           </div>
                         </span>
                       </div>
-                    ))}
+                      );
+                    })}
             </div>
           </div>
         </CardContent>
@@ -286,8 +405,7 @@ export default function WorkspaceApprovalsPage() {
             <p className="text-sm text-muted-foreground">No escalated runs in the current window.</p>
           ) : (
             runInbox.data?.map((run) => {
-              const mode =
-                typeof run.meta?.execution_mode === "string" ? run.meta.execution_mode : "unknown";
+              const mode = isStringValue(run.meta?.execution_mode) ? run.meta.execution_mode : "unknown";
               return (
                 <div key={run.id} className="rounded-lg border border-admin-border bg-black/10 px-3 py-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">

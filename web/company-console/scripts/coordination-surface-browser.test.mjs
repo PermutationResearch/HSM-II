@@ -128,7 +128,7 @@ test("browser smoke: durable coordination uses keyboard-native bounded receipt c
     }
     if (method === "GET" && pathname === `${base}/${channelId}/moderation`) return json(route, { entries: ledger });
     if (method === "POST" && pathname === `${base}/${channelId}/messages`) {
-      assert.equal(typeof body?.idempotency_key, "string");
+      assert.ok(body?.idempotency_key && body.idempotency_key.length > 0);
       assert.match(body.idempotency_key, /^[0-9a-f-]{36}$/i);
       assert.equal(body?.body, "browser durable handoff");
       assert.deepEqual(body?.attachment_refs, []);

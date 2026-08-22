@@ -28,7 +28,7 @@ const FEATURE_ORDER: PowerFeatureKey[] = [
   "runtimeMesh",
 ];
 
-const FEATURE_HELP: Record<PowerFeatureKey, string> = {
+const FEATURE_HELP = {
   rlmRepl: "Unlocks deeper repository work after the code runner is connected. Auto can use it when it fits.",
   traceRouter: "Shows how Company OS chooses between lightweight and deeper execution paths.",
   ralphLoop: "Adds reviewer passes after a worker run. Useful for code or policy-sensitive changes.",
@@ -39,7 +39,7 @@ const FEATURE_HELP: Record<PowerFeatureKey, string> = {
   dynamicWorkflows: "Splits a goal into visible steps before execution.",
   colgrep: "Searches workspace context with stronger code/file matching.",
   runtimeMesh: "Shows which Company OS services and runners are online.",
-};
+} satisfies Record<PowerFeatureKey, string>;
 
 const SURFACE_LINKS = [
   {
@@ -75,15 +75,16 @@ export default function WorkspaceSettingsPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-[22px] font-semibold tracking-tight text-white">Settings</h1>
-        <p className="mt-1 text-[13px] text-[#636366]">
+        <p className="pc-page-eyebrow">Spend &amp; system</p>
+        <h1 className="pc-page-title">Settings</h1>
+        <p className="pc-page-desc">
           Choose how Company OS runs agent work and which advanced surfaces are visible. For daily
           use, keep the execution lane on Auto. Advanced features should feel like connected
           capabilities, not a backend you have to operate by hand.
         </p>
         <p className="mt-2 text-[12px] text-[#8e8e93]">
           See{" "}
-          <Link href="/workspace/architecture" className="text-indigo-400 underline-offset-2 hover:underline">
+          <Link href="/workspace/architecture" className="text-primary underline-offset-2 hover:underline">
             System
           </Link>{" "}
           and <code className="font-mono text-[12px]">config/POWER_MODE_COMPANY_OS.md</code>.

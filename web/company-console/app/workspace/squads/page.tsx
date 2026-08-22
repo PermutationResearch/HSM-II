@@ -81,6 +81,7 @@ export default function WorkspaceSquadsPage() {
       const res = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/squads`), {
         cache: "no-store",
       });
+      // SAFETY: this GET response is owned by the squads route and is consumed only through SquadResponse fields below.
       const json = (await res.json().catch(() => ({}))) as SquadResponse;
       if (!res.ok) throw new Error(json.error ?? `squads ${res.status}`);
       setSquads(Array.isArray(json.squads) ? json.squads : []);
@@ -120,6 +121,7 @@ export default function WorkspaceSquadsPage() {
           routingPolicy: { mode: "stable-leader-routing", receipt: "squad_stable_routing" },
         }),
       });
+      // SAFETY: the create-squad route returns the optional squad_id/error envelope used by this branch.
       const json = (await res.json().catch(() => ({}))) as { squad_id?: string; error?: string };
       if (!res.ok) throw new Error(json.error ?? `create squad ${res.status}`);
       if (json.squad_id && memberAgentId) {
@@ -131,6 +133,7 @@ export default function WorkspaceSquadsPage() {
             body: JSON.stringify({ memberAgentId, role: memberRole, routingWeight: 100 }),
           },
         );
+        // SAFETY: the add-member route exposes only an optional error message for this response.
         const memberJson = (await memberRes.json().catch(() => ({}))) as { error?: string };
         if (!memberRes.ok) throw new Error(memberJson.error ?? `add member ${memberRes.status}`);
       }
@@ -162,6 +165,7 @@ export default function WorkspaceSquadsPage() {
             }),
           },
         );
+        // SAFETY: this route response is owned by the squad router and matches RouteResponse's decision envelope.
         const json = (await res.json().catch(() => ({}))) as RouteResponse;
         if (!res.ok) throw new Error(json.error ?? `route squad ${res.status}`);
         const picked = json.decision?.agent_name || json.decision?.member_ref || "leader";

@@ -622,46 +622,6 @@ body {
   border-bottom: 0;
 }
 
-.pc-orientation-strip {
-  display: grid;
-  gap: 0.5rem;
-  margin-bottom: 1rem;
-}
-
-@media (min-width: 768px) {
-  .pc-orientation-strip {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-.pc-orientation-step {
-  display: flex;
-  min-height: 2.75rem;
-  align-items: center;
-  gap: 0.625rem;
-  border: 1px solid var(--apple-sidebar-border);
-  border-radius: 0.75rem;
-  background: color-mix(in srgb, var(--apple-surface-2) 82%, transparent);
-  padding: 0.625rem 0.75rem;
-  color: var(--apple-secondary-label);
-  font-size: 0.75rem;
-  line-height: 1.35;
-}
-
-.pc-orientation-step > span {
-  display: inline-flex;
-  width: 1.25rem;
-  height: 1.25rem;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--apple-sidebar-border);
-  border-radius: 999px;
-  color: var(--apple-label);
-  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.625rem;
-}
-
 .pc-page-pattern__header {
   display: grid;
   gap: 1rem;
@@ -679,42 +639,62 @@ body {
 .pc-page-pattern__action,
 .pc-page-pattern__summary,
 .pc-page-pattern__section {
-  border: 1px solid var(--admin-border);
-  border-radius: 0.75rem;
-  background: color-mix(in srgb, var(--card) 88%, transparent);
+  background: transparent;
 }
 
 .pc-page-pattern__action {
-  padding: 0.75rem;
+  align-self: center;
 }
 
 .pc-page-pattern__summary {
   display: grid;
-  gap: 0.75rem;
-  padding: 0.75rem;
-  /*
-    Was `@media (min-width: 900px) { grid-template-columns: minmax(0,1.2fr)
-    repeat(3, minmax(0,1fr)) }`. That is a VIEWPORT query, but this grid renders
-    inside the console chrome — left nav plus agent rail — so at a 1440px
-    viewport the container is 787px and each of the four columns got ~173px
-    against 192px of content. auto-fit measures the container instead, so the
-    column count follows the width this element actually has.
-  */
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 0;
+  border-block: 1px solid var(--admin-border);
+  background: color-mix(in srgb, var(--muted) 22%, transparent);
 }
 
 .pc-page-pattern__state {
+  display: grid;
   min-width: 0;
-  padding: 0.25rem;
+  gap: 0.35rem;
+  padding: 0.65rem 0.75rem;
+}
+
+.pc-page-pattern__disclosures {
+  display: grid;
+  border-top: 1px solid var(--admin-border);
+}
+
+@media (min-width: 760px) {
+  .pc-page-pattern__disclosures {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 .pc-page-pattern__section {
   min-width: 0;
-  padding: 0.75rem;
+  padding: 0;
 }
 
-.pc-page-pattern__section h2 {
-  margin: 0 0 0.5rem;
+.pc-page-pattern__section + .pc-page-pattern__section {
+  border-top: 1px solid var(--admin-border);
+}
+
+@media (min-width: 760px) {
+  .pc-page-pattern__section + .pc-page-pattern__section {
+    border-left: 1px solid var(--admin-border);
+    border-top: 0;
+  }
+}
+
+.pc-page-pattern__section summary {
+  display: flex;
+  cursor: pointer;
+  list-style: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.6rem 0.75rem;
   font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.625rem;
   letter-spacing: 0.08em;
@@ -722,11 +702,32 @@ body {
   color: var(--muted-foreground);
 }
 
+.pc-page-pattern__section summary::-webkit-details-marker {
+  display: none;
+}
+
+.pc-page-pattern__section summary::after {
+  content: "+";
+  color: var(--muted-foreground);
+}
+
+.pc-page-pattern__section[open] summary::after {
+  content: "−";
+}
+
+.pc-page-pattern__section summary small {
+  margin-left: auto;
+  font-family: var(--font-sans);
+  font-size: 0.65rem;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
 .pc-page-pattern__section ul {
   display: grid;
   gap: 0.5rem;
   margin: 0;
-  padding: 0;
+  padding: 0 0.75rem 0.75rem;
   list-style: none;
 }
 
@@ -752,7 +753,6 @@ body {
 }
 
 .nd-ws-nav-link:focus-visible,
-.pc-orientation-step:focus-visible,
 .pc-page-pattern a:focus-visible,
 .pc-page-pattern button:focus-visible,
 main a:focus-visible,
@@ -770,4 +770,294 @@ main button:focus-visible {
     scroll-behavior: auto !important;
     transition-duration: 0.001ms !important;
   }
+}
+
+/* ── Company OS shell — Cloudflare OS visual language ────────────────────────
+ * Reference: cloudflare/cloudflare-os/packages/workshop-frontend/src/styles.css
+ *
+ * Keep this scoped to the canonical `/workspace` shell. The classic console can
+ * retain its legacy theme while workspace surfaces share one coherent, light,
+ * near-neutral control-plane palette. Orange encodes intent (active, link,
+ * primary action, focus); status colors keep their semantic meaning.
+ */
+.cf-os-shell {
+  color-scheme: light;
+
+  --nd-black: #fcfcfb;
+  --nd-surface: #ffffff;
+  --nd-surface-raised: #f8f8f7;
+  --nd-border: #e8e7e4;
+  --nd-border-visible: #cac8c3;
+  --nd-text-disabled: #aaa8a3;
+  --nd-text-secondary: #6f6c67;
+  --nd-text-primary: #1c1a18;
+  --nd-text-display: #100f0d;
+  --nd-accent: #ff4801;
+  --nd-success: #27894a;
+  --nd-warning: #a86600;
+  --nd-interactive: #ff4801;
+
+  --apple-sidebar: #f8f8f7;
+  --apple-sidebar-border: #1411100f;
+  --apple-surface-2: #fcfcfb;
+  --apple-surface-3: #f3f3f1;
+  --apple-separator: #e8e7e4;
+  --apple-label: #1c1a18;
+  --apple-secondary-label: #6f6c67;
+  --apple-tertiary-label: #8a8782;
+  --apple-fill-primary: #e8e7e4;
+  --apple-fill-secondary: #f0efed;
+  --apple-fill-hover: #f3f3f1;
+
+  --background: #fcfcfb;
+  --foreground: #1c1a18;
+  --card: #ffffff;
+  --card-foreground: #1c1a18;
+  --popover: #fbfbfa;
+  --popover-foreground: #1c1a18;
+  --primary: #ff4801;
+  --primary-foreground: #ffffff;
+  --secondary: #f3f3f1;
+  --secondary-foreground: #1c1a18;
+  --muted: #f3f3f1;
+  --muted-foreground: #6f6c67;
+  --accent: #f3f3f1;
+  --accent-foreground: #100f0d;
+  --destructive: #c9352b;
+  --destructive-foreground: #ffffff;
+  --border: #e8e7e4;
+  --input: #cac8c3;
+  --ring: #ff4801;
+  --panel: #ffffff;
+  --ink: #fcfcfb;
+  --line: #e8e7e4;
+  --admin-bg: #fcfcfb;
+  --admin-panel: #ffffff;
+  --admin-border: #e8e7e4;
+  --admin-muted: #6f6c67;
+
+  background: var(--background);
+  color: var(--foreground);
+  letter-spacing: -0.006em;
+}
+
+.cf-os-shell [data-cf-os-sidebar] {
+  background: var(--apple-sidebar);
+  box-shadow: none;
+}
+
+.cf-os-shell [data-cf-os-topbar] {
+  background: var(--background);
+}
+
+.cf-os-shell [data-cf-os-canvas] {
+  background: var(--background);
+  scrollbar-color: #cac8c3 transparent;
+}
+
+.cf-os-shell [data-cf-os-right-rail] {
+  background: var(--apple-surface-2);
+}
+
+.cf-os-shell .pc-sidebar-brand {
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+
+.cf-os-shell .pc-sidebar-eyebrow {
+  margin-top: 1px;
+  color: var(--apple-tertiary-label);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.cf-os-shell .nd-ws-nav-link {
+  min-height: 2rem;
+  gap: 0.625rem;
+  border-radius: 0.5rem;
+  padding: 0.375rem 0.625rem;
+  color: var(--apple-label);
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: -0.015em;
+}
+
+.cf-os-shell .nd-ws-nav-link--active {
+  background: var(--apple-fill-primary);
+  color: #100f0d;
+  font-weight: 500;
+}
+
+.cf-os-shell .nd-ws-nav-link--active .nd-ws-nav-icon {
+  color: var(--primary);
+}
+
+.cf-os-shell .nd-ws-nav-link--idle:hover {
+  background: var(--apple-fill-hover);
+}
+
+.cf-os-shell .pc-page-title {
+  color: #100f0d;
+  font-family: var(--font-sans);
+  font-size: clamp(1.65rem, 1.35rem + 0.65vw, 2.15rem);
+  font-weight: 650;
+  letter-spacing: -0.04em;
+}
+
+.cf-os-shell .pc-page-eyebrow,
+.cf-os-shell .nd-label {
+  color: var(--primary);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.055em;
+}
+
+.cf-os-shell .pc-panel,
+.cf-os-shell .pc-page-pattern__summary {
+  border-color: var(--border);
+  box-shadow: none;
+}
+
+.cf-os-shell [data-slot="button"][data-variant="default"] {
+  box-shadow: 0 1px 2px rgb(82 16 0 / 0.12);
+}
+
+.cf-os-shell [data-slot="button"][data-variant="outline"] {
+  border-color: var(--border);
+  background: #ffffff;
+  box-shadow: none;
+}
+
+/* Legacy dark cockpit compatibility. These selectors translate hard-coded
+ * neutral utility values inside existing workspace panels into the shell's
+ * semantic surface tokens. They are deliberately scoped and leave functional
+ * status colors (green, amber, red) intact. */
+.cf-os-shell [class*="bg-[#050505]"],
+.cf-os-shell [class*="bg-[#050608]"],
+.cf-os-shell [class*="bg-[#060606]"],
+.cf-os-shell [class*="bg-[#070707]"],
+.cf-os-shell [class*="bg-[#080808]"],
+.cf-os-shell [class*="bg-[#080a0d]"],
+.cf-os-shell [class*="bg-[#0a0a0a]"],
+.cf-os-shell [class*="bg-[#0a0a0c]"],
+.cf-os-shell [class*="bg-[#0b0e13]"],
+.cf-os-shell [class*="bg-[#0c0c0e]"],
+.cf-os-shell [class*="bg-[#0c0f14]"],
+.cf-os-shell [class*="bg-[#0d1117]"],
+.cf-os-shell [class*="bg-[#0d0d0f]"],
+.cf-os-shell [class*="bg-[#0e0e0e]"],
+.cf-os-shell [class*="bg-[#101010]"],
+.cf-os-shell [class*="bg-[#111111]"],
+.cf-os-shell [class*="bg-[#111113]"],
+.cf-os-shell [class*="bg-[#141414]"],
+.cf-os-shell [class*="bg-[#161618]"],
+.cf-os-shell [class*="bg-[#161b22]"],
+.cf-os-shell [class*="bg-[#1a1a1a]"],
+.cf-os-shell [class*="bg-[#1a1a1e]"],
+.cf-os-shell [class*="bg-[#1c1c1c]"],
+.cf-os-shell [class*="bg-[#1c1c1e]"],
+.cf-os-shell [class*="bg-[#1e1e1e]"],
+.cf-os-shell [class*="bg-[#21262d]"],
+.cf-os-shell [class*="bg-[#2c2c2e]"],
+.cf-os-shell [class*="bg-[#333333]"],
+.cf-os-shell [class*="bg-black/10"],
+.cf-os-shell [class*="bg-black/20"],
+.cf-os-shell [class*="bg-black/25"],
+.cf-os-shell [class*="bg-black/30"],
+.cf-os-shell [class*="bg-black/40"],
+.cf-os-shell [class*="bg-black/50"] {
+  background-color: var(--card);
+}
+
+.cf-os-shell [class*="bg-[#0a84ff]"] {
+  background-color: var(--primary);
+}
+
+.cf-os-shell [class*="border-[#1a1a1a]"],
+.cf-os-shell [class*="border-[#0e0e0e]"],
+.cf-os-shell [class*="border-[#161616]"],
+.cf-os-shell [class*="border-[#1e1e1e]"],
+.cf-os-shell [class*="border-[#1e1e20]"],
+.cf-os-shell [class*="border-[#1f1f1f]"],
+.cf-os-shell [class*="border-[#20242b]"],
+.cf-os-shell [class*="border-[#222222]"],
+.cf-os-shell [class*="border-[#22262d]"],
+.cf-os-shell [class*="border-[#24272d]"],
+.cf-os-shell [class*="border-[#252a32]"],
+.cf-os-shell [class*="border-[#2a2a2a]"],
+.cf-os-shell [class*="border-[#2a2a2e]"],
+.cf-os-shell [class*="border-[#2b2b2b]"],
+.cf-os-shell [class*="border-[#2c2c2e]"],
+.cf-os-shell [class*="border-[#303640]"],
+.cf-os-shell [class*="border-[#30363D]"],
+.cf-os-shell [class*="border-[#30363d]"],
+.cf-os-shell [class*="border-[#333333]"],
+.cf-os-shell [class*="border-[#3a3a3c]"],
+.cf-os-shell [class*="border-[#3d3d3d]"],
+.cf-os-shell [class*="border-[#444444]"],
+.cf-os-shell [class*="border-white/10"],
+.cf-os-shell [class*="border-white/15"] {
+  border-color: var(--border);
+}
+
+.cf-os-shell [class*="text-[#f5f5f7]"],
+.cf-os-shell [class*="text-[#f0f0f0]"],
+.cf-os-shell [class*="text-[#ebebf5]"],
+.cf-os-shell [class*="text-[#e8e8e8]"],
+.cf-os-shell [class*="text-[#e5e7eb]"],
+.cf-os-shell [class*="text-[#d1d5db]"],
+.cf-os-shell [class*="text-[#d1d1d6]"],
+.cf-os-shell [class*="text-[#d4d4d4]"],
+.cf-os-shell [class*="text-[#d0d0d0]"],
+.cf-os-shell [class*="text-[#cccccc]"],
+.cf-os-shell [class*="text-[#c9d1d9]"],
+.cf-os-shell [class*="text-[#c7c7cc]"],
+.cf-os-shell [class*="text-[#c8c8c8]"],
+.cf-os-shell [class*="text-[#c0c0c0]"],
+.cf-os-shell [class*="text-[#b8c0cc]"],
+.cf-os-shell [class*="text-[#b8b8b8]"],
+.cf-os-shell [class*="text-[#e0e0e0]"],
+.cf-os-shell [class*="text-[#f0f6fc]"] {
+  color: var(--foreground);
+}
+
+.cf-os-shell [class*="text-[#aab2bf]"],
+.cf-os-shell [class*="text-[#aaaab0]"],
+.cf-os-shell [class*="text-[#aaaaaa]"],
+.cf-os-shell [class*="text-[#a0a0a0]"],
+.cf-os-shell [class*="text-[#9ca3af]"],
+.cf-os-shell [class*="text-[#999999]"],
+.cf-os-shell [class*="text-[#8e8e93]"],
+.cf-os-shell [class*="text-[#89898f]"],
+.cf-os-shell [class*="text-[#8b949e]"],
+.cf-os-shell [class*="text-[#888888]"],
+.cf-os-shell [class*="text-[#7d8590]"],
+.cf-os-shell [class*="text-[#777777]"],
+.cf-os-shell [class*="text-[#77777f]"],
+.cf-os-shell [class*="text-[#6b7280]"],
+.cf-os-shell [class*="text-[#666666]"],
+.cf-os-shell [class*="text-[#636366]"],
+.cf-os-shell [class*="text-[#555555]"] {
+  color: var(--muted-foreground);
+}
+
+.cf-os-shell :is(h1, h2, h3, h4, h5, h6)[class*="text-white"] {
+  color: var(--foreground);
+}
+
+.cf-os-shell [class*="text-[#79b8ff]"],
+.cf-os-shell [class*="text-[#7ab8ff]"],
+.cf-os-shell [class*="text-[#8ab4ff]"],
+.cf-os-shell [class*="text-[#8cc2ff]"] {
+  color: var(--primary);
+}
+
+.cf-os-shell [class*="hover:border-[#79b8ff]"]:hover {
+  border-color: color-mix(in srgb, var(--primary) 48%, var(--border));
 }

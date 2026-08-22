@@ -6,6 +6,8 @@ import {
   type CompanySearchResult,
 } from "@/app/lib/company-search";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
+import { readKnownValue } from "@/app/lib/known-value";
+import { isNumberValue, isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -26,40 +28,46 @@ const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replac
 // the search page already renders.
 
 /** Kinds the Postgres endpoint can answer. */
-const BACKED_KINDS: CompanySearchKind[] = ["task", "agent", "project", "goal", "memory", "agent_run"];
+const BACKED_KINDS: CompanySearchKind[] = [
+  "task",
+  "agent",
+  "project",
+  "goal",
+  "memory",
+  "agent_run",
+  "workspace_file",
+  "document",
+  "activity",
+  "comment",
+  "connector",
+];
 
-/**
- * Kinds the console still has no Postgres search for. Reported in `unsearched`
- * rather than quietly omitted — the whole reason this route was rewritten is
- * that a partial answer presented as a complete one is the harmful case.
- */
-const UNSEARCHED_KINDS: CompanySearchKind[] = ["workspace_file", "activity", "connector"];
-
-const SOURCE_LABEL: Record<string, string> = {
+const SOURCE_LABEL = {
   task: "tasks",
   agent: "agents",
   project: "projects",
   goal: "goals",
   memory: "memory",
   agent_run: "agent runs",
-};
+  workspace_file: "workspace files",
+  document: "documents",
+  activity: "activity",
+  comment: "comments",
+  connector: "connectors",
+} satisfies Record<string, string>;
 
-type UpstreamHit = {
-  id?: unknown;
-  kind?: unknown;
-  title?: unknown;
-  subtitle?: unknown;
-  snippet?: unknown;
-  href?: unknown;
-  score?: unknown;
-  updated_at?: unknown;
-};
+type UpstreamHit = JsonObject;
 
-const str = (v: unknown): string | undefined =>
-  typeof v === "string" && v.trim() !== "" ? v : undefined;
+const str = (v: JsonValue | undefined): string | undefined =>
+  isStringValue(v) && v.trim() !== "" ? v : undefined;
+
+function parseSearchKind(value: JsonValue | undefined): CompanySearchKind | undefined {
+  const candidate = str(value);
+  return candidate ? BACKED_KINDS.find((kind) => kind === candidate) : undefined;
+}
 
 function toResult(hit: UpstreamHit): CompanySearchResult | null {
-  const kind = str(hit.kind) as CompanySearchKind | undefined;
+  const kind = parseSearchKind(hit.kind);
   const id = str(hit.id);
   const title = str(hit.title);
   if (!kind || !id) return null;
@@ -67,11 +75,11 @@ function toResult(hit: UpstreamHit): CompanySearchResult | null {
     id: `${kind}:${id}`,
     kind,
     title: title ?? `${kind} ${id.slice(0, 8)}`,
-    subtitle: str(hit.subtitle) ?? SOURCE_LABEL[kind] ?? kind,
+    subtitle: str(hit.subtitle) ?? readKnownValue(SOURCE_LABEL, kind) ?? kind,
     snippet: str(hit.snippet),
     href: str(hit.href),
-    score: typeof hit.score === "number" && Number.isFinite(hit.score) ? hit.score : 0,
-    source: SOURCE_LABEL[kind] ?? kind,
+    score: isNumberValue(hit.score) && Number.isFinite(hit.score) ? hit.score : 0,
+    source: readKnownValue(SOURCE_LABEL, kind) ?? kind,
     updated_at: str(hit.updated_at),
   };
 }
@@ -107,8 +115,9 @@ export async function GET(req: NextRequest) {
     if (!res.ok) {
       upstreamReachable = false;
     } else {
-      const json = (await res.json().catch(() => null)) as { results?: unknown } | null;
-      const hits = Array.isArray(json?.results) ? (json?.results as UpstreamHit[]) : [];
+      const raw = await res.json().catch(() => null);
+      const json = isRecordValue(raw) ? raw : null;
+      const hits: UpstreamHit[] = json && Array.isArray(json.results) ? json.results.filter(isRecordValue) : [];
       upstreamResults = hits.map(toResult).filter((r): r is CompanySearchResult => r !== null);
     }
   } catch {
@@ -121,10 +130,9 @@ export async function GET(req: NextRequest) {
     query: q,
     company_id: companyId,
     results,
-    sources: BACKED_KINDS.map((k) => SOURCE_LABEL[k] ?? k),
+    sources: BACKED_KINDS.map((kind) => readKnownValue(SOURCE_LABEL, kind) ?? kind),
     // A degraded answer says so. Previously an upstream failure produced an
     // empty array that read as "no matches".
     degraded: !upstreamReachable,
-    unsearched: UNSEARCHED_KINDS,
   });
 }

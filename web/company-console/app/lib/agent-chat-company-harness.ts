@@ -3,6 +3,7 @@
  * Model-agnostic (Ollama, OpenRouter, …); same CompletionEvent contract as Claude Code harness.
  */
 import type { ExecutionMode } from "@/app/lib/runtime-contract";
+import { isBooleanValue, isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 export type HarnessCompletionEvent = {
   event_type?: string;
@@ -59,6 +60,24 @@ const HIGH_VALUE = new Set([
   "company_search_memory",
 ]);
 
+function parseHarnessCompletionEvent(line: string): HarnessCompletionEvent | null {
+  try {
+    const raw = JSON.parse(line);
+    const object = isRecordValue(raw) ? raw : null;
+    if (!object) return null;
+    return {
+      event_type: isStringValue(object.event_type) ? object.event_type : undefined,
+      tool_name: isStringValue(object.tool_name) ? object.tool_name : undefined,
+      success: isBooleanValue(object.success) ? object.success : undefined,
+      message: isStringValue(object.message) ? object.message : undefined,
+      harness_state: isStringValue(object.harness_state) ? object.harness_state : undefined,
+      output_len: isNumberValue(object.output_len) ? object.output_len : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function isToolCompletionEvent(eventType: string): boolean {
   return eventType === "tool_complete" || eventType === "tool_completion" || eventType === "tool_error" || eventType === "tool_end";
 }
@@ -68,7 +87,7 @@ export async function runExtractedCompanyHarnessTurn(params: {
   companyId: string;
   prompt: string;
   skillSlug: string;
-  backend: "rlm_repl" | "native_hermes";
+  backend: "rlm_repl" | "hsm_native_worker";
   workerLane?: "worker_lite" | "worker_full";
   runId?: string | null;
   maxWaitMs?: number;
@@ -132,12 +151,8 @@ export async function runExtractedCompanyHarnessTurn(params: {
       buf = lines.pop() ?? "";
       for (const line of lines) {
         if (!line.trim()) continue;
-        let ev: HarnessCompletionEvent;
-        try {
-          ev = JSON.parse(line) as HarnessCompletionEvent;
-        } catch {
-          continue;
-        }
+        const ev = parseHarnessCompletionEvent(line);
+        if (!ev) continue;
         events.push(ev);
         const et = (ev.event_type ?? "").toLowerCase();
         if (et === "tool_start" || isToolCompletionEvent(et)) {
@@ -161,7 +176,7 @@ export async function runExtractedCompanyHarnessTurn(params: {
         }
         if (et === "background_completion") {
           ok = ev.success !== false;
-          summary = typeof ev.message === "string" ? ev.message : summary;
+          summary = isStringValue(ev.message) ? ev.message : summary;
         }
       }
     }
@@ -178,7 +193,7 @@ export async function runExtractedCompanyHarnessTurn(params: {
 
   if (!summary && events.length > 0) {
     const last = events[events.length - 1];
-    summary = typeof last.message === "string" ? last.message : "";
+    summary = isStringValue(last.message) ? last.message : "";
   }
 
   return { ok, summary, toolEventCount, highValueToolSeen, events };

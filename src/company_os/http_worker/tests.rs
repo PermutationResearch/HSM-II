@@ -111,12 +111,25 @@ async fn object_id_worker_admission_rejects_foreign_company_task(pool: PgPool) {
         std::path::PathBuf::from("/tmp/worker-admission"),
         Some(pool),
     );
+    let bootstrap = super::super::work_package_api::bootstrap_owner_principal(
+        state.company_db.as_ref().unwrap(),
+        company_id,
+        true,
+    )
+    .await
+    .unwrap();
+    let owner_token = bootstrap["principal_token"].as_str().unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+        owner_token.parse().unwrap(),
+    );
     let admission = super::super::http_api::VerifiedMutationAdmission {
         company_id,
-        actor: "verified-owner".to_string(),
+        actor: "owner".to_string(),
         platform_authority: false,
     };
-    let denied = admitted_task_company(&state, &admission, task_id)
+    let denied = admitted_task_company(&state, &headers, &admission, task_id)
         .await
         .unwrap_err();
     assert_eq!(denied.0, StatusCode::FORBIDDEN);
@@ -232,6 +245,23 @@ pub(super) async fn seed_native_receipt_task(pool: &PgPool, slug: &str) -> (Uuid
     (company_id, task_id)
 }
 
+fn test_native_host_model_binding() -> Value {
+    json!({
+        "schema": super::super::host_model_binding::HOST_MODEL_BINDING_SCHEMA_V1,
+        "provider": "ollama",
+        "model": "qwen2.5:1.5b",
+        "effective_model": "qwen2.5:1.5b",
+        "source": super::super::host_model_binding::SOURCE_COMPANY_ADOPTED_FALLBACK,
+        "attestation": {
+            "authority": "company_os",
+            "reference": "company_active_model:qwen2.5:1.5b"
+        },
+        "fallback_policy": "company_adopted",
+        "fallback_reason": "test unattended fallback",
+        "requested_model": null
+    })
+}
+
 async fn seed_linked_native_terminal_run(
     pool: &PgPool,
     slug: &str,
@@ -262,7 +292,10 @@ async fn seed_linked_native_terminal_run(
                    native_session_id,worker_lease_generation,
                    worker_lease_expires_at,worker_lease_heartbeat_at
                ) VALUES(
-                   $1,$2,$3,'hsm','running',jsonb_build_object('dispatch_generation',$4::text),
+                   $1,$2,$3,'hsm','running',jsonb_build_object(
+                       'dispatch_generation',$4::text,
+                       'host_model_binding',$5::jsonb
+                   ),
                    'native-linked-test-session',$4,NOW()+interval '5 minutes',NOW()
                )"#,
     )
@@ -270,6 +303,7 @@ async fn seed_linked_native_terminal_run(
     .bind(company_id)
     .bind(task_id)
     .bind(identity.dispatch_generation)
+    .bind(SqlxJson(test_native_host_model_binding()))
     .execute(pool)
     .await
     .expect("seed linked native run");
@@ -534,9 +568,23 @@ async fn native_receipt_monitor_propagates_tool_error_persistence_failure_to_own
 #[test]
 fn native_receipt_tool_call_counter_excludes_tool_outcomes() {
     assert!(native_receipt_counts_as_tool_call("tool_start"));
-    assert!(native_receipt_counts_as_tool_call("tool_start_delta"));
+    assert!(!native_receipt_counts_as_tool_call("tool_start_delta"));
     assert!(!native_receipt_counts_as_tool_call("tool_complete"));
     assert!(!native_receipt_counts_as_tool_call("tool_error"));
+}
+
+#[test]
+fn terminal_human_gate_recheck_converts_success_to_waiting() {
+    let terminal = NativeWorkerTerminal::success(
+        "hsm_native_worker",
+        Some("approval requested"),
+        Some("must not complete"),
+        true,
+    );
+    let gated = native_terminal_after_governance_recheck(terminal, true);
+    assert_eq!(gated.status, "waiting");
+    assert!(!gated.complete_task);
+    assert!(gated.completion_note.is_none());
 }
 
 #[tokio::test]
@@ -802,7 +850,7 @@ fn native_terminal_settlement_locks_task_before_run_and_receipt() {
 #[test]
 fn native_terminal_fingerprint_covers_every_terminal_mutation_field() {
     let baseline = NativeWorkerTerminal::success(
-        "native_hermes",
+        "hsm_native_worker",
         Some("summary"),
         Some("completion note"),
         true,
@@ -816,19 +864,19 @@ fn native_terminal_fingerprint_covers_every_terminal_mutation_field() {
             true,
         ),
         NativeWorkerTerminal::success(
-            "native_hermes",
+            "hsm_native_worker",
             Some("different summary"),
             Some("completion note"),
             true,
         ),
-        NativeWorkerTerminal::success("native_hermes", Some("summary"), None, true),
+        NativeWorkerTerminal::success("hsm_native_worker", Some("summary"), None, true),
         NativeWorkerTerminal::success(
-            "native_hermes",
+            "hsm_native_worker",
             Some("summary"),
             Some("completion note"),
             false,
         ),
-        NativeWorkerTerminal::error("native_hermes", Some("summary")),
+        NativeWorkerTerminal::error("hsm_native_worker", Some("summary")),
     ];
 
     assert!(variants
@@ -952,7 +1000,7 @@ async fn native_worker_required_receipt_start_failure_rolls_back_run(pool: PgPoo
         company_id,
         identity,
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await;
@@ -993,7 +1041,7 @@ async fn native_worker_fresh_start_refuses_human_or_dependency_blocked_work(pool
         company_id,
         human_identity,
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await;
@@ -1024,7 +1072,7 @@ async fn native_worker_fresh_start_refuses_human_or_dependency_blocked_work(pool
         dependency_company,
         blocked_identity,
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await;
@@ -1072,7 +1120,7 @@ async fn native_worker_admission_categorically_excludes_recovery_proposals(pool:
         company_id,
         identity,
         "auto-worker",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await;
@@ -1124,7 +1172,7 @@ async fn native_dispatch_supersedes_auto_dispatch_under_the_task_fence(pool: PgP
         company_id,
         identity,
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await
@@ -1201,7 +1249,7 @@ async fn native_worker_required_receipt_terminal_failure_rolls_back_success(pool
         company_id,
         identity,
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await
@@ -1230,7 +1278,7 @@ async fn native_worker_required_receipt_terminal_failure_rolls_back_success(pool
         identity,
         "worker-test",
         NativeWorkerTerminal::success(
-            "native_hermes",
+            "hsm_native_worker",
             Some("complete summary"),
             Some("completion note"),
             true,
@@ -1274,7 +1322,7 @@ async fn native_terminal_settlement_releases_matching_checkout_with_audit(pool: 
         company_id,
         identity,
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await
@@ -1286,7 +1334,7 @@ async fn native_terminal_settlement_releases_matching_checkout_with_audit(pool: 
         company_id,
         identity,
         "worker-test",
-        NativeWorkerTerminal::error("native_hermes", Some("expected failure")),
+        NativeWorkerTerminal::error("hsm_native_worker", Some("expected failure")),
     )
     .await
     .expect("settle and release checkout");
@@ -1320,7 +1368,7 @@ async fn native_terminal_settlement_preserves_reassigned_checkout(pool: PgPool) 
         company_id,
         identity,
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await
@@ -1339,7 +1387,7 @@ async fn native_terminal_settlement_preserves_reassigned_checkout(pool: PgPool) 
         company_id,
         identity,
         "worker-test",
-        NativeWorkerTerminal::error("native_hermes", Some("expected failure")),
+        NativeWorkerTerminal::error("hsm_native_worker", Some("expected failure")),
     )
     .await
     .expect("settle without clearing successor");
@@ -1371,7 +1419,7 @@ async fn native_checkout_release_audit_failure_rolls_back_terminal_settlement(po
         company_id,
         identity,
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await
@@ -1399,7 +1447,7 @@ async fn native_checkout_release_audit_failure_rolls_back_terminal_settlement(po
         company_id,
         identity,
         "worker-test",
-        NativeWorkerTerminal::error("native_hermes", Some("expected failure")),
+        NativeWorkerTerminal::error("hsm_native_worker", Some("expected failure")),
     )
     .await;
 
@@ -1431,7 +1479,7 @@ async fn native_exact_terminal_retry_is_idempotent(pool: PgPool) {
         company_id,
         identity,
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await
@@ -1445,7 +1493,7 @@ async fn native_exact_terminal_retry_is_idempotent(pool: PgPool) {
             identity,
             "worker-test",
             NativeWorkerTerminal::success(
-                "native_hermes",
+                "hsm_native_worker",
                 Some("complete summary"),
                 Some("completion note"),
                 true,
@@ -1492,7 +1540,7 @@ async fn linked_native_success_is_idempotently_staged_close_pending(pool: PgPool
             identity,
             "worker-test",
             NativeWorkerTerminal::success(
-                "native_hermes",
+                "hsm_native_worker",
                 Some("linked complete summary"),
                 Some("linked completion note"),
                 true,
@@ -1526,6 +1574,22 @@ async fn linked_native_success_is_idempotently_staged_close_pending(pool: PgPool
         .fetch_one(&pool)
         .await
         .expect("count linked native terminal receipts");
+    let terminal_receipt: Value = sqlx::query_scalar(
+        "SELECT payload FROM task_events WHERE task_id=$1 AND event_type='execution_settlement_pending' AND payload->>'run_id'=$2 ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .bind(identity.run_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("load linked native terminal receipt");
+    assert_eq!(terminal_receipt["provider"], "ollama");
+    assert_eq!(terminal_receipt["effective_model"], "qwen2.5:1.5b");
+    assert_eq!(
+        terminal_receipt["receipt"]["host_model_binding"]["source"],
+        super::super::host_model_binding::SOURCE_COMPANY_ADOPTED_FALLBACK
+    );
+    assert!(terminal_receipt["receipt"]["usage"].is_object());
+    assert!(terminal_receipt["receipt"]["cost_usd"].is_null());
     let notes: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM tasks,jsonb_array_elements(context_notes) note WHERE tasks.id=$1 AND note->>'text'='linked completion note' AND note->>'actor'='worker-test'",
         )
@@ -1572,7 +1636,7 @@ async fn native_mismatched_terminal_retry_is_rejected(pool: PgPool) {
         company_id,
         identity,
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await
@@ -1583,7 +1647,7 @@ async fn native_mismatched_terminal_retry_is_rejected(pool: PgPool) {
         company_id,
         identity,
         "worker-test",
-        NativeWorkerTerminal::error("native_hermes", Some("first error")),
+        NativeWorkerTerminal::error("hsm_native_worker", Some("first error")),
     )
     .await
     .expect("settle first terminal");
@@ -1594,7 +1658,7 @@ async fn native_mismatched_terminal_retry_is_rejected(pool: PgPool) {
         company_id,
         identity,
         "worker-test",
-        NativeWorkerTerminal::error("native_hermes", Some("different error")),
+        NativeWorkerTerminal::error("hsm_native_worker", Some("different error")),
     )
     .await;
     assert!(replay.is_err());
@@ -1611,7 +1675,7 @@ async fn native_terminal_retry_cannot_omit_original_completion_note(pool: PgPool
         company_id,
         identity,
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await
@@ -1623,7 +1687,7 @@ async fn native_terminal_retry_cannot_omit_original_completion_note(pool: PgPool
         identity,
         "worker-test",
         NativeWorkerTerminal::success(
-            "native_hermes",
+            "hsm_native_worker",
             Some("complete summary"),
             Some("completion note"),
             true,
@@ -1638,7 +1702,7 @@ async fn native_terminal_retry_cannot_omit_original_completion_note(pool: PgPool
         company_id,
         identity,
         "worker-test",
-        NativeWorkerTerminal::success("native_hermes", Some("complete summary"), None, true),
+        NativeWorkerTerminal::success("hsm_native_worker", Some("complete summary"), None, true),
     )
     .await;
     assert!(replay.is_err());
@@ -1661,7 +1725,7 @@ async fn native_concurrent_dispatch_admission_starts_exactly_one_run(pool: PgPoo
                 company_id,
                 candidate,
                 "worker-test",
-                "native_hermes",
+                "hsm_native_worker",
                 super::super::worker_lane::WorkerLane::Full,
             )
             .await
@@ -1717,7 +1781,7 @@ async fn native_active_dispatch_is_reused_without_second_receipt(pool: PgPool) {
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await
@@ -1728,7 +1792,7 @@ async fn native_active_dispatch_is_reused_without_second_receipt(pool: PgPool) {
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await
@@ -1771,7 +1835,7 @@ async fn native_expired_lease_reclaim_preserves_run_and_session_rotates_generati
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await
@@ -1783,7 +1847,7 @@ async fn native_expired_lease_reclaim_preserves_run_and_session_rotates_generati
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
         true,
     )
@@ -1807,7 +1871,7 @@ async fn native_expired_lease_reclaim_preserves_run_and_session_rotates_generati
         company_id,
         candidate,
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
         true,
     )
@@ -1891,16 +1955,41 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
         task_spec_for_ralph: "custom Ralph task".into(),
         high_risk: true,
         context_digest: format!("sha256:{:x}", Sha256::digest(context_prefix.as_bytes())),
-        context_prefix,
+        context_prefix: context_prefix.clone(),
         skill_instruction_block: "custom skill evidence".into(),
         prompt_digest: format!("sha256:{:x}", Sha256::digest(prompt_raw.as_bytes())),
         prompt_raw: prompt_raw.clone(),
         capability_resolution: json!({"admission":"eligible","tool":"custom-tool"}),
+        workflow_definition_refs: Vec::new(),
         approval_snapshot: json!({"requires_human":false,"risk":"critical"}),
         budget_agent_id: Uuid::new_v4(),
         budget_agent_name: "envelope-worker".into(),
         budget_agent_role: "recovery-specialist".into(),
         budget_monthly_cents: Some(12_345),
+        effective_prompt_receipt: Some(
+            super::super::prompt_receipts::EffectivePromptReceipt::new(
+                "native_worker",
+                prompt_raw.as_bytes(),
+                &[],
+            )
+            .expect("custom prompt receipt"),
+        ),
+        host_model_binding: Some(json!({
+            "schema": super::super::host_model_binding::HOST_MODEL_BINDING_SCHEMA_V1,
+            "provider": "codex",
+            "model": "codex/test-model",
+            "effective_model": "codex/test-model",
+            "source": super::super::host_model_binding::SOURCE_CODEX_HOST,
+            "attestation": {"authority":"codex","reference":"sha256:codex-test"},
+            "fallback_policy": "deny",
+            "requested_model": "codex/test-model"
+        })),
+        context_accounting: Some(native_context_accounting(
+            &prompt_raw,
+            &context_prefix,
+            &json!({"admission":"eligible","tool":"custom-tool"}),
+            "custom base task",
+        )),
     };
     let expected_digest = envelope.digest().expect("digest custom envelope");
     let first_identity = NativeWorkerDispatchIdentity::new();
@@ -2056,7 +2145,7 @@ async fn native_reclaim_rejects_prior_generation_heartbeat_receipts_and_terminal
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await
@@ -2083,7 +2172,7 @@ async fn native_reclaim_rejects_prior_generation_heartbeat_receipts_and_terminal
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
         true,
     )
@@ -2107,6 +2196,7 @@ async fn native_reclaim_rejects_prior_generation_heartbeat_receipts_and_terminal
         company_id,
         old_identity,
         "worker-test",
+        None,
         event,
     )
     .await
@@ -2117,7 +2207,7 @@ async fn native_reclaim_rejects_prior_generation_heartbeat_receipts_and_terminal
         company_id,
         old_identity,
         "worker-test",
-        NativeWorkerTerminal::success("native_hermes", Some("zombie"), None, false),
+        NativeWorkerTerminal::success("hsm_native_worker", Some("zombie"), None, false),
     )
     .await
     .is_err());
@@ -2161,17 +2251,118 @@ async fn native_reclaim_rejects_prior_generation_heartbeat_receipts_and_terminal
         company_id,
         reclaimed.identity(),
         "worker-test",
-        NativeWorkerTerminal::error("native_hermes", Some("recovered error")),
+        NativeWorkerTerminal::error("hsm_native_worker", Some("recovered error")),
     )
     .await
     .expect("current owner can settle");
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn native_lease_heartbeat_does_not_invert_task_and_run_locks(pool: PgPool) {
+    let (company_id, task_id) =
+        seed_native_receipt_task(&pool, "native-heartbeat-lock-order").await;
+    let identity = NativeWorkerDispatchIdentity::new();
+    sqlx::query(
+        r#"INSERT INTO agent_runs(
+               id,company_id,task_id,external_system,status,meta,
+               worker_lease_generation,worker_lease_expires_at,worker_lease_heartbeat_at)
+           VALUES($1,$2,$3,'hsm','running',jsonb_build_object(
+                      'dispatch_generation',$4::text,
+                      'host_model_binding',$5::jsonb
+                  ),
+                  $4,NOW()+interval '5 minutes',NOW())"#,
+    )
+    .bind(identity.run_id)
+    .bind(company_id)
+    .bind(task_id)
+    .bind(identity.dispatch_generation)
+    .bind(SqlxJson(test_native_host_model_binding()))
+    .execute(&pool)
+    .await
+    .expect("seed running native lease");
+
+    // Telemetry follows the canonical task -> run order. Holding the task row
+    // makes an old heartbeat (run -> event/task) expose the production cycle.
+    let mut telemetry = pool.begin().await.expect("begin telemetry transaction");
+    sqlx::query("SET LOCAL deadlock_timeout='100ms'")
+        .execute(&mut *telemetry)
+        .await
+        .expect("set deterministic deadlock timeout");
+    sqlx::query("SELECT id FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE")
+        .bind(task_id)
+        .bind(company_id)
+        .execute(&mut *telemetry)
+        .await
+        .expect("lock task for telemetry");
+
+    let heartbeat_pool = pool.clone();
+    let heartbeat = tokio::spawn(async move {
+        renew_native_worker_lease(&heartbeat_pool, task_id, company_id, identity).await
+    });
+
+    // Wait until the heartbeat is blocked on one of the two lock-order edges.
+    // Before the fix this is the event-sequence UPDATE while the heartbeat owns
+    // the run row; after the fix it is the initial task FOR UPDATE.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let blocked: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1
+                   FROM pg_stat_activity
+                   WHERE datname=current_database()
+                     AND wait_event_type='Lock'
+                     AND (
+                       query LIKE '%next_event_seq = next_event_seq + 1%'
+                       OR query LIKE '%SELECT id FROM tasks%FOR UPDATE%'
+                     )
+               )"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("inspect heartbeat lock wait");
+        if blocked {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "heartbeat must reach its task/run lock boundary"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    // This read must remain possible while the telemetry transaction owns the
+    // task row. The old heartbeat owns the run row at this point, so PostgreSQL
+    // detects a deadlock here instead of allowing the read to complete.
+    let status: String = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        sqlx::query_scalar(
+            "SELECT status FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND id=$3 FOR SHARE",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(identity.run_id)
+        .fetch_one(&mut *telemetry),
+    )
+    .await
+    .expect("telemetry status read must not wait indefinitely")
+    .expect("heartbeat must not hold the run lock before taking the task lock");
+    assert_eq!(status, "running");
+
+    telemetry
+        .commit()
+        .await
+        .expect("commit telemetry transaction");
+    heartbeat
+        .await
+        .expect("heartbeat task joins")
+        .expect("current owner heartbeat commits");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn native_reclaim_reopens_same_private_session_and_reuses_completed_tool_result(
     pool: PgPool,
 ) {
-    let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+    let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
     std::env::set_var(
         "HSM_COMPANY_CREDENTIALS_KEY",
         "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -2189,7 +2380,7 @@ async fn native_reclaim_reopens_same_private_session_and_reuses_completed_tool_r
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await
@@ -2207,7 +2398,7 @@ async fn native_reclaim_reopens_same_private_session_and_reuses_completed_tool_r
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
         true,
     )
@@ -2340,7 +2531,7 @@ async fn native_terminal_predecessor_allows_new_generation_when_task_is_open(poo
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await
@@ -2351,7 +2542,7 @@ async fn native_terminal_predecessor_allows_new_generation_when_task_is_open(poo
         company_id,
         first.identity(),
         "worker-test",
-        NativeWorkerTerminal::error("native_hermes", Some("expected test failure")),
+        NativeWorkerTerminal::error("hsm_native_worker", Some("expected test failure")),
     )
     .await
     .expect("terminalize predecessor and reopen task");
@@ -2361,7 +2552,7 @@ async fn native_terminal_predecessor_allows_new_generation_when_task_is_open(poo
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await
@@ -2380,7 +2571,7 @@ async fn native_error_settlement_atomically_restores_task_open(pool: PgPool) {
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await
@@ -2392,7 +2583,7 @@ async fn native_error_settlement_atomically_restores_task_open(pool: PgPool) {
         company_id,
         admission.identity(),
         "worker-test",
-        NativeWorkerTerminal::error("native_hermes", Some("stable_error")),
+        NativeWorkerTerminal::error("hsm_native_worker", Some("stable_error")),
     )
     .await
     .expect("settle error");
@@ -2415,7 +2606,7 @@ async fn native_success_rejects_task_already_marked_done(pool: PgPool) {
         company_id,
         NativeWorkerDispatchIdentity::new(),
         "worker-test",
-        "native_hermes",
+        "hsm_native_worker",
         super::super::worker_lane::WorkerLane::Full,
     )
     .await
@@ -2432,7 +2623,7 @@ async fn native_success_rejects_task_already_marked_done(pool: PgPool) {
         company_id,
         admission.identity(),
         "worker-test",
-        NativeWorkerTerminal::success("native_hermes", Some("done"), Some("done"), true),
+        NativeWorkerTerminal::success("hsm_native_worker", Some("done"), Some("done"), true),
     )
     .await;
 
@@ -2443,6 +2634,681 @@ async fn native_success_rejects_task_already_marked_done(pool: PgPool) {
         .await
         .expect("load rolled back run");
     assert_eq!(run_status, "running");
+}
+
+/// Crosses the live Phase-6/worker seam with one deterministic native turn.
+///
+/// The source frame/checkpoint and parent publication are intentionally seeded
+/// as already-settled evidence; their writers are covered by their owning
+/// suites.  Everything after successor preparation uses the production branch
+/// claim, native admission, broker clone, terminal settlement, and successor
+/// lineage functions.  The operator-capability prompt takes the local reply
+/// path, so the proof does not spend on or depend on an external provider.
+#[cfg(unix)]
+#[sqlx::test(migrations = "./migrations")]
+async fn prepared_branch_worker_route_clones_settles_and_binds_successor_lineage(pool: PgPool) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let _env_lock = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
+    let previous_publication_root = std::env::var_os("HSM_CODING_WORKER_PUBLICATION_ROOT");
+    struct PublicationRootRestore(Option<std::ffi::OsString>);
+    impl Drop for PublicationRootRestore {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(value) => std::env::set_var("HSM_CODING_WORKER_PUBLICATION_ROOT", value),
+                None => std::env::remove_var("HSM_CODING_WORKER_PUBLICATION_ROOT"),
+            }
+        }
+    }
+    let _publication_root_restore = PublicationRootRestore(previous_publication_root);
+
+    let company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name) VALUES($1,'prepared branch integration') RETURNING id",
+    )
+    .bind(format!("prepared-branch-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await
+    .expect("integration company");
+    let owner = super::super::work_package_api::bootstrap_owner_principal(&pool, company_id, true)
+        .await
+        .expect("owner bootstrap");
+    let owner_token = owner["principal_token"]
+        .as_str()
+        .expect("owner principal token");
+    let mut owner_headers = HeaderMap::new();
+    owner_headers.insert(
+        super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+        owner_token.parse().expect("principal header"),
+    );
+    let owner_admission = super::super::http_api::VerifiedMutationAdmission {
+        company_id,
+        actor: "owner".to_string(),
+        platform_authority: false,
+    };
+    // The canary/Gate authority is deliberately sealed against the runtime
+    // role. A SQLx company is created after migrations, so enroll this
+    // show-once owner token through the migration-authority fixture boundary
+    // before exercising the authenticated Gate path.
+    let mut gate_authority_tx = pool.begin().await.expect("Gate authority transaction");
+    sqlx::query("SET LOCAL ROLE hsm_company_migration_owner")
+        .execute(&mut *gate_authority_tx)
+        .await
+        .expect("Gate authority role");
+    sqlx::query(
+        r#"INSERT INTO company_flywheel_canary_admin_authorities(
+               company_id,principal_token_id,principal_id,principal_name,
+               principal_role,token_hash,token_expires_at
+           )
+           SELECT token.company_id,token.id,token.principal_id,agent.name,
+                  lower(agent.role),token.token_hash,token.expires_at
+             FROM company_principal_tokens token
+             JOIN company_agents agent
+               ON agent.company_id=token.company_id AND agent.id=token.principal_id
+            WHERE token.company_id=$1
+              AND token.token_hash=encode(sha256(convert_to($2,'UTF8')),'hex')
+              AND token.principal_kind='company_agent'
+              AND token.status='active'
+              AND agent.status='active' AND lower(agent.role) IN ('owner','admin')"#,
+    )
+    .bind(company_id)
+    .bind(owner_token)
+    .execute(&mut *gate_authority_tx)
+    .await
+    .expect("Gate authority enrollment");
+    gate_authority_tx
+        .commit()
+        .await
+        .expect("Gate authority commit");
+
+    let source = r#"---
+name: Prepared branch integration
+version: 1
+---
+
+```hsm-workflow
+<Sequence id="delivery">
+  <Task id="work" />
+</Sequence>
+```
+"#;
+    let compiled = company_os_core::workflow_definition::compile_workflow_markdown(source)
+        .expect("integration definition compiles");
+    let definition_hash = compiled.content_hash().to_string();
+    let definition_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_workflow_definitions(company_id,slug,created_by) VALUES($1,$2,'integration') RETURNING id",
+    )
+    .bind(company_id)
+    .bind(format!("prepared-branch-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await
+    .expect("definition");
+    let version_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_workflow_definition_versions(
+               company_id,definition_id,version,source_text,source_hash,
+               definition_hash,compiled_ir,created_by
+           ) VALUES($1,$2,1,$3,$4,$5,$6,'integration') RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(definition_id)
+    .bind(source)
+    .bind(format!("sha256:{}", "a".repeat(64)))
+    .bind(&definition_hash)
+    .bind(sqlx::types::Json(
+        serde_json::to_value(compiled.definition()).expect("compiled IR"),
+    ))
+    .fetch_one(&pool)
+    .await
+    .expect("definition version");
+    let definition_slug: String = sqlx::query_scalar(
+        "SELECT slug FROM company_workflow_definitions WHERE company_id=$1 AND id=$2",
+    )
+    .bind(company_id)
+    .bind(definition_id)
+    .fetch_one(&pool)
+    .await
+    .expect("definition slug");
+    let capability_refs = json!([{
+        "kind": "workflow_definition",
+        "workflow_definition_id": definition_id,
+        "workflow_definition_version_id": version_id,
+        "ref": definition_slug,
+        "version": 1,
+        "content_hash": definition_hash,
+        "required": true,
+    }]);
+
+    let parent_task: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO tasks(
+               company_id,title,state,display_number,owner_persona,capability_refs
+           ) VALUES($1,'prepared branch parent','done',1,'owner',$2)
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(sqlx::types::Json(capability_refs.clone()))
+    .fetch_one(&pool)
+    .await
+    .expect("parent task");
+    let parent_run: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO agent_runs(
+               company_id,task_id,external_system,status,finished_at
+           ) VALUES($1,$2,'hsm','success',clock_timestamp()) RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(parent_task)
+    .fetch_one(&pool)
+    .await
+    .expect("parent run");
+
+    // Two contiguous parent events give the fork a real immutable prefix.
+    for (event_seq, event_type) in [(1_i64, "workflow_started"), (2_i64, "workflow_finished")] {
+        sqlx::query(
+            r#"INSERT INTO run_execution_events(
+                   run_id,company_id,task_id,event_seq,event_type,phase,payload
+               ) VALUES($1,$2,$3,$4,$5,'workflow','{}'::jsonb)"#,
+        )
+        .bind(parent_run)
+        .bind(company_id)
+        .bind(parent_task)
+        .bind(event_seq)
+        .bind(event_type)
+        .execute(&pool)
+        .await
+        .expect("parent event");
+    }
+
+    let source_frame_id = Uuid::new_v4();
+    let source_output_digest = format!("sha256:{}", "b".repeat(64));
+    sqlx::query(
+        r#"INSERT INTO company_workflow_frames(
+               id,company_id,workflow_run_id,workflow_task_id,
+               workflow_definition_id,workflow_definition_version_id,
+               definition_version,definition_hash,node_id,node_kind,node_order,
+               attempt,status,start_event_seq,end_event_seq,output_digest,finished_at
+           ) VALUES($1,$2,$3,$4,$5,$6,1,$7,'delivery','sequence',0,1,
+                    'succeeded',1,2,$8,clock_timestamp())"#,
+    )
+    .bind(source_frame_id)
+    .bind(company_id)
+    .bind(parent_run)
+    .bind(parent_task)
+    .bind(definition_id)
+    .bind(version_id)
+    .bind(&definition_hash)
+    .bind(&source_output_digest)
+    .execute(&pool)
+    .await
+    .expect("terminal source frame");
+    let source_snapshot: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_snapshots(
+               company_id,task_id,run_id,workflow,source_system,version,hash
+           ) VALUES($1,$2,$3,'prepared-branch','integration',1,$4) RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(parent_task)
+    .bind(parent_run)
+    .bind(format!("sha256:{}", "c".repeat(64)))
+    .fetch_one(&pool)
+    .await
+    .expect("source snapshot");
+
+    let mut checkpoint_tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
+        .await
+        .expect("checkpoint tenant transaction");
+    let checkpoint: sqlx::types::Json<Value> = sqlx::query_scalar(
+        "SELECT company_workflow_frame_checkpoint_bind($1,$2,NULL,$3,$4,NULL,$5,'owner')",
+    )
+    .bind(company_id)
+    .bind(source_frame_id)
+    .bind(source_snapshot)
+    .bind(&definition_hash)
+    .bind(&source_output_digest)
+    .fetch_one(&mut *checkpoint_tx)
+    .await
+    .expect("source checkpoint");
+    checkpoint_tx.commit().await.expect("checkpoint commit");
+    let source_checkpoint_id: Uuid = checkpoint.0["checkpoint"]["id"]
+        .as_str()
+        .expect("checkpoint id")
+        .parse()
+        .expect("checkpoint UUID");
+
+    let branch_specs = vec![
+        super::super::run_fork::ForkBranchSpec {
+            label: "a-primary".to_string(),
+            workspace_slug: format!("workspace-{}", "d".repeat(32)),
+            budget_scope: "fork/a-primary".to_string(),
+        },
+        super::super::run_fork::ForkBranchSpec {
+            label: "b-alternate".to_string(),
+            workspace_slug: format!("workspace-{}", "e".repeat(32)),
+            budget_scope: "fork/b-alternate".to_string(),
+        },
+    ];
+    let prepared = super::super::run_fork_execution::prepare_successor_fork(
+        &pool,
+        company_id,
+        parent_run,
+        source_frame_id,
+        source_checkpoint_id,
+        "owner",
+        &branch_specs,
+    )
+    .await
+    .expect("successor fork preparation");
+    assert_eq!(prepared.execution.intents.len(), 2);
+    let branch_ids = [prepared.fork.branch_ids[0], prepared.fork.branch_ids[1]];
+
+    // Build a broker-private published parent workspace and its governed
+    // publication row. The production worker path will create the child clone.
+    let vault_root = tempfile::tempdir().expect("broker vault");
+    std::fs::set_permissions(vault_root.path(), std::fs::Permissions::from_mode(0o700))
+        .expect("vault permissions");
+    for child in [
+        "repositories",
+        "staging",
+        "published",
+        "rewinds",
+        "executables",
+    ] {
+        let path = vault_root.path().join(child);
+        std::fs::create_dir(&path).expect("vault child");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            .expect("vault child permissions");
+    }
+    let published_root = vault_root.path().join("published");
+    let parent_workspace_slug = format!("workspace-{}", "a".repeat(32));
+    let parent_workspace = published_root.join(&parent_workspace_slug);
+    std::fs::create_dir(&parent_workspace).expect("parent workspace");
+    std::fs::set_permissions(&parent_workspace, std::fs::Permissions::from_mode(0o700))
+        .expect("parent workspace permissions");
+    std::fs::write(parent_workspace.join("seed.txt"), "prepared branch\n")
+        .expect("parent workspace file");
+    std::fs::set_permissions(
+        parent_workspace.join("seed.txt"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .expect("parent file permissions");
+    let parent_metadata = std::fs::symlink_metadata(&parent_workspace).expect("parent metadata");
+    let parent_digest = super::super::vcs_broker::digest_broker_content_root(&parent_workspace)
+        .expect("parent digest");
+    let repository_id = Uuid::new_v4();
+    let mut admin_tx = pool.begin().await.expect("repository admin transaction");
+    sqlx::query("SET LOCAL ROLE hsm_admin")
+        .execute(&mut *admin_tx)
+        .await
+        .expect("hsm admin role");
+    sqlx::query("SELECT company_vcs_repository_admin_register($1,$2,$3,'git',42,98,7,$4)")
+        .bind(company_id)
+        .bind(repository_id)
+        .bind(format!("/broker/repositories/{repository_id}"))
+        .bind("0".repeat(64))
+        .execute(&mut *admin_tx)
+        .await
+        .expect("repository registration");
+    admin_tx.commit().await.expect("repository commit");
+    let mut publication_tx = pool.begin().await.expect("publication transaction");
+    sqlx::query("SET LOCAL ROLE hsm_vcs_ledger_owner")
+        .execute(&mut *publication_tx)
+        .await
+        .expect("ledger owner role");
+    sqlx::query(
+        r#"INSERT INTO company_vcs_broker_publications(
+               company_id,request_id,repository_id,repository_generation,
+               task_id,run_id,agent_id,workspace_generation,workspace_slug,
+               backend,state,content_digest,vcs_commit_id,successor_device,
+               successor_inode,completed_at
+           ) VALUES($1,$2,$3,7,$4,$5,'parent-agent',3,$6,'git','completed',
+                    $7,$8,$9,$10,clock_timestamp())"#,
+    )
+    .bind(company_id)
+    .bind(Uuid::new_v4())
+    .bind(repository_id)
+    .bind(parent_task)
+    .bind(parent_run)
+    .bind(&parent_workspace_slug)
+    .bind(&parent_digest)
+    .bind("0".repeat(40))
+    .bind(i64::try_from(parent_metadata.dev()).expect("parent device"))
+    .bind(i64::try_from(parent_metadata.ino()).expect("parent inode"))
+    .execute(&mut *publication_tx)
+    .await
+    .expect("parent publication");
+    publication_tx.commit().await.expect("publication commit");
+    std::env::set_var("HSM_CODING_WORKER_PUBLICATION_ROOT", &published_root);
+
+    let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+    let worker_body = ExecuteTaskWorkerBody {
+        actor: Some("owner".to_string()),
+        prompt: Some("What can you do?".to_string()),
+        backend: Some("hsm_native_worker".to_string()),
+        worker_lane: Some("full".to_string()),
+        ..ExecuteTaskWorkerBody::default()
+    };
+    let (first_result, second_result) = tokio::join!(
+        post_execute_prepared_branch(
+            State(state.clone()),
+            Path((company_id, branch_ids[0])),
+            owner_headers.clone(),
+            Extension(owner_admission.clone()),
+            Json(worker_body.clone()),
+        ),
+        post_execute_prepared_branch(
+            State(state),
+            Path((company_id, branch_ids[1])),
+            owner_headers,
+            Extension(owner_admission),
+            Json(worker_body),
+        ),
+    );
+    let first_response = first_result
+        .expect("first canonical prepared-branch worker route")
+        .0;
+    let second_response = second_result
+        .expect("second canonical prepared-branch worker route")
+        .0;
+    let responses = [first_response, second_response];
+    for (branch_id, response) in branch_ids.iter().zip(responses.iter()) {
+        assert_eq!(response["branch_id"], json!(*branch_id));
+        assert_eq!(
+            response["workspace_slug"],
+            json!(branch_workspace_slug(&pool, company_id, *branch_id).await)
+        );
+        assert_eq!(response["started"], json!(true));
+    }
+    let branch_run_ids = [
+        responses[0]["run_id"]
+            .as_str()
+            .expect("first branch run id")
+            .parse::<Uuid>()
+            .expect("first branch run UUID"),
+        responses[1]["run_id"]
+            .as_str()
+            .expect("second branch run id")
+            .parse::<Uuid>()
+            .expect("second branch run UUID"),
+    ];
+
+    for branch_run_id in branch_run_ids {
+        let mut settled = false;
+        for _ in 0..100 {
+            let status: String =
+                sqlx::query_scalar("SELECT status FROM agent_runs WHERE company_id=$1 AND id=$2")
+                    .bind(company_id)
+                    .bind(branch_run_id)
+                    .fetch_one(&pool)
+                    .await
+                    .expect("branch run status");
+            if status == "success" {
+                settled = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            settled,
+            "prepared branch worker did not reach terminal success: {branch_run_id}"
+        );
+    }
+
+    let mut branch_task_ids = Vec::with_capacity(branch_ids.len());
+    let mut branch_workspace_slugs = Vec::with_capacity(branch_ids.len());
+    for branch_id in branch_ids.iter().copied() {
+        let (branch_task_id, workspace_slug): (Uuid, String) = sqlx::query_as(
+            r#"SELECT intent.branch_task_id, branch.workspace_slug
+                 FROM company_os_run_fork_branch_execution_intents intent
+                 JOIN company_os_run_fork_branches branch
+                   ON branch.company_id=intent.company_id AND branch.id=intent.branch_id
+                WHERE intent.company_id=$1 AND intent.branch_id=$2"#,
+        )
+        .bind(company_id)
+        .bind(branch_id)
+        .fetch_one(&pool)
+        .await
+        .expect("branch identity");
+        branch_task_ids.push(branch_task_id);
+        branch_workspace_slugs.push(workspace_slug);
+    }
+
+    for (index, ((branch_task_id, branch_workspace_slug), branch_run_id)) in branch_task_ids
+        .iter()
+        .zip(branch_workspace_slugs.iter())
+        .zip(branch_run_ids.iter())
+        .enumerate()
+    {
+        let task_state: String =
+            sqlx::query_scalar("SELECT state FROM tasks WHERE company_id=$1 AND id=$2")
+                .bind(company_id)
+                .bind(branch_task_id)
+                .fetch_one(&pool)
+                .await
+                .expect("branch task state");
+        assert_eq!(task_state, "done");
+        let (clone_state, clone_task_id, clone_run_id): (String, Uuid, Uuid) = sqlx::query_as(
+            "SELECT state,task_id,run_id
+               FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(company_id)
+        .bind(branch_workspace_slug)
+        .fetch_one(&pool)
+        .await
+        .expect("governed branch clone");
+        assert_eq!(clone_state, "created");
+        assert_eq!(clone_task_id, *branch_task_id);
+        assert_eq!(clone_run_id, *branch_run_id);
+        assert_eq!(
+            std::fs::read_to_string(published_root.join(branch_workspace_slug).join("seed.txt"))
+                .expect("branch workspace content"),
+            "prepared branch\n"
+        );
+        let workspace_path = std::fs::canonicalize(published_root.join(branch_workspace_slug))
+            .expect("branch workspace path");
+        assert!(workspace_path.is_dir());
+        assert!(!workspace_path.join(".cross-branch-write").exists());
+        assert_eq!(branch_ids[index], prepared.fork.branch_ids[index]);
+    }
+    assert_ne!(branch_workspace_slugs[0], branch_workspace_slugs[1]);
+    let first_workspace_path =
+        std::fs::canonicalize(published_root.join(&branch_workspace_slugs[0]))
+            .expect("first branch workspace path");
+    let second_workspace_path =
+        std::fs::canonicalize(published_root.join(&branch_workspace_slugs[1]))
+            .expect("second branch workspace path");
+    assert_ne!(first_workspace_path, second_workspace_path);
+    assert!(!first_workspace_path.starts_with(&second_workspace_path));
+    assert!(!second_workspace_path.starts_with(&first_workspace_path));
+
+    for (index, (branch_task_id, branch_run_id)) in branch_task_ids
+        .iter()
+        .zip(branch_run_ids.iter())
+        .enumerate()
+    {
+        let terminal_receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='run_fork_branch_execution_terminal' AND subject_id=$2 AND payload->>'run_id'=$3",
+        )
+        .bind(company_id)
+        .bind(branch_ids[index].to_string())
+        .bind(branch_run_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("branch terminal receipt count");
+        assert_eq!(terminal_receipts, 1);
+        assert_ne!(branch_task_id, &parent_task);
+    }
+
+    for (index, (branch_task_id, branch_run_id)) in branch_task_ids
+        .iter()
+        .zip(branch_run_ids.iter())
+        .enumerate()
+    {
+        let amount = if index == 0 { "0.1100" } else { "0.2200" };
+        sqlx::query(
+            "INSERT INTO spend_events(
+                 company_id,task_id,run_id,run_fork_branch_id,budget_scope,
+                 kind,amount,unit,meta)
+             SELECT $1,$2,$3,$4,budget_scope,'llm_output_tokens',$5::numeric,'usd','{}'::jsonb
+               FROM company_os_run_fork_branches
+              WHERE company_id=$1 AND id=$4",
+        )
+        .bind(company_id)
+        .bind(branch_task_id)
+        .bind(branch_run_id)
+        .bind(branch_ids[index])
+        .bind(amount)
+        .execute(&pool)
+        .await
+        .expect("branch spend evidence");
+    }
+    let spend_evidence: sqlx::types::Json<Value> =
+        sqlx::query_scalar("SELECT company_flywheel_choice_run_fork_spend_evidence($1,$2)")
+            .bind(company_id)
+            .bind(prepared.fork.fork_id)
+            .fetch_one(&pool)
+            .await
+            .expect("branch spend evidence summary");
+    let spend_evidence = spend_evidence.0.as_array().expect("spend evidence array");
+    assert_eq!(spend_evidence.len(), branch_ids.len());
+    for (index, evidence) in spend_evidence.iter().enumerate() {
+        assert_eq!(evidence["branchId"], json!(branch_ids[index]));
+        assert_eq!(evidence["runId"], json!(branch_run_ids[index]));
+        assert_eq!(evidence["known"], json!(true));
+        assert_eq!(evidence["eventCount"], json!(1));
+        assert!(evidence["totalAmount"].is_number());
+    }
+
+    let selection = super::super::run_fork::select_winner_authenticated(
+        &pool,
+        company_id,
+        prepared.fork.fork_id,
+        branch_ids[0],
+        owner_token,
+        "a-primary won on settled execution, isolated workspace, and branch spend evidence",
+    )
+    .await
+    .expect("authenticated Gate selection");
+    assert_eq!(selection.winner_branch_id, branch_ids[0]);
+    assert_eq!(selection.archived_branch_ids, vec![branch_ids[1]]);
+
+    let (winner_branch_id, selection_rationale): (Uuid, String) = sqlx::query_as(
+        "SELECT winner_branch_id,selection_rationale
+           FROM company_os_run_forks
+          WHERE company_id=$1 AND id=$2",
+    )
+    .bind(company_id)
+    .bind(prepared.fork.fork_id)
+    .fetch_one(&pool)
+    .await
+    .expect("selected fork");
+    assert_eq!(winner_branch_id, branch_ids[0]);
+    assert!(selection_rationale.contains("settled execution"));
+    for (index, branch_id) in branch_ids.iter().enumerate() {
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_os_run_fork_branches WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(branch_id)
+        .fetch_one(&pool)
+        .await
+        .expect("selected branch state");
+        assert_eq!(state, if index == 0 { "won" } else { "archived" });
+        let retained: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_os_run_fork_branches WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(branch_id)
+        .fetch_one(&pool)
+        .await
+        .expect("retained branch row");
+        assert_eq!(retained, 1, "losing branches are archived, never deleted");
+    }
+    let (receipt_action, receipt_payload): (String, sqlx::types::Json<Value>) = sqlx::query_as(
+        "SELECT action,payload FROM governance_events
+          WHERE company_id=$1 AND action='run_fork_selected'
+            AND subject_type='run_fork' AND subject_id=$2",
+    )
+    .bind(company_id)
+    .bind(prepared.fork.fork_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("Gate selection receipt");
+    assert_eq!(receipt_action, "run_fork_selected");
+    assert_eq!(receipt_payload.0["winnerBranchId"], json!(branch_ids[0]));
+    assert_eq!(receipt_payload.0["rationale"], json!(selection_rationale));
+    assert_eq!(
+        receipt_payload.0["archivedBranchIds"],
+        json!([branch_ids[1]])
+    );
+    assert!(receipt_payload.0["branchEvidenceDigest"]
+        .as_str()
+        .is_some_and(|digest| digest.len() == 64));
+    assert!(receipt_payload.0["spendEvidenceDigest"]
+        .as_str()
+        .is_some_and(|digest| digest.len() == 64));
+
+    let branch_task_id = branch_task_ids[0];
+    let branch_run_id = branch_run_ids[0];
+
+    // The branch run is the successor generation. Seed its exact successor
+    // frame through the append-only frame projection boundary, then bind the
+    // source checkpoint to it through the database-owned lineage function.
+    let successor_frame_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO company_workflow_frames(
+               id,company_id,workflow_run_id,workflow_task_id,
+               workflow_definition_id,workflow_definition_version_id,
+               definition_version,definition_hash,node_id,node_kind,node_order,
+               attempt,status,start_event_seq,end_event_seq,finished_at
+           ) VALUES($1,$2,$3,$4,$5,$6,1,$7,'delivery','sequence',0,2,
+                    'succeeded',1,2,clock_timestamp())"#,
+    )
+    .bind(successor_frame_id)
+    .bind(company_id)
+    .bind(branch_run_id)
+    .bind(branch_task_id)
+    .bind(definition_id)
+    .bind(version_id)
+    .bind(&definition_hash)
+    .execute(&pool)
+    .await
+    .expect("successor frame");
+    let mut lineage_tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
+        .await
+        .expect("lineage tenant transaction");
+    let lineage: sqlx::types::Json<Value> =
+        sqlx::query_scalar("SELECT company_workflow_frame_bind_successor($1,$2,$3,$4,$5,$6,$7)")
+            .bind(company_id)
+            .bind(source_frame_id)
+            .bind(successor_frame_id)
+            .bind(source_checkpoint_id)
+            .bind(2_i64)
+            .bind(1_i64)
+            .bind("owner")
+            .fetch_one(&mut *lineage_tx)
+            .await
+            .expect("successor frame lineage");
+    lineage_tx.commit().await.expect("lineage commit");
+    assert_eq!(lineage.0["created"], json!(true));
+    let lineage_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM company_workflow_frame_successor_lineage WHERE company_id=$1 AND source_frame_id=$2 AND successor_frame_id=$3",
+    )
+    .bind(company_id)
+    .bind(source_frame_id)
+    .bind(successor_frame_id)
+    .fetch_one(&pool)
+    .await
+    .expect("lineage row");
+    assert_eq!(lineage_count, 1);
+}
+
+async fn branch_workspace_slug(pool: &PgPool, company_id: Uuid, branch_id: Uuid) -> String {
+    sqlx::query_scalar(
+        "SELECT workspace_slug FROM company_os_run_fork_branches WHERE company_id=$1 AND id=$2",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_one(pool)
+    .await
+    .expect("branch workspace slug")
 }
 
 /// A parked run is live work. If `deferred` ever starts stamping `finished_at`
@@ -2470,4 +3336,91 @@ fn the_snapshot_normalizer_admits_deferred() {
 
     assert_eq!(normalize_task_run_status("deferred"), Ok("deferred"));
     assert!(normalize_task_run_status("nonsense").is_err());
+}
+
+/// End-to-end integration of the subagent spawn ledger with the CANONICAL
+/// worker admission transaction (bead hsm-subagent-dispatch-route-k00s):
+/// prepare -> claim-for-worker -> real admission -> in-tx bind, against the
+/// real admission SQL rather than a mocked seam.
+#[sqlx::test(migrations = "./migrations")]
+async fn subagent_dispatch_binds_spawn_in_the_canonical_admission_transaction(pool: PgPool) {
+    let (company_id, parent_task_id) = seed_native_receipt_task(&pool, "subagent-dispatch").await;
+    let parent_run: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_runs(company_id,task_id,external_system,status)
+         VALUES($1,$2,'hsm','running') RETURNING id",
+    )
+    .bind(company_id)
+    .bind(parent_task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("parent run");
+
+    let prepared = super::super::subagent_delegation::prepare_subagent_spawn(
+        &pool,
+        company_id,
+        parent_run,
+        super::super::subagent_delegation::SubagentRole::Scout,
+        "survey the workspace and report entry points",
+        "operator",
+        None,
+        &super::super::subagent_delegation::SubagentSpawnLimits::default(),
+    )
+    .await
+    .expect("prepare spawn");
+
+    let dispatch = super::super::subagent_delegation::claim_subagent_execution_for_worker(
+        &pool,
+        company_id,
+        prepared.spawn_id,
+        "operator",
+    )
+    .await
+    .expect("claim for worker");
+    assert_eq!(dispatch.child_task_id, prepared.child_task_id);
+
+    let admission = begin_native_worker_dispatch_for_subagent_test(
+        &pool,
+        company_id,
+        &dispatch,
+        super::super::worker_lane::WorkerLane::Lite,
+    )
+    .await
+    .expect("canonical admission with subagent context");
+    let identity = admission.identity();
+    assert_eq!(identity.run_id, dispatch.run_id);
+    assert_eq!(identity.dispatch_generation, dispatch.dispatch_generation);
+
+    let (state, child_run_id): (String, Option<Uuid>) = sqlx::query_as(
+        "SELECT state, child_run_id FROM company_os_subagent_spawns
+          WHERE company_id=$1 AND id=$2",
+    )
+    .bind(company_id)
+    .bind(prepared.spawn_id)
+    .fetch_one(&pool)
+    .await
+    .expect("spawn row");
+    assert_eq!(state, "bound");
+    assert_eq!(child_run_id, Some(dispatch.run_id));
+
+    let run_meta_generation: Option<String> =
+        sqlx::query_scalar("SELECT meta->>'dispatch_generation' FROM agent_runs WHERE id=$1")
+            .bind(dispatch.run_id)
+            .fetch_one(&pool)
+            .await
+            .expect("run meta");
+    assert_eq!(
+        run_meta_generation.as_deref(),
+        Some(dispatch.dispatch_generation.to_string().as_str())
+    );
+
+    let bound_events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance_events
+          WHERE company_id=$1 AND action='subagent_run_bound' AND subject_id=$2",
+    )
+    .bind(company_id)
+    .bind(prepared.spawn_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("bound events");
+    assert_eq!(bound_events, 1);
 }

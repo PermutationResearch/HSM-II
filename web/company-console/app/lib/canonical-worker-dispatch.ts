@@ -7,10 +7,12 @@
  * authoritative runtime turn.
  */
 import type { ExtractedHarnessTurnResult } from "@/app/lib/agent-chat-company-harness";
-import type { FallbackReason } from "@/app/lib/fallback-reason";
 import type { TurnPlanV1 } from "@/app/lib/turn-plan";
 import { withFallback } from "@/app/lib/turn-plan";
 import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
+import type { JsonValue } from "@/app/lib/json-value";
+
+type RunTurnPlanMeta = { [key: string]: JsonValue | undefined };
 
 const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/$/, "");
 
@@ -81,7 +83,7 @@ export async function patchRunTurnPlan(
   companyId: string,
   runId: string,
   plan: TurnPlanV1,
-  extraMeta?: Record<string, unknown>,
+  extraMeta?: RunTurnPlanMeta,
 ): Promise<void> {
   await fetch(
     `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`,

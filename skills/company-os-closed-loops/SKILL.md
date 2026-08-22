@@ -1,17 +1,10 @@
 ---
 name: company-os-closed-loops
 description: >-
-  Principal-architect playbook for HSM-II Company OS — close sacred loops with code and smoke proof,
-  reject "partial/wired" claims, fix one-hop-short compounding, preflight + execute + verify.
-  Use when the user audits what's wired vs complete, says phases 1–6, sacred loops, eval→runtime,
-  trace→skill, Reflex, moat reality, Aithy comparison, http_api decomposition, connectors must be full,
-  OpenRouter/harness smoke, or "fix now" on memory arbitrator / mesh / dreams / eval policy.
-license: MIT
-compatibility: HSM-II repo with Postgres Company OS, hsm_console, company-console; requires bash and optional OPENROUTER_API_KEY for live smokes.
-metadata:
-  category: software-development
-  tags: "company-os,sacred-loops,trace2skill,reflex,runtime-policy,memory-arbitrator,eval,harness,openrouter,moat,preflight,execution-evidence"
-  related-skills: "llm-tool-skill-reasoning,gepa-optimize-anything,predict-rlm"
+  Operate and improve HSM-II Company OS through closed, evidence-backed loops. Use for Company OS MCP,
+  control-plane or ledger operations, task/memory/HITL/tool-catalog workflows, audits of wired versus
+  complete behavior, sacred loops, eval→runtime, trace→skill, Reflex, connectors, harness smokes, and
+  requests to fix Company OS behavior. Enforces identify→understand→govern→simulate→authorize→execute→verify→record.
 ---
 
 # Company OS closed loops (operator playbook)
@@ -51,6 +44,25 @@ Use as a checklist when resuming work:
 11. **Fil One** — when blob layer beats local JSONL (harness retention, multi-machine).
 
 ## Default workflow (every non-trivial turn)
+
+### 0. Company OS operator contract (mandatory)
+
+For read-only work, resolve the company identity, gather relevant company/task
+context and memory, cite the evidence used, and avoid ledger writes.
+
+For mutations, complete every phase:
+
+1. **Identify** the canonical company, task, and run. Never guess IDs or cross workspaces.
+2. **Understand** current state, durable context, and relevant task/run events.
+3. **Govern** through active policy and HITL requirements before side effects.
+4. **Simulate** by discovering and describing catalog tools, then dry-running first. For direct writes without dry-run support, present the bounded change and read current state.
+5. **Authorize** only from explicit operator approval when policy requires it. Never manufacture confirmation.
+6. **Execute** bounded, idempotent calls using the canonical ledger/catalog surface.
+7. **Verify** by independently re-reading state or immutable events. Tool success alone is insufficient.
+8. **Record** the outcome and verification evidence in the canonical task trail; store only approved reusable facts in durable memory.
+
+If identity, authority, or resulting state is ambiguous, pause and report the
+ambiguity instead of claiming completion.
 
 ### 1. Preflight (mandatory — do not skip)
 

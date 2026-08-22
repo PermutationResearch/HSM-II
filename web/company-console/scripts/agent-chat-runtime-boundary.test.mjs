@@ -49,20 +49,45 @@ test("company-scoped AgentChat uses the authenticated Company OS runtime client"
 });
 
 test("Rust Company OS chat endpoint owns the RuntimeSession lifecycle", async () => {
-  const [httpApi, apiHttpContracts, openAiAdapter] = await Promise.all([
+  const [_httpApi, httpCompanies, apiHttpContracts, openAiAdapter, httpOps] = await Promise.all([
     source("../../src/company_os/http_api.rs"),
+    source("../../src/company_os/http_companies.rs"),
     source("../../crates/company-os-api/src/http.rs"),
     source("../../src/api/openai_v1.rs"),
+    source("../../src/company_os/http_ops.rs"),
   ]);
 
-  assert.match(httpApi, /company_os_api::http::COMPANY_RUNTIME_CHAT_PATH/);
+  assert.match(httpCompanies, /company_os_api::http::COMPANY_RUNTIME_CHAT_PATH/);
   assert.match(apiHttpContracts, /COMPANY_RUNTIME_CHAT_PATH/);
   assert.match(apiHttpContracts, /runtime\/v1\/chat\/completions/);
-  assert.match(httpApi, /RuntimeSurface::Console/);
+  assert.match(httpCompanies, /RuntimeSurface::Console/);
   assert.match(openAiAdapter, /RuntimeSession::new\(surface/);
   assert.match(openAiAdapter, /AgentEventKind::AssistantDelta/);
   assert.match(openAiAdapter, /AgentEventKind::RunCompleted/);
   assert.match(openAiAdapter, /RuntimeTerminal::Failed/);
+  assert.match(
+    httpOps,
+    /MutationScopeRule::contains\("\/runtime\/v1\/chat\/completions", SCOPE_TOOLS\)/,
+    "concrete tenant chat paths must not fall through to global mutation authority",
+  );
+});
+
+test("Console and ops model utilities enter RuntimeSession", async () => {
+  const [consoleSource, nativeAdapter, inboxDraft] = await Promise.all([
+    source("../../src/console/mod.rs"),
+    source("../../src/company_os/native_runtime_adapter.rs"),
+    source("../../src/bin/hsm_inbox_draft.rs"),
+  ]);
+
+  assert.equal(
+    consoleSource.match(/run_managed_model_turn\(/g)?.length,
+    3,
+    "each live Console utility must enter the managed runtime adapter",
+  );
+  assert.match(nativeAdapter, /pub async fn run_managed_model_turn/);
+  assert.match(nativeAdapter, /RuntimeSession::new\(surface, session_id, executor\)/);
+  assert.match(inboxDraft, /run_managed_model_turn\(/);
+  assert.match(inboxDraft, /RuntimeSurface::HeadlessCli/);
 });
 
 test("Console execution fallbacks cannot bypass Company OS", async () => {

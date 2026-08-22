@@ -7,7 +7,10 @@ import { TrailGraphView, type GraphLink, type GraphNode, type TrailGraphPayload 
 import { Button } from "@/app/components/ui/button";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 
-function downloadJson(filename: string, data: unknown) {
+function downloadJson(
+  filename: string,
+  data: TrailGraphPayload | { nodes?: GraphNode[]; links?: GraphLink[] },
+) {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -38,13 +41,15 @@ export default function WorkspaceGraphPage() {
       const [g, hg] = await Promise.all([
         fetch(`${apiBase}/api/console/graph/trail?limit=500`).then((r) => {
           /**
-           * Console API may be unavailable if HSM core isn’t running on apiBase.
+          * Console API may be unavailable if HSM core isn’t running on apiBase.
            */
           if (!r.ok) throw new Error(`trail graph ${r.status}`);
+          // SAFETY: the trail graph endpoint returns the TrailGraphPayload consumed by TrailGraphView.
           return r.json() as Promise<TrailGraphPayload>;
         }),
         fetch(hyperUrl.toString()).then((r) => {
           if (!r.ok) throw new Error(`hypergraph ${r.status}`);
+          // SAFETY: the hypergraph endpoint owns this optional path/graph/hint/source response shape.
           return r.json() as Promise<{
             path?: string | null;
             graph?: { nodes?: GraphNode[]; links?: GraphLink[] };
@@ -57,9 +62,9 @@ export default function WorkspaceGraphPage() {
       setHyperFileGraph(
         hg?.graph
           ? {
-              path: typeof hg.path === "string" ? hg.path : null,
-              graph: (hg.graph ?? {}) as { nodes?: GraphNode[]; links?: GraphLink[] },
-              source: typeof hg.source === "string" ? hg.source : null,
+              path: hg.path ?? null,
+              graph: hg.graph ?? {},
+              source: hg.source ?? null,
             }
           : null,
       );

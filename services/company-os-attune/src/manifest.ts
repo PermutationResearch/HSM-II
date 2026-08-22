@@ -11,6 +11,8 @@ export interface AttunementMatch {
   urlIncludes?: string[];
   /** ...or whose title contains one of these. Empty match object means "every page target". */
   titleIncludes?: string[];
+  /** Reject auxiliary page targets whose URL contains one of these substrings. */
+  urlExcludes?: string[];
 }
 
 export interface AttunementManifest {
@@ -19,6 +21,8 @@ export interface AttunementManifest {
   match?: AttunementMatch;
   styles?: string[];
   scripts?: string[];
+  /** False for host-local attunements that never call the Company OS read bridge. */
+  requiresCompanyOs?: boolean;
   /**
    * Disable the attached page's Content-Security-Policy. **Defaults to false**, and you almost
    * certainly do not want it: neither injection path depends on it. Scripts go through
@@ -105,9 +109,11 @@ export function matchesTarget(
   target: { url?: string; title?: string },
 ): boolean {
   const match = manifest.match;
-  if (!match || (!match.urlIncludes?.length && !match.titleIncludes?.length)) return true;
+  if (!match) return true;
   const url = target.url ?? "";
   const title = target.title ?? "";
+  if ((match.urlExcludes ?? []).some((needle) => url.includes(needle))) return false;
+  if (!match.urlIncludes?.length && !match.titleIncludes?.length) return true;
   const urlHit = (match.urlIncludes ?? []).some((needle) => url.includes(needle));
   const titleHit = (match.titleIncludes ?? []).some((needle) => title.includes(needle));
   return urlHit || titleHit;

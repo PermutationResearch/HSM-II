@@ -16,8 +16,8 @@
 #   HSM_CARGO_NO_DEFAULT_FEATURES=1 — build hsm_console without default Cargo features
 #                                   (skips legacy RooDB/MySQL for Postgres-only runtime QA)
 #   HSM_SKILL_EXTERNAL_DIRS       — optional extra SKILL.md trees; this script prepends <repo>/skills when absent
-#   HSM_AGENT_CHAT_PROVIDER       — default `openrouter`; set `ollama` only with an explicit installed local model
-#   HSM_EXECUTE_WORKER_BACKEND    — default `native_hermes` (HSM-II native ReAct worker; historical token)
+#   HSM_AGENT_CHAT_PROVIDER       — default `openrouter`; supported local lanes include `ollama` and `vllm`
+#   HSM_EXECUTE_WORKER_BACKEND    — default `hsm_native_worker` (HSM-II native ReAct worker)
 #   HSM_OPENROUTER_FREE_MODEL       — when using OpenRouter, default for `DEFAULT_LLM_MODEL` /
 #                                   `HSM_AGENT_CHAT_MODEL` / uniform `HSM_MODEL_ROUTING_JSON` if those are unset
 #   HSM_MODEL_ROUTING_JSON / DEFAULT_LLM_MODEL / HSM_AGENT_CHAT_MODEL — optional overrides (not overwritten when set)
@@ -149,9 +149,19 @@ source "$ROOT/scripts/company-os-local-auth.sh"
 
 # Parent-shell / CLI preset wins over .env.local Ollama defaults (e.g. OpenRouter :free stack).
 if [[ -n "${HSM_COMPANY_OS_CHAT_PROVIDER_PRESET:-}" ]]; then
+  case "${HSM_COMPANY_OS_CHAT_PROVIDER_PRESET}" in
+    ollama|vllm|openrouter) ;;
+    *)
+      echo "error: HSM_COMPANY_OS_CHAT_PROVIDER_PRESET must be ollama, vllm, or openrouter." >&2
+      exit 1
+      ;;
+  esac
   export HSM_AGENT_CHAT_PROVIDER="$HSM_COMPANY_OS_CHAT_PROVIDER_PRESET"
+  # A provider preset is a complete route selection, not merely a display
+  # label. Do not retain a stale multi-provider order from a sourced env file.
+  export HSM_LLM_PROVIDER_ORDER="$HSM_AGENT_CHAT_PROVIDER"
 fi
-if [[ "${HSM_OPENROUTER_STACK:-0}" == "1" ]]; then
+if [[ "${HSM_OPENROUTER_STACK:-0}" == "1" && -z "${HSM_COMPANY_OS_CHAT_PROVIDER_PRESET:-}" ]]; then
   export HSM_AGENT_CHAT_PROVIDER=openrouter
   export HSM_WORKER_ALLOW_FREE="${HSM_WORKER_ALLOW_FREE:-1}"
   _or_free="${HSM_WORKER_FREE_OPENROUTER_MODEL:-${HSM_OPENROUTER_FREE_MODEL:-}}"
@@ -164,7 +174,7 @@ if [[ "${HSM_OPENROUTER_STACK:-0}" == "1" ]]; then
   export DEFAULT_LLM_MODEL="$_or_free"
   export HSM_AGENT_CHAT_MODEL="$_or_free"
   export HSM_LLM_PROVIDER_ORDER=openrouter
-  export HSM_EXECUTE_WORKER_BACKEND="${HSM_EXECUTE_WORKER_BACKEND:-native_hermes}"
+  export HSM_EXECUTE_WORKER_BACKEND="${HSM_EXECUTE_WORKER_BACKEND:-hsm_native_worker}"
   export HSM_EXECUTOR="${HSM_EXECUTOR:-1}"
   export HSM_CLAUDE_HARNESS="${HSM_CLAUDE_HARNESS:-0}"
   export HSM_OLLAMA_SKIP_PREWARM=1
@@ -192,28 +202,30 @@ looks_like_openrouter_slug() {
   return 1
 }
 
-# Legacy .env.local tags (qwen2.5:*) — remap to the Qwen3 Ollama stack we ship with.
-is_stale_ollama_chat_tag() {
-  case "$1" in
-    qwen2.*|qwen2_*|llama3.2*|llama3.2|phi3*|phi3|gemma2*|qwen3.5:4b) return 0 ;;
-    huihui-*|huihui_*|*pmra*|*-pmra) return 0 ;;
-  esac
-  return 1
-}
-
 resolve_ollama_chat_model() {
   local candidate="${1:-}"
-  if [[ -z "$candidate" ]] || looks_like_openrouter_slug "$candidate"; then
-    echo ""
+  # A provider/model pair is one contract.  Env files can legitimately carry
+  # an OpenRouter slug for the cloud lane while a local launch selects Ollama;
+  # never pass that slug through as an Ollama model (the old behavior produced
+  # `ollama_model=openrouter/free`, which made every worker turn finish with no
+  # tool evidence).  Prefer the explicit candidate, then the local fallback
+  # tags already supplied by the same env contract.
+  local fallback
+  if [[ -n "$candidate" ]] && ! looks_like_openrouter_slug "$candidate" \
+    && ollama_model_exists "$candidate" 2>/dev/null; then
+    echo "$candidate"
     return 0
   fi
-  if ollama_model_exists "$candidate" 2>/dev/null; then
-    echo "$candidate"
-  elif is_stale_ollama_chat_tag "$candidate"; then
-    echo ""
-  else
-    echo ""
-  fi
+  for fallback in "${OLLAMA_MODEL:-}" "${HSM_WORKER_LLM_MODEL:-}" "${HSM_QWEN3_OLLAMA_CHAT:-}"; do
+    [[ -n "$fallback" ]] || continue
+    [[ "$fallback" == "$candidate" ]] && continue
+    looks_like_openrouter_slug "$fallback" && continue
+    if ollama_model_exists "$fallback" 2>/dev/null; then
+      echo "$fallback"
+      return 0
+    fi
+  done
+  echo ""
 }
 
 apply_qwen3_ollama_stack() {
@@ -259,8 +271,8 @@ export_qwen3_memory_defaults() {
   export HSM_MEMORY_RERANK_BACKEND="${HSM_MEMORY_RERANK_BACKEND:-ollama_embed}"
   export HSM_MEMORY_RERANK_OLLAMA_MODEL="${HSM_MEMORY_RERANK_OLLAMA_MODEL:-$HSM_QWEN3_OLLAMA_EMBED}"
   export HSM_MEMORY_RERANK_BRIDGE="${HSM_MEMORY_RERANK_BRIDGE:-0}"
-  export HSM_EXECUTE_WORKER_BACKEND="${HSM_EXECUTE_WORKER_BACKEND:-native_hermes}"
-  export HSM_CONSOLE_CODE_AGENT="${HSM_CONSOLE_CODE_AGENT:-native_hermes}"
+  export HSM_EXECUTE_WORKER_BACKEND="${HSM_EXECUTE_WORKER_BACKEND:-hsm_native_worker}"
+  export HSM_CONSOLE_CODE_AGENT="${HSM_CONSOLE_CODE_AGENT:-hsm_native_worker}"
   export HSM_HARNESS_DRIVER="${HSM_HARNESS_DRIVER:-company}"
   export HSM_CLAUDE_HARNESS="${HSM_CLAUDE_HARNESS:-0}"
   export HSM_CLAUDE_HARNESS_URL="${HSM_CLAUDE_HARNESS_URL:-}"
@@ -406,6 +418,7 @@ export HSM_TOOL_SANDBOX="${HSM_TOOL_SANDBOX:-docker}"
 #   claude: TypeScript claude-harness + executor + local Claude CLI path
 #   openrouter: compatibility label for explicit cloud/free-model runs
 export HSM_EXECUTION_BACKEND="${HSM_EXECUTION_BACKEND:-native}"
+export HSM_EXECUTE_WORKER_BACKEND="${HSM_EXECUTE_WORKER_BACKEND:-hsm_native_worker}"
 if [[ "${HSM_EXECUTION_BACKEND}" == "claude" ]]; then
   export HSM_OPERATOR_CLAUDE_CODE_MODE=1
   export HSM_CLAUDE_HARNESS=1
@@ -432,6 +445,24 @@ else
     # Worker + thin harness: Ollama only (see ensure_ollama_chat_backend for model tag).
     export HSM_LLM_PROVIDER_ORDER="${HSM_LLM_PROVIDER_ORDER:-ollama}"
     apply_qwen3_ollama_stack
+  elif [[ "${HSM_AGENT_CHAT_PROVIDER}" == "vllm" ]]; then
+    # vLLM remains an inference backend behind the canonical OpenAI-compatible
+    # transport; it is not a second agent execution loop.
+    _vllm_model="${HSM_VLLM_MODEL:-${HSM_AGENT_CHAT_MODEL:-${DEFAULT_LLM_MODEL:-}}}"
+    if [[ -z "${_vllm_model}" ]]; then
+      echo "error: HSM_AGENT_CHAT_PROVIDER=vllm requires HSM_VLLM_MODEL or HSM_AGENT_CHAT_MODEL." >&2
+      exit 1
+    fi
+    export HSM_VLLM_MODEL="${_vllm_model}"
+    export HSM_AGENT_CHAT_MODEL="${_vllm_model}"
+    export DEFAULT_LLM_MODEL="${_vllm_model}"
+    export HSM_VLLM_BASE_URL="${HSM_VLLM_BASE_URL:-http://127.0.0.1:8000/v1}"
+    export HSM_VLLM_API_KEY="${HSM_VLLM_API_KEY:-local-vllm}"
+    export HSM_LLM_PROVIDER_ORDER="${HSM_LLM_PROVIDER_ORDER:-vllm}"
+    if [[ -z "${HSM_MODEL_ROUTING_JSON:-}" ]]; then
+      export HSM_MODEL_ROUTING_JSON="{\"low\":\"${_vllm_model}\",\"medium\":\"${_vllm_model}\",\"high\":\"${_vllm_model}\"}"
+    fi
+    unset _vllm_model
   else
     # Force OpenRouter execution lane; ignore stale shell exports from prior Claude sessions.
     _free_model="${HSM_OPENROUTER_FREE_MODEL:-openai/gpt-oss-120b:free}"
@@ -870,19 +901,42 @@ ensure_srt_runtime() {
 }
 
 ensure_selected_provider() {
-  if [[ "${HSM_AGENT_CHAT_PROVIDER}" != "openrouter" ]]; then
-    return 0
-  fi
-  if [[ -n "${OPENROUTER_API_KEY:-}" || -n "${HSM_OPENROUTER_API_KEY:-}" ]]; then
-    return 0
-  fi
-  if [[ "${HSM_COMPANY_OS_ALLOW_DEGRADED:-0}" == "1" ]]; then
-    echo "warning: degraded UI/API-only startup; OpenRouter worker is unavailable because OPENROUTER_API_KEY is not set." >&2
-    return 0
-  fi
-  echo "error: the default OpenRouter worker requires OPENROUTER_API_KEY." >&2
-  echo "  Export OPENROUTER_API_KEY, select an explicit local provider, or set HSM_COMPANY_OS_ALLOW_DEGRADED=1 for UI/API-only startup." >&2
-  exit 1
+  case "${HSM_AGENT_CHAT_PROVIDER}" in
+    openrouter)
+      if [[ -n "${OPENROUTER_API_KEY:-}" || -n "${HSM_OPENROUTER_API_KEY:-}" ]]; then
+        return 0
+      fi
+      if [[ "${HSM_COMPANY_OS_ALLOW_DEGRADED:-0}" == "1" ]]; then
+        echo "warning: degraded UI/API-only startup; OpenRouter worker is unavailable because OPENROUTER_API_KEY is not set." >&2
+        return 0
+      fi
+      echo "error: the default OpenRouter worker requires OPENROUTER_API_KEY." >&2
+      echo "  Export OPENROUTER_API_KEY, select an explicit local provider, or set HSM_COMPANY_OS_ALLOW_DEGRADED=1 for UI/API-only startup." >&2
+      exit 1
+      ;;
+    vllm)
+      if [[ "${HSM_VLLM_ROLE:-standalone}" == "prefill" ]]; then
+        echo "error: a vLLM prefill-only worker is not a Company OS generation endpoint." >&2
+        echo "  Point HSM_VLLM_BASE_URL at the disaggregated router/decode-facing endpoint." >&2
+        exit 1
+      fi
+      local base="${HSM_VLLM_BASE_URL:-http://127.0.0.1:8000/v1}"
+      base="${base%/}"
+      local root="${base%/v1}"
+      if curl -fsS -m 2 "${root}/health" >/dev/null 2>&1 \
+        || curl -fsS -m 2 -H "Authorization: Bearer ${HSM_VLLM_API_KEY:-local-vllm}" "${base}/models" >/dev/null 2>&1; then
+        return 0
+      fi
+      if [[ "${HSM_COMPANY_OS_ALLOW_DEGRADED:-0}" == "1" ]]; then
+        echo "warning: degraded UI/API-only startup; vLLM is unavailable at ${base}." >&2
+        return 0
+      fi
+      echo "error: HSM_AGENT_CHAT_PROVIDER=vllm but no endpoint answered at ${base}." >&2
+      echo "  Start it with bash scripts/vllm-up.sh, or set HSM_COMPANY_OS_ALLOW_DEGRADED=1." >&2
+      exit 1
+      ;;
+    *) return 0 ;;
+  esac
 }
 
 ensure_selected_provider
@@ -904,6 +958,8 @@ export HSM_CONSOLE_URL="${HSM_CONSOLE_URL:-$CONSOLE_ORIGIN}"
 export NEXT_PUBLIC_API_BASE="${NEXT_PUBLIC_API_BASE:-}"
 export NEXT_PUBLIC_HSM_COMPANY_CONSOLE_PORT="${HSM_COMPANY_CONSOLE_PORT}"
 export NEXT_PUBLIC_COMPANY_CONSOLE_ORIGIN="http://127.0.0.1:${HSM_COMPANY_CONSOLE_PORT}"
+export HSM_WEBAUTHN_RP_ID="${HSM_WEBAUTHN_RP_ID:-127.0.0.1}"
+export HSM_WEBAUTHN_ORIGIN="${HSM_WEBAUTHN_ORIGIN:-${NEXT_PUBLIC_COMPANY_CONSOLE_ORIGIN}}"
 ensure_srt_runtime
 apply_qwen3_ollama_stack
 ensure_ollama_chat_backend
@@ -998,9 +1054,17 @@ stop_console() {
     kill "$BEADS_SYNC_PID" 2>/dev/null || true
     wait "$BEADS_SYNC_PID" 2>/dev/null || true
   fi
+  local projection_pid_file="${HSM_BEADS_PROJECTION_PID_FILE:-${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}/beads-projection-sync.pid}"
+  if [[ -f "$projection_pid_file" ]] && [[ "$(tr -d '[:space:]' < "$projection_pid_file")" == "${BEADS_SYNC_PID:-}" ]]; then
+    rm -f "$projection_pid_file"
+  fi
   if [[ -n "${BEADS_OUTBOX_PID:-}" ]] && kill -0 "$BEADS_OUTBOX_PID" 2>/dev/null; then
     kill "$BEADS_OUTBOX_PID" 2>/dev/null || true
     wait "$BEADS_OUTBOX_PID" 2>/dev/null || true
+  fi
+  local outbox_pid_file="${HSM_BEADS_OUTBOX_PID_FILE:-${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}/beads-outbox-worker.pid}"
+  if [[ -f "$outbox_pid_file" ]] && [[ "$(tr -d '[:space:]' < "$outbox_pid_file")" == "${BEADS_OUTBOX_PID:-}" ]]; then
+    rm -f "$outbox_pid_file"
   fi
   if [[ "${OLLAMA_STARTED_BY_SCRIPT:-0}" == "1" ]] && [[ -n "${OLLAMA_PID:-}" ]] && kill -0 "$OLLAMA_PID" 2>/dev/null; then
     kill "$OLLAMA_PID" 2>/dev/null || true
@@ -1144,6 +1208,8 @@ start_beads_projection_sync() {
   BEADS_SYNC_PID=$!
   BEADS_SYNC_STARTED_AT="$(date +%s)"
   BEADS_SYNC_ENABLED=1
+  local sync_pid_file="${HSM_BEADS_PROJECTION_PID_FILE:-$sync_home/beads-projection-sync.pid}"
+  (umask 077; printf '%s\n' "$BEADS_SYNC_PID" > "$sync_pid_file")
   echo "   • Beads projection: periodic reconciler started (log: $sync_log)"
 }
 
@@ -1169,6 +1235,8 @@ start_beads_outbox_worker() {
   BEADS_OUTBOX_PID=$!
   BEADS_OUTBOX_STARTED_AT="$(date +%s)"
   BEADS_OUTBOX_ENABLED=1
+  local worker_pid_file="${HSM_BEADS_OUTBOX_PID_FILE:-$worker_home/beads-outbox-worker.pid}"
+  (umask 077; printf '%s\n' "$BEADS_OUTBOX_PID" > "$worker_pid_file")
   echo "   • Beads outbox: unattended governed executor started (log: $worker_log)"
 }
 
@@ -1298,7 +1366,12 @@ start_beads_outbox_worker
 # exists). Non-fatal — a critical drift is recorded as a FAIL gate and
 # surfaced here, never blocks the stack. HSM_BEADS_DRIFT_GATE=0 disables.
 if [[ "${HSM_BEADS_DRIFT_GATE:-1}" != "0" ]] && command -v bv >/dev/null 2>&1 && [[ -f .bv/baseline.json ]]; then
-  if drift_out=$(node scripts/beads-verification-gates.mjs drift hsm-bv-drift-capacity-verification-9qx 2>/dev/null); then
+  drift_gate_bead="${HSM_BEADS_DRIFT_GATE_BEAD:-hsm-g2vq}"
+  drift_bead_line="$(br show "$drift_gate_bead" 2>/dev/null | head -1 || true)"
+  if [[ -z "$drift_bead_line" || "$drift_bead_line" == *"CLOSED]"* || "$drift_bead_line" == *"TOMBSTONE]"* ]]; then
+    echo "   • Beads drift:     WARNING — gate bead ${drift_gate_bead} is closed or missing; drift gate results are landing on a dead bead. Point HSM_BEADS_DRIFT_GATE_BEAD at an open standing bead." >&2
+  fi
+  if drift_out=$(node scripts/beads-verification-gates.mjs drift "$drift_gate_bead" 2>/dev/null); then
     echo "   • Beads drift:     OK vs committed baseline (gate recorded)"
   else
     case $? in
@@ -1351,6 +1424,14 @@ fi
 echo "   Stop DB: bash scripts/company_os_postgres.sh down"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
+
+if [[ "${HSM_COMPANY_OS_SKIP_NEXT:-0}" == "1" ]]; then
+  echo "HSM_COMPANY_OS_SKIP_NEXT=1 — supervising Company OS API and sidecars without starting the Company Console UI."
+  trap 'stop_console; exit 130' INT
+  trap 'stop_console; exit 143' TERM
+  supervise_company_os_children
+  exit 0
+fi
 
 cd "$CC"
 # HSM_CONSOLE_URL / NEXT_PUBLIC_API_BASE already exported for this shell + child.

@@ -13,9 +13,56 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+use super::host_model_binding::HostModelBinding;
 use super::no_db;
+use super::runtime_control_protocol::TaskProgressProjection;
+use super::runtime_event::RuntimeEventV2;
 
 const RUN_EVENTS_SETTLEMENT_PENDING_CODE: &str = "run_events_settlement_pending";
+
+/// Additive receipt columns were introduced after the original execution
+/// event ledger.  The JSON receipt is the compatibility source of truth until
+/// that migration is deployed; these names are kept in one place so writers,
+/// readers, and operator utilities agree on the readiness check.
+pub(crate) const MODEL_RECEIPT_COLUMNS: [&str; 9] = [
+    "provider",
+    "requested_model",
+    "effective_model",
+    "model_source",
+    "host_model_binding",
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "cost_usd",
+];
+
+pub(crate) async fn model_receipt_columns_available(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT count(*) = 9
+             FROM information_schema.columns
+            WHERE table_schema='public'
+              AND table_name='run_execution_events'
+              AND column_name = ANY($1::text[])"#,
+    )
+    .bind(MODEL_RECEIPT_COLUMNS.as_slice())
+    .fetch_one(pool)
+    .await
+}
+
+async fn model_receipt_columns_available_tx(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT count(*) = 9
+             FROM information_schema.columns
+            WHERE table_schema='public'
+              AND table_name='run_execution_events'
+              AND column_name = ANY($1::text[])"#,
+    )
+    .bind(MODEL_RECEIPT_COLUMNS.as_slice())
+    .fetch_one(&mut **tx)
+    .await
+}
 
 pub const COMPANY_ACTION_EVENT_SCHEMA_V1: &str = "hsm.company_os.action_event.v1";
 
@@ -54,6 +101,168 @@ pub struct AppendRunEventBody {
     pub payload: Option<Value>,
 }
 
+/// Convert a rich provider-neutral event into the legacy append body while
+/// preserving the model/usage/cost receipt as structured JSON.  The SQL append
+/// path projects those receipt keys into typed columns for analytics and keeps
+/// the complete binding in `host_model_binding`.
+pub fn append_body_from_runtime_event(
+    event: &RuntimeEventV2,
+) -> Result<AppendRunEventBody, String> {
+    event.validate()?;
+    let mut payload = match event.payload.clone() {
+        Value::Object(map) => map,
+        other => {
+            let mut map = Map::new();
+            map.insert("value".into(), other);
+            map
+        }
+    };
+    let binding = event.model_binding.as_ref();
+    let receipt = json!({
+        "provider": event
+            .provider
+            .clone()
+            .or_else(|| binding.map(|value| value.provider.clone())),
+        "requested_model": binding.and_then(|value| value.requested_model.clone()),
+        "effective_model": event
+            .effective_model
+            .clone()
+            .or_else(|| event.model.clone())
+            .or_else(|| binding.map(|value| value.effective_model.clone())),
+        "model_source": binding.map(|value| value.source.clone()),
+        "fallback_reason": binding.and_then(|value| value.fallback_reason.clone()),
+        "host_model_binding": binding,
+        "prompt_tokens": event.usage.as_ref().and_then(|value| value.prompt_tokens),
+        "completion_tokens": event.usage.as_ref().and_then(|value| value.completion_tokens),
+        "total_tokens": event.usage.as_ref().and_then(|value| value.total_tokens),
+        "cost_usd": event.cost_usd,
+    });
+    payload.insert("receipt".into(), receipt);
+    payload.insert(
+        "runtime_event".into(),
+        json!({
+            "schema": event.schema,
+            "event_id": event.event_id,
+            "run_id": event.run_id,
+            "task_id": event.task_id,
+            "attempt_id": event.attempt_id,
+            "sequence": event.sequence,
+            "parent_event_id": event.parent_event_id,
+            "status": event.status,
+            "provider": event.provider,
+            "model": event.model,
+            "requested_model": event.requested_model,
+            "effective_model": event.effective_model,
+            "model_source": event.model_source,
+            "fallback_reason": event.fallback_reason,
+            "host_model_binding": binding,
+            "usage": event.usage,
+            "cost_usd": event.cost_usd,
+            "retry": event.retry,
+            "compaction": event.compaction,
+            "requires_action": event.requires_action,
+            "hooks": event.hooks,
+            "task_progress": event.task_progress,
+            "context": event.context,
+            "permission": event.permission,
+            "mcp": event.mcp,
+        }),
+    );
+    Ok(AppendRunEventBody {
+        event_type: event.event_kind.clone(),
+        phase: Some(event.status.clone()),
+        lane: Some("runtime_event_v2".into()),
+        backend: Some("provider_neutral".into()),
+        model: event
+            .model
+            .clone()
+            .or_else(|| binding.map(|value| value.effective_model.clone())),
+        tool_name: None,
+        duration_ms: None,
+        error_code: None,
+        fallback_reason: binding.and_then(|value| value.fallback_reason.clone()),
+        payload: Some(Value::Object(payload)),
+    })
+}
+
+pub async fn append_runtime_event(
+    pool: &PgPool,
+    run_id: Uuid,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    event: &RuntimeEventV2,
+) -> Result<RunExecutionEventRow, sqlx::Error> {
+    if event.run_id != run_id
+        || event
+            .task_id
+            .is_some_and(|event_task_id| Some(event_task_id) != task_id)
+    {
+        return Err(sqlx::Error::Protocol(
+            "runtime event identity contradicts the receipt target".into(),
+        ));
+    }
+    let body = append_body_from_runtime_event(event).map_err(sqlx::Error::Protocol)?;
+    append(pool, run_id, company_id, task_id, &body).await
+}
+
+/// Append a runtime event using the next durable v2 sequence and parent. Live
+/// broadcast consumers do not own a durable sequence, so native workers use
+/// this helper instead of repeatedly submitting sequence `0` (which would be
+/// rejected after the first model call). The run/task fence and tail lookup
+/// share one transaction, making concurrent producers fail closed rather than
+/// manufacturing duplicate lineage.
+pub async fn append_next_runtime_event(
+    pool: &PgPool,
+    run_id: Uuid,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    event: &RuntimeEventV2,
+) -> Result<RunExecutionEventRow, sqlx::Error> {
+    if event.run_id != run_id
+        || event
+            .task_id
+            .is_some_and(|event_task_id| Some(event_task_id) != task_id)
+    {
+        return Err(sqlx::Error::Protocol(
+            "runtime event identity contradicts the receipt target".into(),
+        ));
+    }
+    let mut tx = pool.begin().await?;
+    ensure_append_allowed_tx(&mut tx, run_id, company_id, task_id).await?;
+    let previous: Option<(Uuid, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT id,payload
+             FROM run_execution_events
+            WHERE company_id=$1 AND run_id=$2 AND lane='runtime_event_v2'
+            ORDER BY event_seq DESC
+            LIMIT 1
+            FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let mut event = event.clone();
+    if let Some((parent_id, payload)) = previous {
+        let previous_sequence = payload
+            .0
+            .get("runtime_event")
+            .and_then(|value| value.get("sequence"))
+            .and_then(Value::as_i64)
+            .ok_or_else(|| {
+                sqlx::Error::Protocol("runtime event v2 history has an invalid sequence".into())
+            })?;
+        event.sequence = previous_sequence.saturating_add(1);
+        event.parent_event_id = Some(parent_id);
+    } else {
+        event.sequence = 0;
+        event.parent_event_id = None;
+    }
+    let body = append_body_from_runtime_event(&event).map_err(sqlx::Error::Protocol)?;
+    let row = append_guarded_tx(&mut tx, run_id, company_id, task_id, &body).await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
 #[derive(sqlx::FromRow)]
 struct RunTaskBinding {
     task_id: Option<Uuid>,
@@ -71,11 +280,24 @@ struct ListedRunExecutionEventRow {
     lane: Option<String>,
     backend: Option<String>,
     model: Option<String>,
+    provider: Option<String>,
+    requested_model: Option<String>,
+    effective_model: Option<String>,
+    model_source: Option<String>,
+    host_model_binding: Option<SqlxJson<Value>>,
+    prompt_tokens: Option<i64>,
+    completion_tokens: Option<i64>,
+    total_tokens: Option<i64>,
+    cost_usd: Option<f64>,
     tool_name: Option<String>,
     duration_ms: Option<i32>,
     error_code: Option<String>,
     fallback_reason: Option<String>,
     payload: Option<SqlxJson<Value>>,
+    workflow_frame_id: Option<Uuid>,
+    workflow_definition_version_id: Option<Uuid>,
+    workflow_node_id: Option<String>,
+    workflow_attempt: Option<i32>,
 }
 
 impl ListedRunExecutionEventRow {
@@ -84,7 +306,7 @@ impl ListedRunExecutionEventRow {
             return Ok(None);
         };
         let missing = || sqlx::Error::Protocol("joined execution event is incomplete".into());
-        Ok(Some(RunExecutionEventRow {
+        let mut row = RunExecutionEventRow {
             id,
             run_id,
             event_seq: self.event_seq.ok_or_else(missing)?,
@@ -94,12 +316,27 @@ impl ListedRunExecutionEventRow {
             lane: self.lane,
             backend: self.backend,
             model: self.model,
+            provider: self.provider,
+            requested_model: self.requested_model,
+            effective_model: self.effective_model,
+            model_source: self.model_source,
+            host_model_binding: self.host_model_binding,
+            prompt_tokens: self.prompt_tokens,
+            completion_tokens: self.completion_tokens,
+            total_tokens: self.total_tokens,
+            cost_usd: self.cost_usd,
             tool_name: self.tool_name,
             duration_ms: self.duration_ms,
             error_code: self.error_code,
             fallback_reason: self.fallback_reason,
             payload: self.payload.ok_or_else(missing)?,
-        }))
+            workflow_frame_id: self.workflow_frame_id,
+            workflow_definition_version_id: self.workflow_definition_version_id,
+            workflow_node_id: self.workflow_node_id,
+            workflow_attempt: self.workflow_attempt,
+        };
+        apply_embedded_receipt_projection(&mut row);
+        Ok(Some(row))
     }
 }
 
@@ -114,11 +351,89 @@ pub struct RunExecutionEventRow {
     pub lane: Option<String>,
     pub backend: Option<String>,
     pub model: Option<String>,
+    pub provider: Option<String>,
+    pub requested_model: Option<String>,
+    pub effective_model: Option<String>,
+    pub model_source: Option<String>,
+    pub host_model_binding: Option<SqlxJson<Value>>,
+    pub prompt_tokens: Option<i64>,
+    pub completion_tokens: Option<i64>,
+    pub total_tokens: Option<i64>,
+    pub cost_usd: Option<f64>,
     pub tool_name: Option<String>,
     pub duration_ms: Option<i32>,
     pub error_code: Option<String>,
     pub fallback_reason: Option<String>,
     pub payload: SqlxJson<Value>,
+    pub workflow_frame_id: Option<Uuid>,
+    pub workflow_definition_version_id: Option<Uuid>,
+    pub workflow_node_id: Option<String>,
+    pub workflow_attempt: Option<i32>,
+}
+
+/// Populate the typed receipt projection from the embedded JSON receipt when
+/// the additive columns are not present yet (or when reading a historical row
+/// written before those columns existed).  This keeps the public event shape
+/// stable without pretending the database migration has already run.
+fn apply_embedded_receipt_projection(row: &mut RunExecutionEventRow) {
+    let Some(receipt) = row.payload.0.get("receipt").and_then(Value::as_object) else {
+        return;
+    };
+    let string = |key: &str| {
+        receipt
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned)
+    };
+    if row.provider.is_none() {
+        row.provider = string("provider");
+    }
+    if row.requested_model.is_none() {
+        row.requested_model = string("requested_model");
+    }
+    if row.effective_model.is_none() {
+        row.effective_model = string("effective_model").or_else(|| row.model.clone());
+    }
+    if row.model_source.is_none() {
+        row.model_source = string("model_source");
+    }
+    if row.host_model_binding.is_none() {
+        row.host_model_binding = receipt
+            .get("host_model_binding")
+            .filter(|value| !value.is_null())
+            .cloned()
+            .map(SqlxJson);
+    }
+    if row.prompt_tokens.is_none() {
+        row.prompt_tokens = receipt.get("prompt_tokens").and_then(Value::as_i64);
+    }
+    if row.completion_tokens.is_none() {
+        row.completion_tokens = receipt.get("completion_tokens").and_then(Value::as_i64);
+    }
+    if row.total_tokens.is_none() {
+        row.total_tokens = receipt.get("total_tokens").and_then(Value::as_i64);
+    }
+    if row.cost_usd.is_none() {
+        row.cost_usd = receipt.get("cost_usd").and_then(Value::as_f64);
+    }
+    if row.fallback_reason.is_none() {
+        row.fallback_reason = string("fallback_reason");
+    }
+}
+
+/// Public name for the immutable receipt projection. The storage row remains
+/// the canonical event type; this alias makes the receipt contract explicit to
+/// harness adapters without introducing a second mutable projection.
+pub type RunReceipt = RunExecutionEventRow;
+
+#[derive(Clone, Debug)]
+pub(crate) struct WorkflowEventIdentity {
+    pub(crate) frame_id: Uuid,
+    pub(crate) definition_version_id: Uuid,
+    pub(crate) node_id: String,
+    pub(crate) attempt: i32,
 }
 
 pub async fn next_run_seq_tx(
@@ -157,16 +472,13 @@ async fn next_run_seq_for_parent_tx(
     .await
 }
 
-/// Transaction-bound append INCLUDING the settlement guard: it takes the task row `FOR UPDATE`
-/// and refuses a run in `settlement_pending`. Callers must use this rather than `append_tx`,
-/// which performs the insert only — bypassing it lets an event land after settlement.
-pub async fn append_guarded_tx(
+/// Check the task-first/run-second settlement fence shared by every producer.
+async fn ensure_append_allowed_tx(
     tx: &mut Transaction<'_, Postgres>,
     run_id: Uuid,
     company_id: Uuid,
     task_id: Option<Uuid>,
-    body: &AppendRunEventBody,
-) -> Result<RunExecutionEventRow, sqlx::Error> {
+) -> Result<(), sqlx::Error> {
     if let Some(task_id) = task_id {
         let locked_task: Option<Uuid> =
             sqlx::query_scalar("SELECT id FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE")
@@ -196,8 +508,387 @@ pub async fn append_guarded_tx(
             RUN_EVENTS_SETTLEMENT_PENDING_CODE.into(),
         ));
     }
-    let row = append_tx(&mut *tx, run_id, company_id, task_id, body).await?;
-    Ok(row)
+    Ok(())
+}
+
+/// Transaction-bound append including the settlement guard. It takes the task
+/// row `FOR UPDATE` first, then the run row, before allocating a sequence or
+/// inserting the event. Every production producer must use this API.
+pub(crate) async fn append_guarded_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: Uuid,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    body: &AppendRunEventBody,
+) -> Result<RunExecutionEventRow, sqlx::Error> {
+    ensure_append_allowed_tx(tx, run_id, company_id, task_id).await?;
+    // The v2 route is the provider-neutral, per-turn contract.  Unlike the
+    // legacy append route it may not be downgraded to a model-free event:
+    // every durable v2 turn must carry the exact immutable binding admitted
+    // on its run.  The settlement guard above already locked the task/run in
+    // the canonical parent-first order, so this comparison is race-safe and
+    // does not introduce a second lock ordering.
+    if body.lane.as_deref() == Some("runtime_event_v2") {
+        validate_runtime_event_binding_tx(tx, run_id, company_id, task_id, body).await?;
+    }
+    append_insert_tx(tx, run_id, company_id, task_id, body, None).await
+}
+
+async fn validate_runtime_event_binding_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: Uuid,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    body: &AppendRunEventBody,
+) -> Result<(), sqlx::Error> {
+    let runtime_event = body
+        .payload
+        .as_ref()
+        .and_then(|payload| payload.get("runtime_event"))
+        .ok_or_else(|| {
+            sqlx::Error::Protocol(
+                "runtime event v2 receipt is missing its canonical runtime_event envelope".into(),
+            )
+        })?;
+    validate_runtime_event_sequence_and_lineage_tx(tx, run_id, company_id, runtime_event).await?;
+    let supplied = runtime_event
+        .get("host_model_binding")
+        .filter(|value| !value.is_null())
+        .ok_or_else(|| {
+            sqlx::Error::Protocol(
+                "runtime event v2 requires an immutable host_model_binding".into(),
+            )
+        })?;
+    let supplied: HostModelBinding = serde_json::from_value(supplied.clone()).map_err(|error| {
+        sqlx::Error::Protocol(format!(
+            "runtime event host_model_binding is malformed: {error}"
+        ))
+    })?;
+    supplied
+        .validate_for_event()
+        .map_err(sqlx::Error::Protocol)?;
+
+    let admitted: Option<SqlxJson<Value>> = sqlx::query_scalar(
+        r#"SELECT meta
+             FROM agent_runs
+            WHERE id=$1 AND company_id=$2 AND task_id IS NOT DISTINCT FROM $3
+            FOR UPDATE"#,
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(admitted) = admitted else {
+        return Err(sqlx::Error::RowNotFound);
+    };
+    let Some(value) = admitted
+        .0
+        .get(super::host_model_binding::HOST_MODEL_BINDING_META_KEY)
+    else {
+        return Err(sqlx::Error::Protocol(
+            "runtime event target run has no immutable host_model_binding".into(),
+        ));
+    };
+    let admitted: HostModelBinding = serde_json::from_value(value.clone()).map_err(|error| {
+        sqlx::Error::Protocol(format!(
+            "target run host_model_binding is malformed: {error}"
+        ))
+    })?;
+    admitted
+        .validate_for_event()
+        .map_err(sqlx::Error::Protocol)?;
+    if supplied != admitted {
+        return Err(sqlx::Error::Protocol(
+            "runtime event host_model_binding contradicts the immutable run authority".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Verify the provider-neutral sequence and parent chain against durable
+/// events before allocating the storage sequence.  The harness sequence is a
+/// per-run logical sequence (it may start at zero); the database event_seq is
+/// the storage sequence and is intentionally kept separate.  Comparing with
+/// the persisted v2 envelope makes restarts and concurrent producers fail
+/// closed instead of silently accepting duplicate or orphaned events.
+async fn validate_runtime_event_sequence_and_lineage_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: Uuid,
+    company_id: Uuid,
+    runtime_event: &Value,
+) -> Result<(), sqlx::Error> {
+    let event_id = runtime_event
+        .get("event_id")
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or_else(|| sqlx::Error::Protocol("runtime event event_id is invalid".into()))?;
+    if event_id.is_nil() {
+        return Err(sqlx::Error::Protocol(
+            "runtime event event_id must be non-nil".into(),
+        ));
+    }
+    let sequence = runtime_event
+        .get("sequence")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| sqlx::Error::Protocol("runtime event sequence is invalid".into()))?;
+    if sequence < 0 {
+        return Err(sqlx::Error::Protocol(
+            "runtime event sequence must be non-negative".into(),
+        ));
+    }
+    let parent_event_id = runtime_event
+        .get("parent_event_id")
+        .filter(|value| !value.is_null())
+        .and_then(Value::as_str)
+        .map(Uuid::parse_str)
+        .transpose()
+        .map_err(|_| sqlx::Error::Protocol("runtime event parent_event_id is invalid".into()))?;
+    if parent_event_id == Some(event_id) {
+        return Err(sqlx::Error::Protocol(
+            "runtime event cannot parent itself".into(),
+        ));
+    }
+
+    let previous: Option<SqlxJson<Value>> = sqlx::query_scalar(
+        r#"SELECT payload
+             FROM run_execution_events
+            WHERE company_id=$1 AND run_id=$2 AND lane='runtime_event_v2'
+            ORDER BY event_seq DESC
+            LIMIT 1
+            FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some(previous_payload) = previous {
+        let previous_event = previous_payload.0.get("runtime_event").ok_or_else(|| {
+            sqlx::Error::Protocol(
+                "runtime event v2 history is missing its canonical envelope".into(),
+            )
+        })?;
+        let previous_sequence = previous_event
+            .get("sequence")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| {
+                sqlx::Error::Protocol("runtime event v2 history has an invalid sequence".into())
+            })?;
+        if sequence <= previous_sequence {
+            return Err(sqlx::Error::Protocol(format!(
+                "runtime event sequence {sequence} is not greater than persisted sequence {previous_sequence}"
+            )));
+        }
+        if parent_event_id.is_none() {
+            return Err(sqlx::Error::Protocol(
+                "runtime event after the first v2 event requires parent_event_id".into(),
+            ));
+        }
+        // A producer may branch from an earlier event, but it must prove that
+        // the parent belongs to this run and precedes the child.
+        let parent_id = parent_event_id.expect("checked above");
+        let parent_payload: Option<SqlxJson<Value>> = sqlx::query_scalar(
+            r#"SELECT payload
+                 FROM run_execution_events
+                WHERE company_id=$1 AND run_id=$2 AND lane='runtime_event_v2'
+                  AND payload->'runtime_event'->>'event_id'=$3"#,
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .bind(parent_id.to_string())
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some(parent_payload) = parent_payload else {
+            return Err(sqlx::Error::Protocol(
+                "runtime event parent_event_id is not an event in the target run".into(),
+            ));
+        };
+        let parent_event = parent_payload.0.get("runtime_event").ok_or_else(|| {
+            sqlx::Error::Protocol("runtime event parent is not a v2 envelope".into())
+        })?;
+        let parent_sequence = parent_event
+            .get("sequence")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| {
+                sqlx::Error::Protocol("runtime event parent has an invalid sequence".into())
+            })?;
+        if parent_sequence >= sequence {
+            return Err(sqlx::Error::Protocol(
+                "runtime event parent sequence must precede child sequence".into(),
+            ));
+        }
+    } else if parent_event_id.is_some() {
+        return Err(sqlx::Error::Protocol(
+            "first runtime event cannot reference a parent".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Model, provider, usage, and cost are receipt metadata rather than caller
+/// assertions.  Once any of them is present, the append must carry the exact
+/// immutable host authority that admitted the run.  Model-free legacy events
+/// remain compatible and continue through the existing append path.
+fn validate_model_receipt_authority(
+    body: &AppendRunEventBody,
+    receipt: &Value,
+) -> Result<(), String> {
+    let binding_value = receipt
+        .get("host_model_binding")
+        .filter(|value| !value.is_null());
+    let model_metadata_present = body.model.is_some()
+        || body.fallback_reason.is_some()
+        || [
+            "provider",
+            "requested_model",
+            "effective_model",
+            "model_source",
+            "fallback_reason",
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "cost_usd",
+        ]
+        .iter()
+        .any(|key| receipt.get(*key).is_some_and(|value| !value.is_null()))
+        || binding_value.is_some();
+    if !model_metadata_present {
+        return Ok(());
+    }
+    let Some(binding_value) = binding_value else {
+        return Err("model-aware run receipt requires an immutable host_model_binding".to_string());
+    };
+    let binding: HostModelBinding = serde_json::from_value(binding_value.clone())
+        .map_err(|error| format!("host_model_binding is malformed: {error}"))?;
+    binding.validate_for_event()?;
+
+    let receipt_string = |key: &str| {
+        receipt
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    if body
+        .model
+        .as_deref()
+        .is_some_and(|model| model != binding.effective_model)
+    {
+        return Err("run receipt model contradicts host_model_binding".to_string());
+    }
+    if receipt_string("provider").is_some_and(|provider| provider != binding.provider) {
+        return Err("run receipt provider contradicts host_model_binding".to_string());
+    }
+    if receipt_string("requested_model") != binding.requested_model.as_deref()
+        && receipt
+            .get("requested_model")
+            .is_some_and(|value| !value.is_null())
+    {
+        return Err("run receipt requested_model contradicts host_model_binding".to_string());
+    }
+    if receipt_string("effective_model").is_some_and(|model| model != binding.effective_model) {
+        return Err("run receipt effective_model contradicts host_model_binding".to_string());
+    }
+    if receipt_string("model_source").is_some_and(|source| source != binding.source) {
+        return Err("run receipt model_source contradicts host_model_binding".to_string());
+    }
+    if receipt_string("fallback_reason") != binding.fallback_reason.as_deref()
+        && receipt
+            .get("fallback_reason")
+            .is_some_and(|value| !value.is_null())
+    {
+        return Err("run receipt fallback_reason contradicts host_model_binding".to_string());
+    }
+    Ok(())
+}
+
+/// Validate model-aware receipt metadata against the immutable authority
+/// captured on the target run.  Shape validation alone is insufficient: a
+/// caller could otherwise attach a valid binding from a different host/run.
+/// `ensure_append_allowed_tx` locks the same run row before this helper is
+/// called, so the comparison and append share one transaction snapshot.
+async fn validate_model_receipt_authority_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: Uuid,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    body: &AppendRunEventBody,
+    receipt: &Value,
+) -> Result<(), sqlx::Error> {
+    validate_model_receipt_authority(body, receipt).map_err(sqlx::Error::Protocol)?;
+
+    let binding_value = receipt
+        .get("host_model_binding")
+        .filter(|value| !value.is_null());
+    let model_metadata_present = body.model.is_some()
+        || body.fallback_reason.is_some()
+        || [
+            "provider",
+            "requested_model",
+            "effective_model",
+            "model_source",
+            "fallback_reason",
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "cost_usd",
+        ]
+        .iter()
+        .any(|key| receipt.get(*key).is_some_and(|value| !value.is_null()))
+        || binding_value.is_some();
+    if !model_metadata_present {
+        return Ok(());
+    }
+
+    let Some(binding_value) = binding_value else {
+        // The pure validator above returns this too; retain an explicit guard
+        // here so this helper remains fail-closed if its metadata predicate is
+        // ever changed independently.
+        return Err(sqlx::Error::Protocol(
+            "model-aware run receipt requires an immutable host_model_binding".into(),
+        ));
+    };
+    let supplied: HostModelBinding =
+        serde_json::from_value(binding_value.clone()).map_err(|error| {
+            sqlx::Error::Protocol(format!("host_model_binding is malformed: {error}"))
+        })?;
+
+    let run_meta: Option<SqlxJson<Value>> = sqlx::query_scalar(
+        r#"SELECT meta
+             FROM agent_runs
+            WHERE id = $1
+              AND company_id = $2
+              AND task_id IS NOT DISTINCT FROM $3
+            FOR UPDATE"#,
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(run_meta) = run_meta else {
+        return Err(sqlx::Error::RowNotFound);
+    };
+    let Some(admitted_value) = run_meta.0.get("host_model_binding") else {
+        return Err(sqlx::Error::Protocol(
+            "model-aware receipt target run has no immutable host_model_binding".into(),
+        ));
+    };
+    let admitted: HostModelBinding =
+        serde_json::from_value(admitted_value.clone()).map_err(|error| {
+            sqlx::Error::Protocol(format!(
+                "target run host_model_binding is malformed: {error}"
+            ))
+        })?;
+    admitted
+        .validate_for_event()
+        .map_err(sqlx::Error::Protocol)?;
+    if supplied != admitted {
+        return Err(sqlx::Error::Protocol(
+            "run receipt host_model_binding contradicts the immutable run authority".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub async fn append(
@@ -213,90 +904,254 @@ pub async fn append(
     Ok(row)
 }
 
-pub async fn append_tx(
+pub(crate) async fn append_workflow_tx(
     tx: &mut Transaction<'_, Postgres>,
     run_id: Uuid,
     company_id: Uuid,
     task_id: Option<Uuid>,
     body: &AppendRunEventBody,
+    workflow: &WorkflowEventIdentity,
 ) -> Result<RunExecutionEventRow, sqlx::Error> {
-    let seq = next_run_seq_for_parent_tx(tx, run_id, company_id, task_id).await?;
-    let payload =
-        normalize_payload_for_raw_output_contract(body.tool_name.as_deref(), body.payload.clone());
-    let row = sqlx::query_as::<_, RunExecutionEventRow>(
-        r#"INSERT INTO run_execution_events (
-               run_id, company_id, task_id, event_seq, event_type, phase,
-               lane, backend, model, tool_name, duration_ms, error_code, fallback_reason, payload
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-           RETURNING id, run_id, event_seq, event_type, phase, ts, lane, backend, model,
-                     tool_name, duration_ms, error_code, fallback_reason, payload"#,
-    )
-    .bind(run_id)
-    .bind(company_id)
-    .bind(task_id)
-    .bind(seq)
-    .bind(&body.event_type)
-    .bind(body.phase.as_deref())
-    .bind(body.lane.as_deref())
-    .bind(body.backend.as_deref())
-    .bind(body.model.as_deref())
-    .bind(body.tool_name.as_deref())
-    .bind(body.duration_ms)
-    .bind(body.error_code.as_deref())
-    .bind(body.fallback_reason.as_deref())
-    .bind(SqlxJson(payload))
-    .fetch_one(&mut **tx)
-    .await?;
-    Ok(row)
+    ensure_append_allowed_tx(tx, run_id, company_id, task_id).await?;
+    append_insert_tx(tx, run_id, company_id, task_id, body, Some(workflow)).await
 }
 
-pub async fn record_reputation_after_commit(
-    pool: &PgPool,
+/// Raw sequence allocation and insert. This deliberately has no public or
+/// crate-visible API: only this module's tests may construct an event without
+/// the settlement fence for snapshot/race fixtures.
+async fn append_insert_tx(
+    tx: &mut Transaction<'_, Postgres>,
     run_id: Uuid,
     company_id: Uuid,
     task_id: Option<Uuid>,
     body: &AppendRunEventBody,
-) {
-    if let Some(event_kind) = reputation_event_kind(&body.event_type) {
-        crate::company_os::reputation::record_reputation_event(
-            Some(pool),
-            Some(company_id),
-            task_id,
-            Some(run_id),
-            body.lane.as_deref().or(body.backend.as_deref()),
-            "run",
-            &run_id.to_string(),
-            event_kind,
-            None,
-            json!({
-                "surface": "run_execution_events",
-                "event_type": body.event_type,
-                "phase": body.phase,
-                "tool_name": body.tool_name,
-                "error_code": body.error_code,
-                "fallback_reason": body.fallback_reason,
-            }),
-        )
-        .await;
+    workflow: Option<&WorkflowEventIdentity>,
+) -> Result<RunExecutionEventRow, sqlx::Error> {
+    let seq = next_run_seq_for_parent_tx(tx, run_id, company_id, task_id).await?;
+    let payload =
+        normalize_payload_for_raw_output_contract(body.tool_name.as_deref(), body.payload.clone());
+    let receipt = payload
+        .get("receipt")
+        .filter(|value| value.is_object())
+        .unwrap_or(&payload);
+    let receipt_string = |key: &str| {
+        receipt
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned)
+    };
+    let receipt_i64 = |key: &str| receipt.get(key).and_then(Value::as_i64);
+    let receipt_f64 = |key: &str| receipt.get(key).and_then(Value::as_f64);
+    validate_model_receipt_authority_tx(tx, run_id, company_id, task_id, body, receipt).await?;
+    let provider = receipt_string("provider");
+    let requested_model = receipt_string("requested_model");
+    let effective_model = receipt_string("effective_model");
+    let model_source = receipt_string("model_source");
+    let host_model_binding = receipt
+        .get("host_model_binding")
+        .filter(|value| !value.is_null())
+        .cloned()
+        .map(SqlxJson);
+    let prompt_tokens = receipt_i64("prompt_tokens");
+    let completion_tokens = receipt_i64("completion_tokens");
+    let total_tokens = receipt_i64("total_tokens");
+    let cost_usd = receipt_f64("cost_usd");
+    let receipt_columns_available = model_receipt_columns_available_tx(tx).await?;
+    let insert_sql = if receipt_columns_available {
+        r#"INSERT INTO run_execution_events (
+               run_id, company_id, task_id, event_seq, event_type, phase,
+               lane, backend, model, provider, requested_model, effective_model, model_source,
+               host_model_binding, prompt_tokens, completion_tokens, total_tokens, cost_usd,
+               tool_name, duration_ms, error_code, fallback_reason, payload,
+               workflow_frame_id, workflow_definition_version_id,
+               workflow_node_id, workflow_attempt
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                     $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24,
+                     $25, $26, $27)
+           RETURNING id, run_id, event_seq, event_type, phase, ts, lane, backend, model,
+                     provider, requested_model, effective_model, model_source,
+                     host_model_binding, prompt_tokens, completion_tokens, total_tokens, cost_usd,
+                     tool_name, duration_ms, error_code, fallback_reason, payload,
+                     workflow_frame_id, workflow_definition_version_id,
+                     workflow_node_id, workflow_attempt"#
+    } else {
+        // Before the additive migration is deployed, keep the complete
+        // receipt in JSON and project the absent typed columns as NULL.  The
+        // read path fills them back from payload.receipt, so no model/usage/
+        // cost fact is lost and callers do not need a second protocol.
+        r#"INSERT INTO run_execution_events (
+               run_id, company_id, task_id, event_seq, event_type, phase,
+               lane, backend, model, tool_name, duration_ms, error_code,
+               fallback_reason, payload, workflow_frame_id,
+               workflow_definition_version_id, workflow_node_id, workflow_attempt
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                     $13, $14, $15, $16, $17, $18)
+           RETURNING id, run_id, event_seq, event_type, phase, ts, lane, backend, model,
+                     NULL::text AS provider, NULL::text AS requested_model,
+                     NULL::text AS effective_model, NULL::text AS model_source,
+                     NULL::jsonb AS host_model_binding, NULL::bigint AS prompt_tokens,
+                     NULL::bigint AS completion_tokens, NULL::bigint AS total_tokens,
+                     NULL::double precision AS cost_usd,
+                     tool_name, duration_ms, error_code, fallback_reason, payload,
+                     workflow_frame_id, workflow_definition_version_id,
+                     workflow_node_id, workflow_attempt"#
+    };
+    // Keep a copy for the same-transaction progress projection below.  The
+    // receipt insert consumes the JSON value by bind, so this must be cloned
+    // before the query is built.
+    let progress_payload = payload.clone();
+    let mut query = sqlx::query_as::<_, RunExecutionEventRow>(insert_sql)
+        .bind(run_id)
+        .bind(company_id)
+        .bind(task_id)
+        .bind(seq)
+        .bind(&body.event_type)
+        .bind(body.phase.as_deref())
+        .bind(body.lane.as_deref())
+        .bind(body.backend.as_deref())
+        .bind(body.model.as_deref());
+    if receipt_columns_available {
+        query = query
+            .bind(provider)
+            .bind(requested_model)
+            .bind(effective_model)
+            .bind(model_source)
+            .bind(host_model_binding)
+            .bind(prompt_tokens)
+            .bind(completion_tokens)
+            .bind(total_tokens)
+            .bind(cost_usd)
+            .bind(body.tool_name.as_deref())
+            .bind(body.duration_ms)
+            .bind(body.error_code.as_deref())
+            .bind(body.fallback_reason.as_deref())
+            .bind(SqlxJson(payload))
+            .bind(workflow.map(|identity| identity.frame_id))
+            .bind(workflow.map(|identity| identity.definition_version_id))
+            .bind(workflow.map(|identity| identity.node_id.as_str()))
+            .bind(workflow.map(|identity| identity.attempt));
+    } else {
+        query = query
+            .bind(body.tool_name.as_deref())
+            .bind(body.duration_ms)
+            .bind(body.error_code.as_deref())
+            .bind(body.fallback_reason.as_deref())
+            .bind(SqlxJson(payload))
+            .bind(workflow.map(|identity| identity.frame_id))
+            .bind(workflow.map(|identity| identity.definition_version_id))
+            .bind(workflow.map(|identity| identity.node_id.as_str()))
+            .bind(workflow.map(|identity| identity.attempt));
     }
+    let mut row = query.fetch_one(&mut **tx).await?;
+    project_task_progress_meta_tx(tx, run_id, company_id, task_id, body, &progress_payload).await?;
+    apply_embedded_receipt_projection(&mut row);
+    Ok(row)
 }
 
-fn reputation_event_kind(event_type: &str) -> Option<&'static str> {
-    let event = event_type.to_ascii_lowercase();
-    if event.contains("rollback") {
-        Some("rollback")
-    } else if event.contains("correction") || event.contains("self_correct") {
-        Some("correction")
-    } else if event.contains("reject") || event.contains("denied") {
-        Some("rejection")
-    } else if event.contains("approval") || event.contains("approved") {
-        Some("approval")
-    } else if event.contains("success") || event.contains("succeeded") {
-        Some("success")
-    } else if event.contains("failure") || event.contains("failed") || event.contains("error") {
-        Some("failure")
-    } else {
-        None
+/// Persist the latest validated task/subagent progress alongside the immutable
+/// receipt.  This is deliberately JSON metadata on `agent_runs`, not a second
+/// mutable ledger: the event remains the source of truth and the metadata is a
+/// same-transaction read projection for session/UI callers.
+async fn project_task_progress_meta_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: Uuid,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    body: &AppendRunEventBody,
+    payload: &Value,
+) -> Result<(), sqlx::Error> {
+    if body.lane.as_deref() != Some("runtime_event_v2") {
+        return Ok(());
+    }
+    let Some(value) = payload
+        .get("runtime_event")
+        .and_then(|event| event.get("task_progress"))
+        .filter(|value| !value.is_null())
+        .cloned()
+    else {
+        return Ok(());
+    };
+    let progress: TaskProgressProjection =
+        serde_json::from_value(value.clone()).map_err(|error| {
+            sqlx::Error::Protocol(format!("runtime event task progress is malformed: {error}"))
+        })?;
+    progress.validate().map_err(sqlx::Error::Protocol)?;
+    if progress.run_id != run_id || Some(progress.task_id) != task_id {
+        return Err(sqlx::Error::Protocol(
+            "runtime event task progress identity contradicts the target run".into(),
+        ));
+    }
+    if let Some(parent_run_id) = progress.parent_run_id {
+        // A parent id is meaningful only when Company OS has already admitted
+        // this run as a direct subagent child of that parent. Do not trust a
+        // provider-supplied lineage string (or a merely existing run id) as
+        // proof of ancestry; bind it to the durable spawn ledger in the same
+        // transaction as the progress projection.
+        let linked: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1
+                     FROM company_os_subagent_spawns
+                    WHERE company_id=$1
+                      AND child_run_id=$2
+                      AND parent_run_id=$3
+               )"#,
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .bind(parent_run_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !linked {
+            return Err(sqlx::Error::Protocol(
+                "runtime event task progress parent_run_id is not linked in the subagent spawn ledger".into(),
+            ));
+        }
+    }
+    sqlx::query(
+        r#"UPDATE agent_runs
+              SET meta = jsonb_set(COALESCE(meta, '{}'::jsonb), '{task_progress}', $4::jsonb, true)
+            WHERE id=$1 AND company_id=$2 AND task_id IS NOT DISTINCT FROM $3"#,
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .bind(task_id)
+    .bind(SqlxJson(value))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+pub async fn record_reputation_after_commit(
+    _pool: &PgPool,
+    _run_id: Uuid,
+    _company_id: Uuid,
+    _task_id: Option<Uuid>,
+    _body: &AppendRunEventBody,
+) {
+    // Deliberate compatibility no-op for the reputation write itself: run
+    // event labels are self-asserted and must never become reputation
+    // evidence. The event stream still carries the verified event kind so
+    // projections can mirror approval/rejection/correction/rollback without
+    // treating it as a score.
+    let _reputation_event_kind = _body
+        .payload
+        .as_ref()
+        .and_then(|payload| payload.get("reputation_event_kind"))
+        .and_then(Value::as_str)
+        .filter(|kind| matches!(*kind, "approval" | "rejection" | "correction" | "rollback"));
+}
+
+/// Canonical event-kind vocabulary shared by run projections and the
+/// reputation outbox. Unknown values are intentionally rejected by callers.
+pub fn reputation_event_kind(value: &str) -> Option<&'static str> {
+    match value {
+        "approval" => Some("approval"),
+        "rejection" => Some("rejection"),
+        "correction" => Some("correction"),
+        "rollback" => Some("rollback"),
+        _ => None,
     }
 }
 
@@ -374,19 +1229,43 @@ pub async fn list_after_seq(
     limit: i64,
 ) -> Result<Vec<RunExecutionEventRow>, sqlx::Error> {
     let limit = limit.clamp(1, 2000);
-    sqlx::query_as::<_, RunExecutionEventRow>(
+    let receipt_columns_available = model_receipt_columns_available(pool).await?;
+    let select_sql = if receipt_columns_available {
         r#"SELECT id, run_id, event_seq, event_type, phase, ts, lane, backend, model,
-                  tool_name, duration_ms, error_code, fallback_reason, payload
+                  provider, requested_model, effective_model, model_source,
+                  host_model_binding, prompt_tokens, completion_tokens, total_tokens, cost_usd,
+                  tool_name, duration_ms, error_code, fallback_reason, payload,
+                  workflow_frame_id, workflow_definition_version_id,
+                  workflow_node_id, workflow_attempt
            FROM run_execution_events
            WHERE run_id = $1 AND event_seq > $2
            ORDER BY event_seq ASC
-           LIMIT $3"#,
-    )
-    .bind(run_id)
-    .bind(after_seq)
-    .bind(limit)
-    .fetch_all(pool)
-    .await
+           LIMIT $3"#
+    } else {
+        r#"SELECT id, run_id, event_seq, event_type, phase, ts, lane, backend, model,
+                  NULL::text AS provider, NULL::text AS requested_model,
+                  NULL::text AS effective_model, NULL::text AS model_source,
+                  NULL::jsonb AS host_model_binding, NULL::bigint AS prompt_tokens,
+                  NULL::bigint AS completion_tokens, NULL::bigint AS total_tokens,
+                  NULL::double precision AS cost_usd,
+                  tool_name, duration_ms, error_code, fallback_reason, payload,
+                  workflow_frame_id, workflow_definition_version_id,
+                  workflow_node_id, workflow_attempt
+           FROM run_execution_events
+           WHERE run_id = $1 AND event_seq > $2
+           ORDER BY event_seq ASC
+           LIMIT $3"#
+    };
+    let mut rows = sqlx::query_as::<_, RunExecutionEventRow>(select_sql)
+        .bind(run_id)
+        .bind(after_seq)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
+    for row in &mut rows {
+        apply_embedded_receipt_projection(row);
+    }
+    Ok(rows)
 }
 
 pub fn row_to_json(row: &RunExecutionEventRow) -> Value {
@@ -402,11 +1281,26 @@ pub fn row_to_json(row: &RunExecutionEventRow) -> Value {
         "lane": row.lane,
         "backend": row.backend,
         "model": row.model,
+        "provider": row.provider,
+        "requested_model": row.requested_model,
+        "effective_model": row.effective_model,
+        "model_source": row.model_source,
+        "host_model_binding": row.host_model_binding.as_ref().map(|value| &value.0),
+        "usage": {
+            "prompt_tokens": row.prompt_tokens,
+            "completion_tokens": row.completion_tokens,
+            "total_tokens": row.total_tokens,
+        },
+        "cost_usd": row.cost_usd,
         "tool_name": row.tool_name,
         "duration_ms": row.duration_ms,
         "error_code": row.error_code,
         "fallback_reason": row.fallback_reason,
         "payload": row.payload.0,
+        "workflow_frame_id": row.workflow_frame_id,
+        "workflow_definition_version_id": row.workflow_definition_version_id,
+        "workflow_node_id": row.workflow_node_id,
+        "workflow_attempt": row.workflow_attempt,
     })
 }
 
@@ -426,6 +1320,10 @@ fn row_to_pending_json(row: &RunExecutionEventRow) -> Value {
         "ts": row.ts,
         "lane": row.lane,
         "backend": row.backend,
+        "workflow_frame_id": row.workflow_frame_id,
+        "workflow_definition_version_id": row.workflow_definition_version_id,
+        "workflow_node_id": row.workflow_node_id,
+        "workflow_attempt": row.workflow_attempt,
         "payload": {
             "external_close_required": true,
             "result_withheld_until_settlement": true,
@@ -434,10 +1332,15 @@ fn row_to_pending_json(row: &RunExecutionEventRow) -> Value {
 }
 
 pub fn router() -> Router<ConsoleState> {
-    Router::new().route(
-        "/api/company/companies/:company_id/agent-runs/:run_id/execution-events",
-        axum::routing::get(list_run_events).post(append_run_event),
-    )
+    Router::new()
+        .route(
+            "/api/company/companies/:company_id/agent-runs/:run_id/execution-events",
+            axum::routing::get(list_run_events).post(append_run_event),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-runs/:run_id/execution-events/v2",
+            axum::routing::post(append_runtime_event_http),
+        )
 }
 
 async fn lookup_run_task_binding(
@@ -505,7 +1408,7 @@ async fn append_run_event(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -528,6 +1431,137 @@ async fn append_run_event(
                 internal(error)
             }
         })?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "run_execution_event_appended",
+        "agent_run",
+        &run_id.to_string(),
+        json!({
+            "event_id": row.id,
+            "event_seq": row.event_seq,
+            "event_type": row.event_type,
+        }),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(internal)?;
+    Ok(Json(row_to_json(&row)))
+}
+
+/// Append the versioned provider-neutral envelope without forcing callers to
+/// first downgrade it to the legacy `AppendRunEventBody` projection.  The
+/// same tenant, admission, and settlement fences as the legacy endpoint apply.
+async fn append_runtime_event_http(
+    State(st): State<ConsoleState>,
+    Path((company_id, run_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(event): Json<RuntimeEventV2>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    if event.run_id != run_id {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({"error":"runtime_event_target_mismatch","message":"event run_id must match the route target"}),
+            ),
+        ));
+    }
+    let Some(binding) = lookup_run_task_binding(pool, run_id, company_id)
+        .await
+        .map_err(internal)?
+    else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "run not found" })),
+        ));
+    };
+    if event
+        .task_id
+        .is_some_and(|task_id| Some(task_id) != binding.task_id)
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({"error":"runtime_event_task_mismatch","message":"event task_id contradicts the run task"}),
+            ),
+        ));
+    }
+    if event.model_binding.is_none() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error":"runtime_event_host_model_binding_required",
+                "message":"runtime_event.v2 requires the immutable host_model_binding admitted on the target run",
+            })),
+        ));
+    }
+    let body = append_body_from_runtime_event(&event).map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"runtime_event_invalid","message":error})),
+        )
+    })?;
+    let mut tx = pool.begin().await.map_err(internal)?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let row = append_guarded_tx(&mut tx, run_id, company_id, binding.task_id, &body)
+        .await
+        .map_err(|error| {
+            if matches!(&error, sqlx::Error::Protocol(message) if message == RUN_EVENTS_SETTLEMENT_PENDING_CODE)
+            {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error":"execution events are immutable while external close is pending",
+                        "code":RUN_EVENTS_SETTLEMENT_PENDING_CODE,
+                    })),
+                )
+            } else if matches!(&error, sqlx::Error::Protocol(message) if message.contains("runtime event"))
+            {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error":"runtime_event_host_model_binding_conflict",
+                        "message":error.to_string(),
+                    })),
+                )
+            } else {
+                internal(error)
+            }
+        })?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "runtime_event_v2_appended",
+        "agent_run",
+        &run_id.to_string(),
+        json!({
+            "event_id": row.id,
+            "event_seq": row.event_seq,
+            "event_type": row.event_type,
+            "schema": event.schema,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(internal)?;
     Ok(Json(row_to_json(&row)))
 }
@@ -545,30 +1579,71 @@ async fn list_run_events(
     // Status and events must share one MVCC snapshot. Reading status first and
     // events second can expose a terminal payload committed between statements
     // while applying the stale pre-settlement status.
-    let joined = sqlx::query_as::<_, ListedRunExecutionEventRow>(
+    let receipt_columns_available = model_receipt_columns_available(pool)
+        .await
+        .map_err(internal)?;
+    let joined_sql = if receipt_columns_available {
         r#"SELECT run.status AS run_status,
                   event.id, event.event_seq, event.event_type, event.phase, event.ts,
-                  event.lane, event.backend, event.model, event.tool_name,
-                  event.duration_ms, event.error_code, event.fallback_reason, event.payload
+                  event.lane, event.backend, event.model, event.provider,
+                  event.requested_model, event.effective_model, event.model_source,
+                  event.host_model_binding, event.prompt_tokens, event.completion_tokens,
+                  event.total_tokens, event.cost_usd, event.tool_name,
+                  event.duration_ms, event.error_code, event.fallback_reason, event.payload,
+                  event.workflow_frame_id, event.workflow_definition_version_id,
+                  event.workflow_node_id, event.workflow_attempt
            FROM agent_runs run
            LEFT JOIN LATERAL (
                SELECT id, event_seq, event_type, phase, ts, lane, backend, model,
-                      tool_name, duration_ms, error_code, fallback_reason, payload
+                      provider, requested_model, effective_model, model_source,
+                      host_model_binding, prompt_tokens, completion_tokens, total_tokens, cost_usd,
+                      tool_name, duration_ms, error_code, fallback_reason, payload,
+                      workflow_frame_id, workflow_definition_version_id,
+                      workflow_node_id, workflow_attempt
                FROM run_execution_events
                WHERE run_id=run.id AND event_seq>$3
                ORDER BY event_seq ASC
                LIMIT $4
            ) event ON TRUE
            WHERE run.id=$1 AND run.company_id=$2
-           ORDER BY event.event_seq ASC NULLS LAST"#,
-    )
-    .bind(run_id)
-    .bind(company_id)
-    .bind(after)
-    .bind(limit)
-    .fetch_all(pool)
-    .await
-    .map_err(internal)?;
+           ORDER BY event.event_seq ASC NULLS LAST"#
+    } else {
+        r#"SELECT run.status AS run_status,
+                  event.id, event.event_seq, event.event_type, event.phase, event.ts,
+                  event.lane, event.backend, event.model,
+                  event.provider, event.requested_model, event.effective_model, event.model_source,
+                  event.host_model_binding, event.prompt_tokens, event.completion_tokens,
+                  event.total_tokens, event.cost_usd, event.tool_name,
+                  event.duration_ms, event.error_code, event.fallback_reason, event.payload,
+                  event.workflow_frame_id, event.workflow_definition_version_id,
+                  event.workflow_node_id, event.workflow_attempt
+           FROM agent_runs run
+           LEFT JOIN LATERAL (
+               SELECT id, event_seq, event_type, phase, ts, lane, backend, model,
+                      NULL::text AS provider, NULL::text AS requested_model,
+                      NULL::text AS effective_model, NULL::text AS model_source,
+                      NULL::jsonb AS host_model_binding, NULL::bigint AS prompt_tokens,
+                      NULL::bigint AS completion_tokens, NULL::bigint AS total_tokens,
+                      NULL::double precision AS cost_usd,
+                      tool_name, duration_ms, error_code, fallback_reason, payload,
+                      workflow_frame_id, workflow_definition_version_id,
+                      workflow_node_id, workflow_attempt
+               FROM run_execution_events
+               WHERE run_id=run.id AND event_seq>$3
+               ORDER BY event_seq ASC
+               LIMIT $4
+           ) event ON TRUE
+           WHERE run.id=$1 AND run.company_id=$2
+           ORDER BY event.event_seq ASC NULLS LAST"#
+    };
+    let joined = sqlx::query_as::<_, ListedRunExecutionEventRow>(joined_sql)
+        .bind(run_id)
+        .bind(company_id)
+        .bind(after)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        .map_err(internal)?;
     let Some(first) = joined.first() else {
         return Err((
             StatusCode::NOT_FOUND,
@@ -782,6 +1857,93 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn transaction_append_helper_rejects_settlement_pending_without_side_effect(
+        pool: PgPool,
+    ) {
+        let (company_id, task_id, run_id) = seed_run(&pool, "guarded-helper-settlement").await;
+        sqlx::query("UPDATE agent_runs SET status='settlement_pending' WHERE id=$1")
+            .bind(run_id)
+            .execute(&pool)
+            .await
+            .expect("mark run settlement pending");
+
+        let mut tx = pool
+            .begin()
+            .await
+            .expect("begin guarded append transaction");
+        let result =
+            append_guarded_tx(&mut tx, run_id, company_id, Some(task_id), &test_body(9)).await;
+        assert!(matches!(
+            result,
+            Err(sqlx::Error::Protocol(ref code))
+                if code == RUN_EVENTS_SETTLEMENT_PENDING_CODE
+        ));
+        tx.commit()
+            .await
+            .expect("commit rejected append transaction");
+
+        let (event_count, next_seq): (i64, i64) = sqlx::query_as(
+            r#"SELECT (SELECT count(*) FROM run_execution_events WHERE run_id=$1),
+                      (SELECT next_event_seq FROM agent_runs WHERE id=$1)"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("inspect guarded append side effects");
+        assert_eq!((event_count, next_seq), (0, 0));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn transaction_workflow_append_rejects_settlement_pending_without_side_effect(
+        pool: PgPool,
+    ) {
+        let (company_id, task_id, run_id) = seed_run(&pool, "guarded-workflow-settlement").await;
+        sqlx::query("UPDATE agent_runs SET status='settlement_pending' WHERE id=$1")
+            .bind(run_id)
+            .execute(&pool)
+            .await
+            .expect("mark workflow run settlement pending");
+
+        let workflow = WorkflowEventIdentity {
+            frame_id: Uuid::new_v4(),
+            definition_version_id: Uuid::new_v4(),
+            node_id: "settlement-probe".into(),
+            attempt: 1,
+        };
+        let mut tx = pool
+            .begin()
+            .await
+            .expect("begin guarded workflow transaction");
+        let result = append_workflow_tx(
+            &mut tx,
+            run_id,
+            company_id,
+            Some(task_id),
+            &test_body(10),
+            &workflow,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(sqlx::Error::Protocol(ref code))
+                if code == RUN_EVENTS_SETTLEMENT_PENDING_CODE
+        ));
+        tx.commit()
+            .await
+            .expect("commit rejected workflow append transaction");
+
+        let (event_count, next_seq): (i64, i64) = sqlx::query_as(
+            r#"SELECT (SELECT count(*) FROM run_execution_events WHERE run_id=$1),
+                      (SELECT next_event_seq FROM agent_runs WHERE id=$1)"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("inspect guarded workflow append side effects");
+        assert_eq!((event_count, next_seq), (0, 0));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn settlement_wins_over_a_concurrent_public_event_append(pool: PgPool) {
         let (company_id, task_id, run_id) = seed_run(&pool, "pending-run-event-race").await;
         let mut settlement = pool.begin().await.unwrap();
@@ -882,7 +2044,7 @@ mod tests {
             .execute(&mut *settlement)
             .await
             .unwrap();
-        append_tx(
+        append_insert_tx(
             &mut settlement,
             run_id,
             company_id,
@@ -892,13 +2054,14 @@ mod tests {
                 phase: Some("complete".into()),
                 lane: None,
                 backend: None,
-                model: Some("secret-model".into()),
+                model: None,
                 tool_name: None,
                 duration_ms: None,
                 error_code: None,
                 fallback_reason: None,
                 payload: Some(json!({"text":"terminal secret"})),
             },
+            None,
         )
         .await
         .unwrap();
@@ -962,6 +2125,35 @@ mod tests {
     }
 
     #[test]
+    fn model_aware_receipt_without_host_binding_is_rejected() {
+        let body = AppendRunEventBody {
+            event_type: "model_call_completed".into(),
+            phase: Some("ok".into()),
+            lane: Some("runtime_event_v2".into()),
+            backend: Some("provider_neutral".into()),
+            model: Some("ollama/qwen2.5:1.5b".into()),
+            tool_name: None,
+            duration_ms: None,
+            error_code: None,
+            fallback_reason: None,
+            payload: Some(json!({
+                "receipt": {
+                    "provider": "ollama",
+                    "effective_model": "ollama/qwen2.5:1.5b",
+                    "prompt_tokens": 1,
+                    "completion_tokens": 1,
+                    "total_tokens": 2,
+                    "cost_usd": 0.0
+                }
+            })),
+        };
+        let receipt = body.payload.as_ref().unwrap().get("receipt").unwrap();
+        let error = validate_model_receipt_authority(&body, receipt)
+            .expect_err("model-aware receipts must not be accepted without authority");
+        assert!(error.contains("host_model_binding"));
+    }
+
+    #[test]
     fn row_to_json_includes_action_event_schema() {
         let row = RunExecutionEventRow {
             id: Uuid::nil(),
@@ -973,11 +2165,24 @@ mod tests {
             lane: Some("default".to_string()),
             backend: Some("native".to_string()),
             model: None,
+            provider: None,
+            requested_model: None,
+            effective_model: None,
+            model_source: None,
+            host_model_binding: None,
+            prompt_tokens: None,
+            completion_tokens: None,
+            total_tokens: None,
+            cost_usd: None,
             tool_name: Some("company_retrieval_program_run".to_string()),
             duration_ms: Some(12),
             error_code: None,
             fallback_reason: None,
             payload: SqlxJson(json!({"ok": true})),
+            workflow_frame_id: Some(Uuid::nil()),
+            workflow_definition_version_id: Some(Uuid::nil()),
+            workflow_node_id: Some("review".to_string()),
+            workflow_attempt: Some(2),
         };
         let v = row_to_json(&row);
         assert_eq!(
@@ -987,6 +2192,141 @@ mod tests {
         assert_eq!(
             v.get("grammar").and_then(|s| s.as_str()),
             Some("operator_stream_v1")
+        );
+        assert_eq!(v["workflow_node_id"], "review");
+        assert_eq!(v["workflow_attempt"], 2);
+    }
+
+    #[test]
+    fn rich_runtime_event_projects_model_usage_and_cost_into_receipt_payload() {
+        let run_id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+        let event = super::super::runtime_event::RuntimeEventV2 {
+            schema: super::super::runtime_event::RUNTIME_EVENT_SCHEMA_V2.into(),
+            event_id: Uuid::new_v4(),
+            run_id,
+            task_id: Some(task_id),
+            attempt_id: None,
+            sequence: 1,
+            parent_event_id: None,
+            ts_ms: 1,
+            provider: Some("claude".into()),
+            model: Some("claude-opus-5".into()),
+            requested_model: Some("claude-opus-5".into()),
+            effective_model: Some("claude-opus-5".into()),
+            model_source: Some(super::super::host_model_binding::SOURCE_CLAUDE_HOST.into()),
+            fallback_reason: None,
+            model_binding: Some(super::super::host_model_binding::HostModelBinding {
+                schema: super::super::host_model_binding::HOST_MODEL_BINDING_SCHEMA_V1.into(),
+                provider: "claude".into(),
+                model: "claude-opus-5".into(),
+                source: super::super::host_model_binding::SOURCE_CLAUDE_HOST.into(),
+                attestation: super::super::host_model_binding::HostModelAttestation {
+                    authority: "claude".into(),
+                    reference: "sha256:test".into(),
+                },
+                fallback_policy: "deny".into(),
+                fallback_reason: None,
+                requested_model: Some("claude-opus-5".into()),
+                effective_model: "claude-opus-5".into(),
+            }),
+            event_kind: "completion".into(),
+            status: "ok".into(),
+            usage: Some(super::super::runtime_event::RuntimeUsage {
+                prompt_tokens: Some(4),
+                completion_tokens: Some(6),
+                total_tokens: Some(10),
+            }),
+            cost_usd: Some(0.02),
+            retry: None,
+            compaction: None,
+            requires_action: None,
+            hooks: None,
+            task_progress: Some(json!({
+                "schema": "hsm.company_os.task_progress.v1",
+                "task_id": task_id,
+                "run_id": run_id,
+                "parent_run_id": null,
+                "status": "running",
+                "completed_steps": 1,
+                "total_steps": 2,
+                "output_refs": ["receipt:1"],
+                "stop_state": null,
+                "dependency_notifications": []
+            })),
+            context: None,
+            permission: None,
+            mcp: None,
+            payload: json!({"answer":"done"}),
+        };
+        let body = append_body_from_runtime_event(&event).unwrap();
+        let payload = body.payload.unwrap();
+        assert_eq!(payload["receipt"]["effective_model"], "claude-opus-5");
+        assert_eq!(payload["receipt"]["total_tokens"], 10);
+        assert_eq!(payload["receipt"]["cost_usd"], 0.02);
+        assert_eq!(
+            payload["runtime_event"]["task_progress"]["completed_steps"],
+            1
+        );
+    }
+
+    #[test]
+    fn embedded_receipt_projection_backfills_pre_migration_rows() {
+        let binding = super::super::host_model_binding::HostModelBinding::company_adopted_fallback(
+            "ollama/qwen2.5:1.5b",
+        )
+        .unwrap();
+        let mut row = RunExecutionEventRow {
+            id: Uuid::new_v4(),
+            run_id: Uuid::new_v4(),
+            event_seq: 1,
+            event_type: "completion".into(),
+            phase: Some("ok".into()),
+            ts: chrono::Utc::now(),
+            lane: Some("runtime_event_v2".into()),
+            backend: Some("provider_neutral".into()),
+            model: Some(binding.effective_model.clone()),
+            provider: None,
+            requested_model: None,
+            effective_model: None,
+            model_source: None,
+            host_model_binding: None,
+            prompt_tokens: None,
+            completion_tokens: None,
+            total_tokens: None,
+            cost_usd: None,
+            tool_name: None,
+            duration_ms: None,
+            error_code: None,
+            fallback_reason: None,
+            payload: SqlxJson(json!({
+                "receipt": {
+                    "provider": binding.provider,
+                    "effective_model": binding.effective_model,
+                    "model_source": binding.source,
+                    "fallback_reason": binding.fallback_reason,
+                    "host_model_binding": binding,
+                    "prompt_tokens": 2,
+                    "completion_tokens": 3,
+                    "total_tokens": 5,
+                    "cost_usd": 0.0
+                }
+            })),
+            workflow_frame_id: None,
+            workflow_definition_version_id: None,
+            workflow_node_id: None,
+            workflow_attempt: None,
+        };
+        apply_embedded_receipt_projection(&mut row);
+        assert_eq!(row.provider.as_deref(), Some("ollama"));
+        assert_eq!(row.effective_model.as_deref(), Some("ollama/qwen2.5:1.5b"));
+        assert_eq!(row.total_tokens, Some(5));
+        assert_eq!(
+            row.host_model_binding
+                .as_ref()
+                .and_then(|value| value.0.get("source"))
+                .and_then(Value::as_str),
+            Some("company_adopted_fallback")
         );
     }
 
@@ -1210,7 +2550,7 @@ mod tests {
             seed_run(&pool, "run-seq-caller-transaction-rollback").await;
         let mut tx = pool.begin().await.expect("begin caller transaction");
 
-        let event = append_tx(&mut tx, run_id, company_id, Some(task_id), &test_body(7))
+        let event = append_guarded_tx(&mut tx, run_id, company_id, Some(task_id), &test_body(7))
             .await
             .expect("append inside caller transaction");
         assert_eq!(event.event_seq, 1);

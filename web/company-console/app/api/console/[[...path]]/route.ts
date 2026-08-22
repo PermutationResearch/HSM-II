@@ -65,7 +65,7 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
     if (!body.ok) {
       return Response.json({ error: "request body too large" }, { status: 413 });
     }
-    init.body = body.bytes;
+    init.body = new Uint8Array(body.bytes).buffer;
   }
   const res = await fetch(dest, init);
   const out = sanitizeProxyResponseHeaders(res.headers);

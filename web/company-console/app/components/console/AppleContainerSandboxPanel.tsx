@@ -27,6 +27,7 @@ function useSandboxes() {
     queryFn: async () => {
       const response = await fetch("/api/apple-container-sandboxes", { cache: "no-store" });
       if (!response.ok) throw new Error(`apple container sandboxes ${response.status}`);
+      // SAFETY: the sandbox route is versioned with the panel's SandboxPayload contract.
       return response.json() as Promise<SandboxPayload>;
     },
     refetchInterval: 5_000,

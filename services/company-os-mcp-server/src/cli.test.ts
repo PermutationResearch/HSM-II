@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { ApprovalRequiredError, CompanyOsMcpClient } from "./client.js";
 import { executeCli, parseCliArgs } from "./cli.js";
 
 const packageMetadata = JSON.parse(
@@ -11,15 +12,191 @@ const packageMetadata = JSON.parse(
 ) as { name: string; version: string };
 const packageReference = `${packageMetadata.name}@${packageMetadata.version}`;
 
+function mockFetch(responseBody: unknown) {
+  const requests: Array<{ url: string; method: string; body?: unknown }> = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    requests.push({
+      url: input.toString(),
+      method: init?.method ?? "GET",
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    });
+    return new Response(JSON.stringify(responseBody), {
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  return { fetchImpl, requests };
+}
+
+test("CLI parser maps operator verbs to bounded canonical commands", () => {
+  assert.deepEqual(parseCliArgs(["utilities"]), { kind: "utilities" });
+  assert.deepEqual(parseCliArgs(["ps", "--company-id", "company-1", "--limit", "10"]), {
+    kind: "ps",
+    companyId: "company-1",
+    limit: 10,
+    taskId: undefined,
+    status: undefined,
+    offset: undefined,
+  });
+  assert.deepEqual(parseCliArgs(["diff", "run-1", "frame-a", "frame-b"]), {
+    kind: "diff",
+    companyId: undefined,
+    runId: "run-1",
+    fromFrameId: "frame-a",
+    toFrameId: "frame-b",
+  });
+  assert.deepEqual(parseCliArgs(["preview", "run-1", "frame-a", "--operation", "fork"]), {
+    kind: "preview",
+    companyId: undefined,
+    runId: "run-1",
+    frameId: "frame-a",
+    operation: "fork",
+  });
+  assert.deepEqual(parseCliArgs(["rewind", "run-1", "frame-a"]), {
+    kind: "frame_operation",
+    companyId: undefined,
+    runId: "run-1",
+    frameId: "frame-a",
+    operation: "rewind",
+  });
+  assert.deepEqual(parseCliArgs(["replay", "run-1", "frame-a", "--company-id", "company-1"]), {
+    kind: "frame_operation",
+    companyId: "company-1",
+    runId: "run-1",
+    frameId: "frame-a",
+    operation: "replay",
+  });
+  assert.deepEqual(parseCliArgs(["steer", "run-1", "--text", "use the fallback", "--confirm"]), {
+    kind: "steer",
+    companyId: undefined,
+    runId: "run-1",
+    text: "use the fallback",
+    confirm: true,
+  });
+});
+
+test("CLI parser validates bounded successor branch input and confirmation is explicit", () => {
+  const command = parseCliArgs([
+    "prepare-fork",
+    "run-1",
+    "frame-1",
+    "--source-checkpoint-id",
+    "checkpoint-1",
+    "--branches",
+    JSON.stringify([
+      { label: "primary", workspace_slug: "workspace-primary", budget_scope: "fork/primary" },
+      { label: "alternate", workspace_slug: "workspace-alternate", budget_scope: "fork/alternate" },
+    ]),
+  ]);
+  assert.equal(command.kind, "prepare_fork");
+  if (command.kind === "prepare_fork") {
+    assert.equal(command.confirm, false);
+    assert.equal(command.branches.length, 2);
+  }
+  assert.throws(
+    () => parseCliArgs(["preview", "run-1", "frame-1", "--operation", "execute"]),
+    /--operation must be rewind, fork, or replay/,
+  );
+});
+
+test("CLI executes the canonical run-story route without reshaping its payload", async () => {
+  const { fetchImpl, requests } = mockFetch({
+    schema: "hsm.company_os.run_story.v1",
+    terminality: { status: "succeeded" },
+    legal_actions: [],
+  });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
+  const value = await executeCli(parseCliArgs(["what", "run-1"]), client);
+  assert.deepEqual(value, {
+    schema: "hsm.company_os.run_story.v1",
+    terminality: { status: "succeeded" },
+    legal_actions: [],
+  });
+  assert.equal(requests[0].method, "GET");
+  assert.equal(
+    requests[0].url,
+    "http://company.test/api/company/companies/company-1/agent-runs/run-1/story",
+  );
+});
+
+test("CLI mutation commands reuse the existing strict confirmation gate", async () => {
+  const { fetchImpl, requests } = mockFetch({ schema: "hsm.company_os.run_fork_gate_selection.v1" });
+  const client = new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl });
+  const command = parseCliArgs([
+    "select-winner",
+    "fork-1",
+    "branch-1",
+    "--rationale",
+    "stronger evidence",
+  ]);
+  await assert.rejects(() => executeCli(command, client), /Approval confirmation required/);
+  assert.equal(requests.length, 0);
+  assert.equal(command.kind, "select_winner");
+  if (command.kind !== "select_winner") throw new Error("parser returned an unexpected command");
+  await executeCli({ ...command, confirm: true }, client);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, "POST");
+  assert.deepEqual(requests[0].body, { winner_branch_id: "branch-1", rationale: "stronger evidence" });
+});
+
+test("CLI rewind/replay aliases stay read-only and steer delegates to the governed route", async () => {
+  const { fetchImpl, requests } = mockFetch({ schema: "hsm.company_os.operator_alias.v1" });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    fetchImpl,
+  });
+
+  await executeCli(parseCliArgs(["rewind", "run-1", "frame-a"]), client);
+  await executeCli(parseCliArgs(["replay", "run-1", "frame-a"]), client);
+  const steer = parseCliArgs(["steer", "run-1", "--text", "use the approved fallback"]);
+  await assert.rejects(() => executeCli(steer, client), ApprovalRequiredError);
+  if (steer.kind !== "steer") throw new Error("parser returned an unexpected command");
+  await executeCli({ ...steer, confirm: true }, client);
+
+  assert.deepEqual(
+    requests.map((request) => ({ method: request.method, url: request.url, body: request.body })),
+    [
+      {
+        method: "GET",
+        url: "http://company.test/api/company/companies/company-1/agent-runs/run-1/workflow-frames/frame-a/operations/preview?operation=rewind",
+        body: undefined,
+      },
+      {
+        method: "GET",
+        url: "http://company.test/api/company/companies/company-1/agent-runs/run-1/workflow-frames/frame-a/operations/preview?operation=replay",
+        body: undefined,
+      },
+      {
+        method: "POST",
+        url: "http://company.test/api/company/companies/company-1/runs/run-1/steer",
+        body: { text: "use the approved fallback" },
+      },
+    ],
+  );
+});
+
 test("connect codex compiles a project-scoped, secret-free integration", async () => {
   const projectDir = mkdtempSync(join(tmpdir(), "companyos-connect-codex-"));
   mkdirSync(join(projectDir, ".codex"));
   writeFileSync(join(projectDir, ".codex", "config.toml"), "[features]\nhooks = true\n", "utf8");
 
   const authHome = join(projectDir, "company-os-auth");
-  const result = await executeCli(parseCliArgs([
-    "connect", "codex", "--project-dir", projectDir, "--install-dir", authHome, "--no-start",
-  ]));
+  const command = parseCliArgs([
+    "connect",
+    "codex",
+    "--project-dir",
+    projectDir,
+    "--install-dir",
+    authHome,
+    "--no-start",
+  ]);
+  const result = await executeCli(command);
   assert.deepEqual(result, {
     host: "codex",
     manifest: join(projectDir, "companyos.integration.json"),
@@ -66,7 +243,7 @@ test("connect claude merges Company OS into the project MCP config", async () =>
   assert.doesNotMatch(JSON.stringify(config), /(?:TOKEN|SECRET|PASSWORD)/i);
 });
 
-test("connect defaults to companion bootstrap and accepts config-only mode", () => {
+test("connect defaults to companion bootstrap and accepts an explicit config-only mode", () => {
   assert.deepEqual(parseCliArgs(["connect", "codex", "--install-dir", "/tmp/company-os"]), {
     kind: "connect",
     host: "codex",
@@ -79,6 +256,7 @@ test("connect defaults to companion bootstrap and accepts config-only mode", () 
   });
   const explicitlyOpened = parseCliArgs(["connect", "codex", "--open"]);
   assert.equal(explicitlyOpened.kind === "connect" && explicitlyOpened.openBrowser, true);
+  assert.equal(parseCliArgs(["connect", "claude", "--no-start"]).kind, "connect");
   const noStart = parseCliArgs(["connect", "claude", "--no-start"]);
   assert.equal(noStart.kind === "connect" && noStart.start, false);
 });

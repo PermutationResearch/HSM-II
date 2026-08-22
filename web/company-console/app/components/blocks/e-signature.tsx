@@ -79,7 +79,7 @@ function getSignatureGuideSize({
   containerWidth: number
   containerHeight: number
   aspectRatio: number
-}): { width: number; height: number } {
+}) {
   const maxWidth = Math.max(containerWidth - SIGNATURE_PAD_PADDING * 2, 1)
   const maxHeight = Math.max(containerHeight - SIGNATURE_PAD_PADDING * 2, 1)
 

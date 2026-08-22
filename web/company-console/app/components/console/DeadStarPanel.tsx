@@ -29,6 +29,9 @@ import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { Textarea } from "@/app/components/ui/textarea";
 import { cn } from "@/app/lib/utils";
+import { readKnownValue } from "@/app/lib/known-value";
+import { isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonObject, JsonValue } from "@/app/lib/json-value";
 
 type Contributor = {
   id: string;
@@ -36,7 +39,7 @@ type Contributor = {
   role: string | null;
   departed_at: string | null;
   judgment_corpus: string;
-  beneficiary_meta: Record<string, unknown>;
+  beneficiary_meta: JsonObject;
   royalty_rate_bps: number;
   royalty_rate_pct: number;
   status: "active" | "paused" | "retired";
@@ -53,12 +56,119 @@ type LedgerEvent = {
   verdict: string | null;
   amount_usd: string;
   settlement_status: "pending" | "settled" | "cancelled";
-  settlement_meta: Record<string, unknown>;
+  settlement_meta: JsonObject;
   created_at: string;
   settled_at: string | null;
 };
 
+type ContributorsResponse = { contributors: Contributor[]; total: number };
+type LedgerResponse = {
+  events: LedgerEvent[];
+  total_events: number;
+  totals_usd: { pending: string; settled: string };
+};
+
 // ── Hooks ─────────────────────────────────────────────────────────────────────
+
+function readJsonValue(response: Response): Promise<JsonValue | null> {
+  return response.json().catch(() => null);
+}
+
+function responseObject(value: JsonValue | null): JsonObject {
+  return isRecordValue(value) ? value : {};
+}
+
+function finiteNumber(value: JsonValue | undefined, fallback: number): number {
+  return isNumberValue(value) && Number.isFinite(value) ? value : fallback;
+}
+
+function optionalString(value: JsonValue | undefined): string | null {
+  return value === null || isStringValue(value) ? value : null;
+}
+
+function contributorStatus(value: JsonValue | undefined): Contributor["status"] {
+  if (value === "paused") return "paused";
+  if (value === "retired") return "retired";
+  return "active";
+}
+
+function eventKind(value: JsonValue | undefined): LedgerEvent["event_kind"] {
+  if (value === "reference") return "reference";
+  if (value === "manual") return "manual";
+  return "review";
+}
+
+function settlementStatus(value: JsonValue | undefined): LedgerEvent["settlement_status"] {
+  if (value === "settled") return "settled";
+  if (value === "cancelled") return "cancelled";
+  return "pending";
+}
+
+function parseContributor(value: JsonValue): Contributor {
+  if (!isRecordValue(value) || !isStringValue(value.id) || !isStringValue(value.contributor_name)) {
+    throw new Error("dead-star contributor response was malformed");
+  }
+  const royaltyRateBps = finiteNumber(value.royalty_rate_bps, 0);
+  return {
+    id: value.id,
+    contributor_name: value.contributor_name,
+    role: optionalString(value.role),
+    departed_at: optionalString(value.departed_at),
+    judgment_corpus: isStringValue(value.judgment_corpus) ? value.judgment_corpus : "",
+    beneficiary_meta: isRecordValue(value.beneficiary_meta) ? value.beneficiary_meta : {},
+    royalty_rate_bps: royaltyRateBps,
+    royalty_rate_pct: finiteNumber(value.royalty_rate_pct, royaltyRateBps / 100),
+    status: contributorStatus(value.status),
+    created_at: isStringValue(value.created_at) ? value.created_at : "",
+    updated_at: isStringValue(value.updated_at) ? value.updated_at : "",
+  };
+}
+
+function parseLedgerEvent(value: JsonValue): LedgerEvent {
+  if (
+    !isRecordValue(value) ||
+    !isStringValue(value.id) ||
+    !isStringValue(value.contributor_id) ||
+    !isStringValue(value.contributor_name) ||
+    !isStringValue(value.amount_usd)
+  ) {
+    throw new Error("dead-star ledger response was malformed");
+  }
+  return {
+    id: value.id,
+    contributor_id: value.contributor_id,
+    contributor_name: value.contributor_name,
+    task_id: optionalString(value.task_id),
+    event_kind: eventKind(value.event_kind),
+    verdict: optionalString(value.verdict),
+    amount_usd: value.amount_usd,
+    settlement_status: settlementStatus(value.settlement_status),
+    settlement_meta: isRecordValue(value.settlement_meta) ? value.settlement_meta : {},
+    created_at: isStringValue(value.created_at) ? value.created_at : "",
+    settled_at: optionalString(value.settled_at),
+  };
+}
+
+function parseContributorsResponse(value: JsonValue | null): ContributorsResponse {
+  const body = responseObject(value);
+  if (!Array.isArray(body.contributors)) throw new Error("dead-star contributors response was malformed");
+  const contributors = body.contributors.map(parseContributor);
+  return { contributors, total: finiteNumber(body.total, contributors.length) };
+}
+
+function parseLedgerResponse(value: JsonValue | null): LedgerResponse {
+  const body = responseObject(value);
+  if (!Array.isArray(body.events)) throw new Error("dead-star ledger response was malformed");
+  const totals = isRecordValue(body.totals_usd) ? body.totals_usd : {};
+  return {
+    events: body.events.map(parseLedgerEvent),
+    total_events: finiteNumber(body.total_events, body.events.length),
+    totals_usd: {
+      pending: isStringValue(totals.pending) ? totals.pending : "0",
+      settled: isStringValue(totals.settled) ? totals.settled : "0",
+    },
+  };
+}
 
 function useContributors(apiBase: string, companyId: string | null) {
   return useQuery({
@@ -68,8 +178,7 @@ function useContributors(apiBase: string, companyId: string | null) {
         `${apiBase}/api/company/companies/${companyId}/dead-star/contributors`,
       );
       if (!r.ok) throw new Error(`contributors ${r.status}`);
-      const body = (await r.json()) as { contributors: Contributor[]; total: number };
-      return body;
+      return parseContributorsResponse(await readJsonValue(r));
     },
     enabled: !!companyId,
   });
@@ -83,11 +192,7 @@ function useLedger(apiBase: string, companyId: string | null) {
         `${apiBase}/api/company/companies/${companyId}/dead-star/royalty-ledger`,
       );
       if (!r.ok) throw new Error(`ledger ${r.status}`);
-      return (await r.json()) as {
-        events: LedgerEvent[];
-        total_events: number;
-        totals_usd: { pending: string; settled: string };
-      };
+      return parseLedgerResponse(await readJsonValue(r));
     },
     enabled: !!companyId,
   });
@@ -101,7 +206,7 @@ function useCreateContributor(apiBase: string, companyId: string | null) {
       role?: string;
       judgment_corpus?: string;
       royalty_rate_bps?: number;
-      beneficiary_meta?: Record<string, unknown>;
+      beneficiary_meta?: JsonObject;
     }) => {
       const r = await fetch(
         `${apiBase}/api/company/companies/${companyId}/dead-star/contributors`,
@@ -111,8 +216,8 @@ function useCreateContributor(apiBase: string, companyId: string | null) {
           body: JSON.stringify(body),
         },
       );
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error((j as { error?: string }).error ?? `${r.status}`);
+      const j = responseObject(await readJsonValue(r));
+      if (!r.ok) throw new Error(isStringValue(j.error) ? j.error : `${r.status}`);
       return j;
     },
     onSuccess: () => {
@@ -124,15 +229,15 @@ function useCreateContributor(apiBase: string, companyId: string | null) {
 function useSettleEvent(apiBase: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async ({ eventId, meta }: { eventId: string; meta?: Record<string, unknown> }) => {
+    mutationFn: async ({ eventId, meta }: { eventId: string; meta?: JsonObject }) => {
       const r = await fetch(`${apiBase}/api/company/dead-star/royalty-events/${eventId}/settle`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ settlement_meta: meta ?? {} }),
       });
       if (!r.ok) {
-        const j = await r.json().catch(() => ({}));
-        throw new Error((j as { error?: string }).error ?? `${r.status}`);
+        const j = responseObject(await readJsonValue(r));
+        throw new Error(isStringValue(j.error) ? j.error : `${r.status}`);
       }
     },
     onSuccess: () => {
@@ -158,7 +263,7 @@ function fmtUsd(s: string): string {
 
 function VerdictBadge({ verdict }: { verdict: string | null }) {
   if (!verdict) return null;
-  const cfg: Record<string, { label: string; cls: string }> = {
+  const cfg = {
     approve: { label: "Approve", cls: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20" },
     approve_with_notes: {
       label: "Approve w/ notes",
@@ -169,8 +274,8 @@ function VerdictBadge({ verdict }: { verdict: string | null }) {
       cls: "bg-amber-500/10 text-amber-400 border-amber-500/20",
     },
     veto: { label: "Veto", cls: "bg-red-500/10 text-red-400 border-red-500/20" },
-  };
-  const c = cfg[verdict] ?? { label: verdict, cls: "bg-gray-500/10 text-gray-400 border-gray-500/20" };
+  } satisfies Record<string, { label: string; cls: string }>;
+  const c = readKnownValue(cfg, verdict) ?? { label: verdict, cls: "bg-gray-500/10 text-gray-400 border-gray-500/20" };
   return (
     <Badge variant="secondary" className={cn("text-[10px] border", c.cls)}>
       {c.label}
@@ -191,7 +296,7 @@ function NewContributorForm({
     role?: string;
     judgment_corpus?: string;
     royalty_rate_bps?: number;
-    beneficiary_meta?: Record<string, unknown>;
+    beneficiary_meta?: JsonObject;
   }) => void;
   pending: boolean;
 }) {
@@ -206,10 +311,11 @@ function NewContributorForm({
   const submit = () => {
     if (!name.trim()) return;
     const bps = Math.round(Math.max(0, Math.min(100, Number(ratePct))) * 100);
-    let beneficiary_meta: Record<string, unknown> | undefined;
+    let beneficiary_meta: JsonObject | undefined;
     if (beneficiary.trim()) {
       try {
-        beneficiary_meta = JSON.parse(beneficiary);
+        const parsed: JsonValue = JSON.parse(beneficiary);
+        beneficiary_meta = isRecordValue(parsed) ? parsed : { raw: beneficiary };
       } catch {
         beneficiary_meta = { raw: beneficiary };
       }

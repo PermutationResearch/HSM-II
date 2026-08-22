@@ -148,9 +148,7 @@ pub(crate) async fn enqueue_approved_recovery_tx(
         // without this the operator's approval sits in the outbox for up to a
         // full tick after they granted it. Queued until this transaction
         // commits, so a rolled-back approval wakes nobody.
-        if let Err(error) =
-            super::work_wake::wake_in_tx(tx, super::work_wake::REPLANNER).await
-        {
+        if let Err(error) = super::work_wake::wake_in_tx(tx, super::work_wake::REPLANNER).await {
             tracing::warn!(
                 target: "hsm_replanner",
                 %proposal_id,

@@ -112,6 +112,22 @@ pub fn build_error_taxonomy(steps: &[TraceStep], outcome: &str) -> Value {
     })
 }
 
+/// Return the durable failure-class identity used by the terminal failure
+/// ledger. The worker supplies the ledger's class when it is already present;
+/// this fallback keeps standalone trace writers fail-closed and searchable.
+pub fn failure_class_for_trace(steps: &[TraceStep], outcome: &str) -> Option<String> {
+    if outcome == "success" || outcome == "settlement_pending" {
+        return None;
+    }
+    let taxonomy = build_error_taxonomy(steps, outcome);
+    taxonomy
+        .get("categories")
+        .and_then(Value::as_array)
+        .and_then(|categories| categories.iter().find_map(Value::as_str))
+        .map(str::to_string)
+        .or_else(|| Some("worker_error".to_string()))
+}
+
 fn classify_failure_text(text: &str, tool: &str) -> String {
     if text.contains("missing script")
         || text.contains("npm err!")
@@ -491,12 +507,102 @@ async fn insert_proposal_tx(
         skill_body_excerpt,
     );
 
+    let self_improvement_link = if from_failure && outcome != "success" {
+        let failure_id: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT failure.id
+               FROM agent_run_traces trace
+               JOIN run_failure_events failure
+                 ON failure.company_id=trace.company_id
+                AND failure.run_id=trace.run_id
+                AND failure.failure_class=trace.failure_class
+                AND failure.source='run_terminal'
+               WHERE trace.company_id=$1 AND trace.id=$2
+                 AND trace.run_id IS NOT NULL
+                 AND trace.failure_class IS NOT NULL
+               ORDER BY failure.created_at,failure.id LIMIT 1
+               FOR SHARE OF trace"#,
+        )
+        .bind(company_id)
+        .bind(trace_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let failure_id = failure_id.ok_or_else(|| {
+            sqlx::Error::Protocol(
+                "failed trace lacks an exact terminal failure event with the same class".into(),
+            )
+        })?;
+
+        let existing: Option<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(
+            r#"SELECT id,failure_event_id,trace_id
+               FROM self_improvement_proposals
+               WHERE company_id=$1
+                 AND (trace_id=$2 OR (failure_event_id=$3 AND status NOT IN ('rejected','rolled_back')))
+               ORDER BY (trace_id=$2) DESC,created_at,id LIMIT 1
+               FOR UPDATE"#,
+        )
+        .bind(company_id)
+        .bind(trace_id)
+        .bind(failure_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let proposal_id = if let Some((proposal_id, linked_failure, linked_trace)) = existing {
+            if linked_failure != failure_id
+                || linked_trace.is_some_and(|linked_trace| linked_trace != trace_id)
+            {
+                return Err(sqlx::Error::Protocol(
+                    "existing self-improvement proposal conflicts with exact trace/failure link"
+                        .into(),
+                ));
+            }
+            sqlx::query(
+                r#"UPDATE self_improvement_proposals
+                   SET trace_id=$3,updated_at=now()
+                   WHERE company_id=$1 AND id=$2
+                     AND failure_event_id=$4
+                     AND (trace_id IS NULL OR trace_id=$3)"#,
+            )
+            .bind(company_id)
+            .bind(proposal_id)
+            .bind(trace_id)
+            .bind(failure_id)
+            .execute(&mut **tx)
+            .await?;
+            proposal_id
+        } else {
+            sqlx::query_scalar(
+                r#"INSERT INTO self_improvement_proposals
+                   (company_id,failure_event_id,trace_id,proposal_type,target_surface,
+                    patch_kind,proposed_patch,rationale,auto_apply_eligible)
+                   VALUES ($1,$2,$3,'instruction_patch','skill_markdown','trace2skill_reflex',
+                           $4,$5,true)
+                   RETURNING id"#,
+            )
+            .bind(company_id)
+            .bind(failure_id)
+            .bind(trace_id)
+            .bind(sqlx::types::Json(json!({
+                "rule": body,
+                "skill_slug": slug,
+                "trace_id": trace_id,
+                "failure_event_id": failure_id,
+            })))
+            .bind(format!(
+                "Trace-derived Reflex proposal for terminal failure {failure_id} from trace {trace_id}"
+            ))
+            .fetch_one(&mut **tx)
+            .await?
+        };
+        Some((failure_id, proposal_id))
+    } else {
+        None
+    };
+
     let promotion_id: Option<Uuid> = sqlx::query_scalar(
         r#"INSERT INTO trace_skill_promotions
            (company_id, trace_id, proposed_skill_slug, proposed_name, proposed_description,
             proposed_body, proposed_by, source_outcome, error_taxonomy,
-            skill_snapshot_slug, skill_snapshot_body_hash)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            skill_snapshot_slug, skill_snapshot_body_hash, self_improvement_proposal_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
            ON CONFLICT DO NOTHING
            RETURNING id"#,
     )
@@ -515,17 +621,56 @@ async fn insert_proposal_tx(
     .bind(sqlx::types::Json(taxonomy))
     .bind(skill_snapshot.map(|s| s.slug.as_str()))
     .bind(skill_snapshot.map(|s| s.body_hash.as_str()))
+    .bind(self_improvement_link.map(|(_, proposal_id)| proposal_id))
     .fetch_optional(&mut **tx)
     .await?;
 
-    let Some(id) = promotion_id else {
-        return Ok("existing");
+    let (id, disposition) = if let Some(id) = promotion_id {
+        (id, "created")
+    } else {
+        let existing: (Uuid, Option<Uuid>) = sqlx::query_as(
+            r#"SELECT id,self_improvement_proposal_id
+               FROM trace_skill_promotions
+               WHERE company_id=$1 AND trace_id=$2
+                 AND proposed_by IN ('trace2skill_auto','trace2skill_reflex')
+               FOR UPDATE"#,
+        )
+        .bind(company_id)
+        .bind(trace_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if let Some((_, proposal_id)) = self_improvement_link {
+            if existing.1.is_some_and(|linked| linked != proposal_id) {
+                return Err(sqlx::Error::Protocol(
+                    "trace promotion conflicts with authoritative self-improvement proposal".into(),
+                ));
+            }
+            sqlx::query(
+                r#"UPDATE trace_skill_promotions
+                   SET self_improvement_proposal_id=$3,updated_at=now()
+                   WHERE company_id=$1 AND id=$2
+                     AND (self_improvement_proposal_id IS NULL OR self_improvement_proposal_id=$3)"#,
+            )
+            .bind(company_id)
+            .bind(existing.0)
+            .bind(proposal_id)
+            .execute(&mut **tx)
+            .await?;
+        }
+        (existing.0, "existing")
     };
 
     sqlx::query(
         r#"INSERT INTO governance_events
-           (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, $2, 'trace_skill_proposed', 'trace_skill_promotion', $3, $4, $5)"#,
+           (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           SELECT $1, $2, 'trace_skill_proposed', 'trace_skill_promotion', $3, $4, $5, 'system'
+           WHERE NOT EXISTS (
+               SELECT 1 FROM governance_events_stored
+               WHERE company_id=$1 AND action='trace_skill_proposed'
+                 AND subject_type='trace_skill_promotion' AND subject_id=$3
+                 AND payload->>'trace_id'=$6::text
+                 AND payload->>'self_improvement_proposal_id' IS NOT DISTINCT FROM $7::text
+           )"#,
     )
     .bind(company_id)
     .bind(if from_failure {
@@ -543,12 +688,16 @@ async fn insert_proposal_tx(
         "activation": "none",
         "auto": true,
         "reflex": from_failure,
+        "failure_event_id": self_improvement_link.map(|(failure_id, _)| failure_id),
+        "self_improvement_proposal_id": self_improvement_link.map(|(_, proposal_id)| proposal_id),
     })))
     .bind(if from_failure { "medium" } else { "info" })
+    .bind(trace_id)
+    .bind(self_improvement_link.map(|(_, proposal_id)| proposal_id))
     .execute(&mut **tx)
     .await?;
 
-    Ok("created")
+    Ok(disposition)
 }
 
 #[cfg(test)]

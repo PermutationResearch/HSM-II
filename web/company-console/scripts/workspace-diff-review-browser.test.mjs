@@ -54,6 +54,172 @@ const artifact = {
   }],
 };
 
+const manifest = {
+  schema: "company-os.diff-manifest/v1",
+  patch_digest: "a".repeat(64),
+  manifest_digest: "8".repeat(64),
+  files: [{
+    id: "file:example",
+    old_path: "app/example.ts",
+    new_path: "app/example.ts",
+    display_path: "app/example.ts",
+    status: "modified",
+    binary: false,
+    sensitive: false,
+    sensitive_reasons: [],
+    hunk_ids: ["hunk:example"],
+  }],
+  hunks: [{
+    id: "hunk:example",
+    file_id: "file:example",
+    old_start: 1,
+    old_count: 1,
+    new_start: 1,
+    new_count: 1,
+    header: "",
+    physical_start_line: 4,
+    physical_end_line: 6,
+    additions: 1,
+    deletions: 1,
+    context_rows: 0,
+  }],
+  changed_rows: 2,
+  untrusted_patch_data: true,
+};
+
+const reviewMapPacket = {
+  review_map_id: "88888888-8888-4888-8888-888888888888",
+  projection_id: "99999999-9999-4999-8999-999999999999",
+  patch_digest: artifact.patch_digest,
+  manifest_digest: manifest.manifest_digest,
+  map_digest: "7".repeat(64),
+  manifest,
+  review_map: {
+    schema: "company-os.review-map/v1",
+    projection_id: "99999999-9999-4999-8999-999999999999",
+    review_artifact_id: IDS.artifact,
+    patch_digest: artifact.patch_digest,
+    manifest_digest: manifest.manifest_digest,
+    summary: "The state transition changes the published workspace contract.",
+    change_type: "behavioral",
+    blast_radius: "workspace",
+    focuses: [{
+      id: "focus:state",
+      title: "Published state transition",
+      logical_flow: "draft → reviewed",
+      explanation: "Confirm the transition is intentional and evidence-backed.",
+      reviewer_questions: ["What proves the reviewed state is ready?"],
+      risk: "high",
+      risk_reasons: ["Changes externally visible state"],
+      tags: ["state"],
+      hunk_refs: ["hunk:example"],
+      evidence: [{ id: "evidence:missing", kind: "test", basis: "missing", summary: "No transition test was linked." }],
+    }],
+    coverage: { covered_hunks: ["hunk:example"], uncovered_hunks: [], uncovered_files: [] },
+    evidence_basis_counts: { observed: 0, inferred: 0, missing: 1 },
+    authority: "intelligence_only",
+  },
+  progress: [],
+  created_at: "2026-08-03T00:00:00Z",
+  proof_fresh: true,
+  usable_for_decision_support: true,
+  authority: "intelligence_only",
+  full_diff_authoritative: true,
+};
+
+const readinessPacket = {
+  readiness_snapshot_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  review_map_id: reviewMapPacket.review_map_id,
+  projection_id: reviewMapPacket.projection_id,
+  patch_digest: artifact.patch_digest,
+  manifest_digest: manifest.manifest_digest,
+  evidence_digest: "6".repeat(64),
+  rules_digest: "5".repeat(64),
+  evidence: [],
+  rule_requirements: [],
+  rule_results: [],
+  readiness: {
+    schema: "company-os.review-readiness/v1",
+    artifact_proof: "fresh",
+    high_risk_focuses_reviewed: false,
+    unreviewed_high_risk_focuses: ["focus:state"],
+    unresolved_blocking_findings: [],
+    rule_requirements_satisfied: true,
+    unsatisfied_rules: [],
+    acceptance_criteria: { state: "missing", passed: 0, failed: 0, pending: 0, skipped: 0, stale: 0, missing: 1 },
+    tests_and_gates: { state: "skipped", passed: 0, failed: 0, pending: 0, skipped: 1, stale: 0, missing: 0 },
+    traces: { state: "passed", passed: 1, failed: 0, pending: 0, skipped: 0, stale: 0, missing: 0 },
+    independent_verification: "missing",
+    rollback_evidence: "missing",
+    sensitive_paths: [],
+    external_delivery: { state: "missing", passed: 0, failed: 0, pending: 0, skipped: 0, stale: 0, missing: 0 },
+    unresolved_evidence_refs: [],
+    blocking_reasons: ["acceptance_criteria_missing", "independent_verification_not_passed", "tests_or_gates_skipped"],
+    no_known_blockers: false,
+    scalar_confidence: null,
+    authority: "intelligence_only",
+    approval_authority: false,
+    task_mutation_authority: false,
+    full_diff_authoritative: true,
+  },
+  created_at: "2026-08-03T00:00:01Z",
+  proof_fresh: true,
+  authority: "intelligence_only",
+  approval_authority: false,
+  task_mutation_authority: false,
+  full_diff_authoritative: true,
+};
+
+const compiledReadingPacket = {
+  reading_diff_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  projection_id: reviewMapPacket.projection_id,
+  patch_digest: artifact.patch_digest,
+  manifest_digest: manifest.manifest_digest,
+  policy_digest: "4".repeat(64),
+  compiler_protocol_version: "company-os.reading-diff-compiler/v1",
+  plan_digest: "3".repeat(64),
+  outcome_digest: "2".repeat(64),
+  status: "compiled",
+  plan: { operations: [] },
+  outcome: {
+    outcome: "reading",
+    projection: {
+      schema: "company-os.reading-diff/v1",
+      patch_digest: artifact.patch_digest,
+      manifest_digest: manifest.manifest_digest,
+      summary: "The published state transition is the substantive change.",
+      output: "READING DIFF — NON-APPLICABLE\n@@ state transition @@\n… 1 source row omitted …\n+export const state = \"reviewed\";\n",
+      coordinate_map: [
+        { output_line: 1, original_start_line: null, original_end_line: null, kind: "banner", file_id: null, hunk_id: null },
+        { output_line: 3, original_start_line: 4, original_end_line: 4, kind: "omission_marker", file_id: "file:example", hunk_id: "hunk:example" },
+      ],
+      retention: { original_changed_rows: 2, retained_changed_rows: 1, original_files: 1, represented_files: 1, original_hunks: 1, represented_hunks: 1, retained_changed_ratio: 0.5 },
+      non_applicable: true,
+      full_diff_authoritative: true,
+      sensitive_compression_used: false,
+      compiler_refusals: [],
+    },
+  },
+  refusal: null,
+  latency_ms: 241,
+  output_tokens: 64,
+  gateway_receipt: { ledger: "llm_gateway_events", provider_finished: true, provider_cached: false },
+  created_at: "2026-08-03T00:00:02Z",
+  proof_fresh: true,
+  authority: "intelligence_only",
+  full_diff_authoritative: true,
+  approval_authority: false,
+  task_mutation_authority: false,
+};
+
+const fallbackReadingPacket = {
+  ...compiledReadingPacket,
+  status: "refused",
+  plan: null,
+  outcome: { outcome: "full_diff_fallback", patch_digest: artifact.patch_digest, refusal: "Model plan referenced an invented hunk.", reading_rendered: false, full_diff_authoritative: true },
+  refusal: "Model plan referenced an invented hunk.",
+};
+
 test("browser smoke: governed review loads proof, refuses unsupported selection, and retries one idempotent annotation", {
   skip: !baseUrl || !chromeExecutable,
   timeout: 60_000,
@@ -64,7 +230,9 @@ test("browser smoke: governed review loads proof, refuses unsupported selection,
   const logs = [];
   const externalRequests = [];
   const annotationBodies = [];
+  const focusProgressBodies = [];
   let serverAnnotations = [];
+  let readingPacket = compiledReadingPacket;
   const origin = new URL(baseUrl).origin;
 
   page.on("console", (message) => {
@@ -78,9 +246,36 @@ test("browser smoke: governed review loads proof, refuses unsupported selection,
   await page.route((url) => url.pathname === "/api/company/companies", async (route) => {
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ companies: [] }) });
   });
+  await page.route((url) => url.pathname === "/api/company/health", async (route) => {
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "ok" }) });
+  });
   await page.route((url) => url.pathname.includes(`/review-artifacts/${IDS.artifact}`), async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname.endsWith("/intelligence/readiness") && route.request().method() === "GET") {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(readinessPacket) });
+      return;
+    }
+    if (pathname.endsWith("/intelligence/reading-diff") && route.request().method() === "GET") {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(readingPacket) });
+      return;
+    }
+    if (pathname.endsWith("/intelligence/review-map") && route.request().method() === "GET") {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(reviewMapPacket) });
+      return;
+    }
+    if (pathname.includes("/intelligence/review-map/focuses/") && route.request().method() === "PATCH") {
+      const body = route.request().postDataJSON();
+      focusProgressBodies.push(body);
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+        progress: { focus_id: "focus:state", status: body.status, status_reason: body.status_reason, reviewed_by: "reviewer", reviewed_at: body.status === "reviewed" ? "2026-08-03T00:01:00Z" : null, updated_at: "2026-08-03T00:01:00Z" },
+        authority: "intelligence_only",
+        approval_authority: false,
+        task_mutation_authority: false,
+      }) });
+      return;
+    }
     if (route.request().method() === "GET") {
-      if (new URL(route.request().url()).pathname.endsWith("/annotations")) {
+      if (pathname.endsWith("/annotations")) {
         await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ annotations: serverAnnotations, authority: "annotation_only" }) });
       } else {
         await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ artifact }) });
@@ -126,6 +321,36 @@ test("browser smoke: governed review loads proof, refuses unsupported selection,
     await collapseNavigation.focus();
     await page.keyboard.press("Enter");
     await page.getByLabel("Workspace navigation collapsed").waitFor({ timeout: 5_000 });
+    await page.getByRole("heading", { name: "Review Map" }).waitFor({ timeout: 5_000 });
+    await page.getByRole("heading", { name: "Decision readiness" }).waitFor({ timeout: 5_000 });
+    assert.ok(await page.getByText("acceptance criteria missing").count());
+    assert.ok(await page.getByText(/Scalar confidence: intentionally absent/).count());
+    assert.ok(await page.getByText("The state transition changes the published workspace contract.").count());
+    await page.getByRole("button", { name: "Reading Diff · advisory" }).click();
+    await page.getByRole("heading", { name: "Reading Diff" }).waitFor({ timeout: 5_000 });
+    assert.ok(await page.getByText("1/2 changed rows retained").count());
+    assert.ok(await page.getByText("Compiler-rendered inert text. It cannot be applied as a patch.").count());
+    assert.ok(await page.getByText(/Gateway receipt: llm_gateway_events/).count());
+    await page.getByRole("button", { name: /Reading line 3 → source 4/ }).click();
+    await page.getByText(/Opened authoritative source at physical diff line/).waitFor({ timeout: 5_000 });
+    assert.ok(await page.getByText(/app\/example\.ts/).count());
+    readingPacket = fallbackReadingPacket;
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Reading Diff · advisory" }).click();
+    await page.getByRole("heading", { name: "Reading Diff unavailable—safe fallback active" }).waitFor({ timeout: 5_000 });
+    assert.ok(await page.getByText("No partial model output was rendered.").count());
+    await page.getByRole("button", { name: "Open Full Diff" }).click();
+    readingPacket = compiledReadingPacket;
+    await page.getByRole("button", { name: "Overview" }).click();
+    await page.getByRole("button", { name: "Start review" }).focus();
+    await page.keyboard.press("Enter");
+    await page.getByText(/in progress/).waitFor({ timeout: 5_000 });
+    await page.getByRole("button", { name: "Mark reviewed" }).click();
+    await page.getByText(/1\/1 reviewed/).waitFor({ timeout: 5_000 });
+    assert.deepEqual(focusProgressBodies.map((body) => body.status), ["in_progress", "reviewed"]);
+    await page.getByRole("button", { name: "Inspect exact hunks" }).click();
+    await page.getByText("Task-focused exact projection").waitFor({ timeout: 5_000 });
+    await page.getByRole("button", { name: "Full Diff · authoritative" }).click();
     assert.ok(await page.getByText("Select a contiguous additions-side line range").count());
     assert.equal(await page.getByLabel("Review annotation comment").isDisabled(), true);
 
@@ -164,6 +389,7 @@ test("browser smoke: governed review loads proof, refuses unsupported selection,
       "approval/reject must re-enter governance correlated to the reviewed artifact task",
     );
 
+    await page.getByRole("button", { name: "Full Diff · authoritative" }).click();
     await page.getByRole("tab", { name: "Split" }).click();
     assert.ok(await page.getByLabel("Split broker patch preview").count());
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);

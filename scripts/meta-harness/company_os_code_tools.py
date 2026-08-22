@@ -1,6 +1,6 @@
 """
 HTTP bridge for Smol-style CodeAgent turns — calls the same Rust tool registry as
-native_hermes via POST …/rlm-tools/tools/call (no ReAct JSON loop).
+hsm_native_worker via POST …/rlm-tools/tools/call (no ReAct JSON loop).
 
 Uses sync httpx so exec() / smolagents never nest asyncio.run() on a shared AsyncClient.
 """

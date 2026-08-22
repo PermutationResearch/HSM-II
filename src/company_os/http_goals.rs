@@ -113,7 +113,7 @@ async fn sync_paperclip_goals_post(
         super::work_package_governance::SCOPE_CONNECTORS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -128,15 +128,17 @@ async fn sync_paperclip_goals_post(
                 Json(json!({ "error": e.to_string() })),
             )
         })?;
-    let _ = sqlx::query(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, 'sync', 'paperclip_goals_synced', 'company', $2, $3, 'info')"#,
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "paperclip_goals_synced",
+        "company",
+        &company_id.to_string(),
+        report.clone(),
+        &governance,
     )
-    .bind(company_id)
-    .bind(company_id.to_string())
-    .bind(SqlxJson(report.clone()))
-    .execute(&mut *tx)
-    .await;
+    .await?;
 
     tx.commit().await.map_err(|error| {
         (
@@ -222,7 +224,7 @@ async fn create_goal(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -267,6 +269,21 @@ async fn create_goal(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "goal_created",
+        "goal",
+        &row.id.to_string(),
+        json!({
+            "title": &row.title,
+            "parent_goal_id": row.parent_goal_id,
+            "status": &row.status,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -401,7 +418,7 @@ async fn patch_goal(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -511,6 +528,27 @@ async fn patch_goal(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "goal_updated",
+        "goal",
+        &row.id.to_string(),
+        json!({
+            "title": &row.title,
+            "parent_goal_id": row.parent_goal_id,
+            "status": &row.status,
+            "requested_title": body.title.as_deref(),
+            "requested_description": body.description.as_deref(),
+            "requested_status": body.status.as_deref(),
+            "requested_parent_goal_id": &body.parent_goal_id,
+            "requested_sort_order": body.sort_order,
+        }),
+        &governance,
+    )
+    .await?;
 
     tx.commit().await.map_err(|error| {
         (

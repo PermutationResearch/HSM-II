@@ -291,6 +291,25 @@ async fn route_agents() {
 }
 
 #[tokio::test]
+async fn route_extension_registry() {
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/extensions",
+    )
+    .await;
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/extensions/acme.salesforce",
+    )
+    .await;
+    assert_route_exists(
+        "POST",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/extensions/acme.salesforce/negotiate",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn route_memory_artifacts() {
     assert_route_exists(
         "GET",
@@ -453,6 +472,15 @@ async fn route_blob_artifacts_list() {
     assert_route_exists(
         "GET",
         "/api/company/companies/00000000-0000-0000-0000-000000000001/blob-artifacts",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_blob_artifact_content_readback() {
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/blob-artifacts/00000000-0000-0000-0000-000000000002/content",
     )
     .await;
 }

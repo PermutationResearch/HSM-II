@@ -42,11 +42,6 @@ FORBIDDEN='(std::fs::read\(|std::fs::read_to_string\(|[^_a-z]fs::read\(|[^_a-z]f
 # reason. Adding an entry requires justifying why the path is broker-private
 # or why the debt is tracked elsewhere.
 ALLOW=(
-  # vcs_broker review hashing reads workspace files after a symlink_metadata
-  # check — a check-then-open TOCTOU on agent-writable content. Known debt,
-  # tracked in hsm-vcs-broker-hardening-followups-mdo; new sites must not
-  # copy it.
-  "VCS broker review file"
   # workspace_clone's diff enumerator pins identity INLINE: after File::open
   # it re-reads metadata from the open descriptor and refuses on any dev/ino
   # mismatch with the symlink_metadata pre-check ("content changed during

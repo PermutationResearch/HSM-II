@@ -112,7 +112,10 @@ export function GoalGovernancePanel(props: Props) {
                   }),
                 });
                 const j = await r.json();
-                if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                if (!r.ok) {
+                  // SAFETY: this goals mutation returns the Company OS error envelope on non-2xx responses; only its optional string error is read here.
+                  throw new Error((j as { error?: string }).error ?? r.statusText);
+                }
                 setCoNewGoalTitle("");
                 setCoNewGoalParent("");
                 await loadCompanyOs();
@@ -169,7 +172,10 @@ export function GoalGovernancePanel(props: Props) {
                   }),
                 });
                 const j = await r.json();
-                if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                if (!r.ok) {
+                  // SAFETY: this goals mutation returns the Company OS error envelope on non-2xx responses; only its optional string error is read here.
+                  throw new Error((j as { error?: string }).error ?? r.statusText);
+                }
                 await loadCompanyOs();
               } catch (e) {
                 coErrSetter(e instanceof Error ? e.message : String(e));
@@ -243,7 +249,10 @@ export function GoalGovernancePanel(props: Props) {
                               }),
                             });
                             const j = await r.json();
-                            if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                            if (!r.ok) {
+                              // SAFETY: this goals mutation returns the Company OS error envelope on non-2xx responses; only its optional string error is read here.
+                              throw new Error((j as { error?: string }).error ?? r.statusText);
+                            }
                             setCoEditGoal(null);
                             await loadCompanyOs();
                           } catch (e) {
@@ -284,4 +293,3 @@ export function GoalGovernancePanel(props: Props) {
     </>
   );
 }
-

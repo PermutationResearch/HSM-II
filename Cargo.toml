@@ -144,6 +144,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # Authentication
 argon2 = "0.5"
 jsonwebtoken = "9"
+openssl = "0.10"
+webauthn-rs = { version = "=0.5.1", default-features = false, features = ["danger-allow-state-serialisation"] }
 
 # Discord bot
 serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "rustls_backend", "model"], optional = true }
@@ -222,14 +224,17 @@ required-features = ["legacy-roodb"]
 [[bin]]
 name = "batch_experiment"
 path = "src/bin/batch_experiment.rs"
+test = false
 
 [[bin]]
 name = "economics_backfill"
 path = "src/bin/economics_backfill.rs"
+test = false
 
 [[bin]]
 name = "investigate"
 path = "src/bin/investigate.rs"
+test = false
 
 [[bin]]
 name = "personal_agent"
@@ -239,129 +244,226 @@ required-features = ["ollama-provider", "tui-surfaces"]
 [[bin]]
 name = "tui_codex_demo"
 path = "src/bin/tui_codex_demo.rs"
+test = false
 required-features = ["tui-surfaces"]
 
 [[bin]]
 name = "teamd"
 path = "src/bin/teamd.rs"
-
+test = false
 
 [[bin]]
 name = "integration_test"
 path = "src/bin/integration_test.rs"
+test = false
 required-features = ["email-imap", "ollama-provider", "telegram-gateway"]
 
 [[bin]]
 name = "deep_test"
 path = "src/bin/deep_test.rs"
+test = false
 
 [[bin]]
 name = "hsm-api"
 path = "src/bin/hsm_api.rs"
+test = false
 
 [[bin]]
 name = "hsm-bench"
 path = "src/bin/hsm_bench.rs"
+test = false
 
 [[bin]]
 name = "hsm-eval"
 path = "src/bin/hsm_eval.rs"
+test = false
 
 [[bin]]
 name = "hsm-autoreason"
 path = "src/bin/hsm_autoreason.rs"
+test = false
 
 [[bin]]
 name = "hsm-council-demo"
 path = "src/bin/hsm_council_demo.rs"
+test = false
 
 [[bin]]
 name = "hsm-business-pack"
 path = "src/bin/hsm_business_pack.rs"
+test = false
 
 [[bin]]
 name = "hsm_inbox_draft"
 path = "src/bin/hsm_inbox_draft.rs"
+test = false
 required-features = ["email-imap"]
 
 [[bin]]
 name = "hsm_console"
 path = "src/bin/hsm_console.rs"
+test = false
 
 [[bin]]
 name = "hsm_gepa"
 path = "src/bin/hsm_gepa.rs"
+test = false
 required-features = ["legacy-roodb", "ollama-provider"]
 
 [[bin]]
 name = "conductord"
 path = "src/bin/conductord.rs"
+test = false
 required-features = ["ollama-provider"]
 
 [[bin]]
 name = "hsm_outer_loop"
 path = "src/bin/hsm_outer_loop.rs"
+test = false
 
 [[bin]]
 name = "hsm_meta_harness"
 path = "src/bin/hsm_meta_harness.rs"
+test = false
 
 [[bin]]
 name = "hsm_cc_orchestrate"
 path = "src/bin/hsm_cc_orchestrate.rs"
+test = false
 
 [[bin]]
 name = "hsm_trace2skill"
 path = "src/bin/hsm_trace2skill.rs"
+test = false
 
 [[bin]]
 name = "hsm_a2a_adapter"
 path = "src/bin/hsm_a2a_adapter.rs"
+test = false
 
 [[bin]]
 name = "hsm_daemon"
 path = "src/bin/hsm_daemon.rs"
+test = false
 
 [[bin]]
 name = "hsm-transcript-indexer"
 path = "src/bin/hsm_transcript_indexer.rs"
+test = false
 
 [[bin]]
 name = "hsm_golden"
 path = "src/bin/hsm_golden.rs"
+test = false
 required-features = ["lbug"]
 
 [[bin]]
 name = "hsm_archviz"
 path = "src/bin/hsm_archviz.rs"
+test = false
 
 [[bin]]
 name = "hsm_skills"
 path = "src/bin/hsm_skills.rs"
+test = false
 
 [[bin]]
 name = "hsm_diagnostic"
 path = "src/bin/hsm_diagnostic.rs"
+test = false
 
 [[bin]]
 name = "hsm-longmemeval"
 path = "src/bin/hsm_longmemeval.rs"
+test = false
 
 [[bin]]
 name = "hsm-native-eval"
 path = "src/bin/hsm_native_eval.rs"
+test = false
 
 [[bin]]
 name = "hsm-longmemeval-agent-chat"
 path = "src/bin/hsm_longmemeval_agent_chat.rs"
+test = false
 
 [[bin]]
 name = "hsm-hil-eval"
 path = "src/bin/hsm_hil_eval.rs"
+test = false
 
 [[bin]]
 name = "kb_builder"
 path = "src/bin/kb_builder.rs"
+test = false
+
+# Cargo auto-discovers these binary targets. Declare them explicitly so the
+# all-target test gate does not link empty harnesses for command-only entry
+# points. The CI build gate still compiles every binary normally.
+[[bin]]
+name = "agentd"
+path = "src/bin/agentd.rs"
+test = false
+
+[[bin]]
+name = "hsm_company_os_migrate"
+path = "src/bin/hsm_company_os_migrate.rs"
+test = false
+
+[[bin]]
+name = "hsm_creds"
+path = "src/bin/hsm_creds.rs"
+test = false
+
+[[bin]]
+name = "hsm_daemon_credential"
+path = "src/bin/hsm_daemon_credential.rs"
+test = false
+
+[[bin]]
+name = "hsm_extension_stdio"
+path = "src/bin/hsm_extension_stdio.rs"
+test = false
+
+[[bin]]
+name = "hsm_full_blend_gate"
+path = "src/bin/hsm_full_blend_gate.rs"
+test = false
+
+[[bin]]
+name = "hsm_hygiene"
+path = "src/bin/hsm_hygiene.rs"
+test = false
+
+[[bin]]
+name = "hsm_vcs_broker"
+path = "src/bin/hsm_vcs_broker.rs"
+test = false
+
+[[bin]]
+name = "hsm_vcs_broker_probe"
+path = "src/bin/hsm_vcs_broker_probe.rs"
+test = false
+
+[[bin]]
+name = "hsm_vcs_broker_supervisor"
+path = "src/bin/hsm_vcs_broker_supervisor.rs"
+test = false
+
+[[bin]]
+name = "ouroboros_gate"
+path = "src/bin/ouroboros_gate.rs"
+test = false
+
+[[bin]]
+name = "runtime_baseline"
+path = "src/bin/runtime_baseline.rs"
+test = false
+
+[[bin]]
+name = "runtime_promotion_compare"
+path = "src/bin/runtime_promotion_compare.rs"
+test = false
 
 # Build-artifact size discipline for a shared near-full disk: full DWARF in
 # dev/test made every rlib and test binary carry variable/type debug data and
@@ -384,3 +486,10 @@ split-debuginfo = "packed"
 [profile.test]
 debug = "line-tables-only"
 split-debuginfo = "packed"
+
+# The root crate's all-target test harness links the full Company OS graph,
+# including Wasmtime/Cranelift. Keep dependency line tables, but omit them from
+# this single oversized harness so local and CI evidence runs fit reliably on
+# constrained builders.
+[profile.test.package.hyper-stigmergy]
+debug = 0

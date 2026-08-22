@@ -9,6 +9,7 @@ import { Input } from "@/app/components/ui/input";
 import { Label } from "@/app/components/ui/label";
 import type { IntegrationDiscoveryDocument } from "@/app/lib/integration-discovery";
 import type { IntegrationImportReceipt } from "@/app/lib/integration-import";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 type Props = {
   companyId: string;
@@ -47,6 +48,7 @@ export function CompanyIntegrationDiscoveryPanel({ companyId }: Props) {
         { cache: "no-store" },
       );
       if (!response.ok) throw new Error(`discovery failed (HTTP ${response.status})`);
+      // SAFETY: the discovery endpoint returns the versioned DiscoveryResponse envelope after the successful status check.
       const body = (await response.json()) as DiscoveryResponse;
       setResults(body.results ?? []);
     } catch (cause) {
@@ -65,15 +67,17 @@ export function CompanyIntegrationDiscoveryPanel({ companyId }: Props) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ providerKey, reviewed: true, companyId, dryRun }),
       });
-      const body = await response.json();
-      const receipts = (body?.result?.receipts ?? []) as IntegrationImportReceipt[];
+      const raw = await response.json();
+      const body = isRecordValue(raw) ? raw : {};
+      const result = isRecordValue(body.result) ? body.result : {};
+      const receipts = Array.isArray(result.receipts) ? result.receipts.filter(isRecordValue) : [];
       if (!response.ok) {
         setImportState({
           providerKey,
           pending: false,
           dryRun,
           receipts,
-          error: typeof body?.error === "string" ? body.error : `import failed (HTTP ${response.status})`,
+          error: isStringValue(body.error) ? body.error : `import failed (HTTP ${response.status})`,
         });
         return;
       }

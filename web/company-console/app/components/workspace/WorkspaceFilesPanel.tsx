@@ -292,7 +292,7 @@ function fromFileSystemItem(item: FileSystemItem): WorkspaceEntry {
 }
 
 function formatBytes(value?: number | null): string {
-  if (typeof value !== "number") return "folder";
+  if (value == null) return "folder";
   if (value < 1024) return `${value} B`;
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
   return `${(value / (1024 * 1024)).toFixed(1)} MB`;
@@ -307,8 +307,10 @@ function fileIcon(entry?: WorkspaceEntry | null, selectedPath?: string) {
 }
 
 async function readJson<T>(res: Response): Promise<T> {
+  // SAFETY: this generic helper is the single workspace-file JSON boundary; callers provide the endpoint-owned response type after HTTP success.
   const body = (await res.json().catch(() => ({}))) as T;
   if (!res.ok) {
+    // SAFETY: workspace-file failures use the shared optional string error envelope.
     const maybe = body as { error?: string };
     throw new Error(maybe.error || `${res.status} ${res.statusText}`);
   }

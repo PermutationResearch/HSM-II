@@ -933,7 +933,7 @@ mod tests {
         ledger.create_bead(&test_params("bead-1"));
         let jsonl = ledger.export_jsonl();
         assert!(jsonl.contains("bead-1"));
-        let parsed: Bead = serde_json::from_str(&jsonl.lines().next().unwrap()).unwrap();
+        let parsed: Bead = serde_json::from_str(jsonl.lines().next().unwrap()).unwrap();
         assert_eq!(parsed.id, "bead-1");
     }
 

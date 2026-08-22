@@ -35,6 +35,17 @@ pub struct ToolRegistry {
     harness_context: Option<crate::harness::HarnessRunEnvelope>,
     /// When set, firewall denials append `tool_denied` rows here
     audit_trail: Option<crate::personal::task_trail::TaskTrail>,
+    /// When enabled, mutating Company OS tools require a boundary-verified
+    /// principal carrying the tool's delegated scope.  Legacy/internal
+    /// registries leave this off for compatibility; authenticated HTTP turns
+    /// enable it from the company policy snapshot.
+    principal_scope_enforcement: bool,
+    /// Optional governed store for oversized model-visible tool results. This
+    /// is configured only by an already-admitted Company OS worker; ordinary
+    /// personal/interactive registries leave it unset.
+    spill_store: Option<Arc<dyn hsm_agent_transport::SpillStore>>,
+    spill_session_id: Option<String>,
+    spill_preview_bytes: usize,
     /// Named bundles (metadata; tools must already be registered).
     bundles: HashMap<String, ToolBundle>,
     /// Mutable authority and observability state shared by canonical batch children.
@@ -223,6 +234,193 @@ fn runtime_tool_effect_from_annotation(effect: Option<&str>) -> RuntimeToolEffec
         Some("notification") => RuntimeToolEffect::Notification,
         _ => RuntimeToolEffect::UnclassifiedMutation,
     }
+}
+
+/// Return the Company OS governance scope required for a mutating tool.
+///
+/// This intentionally stays a closed, reviewable mapping at the registry
+/// boundary. Read-only tools do not require a delegated scope; unknown
+/// mutating `company_*` tools fall back to the coarse tools scope until they
+/// receive an explicit classification.
+const PRINCIPAL_SCOPE_TOOLS: &str = "company_os:tools";
+
+fn required_principal_scope_for_tool(tool_name: &str, params: &Value) -> Option<&'static str> {
+    let effect = runtime_tool_effect_from_annotation(
+        super::ToolAnnotations::for_tool(tool_name, params)
+            .effect
+            .as_deref(),
+    );
+    if !effect.is_mutating() {
+        return None;
+    }
+
+    let name = tool_name.to_ascii_lowercase();
+    let tasks = matches!(
+        name.as_str(),
+        "company_create_task"
+            | "company_delegate_subagent"
+            | "company_update_task"
+            | "company_task_requires_human"
+            | "company_run_feedback_append"
+            | "company_promote_feedback_to_task"
+            | "company_agent_mail_send"
+            | "company_agent_mail_ack"
+            | "agent_channel"
+    );
+    if tasks {
+        return Some("company_os:tasks");
+    }
+
+    let memory = matches!(
+        name.as_str(),
+        "company_memory_append" | "company_memory_ingest_file" | "company_memory_ingest_web"
+    );
+    if memory {
+        return Some("company_os:memory");
+    }
+
+    if name == "company_scenario_run" {
+        return Some("company_os:scenario");
+    }
+
+    if matches!(name.as_str(), "company_integration_import") {
+        return Some("company_os:connectors");
+    }
+
+    if matches!(
+        name.as_str(),
+        "company_validation_claim"
+            | "company_validation_heartbeat"
+            | "company_validation_complete"
+            | "company_validation_fail"
+    ) {
+        return Some("company_os:validation");
+    }
+
+    // The tools scope is the explicit coarse grant for catalog calls, batch
+    // dispatch, and future Company OS mutations that have not yet acquired a
+    // narrower category. It is never applied to read-only tools.
+    name.starts_with("company_")
+        .then_some(PRINCIPAL_SCOPE_TOOLS)
+}
+
+/// Return the narrow scopes needed by every child of the native company batch
+/// tool. The batch tool invokes its children directly (rather than re-entering
+/// this registry), so the outer dispatch must inspect the child list before
+/// allowing any side effect to begin. Malformed/empty batches retain the
+/// explicit coarse tools grant and are left to the tool's normal validator for
+/// the detailed shape error.
+fn batch_child_principal_scopes(params: &Value) -> Vec<&'static str> {
+    let Some(calls) = params.get("calls").and_then(Value::as_array) else {
+        return vec![PRINCIPAL_SCOPE_TOOLS];
+    };
+    if calls.is_empty() {
+        return vec![PRINCIPAL_SCOPE_TOOLS];
+    }
+
+    let empty_params = Value::Object(Default::default());
+    let mut scopes = Vec::new();
+    for child in calls {
+        let Some(tool_name) = child
+            .get("tool")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            scopes.push(PRINCIPAL_SCOPE_TOOLS);
+            continue;
+        };
+        let child_params = child.get("params").unwrap_or(&empty_params);
+        if let Some(scope) = required_principal_scope_for_tool(tool_name, child_params) {
+            scopes.push(scope);
+        }
+    }
+    if scopes.is_empty() {
+        scopes.push(PRINCIPAL_SCOPE_TOOLS);
+    }
+    scopes.sort_unstable();
+    scopes.dedup();
+    scopes
+}
+
+/// Return a dispatch denial for a verified principal that lacks the exact
+/// scope needed by a mutating Company OS tool. `company_os:tools` remains an
+/// explicit umbrella grant; otherwise a batch requires every narrower scope
+/// represented by its children.
+fn principal_scope_denial(
+    tool_name: &str,
+    params: &Value,
+    principal: Option<&crate::harness::PrincipalRef>,
+) -> Option<String> {
+    let normalized = tool_name.to_ascii_lowercase();
+    if normalized == "company_tools_batch" {
+        let required = batch_child_principal_scopes(params);
+        let missing = match principal {
+            None => required.clone(),
+            Some(principal)
+                if principal
+                    .scopes
+                    .iter()
+                    .any(|scope| scope == PRINCIPAL_SCOPE_TOOLS) =>
+            {
+                return None;
+            }
+            Some(principal) => required
+                .iter()
+                .copied()
+                .filter(|scope| !principal.scopes.iter().any(|owned| owned == scope))
+                .collect(),
+        };
+        if missing.is_empty() {
+            return None;
+        }
+        let required_text = required.join(", ");
+        let missing_text = missing.join(", ");
+        return Some(match principal {
+            None => format!(
+                "principal scope denied: tool `{tool_name}` requires child scope(s) `{required_text}` or the explicit `{PRINCIPAL_SCOPE_TOOLS}` umbrella, but no verified principal was attached"
+            ),
+            Some(principal) => format!(
+                "principal scope denied: principal `{}` lacks batch child scope(s) `{missing_text}` for tool `{tool_name}` (required `{required_text}` or the explicit `{PRINCIPAL_SCOPE_TOOLS}` umbrella){}",
+                crate::harness::redact_secrets(&principal.principal),
+                principal
+                    .on_behalf_of
+                    .as_deref()
+                    .map(|grantor| format!(
+                        " (on_behalf_of {})",
+                        crate::harness::redact_secrets(grantor)
+                    ))
+                    .unwrap_or_default()
+            ),
+        });
+    }
+
+    let required_scope = required_principal_scope_for_tool(tool_name, params)?;
+    match principal {
+        None => Some(format!(
+            "principal scope denied: tool `{tool_name}` requires `{required_scope}` but no verified principal was attached"
+        )),
+        Some(principal) if !principal.scopes.iter().any(|scope| scope == required_scope) => {
+            Some(format!(
+                "principal scope denied: principal `{}` lacks `{required_scope}` for tool `{tool_name}`{}",
+                crate::harness::redact_secrets(&principal.principal),
+                principal
+                    .on_behalf_of
+                    .as_deref()
+                    .map(|grantor| format!(
+                        " (on_behalf_of {})",
+                        crate::harness::redact_secrets(grantor)
+                    ))
+                    .unwrap_or_default()
+            ))
+        }
+        Some(_) => None,
+    }
+}
+
+#[cfg(test)]
+fn required_principal_scope(tool_name: &str, params: &Value) -> Option<&'static str> {
+    required_principal_scope_for_tool(tool_name, params)
 }
 
 fn build_deontic_engine() -> crate::harness::deontic_policies::DeonticEngine {
@@ -936,7 +1134,7 @@ async fn resolve_scoped_git_remote(
         _ => {
             return Err(format!(
                 "SEB denied: {tool_name} remote is missing or ambiguous"
-            ))
+            ));
         }
     };
     if remote.starts_with('-') || remote.chars().any(char::is_control) {
@@ -1189,7 +1387,7 @@ fn registry_filesystem_targets(
                 _ => {
                     return Err(format!(
                         "SEB denied: tool '{tool_name}' requires filesystem target 'files'"
-                    ))
+                    ));
                 }
             };
             let mut targets = Vec::with_capacity(files.len() + 1);
@@ -1303,7 +1501,7 @@ fn validate_structured_output(schema: &Value, data: &Value, path: &str) -> Resul
             unsupported => {
                 return Err(format!(
                     "{path} uses unsupported schema type `{unsupported}`"
-                ))
+                ));
             }
         };
         if !type_matches {
@@ -1368,6 +1566,10 @@ impl ToolRegistry {
             gate: HarnessPolicyGate::new(permissions),
             harness_context: None,
             audit_trail: None,
+            principal_scope_enforcement: false,
+            spill_store: None,
+            spill_session_id: None,
+            spill_preview_bytes: 12 * 1024,
             bundles: HashMap::new(),
             shared: Arc::new(SharedToolRegistryState::new(hmac_secret)),
             #[cfg(test)]
@@ -1392,6 +1594,10 @@ impl ToolRegistry {
             gate: self.gate.clone(),
             harness_context: self.harness_context.clone(),
             audit_trail: self.audit_trail.clone(),
+            principal_scope_enforcement: self.principal_scope_enforcement,
+            spill_store: self.spill_store.clone(),
+            spill_session_id: self.spill_session_id.clone(),
+            spill_preview_bytes: self.spill_preview_bytes,
             bundles: self.bundles.clone(),
             shared: self.shared.clone(),
             #[cfg(test)]
@@ -1435,6 +1641,32 @@ impl ToolRegistry {
     /// Share the same [`TaskTrail`] as [`crate::personal::EnhancedPersonalAgent`] for unified JSONL audit.
     pub fn set_audit_trail(&mut self, trail: Option<crate::personal::task_trail::TaskTrail>) {
         self.audit_trail = trail;
+    }
+
+    /// Enable/disable the turn-local Company OS principal scope preflight.
+    /// This is a policy snapshot, not an authority grant: the principal and
+    /// its scopes still come only from a verified harness envelope or task
+    /// scope.
+    pub fn set_principal_scope_enforcement(&mut self, enabled: bool) {
+        self.principal_scope_enforcement = enabled;
+    }
+
+    pub fn principal_scope_enforcement(&self) -> bool {
+        self.principal_scope_enforcement
+    }
+
+    /// Install the server-owned oversized-result sink for one admitted native
+    /// worker session. The store is deliberately trait-shaped so ToolRegistry
+    /// does not acquire database or object-store authority of its own.
+    pub fn set_governed_spill_store(
+        &mut self,
+        store: Arc<dyn hsm_agent_transport::SpillStore>,
+        session_id: impl Into<String>,
+        preview_bytes: usize,
+    ) {
+        self.spill_store = Some(store);
+        self.spill_session_id = Some(session_id.into());
+        self.spill_preview_bytes = preview_bytes.clamp(256, 256 * 1024);
     }
 
     /// Initialize task state for context-aware sandbox decisions (LedgerAgent).
@@ -2106,6 +2338,16 @@ impl ToolRegistry {
         let telemetry_parameters = redacted_tool_parameters(&call.name, &call.parameters);
         let tool_name = call.name.clone();
         let call_id = call.call_id.clone();
+        // Carry the already-verified principal through the same task-local
+        // boundary as company/task scope.  This keeps attribution intact for
+        // every company tool (including retries and batch children) without
+        // putting credentials in tool parameters or process-global state.
+        let principal = call
+            .harness_run
+            .clone()
+            .or_else(|| self.harness_context.clone())
+            .and_then(|envelope| envelope.principal)
+            .or_else(super::company_os_tools::scope_principal);
         let _activity_lease = RuntimeActivityLease::acquire();
         crate::runtime_control::mark_tool_activity(&tool_name, &call_id, "start");
         crate::runtime_control::publish_completion(
@@ -2117,7 +2359,17 @@ impl ToolRegistry {
             ),
         );
 
-        let result = self.execute_inner(call).await;
+        let result = if let Some(principal) = principal {
+            super::company_os_tools::with_company_tool_principal(
+                Some(principal),
+                self.execute_inner(call),
+            )
+            .await
+        } else {
+            // Preserve a trusted outer turn scope (for example the native
+            // worker adapter) when this individual call has no envelope.
+            self.execute_inner(call).await
+        };
         crate::runtime_control::mark_tool_activity(&tool_name, &call_id, "finish");
         let (telemetry_success, telemetry_message) = result.output.completion_telemetry();
         crate::runtime_control::publish_completion(
@@ -2135,6 +2387,63 @@ impl ToolRegistry {
     fn model_tool_permitted(&self, tool_name: &str) -> bool {
         self.model_tool_profile
             .is_some_and(|profile| profile.permits_model_tool(tool_name))
+    }
+
+    async fn apply_governed_spill(
+        &self,
+        output: &mut ToolOutput,
+        turn: u64,
+        call_id: &str,
+    ) -> Result<(), String> {
+        if !output.success {
+            return Ok(());
+        }
+        let (Some(store), Some(session_id)) =
+            (self.spill_store.as_ref(), self.spill_session_id.as_deref())
+        else {
+            return Ok(());
+        };
+        let spilled = hsm_agent_transport::spill_tool_result(
+            Arc::clone(store),
+            session_id,
+            turn,
+            call_id,
+            &output.result,
+            self.spill_preview_bytes,
+        )
+        .await
+        .map_err(|error| {
+            format!(
+                "governed oversized tool-result spill failed after execution; reconciliation may be required: {error}"
+            )
+        })?;
+        if spilled.locator.is_empty() {
+            return Ok(());
+        }
+        output.result = spilled.model_text();
+        let spill_metadata = json!({
+            "schema": "company_os.agent_tool_result_spill.v1",
+            "locator": spilled.locator,
+            "byte_size": spilled.byte_size,
+            "content_digest": spilled.content_digest,
+            "preview_bytes": self.spill_preview_bytes,
+        });
+        match output.metadata.take() {
+            Some(Value::Object(mut object)) => {
+                object.insert("spill".into(), spill_metadata);
+                output.metadata = Some(Value::Object(object));
+            }
+            Some(existing) => {
+                output.metadata = Some(json!({
+                    "tool_metadata": existing,
+                    "spill": spill_metadata,
+                }));
+            }
+            None => {
+                output.metadata = Some(json!({"spill": spill_metadata}));
+            }
+        }
+        Ok(())
     }
 
     async fn execute_inner(&mut self, call: ToolCall) -> ToolCallResult {
@@ -2209,6 +2518,9 @@ impl ToolRegistry {
             .clone()
             .or_else(|| self.harness_context.clone());
         let envelope = env_merged.as_ref();
+        let principal = envelope
+            .and_then(|envelope| envelope.principal.clone())
+            .or_else(super::company_os_tools::scope_principal);
         let harness_correlation_id = envelope
             .and_then(|e| e.run.correlation_id.clone())
             .unwrap_or_default();
@@ -2242,6 +2554,37 @@ impl ToolRegistry {
             };
         }
         crate::harness::record_policy_result(&span, true, None);
+
+        if self.principal_scope_enforcement {
+            if let Some(reason) =
+                principal_scope_denial(&call.name, &call.parameters, principal.as_ref())
+            {
+                crate::harness::record_policy_result(&span, false, Some(&reason));
+                warn!(target: "hsm_tool_firewall", tool = %call.name, %reason, "blocked by principal scope");
+                if let Some(ref trail) = self.audit_trail {
+                    match tokio::time::timeout_at(
+                        deadline,
+                        trail.append_tool_denied(&call.name, &reason),
+                    )
+                    .await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            warn!("task trail append tool_denied failed: {}", error);
+                        }
+                        Err(_) => {
+                            warn!("task trail append tool_denied exceeded whole-call deadline");
+                        }
+                    }
+                }
+                return ToolCallResult {
+                    call,
+                    output: ToolOutput::error(reason),
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    timestamp,
+                };
+            }
+        }
 
         if should_enforce_strict_flow(&call) {
             if let Some(reason) = strict_flow_violation(&call) {
@@ -2296,7 +2639,14 @@ impl ToolRegistry {
             let records = match tokio::time::timeout_at(deadline, scope.load()).await {
                 Ok(Ok(rows)) => rows.into_iter().map(|row| row.record).collect::<Vec<_>>(),
                 Ok(Err(error)) => {
-                    return ToolCallResult { call, output: ToolOutput::error(format!("private tool-cycle recovery load failed; execution did not begin: {error}")), duration_ms: start.elapsed().as_millis() as u64, timestamp };
+                    return ToolCallResult {
+                        call,
+                        output: ToolOutput::error(format!(
+                            "private tool-cycle recovery load failed; execution did not begin: {error}"
+                        )),
+                        duration_ms: start.elapsed().as_millis() as u64,
+                        timestamp,
+                    };
                 }
                 Err(_) => {
                     return ToolCallResult {
@@ -2310,9 +2660,21 @@ impl ToolRegistry {
                 }
             };
             if !records.is_empty() {
-                let plan = match crate::company_os::tool_cycle_resume::plan_resume(scope.key(), &records) {
+                let plan = match crate::company_os::tool_cycle_resume::plan_resume(
+                    scope.key(),
+                    &records,
+                ) {
                     Ok(plan) => plan,
-                    Err(error) => return ToolCallResult { call, output: ToolOutput::error(format!("private tool-cycle journal is corrupt; execution did not begin: {error:?}")), duration_ms: start.elapsed().as_millis() as u64, timestamp },
+                    Err(error) => {
+                        return ToolCallResult {
+                            call,
+                            output: ToolOutput::error(format!(
+                                "private tool-cycle journal is corrupt; execution did not begin: {error:?}"
+                            )),
+                            duration_ms: start.elapsed().as_millis() as u64,
+                            timestamp,
+                        };
+                    }
                 };
                 let decision = plan.calls.iter().find(|decision| match decision {
                     crate::company_os::tool_cycle_resume::CallDecision::ReuseCompletedResult { call_id }
@@ -2334,19 +2696,27 @@ impl ToolRegistry {
                         } if call_id == &call.call_id => Some(output.clone()),
                         _ => None,
                     });
-                    let output = match stored
+                    let mut output = match stored
                         .and_then(|value| serde_json::from_value::<ToolOutput>(value).ok())
                     {
                         Some(output) => output,
-                        None => return ToolCallResult {
-                            call,
-                            output: ToolOutput::error(
-                                "private completed tool result is corrupt; execution did not begin",
-                            ),
-                            duration_ms: start.elapsed().as_millis() as u64,
-                            timestamp,
-                        },
+                        None => {
+                            return ToolCallResult {
+                                call,
+                                output: ToolOutput::error(
+                                    "private completed tool result is corrupt; execution did not begin",
+                                ),
+                                duration_ms: start.elapsed().as_millis() as u64,
+                                timestamp,
+                            };
+                        }
                     };
+                    if let Err(error) = self
+                        .apply_governed_spill(&mut output, scope.key().turn, &call.call_id)
+                        .await
+                    {
+                        output = receipt_failure_after_execution(&output, &error);
+                    }
                     return ToolCallResult {
                         call,
                         output,
@@ -2394,39 +2764,45 @@ impl ToolRegistry {
                     .filter(|value| !value.is_empty())
             });
 
-        let reputation_gate = if crate::company_os::reputation::reputation_tool_gate_enabled() {
-            let query = crate::harness::redact_secrets(&format!(
-                "tool:{} params:{}",
-                call.name, telemetry_parameters
-            ));
-            match tokio::time::timeout_at(
-                deadline,
-                crate::company_os::reputation::query_reputation(&query),
-            )
-            .await
-            {
-                Ok(observation) => Some(observation),
-                Err(_) => {
-                    return ToolCallResult {
-                        call: call.clone(),
-                        output: ToolOutput::error(format!(
-                            "Tool '{}' timed out after {} ms during reputation preflight",
-                            call.name,
+        let reputation_gate = if crate::company_os::reputation_v1::tool_shadow_enabled() {
+            let subject = self.tools.get(&call.name).and_then(|tool| {
+                crate::company_os::reputation_v1::ReputationSubject::tool(
+                    "hsm",
+                    &call.name,
+                    &tool.descriptor().version,
+                )
+            });
+            if let Some(subject) = subject {
+                match tokio::time::timeout_at(
+                    deadline,
+                    crate::company_os::reputation_v1::query(&subject),
+                )
+                .await
+                {
+                    Ok(observation) => Some(observation),
+                    Err(_) => Some(crate::company_os::reputation_v1::unavailable(
+                        subject,
+                        format!(
+                            "reputation preflight exceeded {} ms",
                             effective_timeout.as_millis()
-                        )),
-                        duration_ms: start.elapsed().as_millis() as u64,
-                        timestamp,
-                    };
+                        ),
+                    )),
                 }
+            } else {
+                None
             }
         } else {
             None
         };
 
-        let low_reputation = reputation_gate
-            .as_ref()
-            .map(|obs| obs.low_reputation)
-            .unwrap_or(false);
+        // Reputation remains advisory for read-only calls, but a low or
+        // unavailable tool decision must flow into the existing approval gate
+        // before a consequential effect can execute.  The gate is feature
+        // flagged so operators can roll out the policy without changing the
+        // canonical receipt path.
+        let low_reputation = reputation_gate.as_ref().is_some_and(|decision| {
+            decision.combined_score.is_some_and(|score| score < 0.5) || !decision.available
+        });
         if let Some(reason) =
             apple_container_sandbox_policy(&call.name, runtime_preflight.effect, low_reputation)
         {
@@ -2475,7 +2851,8 @@ impl ToolRegistry {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            let approval_required_by_reputation = low_reputation;
+            let approval_required_by_reputation =
+                crate::company_os::reputation_v1::reputation_tool_gate_enabled() && low_reputation;
             let approval_required_by_descriptor = matches!(
                 runtime_preflight.approval_policy.as_str(),
                 "required" | "always"
@@ -2510,14 +2887,14 @@ impl ToolRegistry {
                 );
                 let reputation_summary = reputation_gate
                     .as_ref()
-                    .filter(|obs| obs.low_reputation)
-                    .map(|obs| {
+                    .map(|decision| {
                         format!(
-                            " reputation_gate=low score={} verdict={}",
-                            obs.score
+                            " reputation_shadow={} score={}",
+                            format!("{:?}", decision.would_route).to_ascii_lowercase(),
+                            decision
+                                .combined_score
                                 .map(|s| format!("{s:.2}"))
-                                .unwrap_or_else(|| "unknown".to_string()),
-                            obs.verdict.as_deref().unwrap_or("unknown")
+                                .unwrap_or_else(|| "unavailable".to_string())
                         )
                     })
                     .unwrap_or_default();
@@ -2749,23 +3126,23 @@ impl ToolRegistry {
                     Ok(Err(error)) => {
                         warn!(target: "hsm.checkpoint", "required save failed: {}", error);
                         return ToolCallResult {
-                                call,
-                                output: ToolOutput::error(format!(
-                                    "required pre-mutation checkpoint failed; execution did not begin: {error}"
-                                )),
-                                duration_ms: start.elapsed().as_millis() as u64,
-                                timestamp,
-                            };
+                            call,
+                            output: ToolOutput::error(format!(
+                                "required pre-mutation checkpoint failed; execution did not begin: {error}"
+                            )),
+                            duration_ms: start.elapsed().as_millis() as u64,
+                            timestamp,
+                        };
                     }
                     Err(_) => {
                         return ToolCallResult {
-                                call,
-                                output: ToolOutput::error(
-                                    "required pre-mutation checkpoint timed out; execution did not begin",
-                                ),
-                                duration_ms: start.elapsed().as_millis() as u64,
-                                timestamp,
-                            };
+                            call,
+                            output: ToolOutput::error(
+                                "required pre-mutation checkpoint timed out; execution did not begin",
+                            ),
+                            duration_ms: start.elapsed().as_millis() as u64,
+                            timestamp,
+                        };
                     }
                 }
             }
@@ -3154,6 +3531,22 @@ impl ToolRegistry {
                 }
             }
 
+            // DeepSeek-Harness-style spill is deliberately downstream of the
+            // private tool-cycle result and public receipt writes. The full
+            // result is therefore durable before the model sees a bounded
+            // preview; a store failure is surfaced as a post-attempt failure
+            // so an already-executed effect remains non-replayable.
+            let turn = private_tool_cycle
+                .as_ref()
+                .map(|scope| scope.key().turn)
+                .unwrap_or_default();
+            if let Err(error) = self
+                .apply_governed_spill(&mut result, turn, &call.call_id)
+                .await
+            {
+                result = receipt_failure_after_execution(&result, &error);
+            }
+
             result
         } else {
             warn!("Tool not found: {}", call.name);
@@ -3203,6 +3596,7 @@ impl ToolRegistry {
         );
         let mut runtime_metadata = runtime_preflight.metadata;
         if let Some(obj) = runtime_metadata.as_object_mut() {
+            obj.insert("reputation_shadow".into(), json!(reputation_gate));
             obj.insert(
                 "canary".into(),
                 json!({
@@ -3558,7 +3952,7 @@ fn strict_flow_violation(call: &ToolCall) -> Option<String> {
             return Some(format!(
                 "strict flow required discover->describe->call for `{}` (missing flow metadata)",
                 call.name
-            ))
+            ));
         }
     };
     let discovered = flow
@@ -3638,6 +4032,46 @@ mod tests {
 
     struct TestTool;
 
+    struct SpillProbeTool;
+
+    #[async_trait::async_trait]
+    impl Tool for SpillProbeTool {
+        fn name(&self) -> &str {
+            "spill_probe"
+        }
+
+        fn description(&self) -> &str {
+            "returns an oversized deterministic result"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            json!({"type":"object"})
+        }
+
+        fn annotations(&self) -> super::super::ToolAnnotations {
+            super::super::ToolAnnotations {
+                safety: Some("safe".into()),
+                effect: Some("read_only".into()),
+                permissions: vec!["filesystem:read".into()],
+                approval: Some("none".into()),
+            }
+        }
+
+        async fn execute(&self, _params: Value) -> ToolOutput {
+            ToolOutput::success("abcdefghijklmnopqrstuvwxyz".repeat(32))
+        }
+    }
+
+    struct PrincipalProbeTool;
+
+    struct PrincipalScopedMutationTool {
+        executions: Arc<AtomicUsize>,
+    }
+
+    struct PrincipalScopedBatchTool {
+        executions: Arc<AtomicUsize>,
+    }
+
     struct FakeCapableProviderRecovery {
         calls: Arc<AtomicUsize>,
     }
@@ -3701,6 +4135,261 @@ mod tests {
             let input = params.get("input").and_then(|v| v.as_str()).unwrap_or("");
             ToolOutput::success(format!("Processed: {}", input))
         }
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for PrincipalProbeTool {
+        fn name(&self) -> &str {
+            "principal_probe"
+        }
+
+        fn description(&self) -> &str {
+            "returns the current task-local principal for attribution tests"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object", "properties": {}})
+        }
+
+        fn annotations(&self) -> super::super::ToolAnnotations {
+            super::super::ToolAnnotations {
+                safety: Some("safe".into()),
+                effect: Some("read_only".into()),
+                permissions: vec!["filesystem:read".into()],
+                approval: Some("none".into()),
+            }
+        }
+
+        async fn execute(&self, _params: Value) -> ToolOutput {
+            let principal = crate::tools::company_os_tools::scope_principal()
+                .map(|principal| principal.principal)
+                .unwrap_or_else(|| "none".into());
+            ToolOutput::success(principal)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for PrincipalScopedMutationTool {
+        fn name(&self) -> &str {
+            "company_memory_append"
+        }
+
+        fn description(&self) -> &str {
+            "test mutating Company OS tool"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+
+        async fn execute(&self, _params: Value) -> ToolOutput {
+            self.executions.fetch_add(1, Ordering::SeqCst);
+            ToolOutput::success("executed")
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for PrincipalScopedBatchTool {
+        fn name(&self) -> &str {
+            "company_tools_batch"
+        }
+
+        fn description(&self) -> &str {
+            "test company batch tool"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+
+        async fn execute(&self, _params: Value) -> ToolOutput {
+            self.executions.fetch_add(1, Ordering::SeqCst);
+            ToolOutput::success("executed")
+        }
+    }
+
+    #[tokio::test]
+    async fn registry_dispatch_carries_envelope_principal_into_company_scope() {
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        registry.register(Arc::new(PrincipalProbeTool));
+        let mut envelope = crate::harness::HarnessRunEnvelope::lead_thread("principal-test");
+        envelope.principal = Some(crate::harness::PrincipalRef::verified(
+            "agent:enveloped",
+            None::<String>,
+            ["company_os:tasks"],
+            Some("operator:owner"),
+        ));
+        registry.set_harness_context(Some(envelope));
+
+        let result = registry
+            .execute(ToolCall {
+                name: "principal_probe".into(),
+                parameters: json!({}),
+                call_id: "principal-probe-call".into(),
+                harness_run: None,
+                idempotency_key: None,
+            })
+            .await;
+
+        assert!(result.output.success, "{:?}", result.output);
+        assert_eq!(result.output.result, "agent:enveloped");
+    }
+
+    #[tokio::test]
+    async fn canonical_registry_spills_oversized_results_after_tool_execution() {
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        registry.register(Arc::new(SpillProbeTool));
+        let spill = Arc::new(hsm_agent_transport::MemorySpillStore::default());
+        registry.set_governed_spill_store(spill.clone(), "native-session", 256);
+        let result = registry
+            .execute(ToolCall {
+                name: "spill_probe".into(),
+                parameters: json!({}),
+                call_id: "spill-call".into(),
+                harness_run: None,
+                idempotency_key: None,
+            })
+            .await;
+        assert!(result.output.success, "{:?}", result.output);
+        assert!(result
+            .output
+            .result
+            .starts_with("abcdefghijklmnopqrstuvwxyz"));
+        let locator = result.output.metadata.as_ref().expect("spill metadata")["spill"]["locator"]
+            .as_str()
+            .expect("spill locator metadata");
+        let expected = "abcdefghijklmnopqrstuvwxyz".repeat(32);
+        assert_eq!(spill.get(locator).as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn principal_scope_mapping_is_narrow_for_known_mutations() {
+        assert_eq!(
+            required_principal_scope("company_create_task", &json!({})),
+            Some("company_os:tasks")
+        );
+        assert_eq!(
+            required_principal_scope("company_memory_append", &json!({})),
+            Some("company_os:memory")
+        );
+        assert_eq!(
+            required_principal_scope("company_scenario_run", &json!({})),
+            Some("company_os:scenario")
+        );
+        assert_eq!(
+            required_principal_scope("company_validation_complete", &json!({})),
+            Some("company_os:validation")
+        );
+        assert_eq!(
+            required_principal_scope("company_list_tasks", &json!({})),
+            None
+        );
+    }
+
+    #[test]
+    fn batch_scope_preflight_tracks_each_mutating_child() {
+        let params = json!({
+            "calls": [
+                {"tool": "company_create_task", "params": {}},
+                {"tool": "company_memory_append", "params": {}}
+            ]
+        });
+        assert_eq!(
+            batch_child_principal_scopes(&params),
+            vec!["company_os:memory", "company_os:tasks"]
+        );
+
+        let delegated_memory = crate::harness::PrincipalRef::verified(
+            "agent:memory",
+            None::<String>,
+            ["company_os:memory"],
+            Some("operator:owner"),
+        );
+        let denial =
+            principal_scope_denial("company_tools_batch", &params, Some(&delegated_memory))
+                .expect("memory-only delegation cannot batch a task child");
+        assert!(denial.contains("company_os:tasks"));
+
+        let delegated_both = crate::harness::PrincipalRef::verified(
+            "agent:both",
+            None::<String>,
+            ["company_os:memory", "company_os:tasks"],
+            Some("operator:owner"),
+        );
+        assert!(
+            principal_scope_denial("company_tools_batch", &params, Some(&delegated_both)).is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn principal_scope_preflight_denies_without_verified_scope() {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        registry.register(Arc::new(PrincipalScopedMutationTool {
+            executions: executions.clone(),
+        }));
+        registry.set_principal_scope_enforcement(true);
+
+        let result = registry
+            .execute(ToolCall {
+                name: "company_memory_append".into(),
+                parameters: json!({}),
+                call_id: "principal-scope-denied".into(),
+                harness_run: None,
+                idempotency_key: None,
+            })
+            .await;
+
+        assert!(!result.output.success);
+        assert!(result
+            .output
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("company_os:memory"));
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn principal_scope_preflight_denies_batch_child_scope_before_execution() {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        registry.register(Arc::new(PrincipalScopedBatchTool {
+            executions: executions.clone(),
+        }));
+        registry.set_principal_scope_enforcement(true);
+        let mut envelope = crate::harness::HarnessRunEnvelope::lead_thread("batch-scope-test");
+        envelope.principal = Some(crate::harness::PrincipalRef::verified(
+            "agent:memory",
+            None::<String>,
+            ["company_os:memory"],
+            Some("operator:owner"),
+        ));
+        registry.set_harness_context(Some(envelope));
+
+        let result = registry
+            .execute(ToolCall {
+                name: "company_tools_batch".into(),
+                parameters: json!({
+                    "calls": [
+                        {"tool": "company_create_task", "params": {}},
+                        {"tool": "company_memory_append", "params": {}}
+                    ]
+                }),
+                call_id: "principal-batch-scope-denied".into(),
+                harness_run: None,
+                idempotency_key: None,
+            })
+            .await;
+
+        assert!(!result.output.success);
+        assert!(result
+            .output
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("company_os:tasks"));
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
     }
 
     struct UnsafeWriteTool;
@@ -4755,7 +5444,7 @@ mod tests {
     async fn company_private_tool_cycle_checkpoint_wraps_real_execution_and_rejects_unbound_calls(
         pool: sqlx::PgPool,
     ) {
-        let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         std::env::set_var(
             "HSM_COMPANY_CREDENTIALS_KEY",
             "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -4906,8 +5595,7 @@ mod tests {
             crate::company_os::tool_cycle_resume::plan_resume(&provider_key, &finished_records)
                 .expect("valid finished provider journal");
         assert!(
-            !finished_plan.retry_provider_request
-                && finished_plan.provider_reconciliation_required,
+            !finished_plan.retry_provider_request && finished_plan.provider_reconciliation_required,
             "legacy finish lacks an encrypted accepted response and must not claim replayable completion"
         );
         assert!(matches!(
@@ -6248,10 +6936,12 @@ mod tests {
         let rows: Vec<Value> = serde_json::from_str(&out.result).expect("batch result JSON");
         assert_eq!(rows.iter().filter(|row| row["ok"] == true).count(), 1);
         assert_eq!(rows.iter().filter(|row| row["ok"] == false).count(), 1);
-        assert!(rows.iter().any(|row| row["result"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("Mutation budget exhausted")));
+        assert!(rows.iter().any(|row| {
+            row["result"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Mutation budget exhausted")
+        }));
     }
 
     #[tokio::test]

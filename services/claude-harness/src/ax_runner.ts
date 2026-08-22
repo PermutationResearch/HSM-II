@@ -32,7 +32,9 @@ import type {
   AxTrainExample,
   AxTurnOutput,
   CompletionEvent,
+  HostModelBinding,
 } from './types.js';
+import { validateHostModelBinding } from './runner.js';
 
 // ── Provider resolution ─────────────────────────────────────────────────────
 
@@ -44,24 +46,36 @@ interface ResolvedAxProvider {
 }
 
 function resolveProvider(
-  override?: Pick<AxRunRequest, 'provider' | 'api_key' | 'model' | 'url'>,
+  override: Pick<AxRunRequest, 'provider' | 'api_key' | 'model' | 'url'>,
+  binding: HostModelBinding,
 ): ResolvedAxProvider {
-  const name =
-    override?.provider?.trim() ||
-    process.env['HSM_AX_PROVIDER']?.trim() ||
-    (process.env['HSM_AGENT_CHAT_PROVIDER'] === 'ollama' ? 'ollama' : 'anthropic');
+  validateHostModelBinding(binding);
+  // Ax owns a direct inference client, not a callback into a live Codex or
+  // Claude host. Refuse host-only identities here instead of aliasing them to
+  // `openai`/`anthropic`, which would route tokens through a different
+  // provider than the host selected.
+  if (binding.source === 'codex_host' || binding.source === 'claude_host') {
+    throw new Error(
+      `Ax direct inference cannot execute host-only binding ${binding.source}; use the host executor surface`,
+    );
+  }
+  const bindingProvider = binding.provider === 'claude'
+    ? 'anthropic'
+    : binding.provider === 'codex'
+      ? 'openai'
+      : binding.provider.trim();
+  const requestedProvider = override?.provider?.trim();
+  if (requestedProvider && requestedProvider !== bindingProvider && requestedProvider !== binding.provider) {
+    throw new Error(`Ax provider ${requestedProvider} contradicts host model binding provider ${binding.provider}`);
+  }
+  const name = bindingProvider;
   const url =
     override?.url?.trim() ||
     process.env['OLLAMA_URL']?.trim() ||
     process.env['HSM_AX_OLLAMA_URL']?.trim() ||
     undefined;
   if (name === 'ollama') {
-    const model =
-      override?.model?.trim() ||
-      process.env['HSM_AX_MODEL']?.trim() ||
-      process.env['HSM_AGENT_CHAT_MODEL']?.trim() ||
-      process.env['OLLAMA_MODEL']?.trim() ||
-      undefined;
+    const model = binding.effective_model.trim();
     let base = (url ?? 'http://127.0.0.1:11434').replace(/\/$/, '');
     if (!base.endsWith('/v1')) {
       base = `${base}/v1`;
@@ -79,8 +93,10 @@ function resolveProvider(
       `Ax provider key missing: set HSM_AX_API_KEY (or ANTHROPIC_API_KEY/OPENAI_API_KEY), or pass api_key in the request body. Provider=${name}.`,
     );
   }
-  const model =
-    override?.model?.trim() || process.env['HSM_AX_MODEL']?.trim() || undefined;
+  const model = binding.effective_model.trim();
+  if (override?.model?.trim() && override.model.trim() !== model) {
+    throw new Error('Ax request model contradicts immutable host model binding');
+  }
   return { name, apiKey, model, url };
 }
 
@@ -110,9 +126,23 @@ function buildDemoTurnProgram() {
 
 // ── Event emission helpers ──────────────────────────────────────────────────
 
-function evt(partial: Partial<CompletionEvent> & { event_type: string; success: boolean; message: string }): CompletionEvent {
+function evt(
+  partial: Partial<CompletionEvent> & { event_type: string; success: boolean; message: string },
+  binding?: HostModelBinding,
+): CompletionEvent {
   return {
     ts_ms: Date.now(),
+    ...(binding
+      ? {
+          host_model_binding: binding,
+          provider: binding.provider,
+          model: binding.effective_model,
+          requested_model: binding.requested_model ?? undefined,
+          effective_model: binding.effective_model,
+          model_source: binding.source,
+          fallback_reason: binding.fallback_reason,
+        }
+      : {}),
     ...partial,
   };
 }
@@ -120,18 +150,29 @@ function evt(partial: Partial<CompletionEvent> & { event_type: string; success: 
 // ── runAxTurn ───────────────────────────────────────────────────────────────
 
 export async function* runAxTurn(req: AxRunRequest): AsyncGenerator<CompletionEvent> {
+  if (!req.host_model_binding) {
+    yield evt({
+      event_type: 'ax_turn_complete',
+      task_key: req.task_id,
+      success: false,
+      message: 'Ax requires an authenticated host_model_binding',
+      harness_state: 'failed',
+    });
+    return;
+  }
+  const binding = req.host_model_binding;
   yield evt({
     event_type: 'ax_turn_start',
     task_key: req.task_id,
     success: true,
     message: `ax turn start (signature: ${DEMO_TURN_SIGNATURE})`,
     harness_state: 'running',
-  });
+  }, binding);
 
   let provider: ResolvedAxProvider;
   let llm: unknown;
   try {
-    provider = resolveProvider(req);
+    provider = resolveProvider(req, binding);
     llm = buildAxAI(provider);
   } catch (err) {
     yield evt({
@@ -140,7 +181,7 @@ export async function* runAxTurn(req: AxRunRequest): AsyncGenerator<CompletionEv
       success: false,
       message: String(err),
       harness_state: 'failed',
-    });
+    }, binding);
     return;
   }
 
@@ -158,7 +199,7 @@ export async function* runAxTurn(req: AxRunRequest): AsyncGenerator<CompletionEv
         confidence: result.confidence,
         ship: result.ship,
       },
-    });
+    }, binding);
     yield evt({
       event_type: 'ax_turn_complete',
       task_key: req.task_id,
@@ -166,7 +207,7 @@ export async function* runAxTurn(req: AxRunRequest): AsyncGenerator<CompletionEv
       message: `ship=${result.ship} confidence=${(result.confidence ?? 0).toFixed(2)}`,
       harness_state: 'completed',
       interaction: { answer: result.answer, confidence: result.confidence, ship: result.ship },
-    });
+    }, binding);
   } catch (err) {
     yield evt({
       event_type: 'ax_turn_complete',
@@ -174,7 +215,7 @@ export async function* runAxTurn(req: AxRunRequest): AsyncGenerator<CompletionEv
       success: false,
       message: String(err),
       harness_state: 'failed',
-    });
+    }, binding);
   }
 }
 
@@ -183,6 +224,17 @@ export async function* runAxTurn(req: AxRunRequest): AsyncGenerator<CompletionEv
 export async function* optimizeAxTurn(
   req: AxOptimizeRequest,
 ): AsyncGenerator<CompletionEvent> {
+  if (!req.host_model_binding) {
+    yield evt({
+      event_type: 'ax_optimize_complete',
+      task_key: req.task_id,
+      success: false,
+      message: 'Ax optimization requires an authenticated host_model_binding',
+      harness_state: 'failed',
+    });
+    return;
+  }
+  const binding = req.host_model_binding;
   if (!Array.isArray(req.trainset) || req.trainset.length === 0) {
     yield evt({
       event_type: 'ax_optimize_complete',
@@ -190,7 +242,7 @@ export async function* optimizeAxTurn(
       success: false,
       message: 'trainset is required and must be non-empty',
       harness_state: 'failed',
-    });
+    }, binding);
     return;
   }
 
@@ -201,12 +253,12 @@ export async function* optimizeAxTurn(
     message: `AxGEPA over ${req.trainset.length} examples, trials=${req.num_trials ?? 8}`,
     harness_state: 'running',
     interaction: { signature: DEMO_TURN_SIGNATURE },
-  });
+  }, binding);
 
   let provider: ResolvedAxProvider;
   let llm: unknown;
   try {
-    provider = resolveProvider(req);
+    provider = resolveProvider(req, binding);
     llm = buildAxAI(provider);
   } catch (err) {
     yield evt({
@@ -215,7 +267,7 @@ export async function* optimizeAxTurn(
       success: false,
       message: String(err),
       harness_state: 'failed',
-    });
+    }, binding);
     return;
   }
 
@@ -265,7 +317,7 @@ export async function* optimizeAxTurn(
         paretoFrontPreview:
           Array.isArray(result?.paretoFront) ? result.paretoFront.slice(0, 5) : null,
       },
-    });
+    }, binding);
   } catch (err) {
     yield evt({
       event_type: 'ax_optimize_complete',
@@ -273,6 +325,6 @@ export async function* optimizeAxTurn(
       success: false,
       message: String(err),
       harness_state: 'failed',
-    });
+    }, binding);
   }
 }

@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
 const SCRIPT = 'scripts/company-os-mutation-auth-inventory.mjs'
+const ADMISSION_PATH = 'src/company_os/http_ops.rs'
 
 function runInventory(cwd = root, args = ['--summary', '--check']) {
   const result = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: 'utf8' })
@@ -82,7 +83,7 @@ test('gate fails closed when tenant authority is allowed to reach a global route
   withFixture(({ fixture, patch }) => {
     // Restores the older, weaker contract in which a delegated wildcard sufficed for a global
     // mutation instead of a separately registered platform principal.
-    patch('src/company_os/http_api.rs', (source) =>
+    patch(ADMISSION_PATH, (source) =>
       source.replace(
         'configured platform authority required for global mutation',
         'wildcard delegation required',
@@ -93,7 +94,7 @@ test('gate fails closed when tenant authority is allowed to reach a global route
 
 test('gate fails closed when the separate platform principal path is removed', () => {
   withFixture(({ fixture, patch }) => {
-    patch('src/company_os/http_api.rs', (source) =>
+    patch(ADMISSION_PATH, (source) =>
       source.replaceAll('verified_platform_principal(headers)', 'platform_actor_stub()'))
     assertGateRejects(fixture, 'verified_platform_principal(headers)')
   })
@@ -103,7 +104,7 @@ test('gate fails closed when required evidence survives only in test code', () =
   withFixture(({ fixture, patch }) => {
     // Deleting the production check while a #[cfg(test)] module still mentions the string used to
     // satisfy the gate, because evidence was matched against raw file contents.
-    patch('src/company_os/http_api.rs', (source) =>
+    patch(ADMISSION_PATH, (source) =>
       `${source.replace(
         'configured platform authority required for global mutation',
         'PLACEHOLDER_DENY_MSG',
@@ -132,7 +133,7 @@ test('gate fails closed when a handler-owned route stops taking the authority lo
   withFixture(({ fixture, patch }) => {
     // A route in HANDLER_OWNED_ADMISSION_ROUTES has no central guard, so losing its own lock
     // silently removes serialization entirely.
-    patch('src/company_os/http_api.rs', (source) =>
+    patch(ADMISSION_PATH, (source) =>
       source.replace(
         '    lock_mutation_authority_tx(\n'
         + '        &mut tx,\n'
@@ -148,15 +149,16 @@ test('gate fails closed when a handler-owned route stops taking the authority lo
 
 test('gate fails closed when the handler-owned registry pattern is too wide', () => {
   withFixture(({ fixture, patch }) => {
-    // `/api/company/improvement-runs/:run_id/decision` is a different handler that never took
-    // over revalidation. A pattern matching it would un-guard it without anyone noticing.
-    patch('src/company_os/http_api.rs', (source) =>
+    // OpenAPI execution is intentionally a guard-release route because its own execution
+    // ledger owns the claim/settlement boundary. Registering it as handler-owned would release
+    // admission before a handler that has not taken over the canonical lock contract.
+    patch(ADMISSION_PATH, (source) =>
       source.replace(
         '    MutationRoutePattern::template("/api/company/companies/*/improvement-runs"),\n',
         '    MutationRoutePattern::template("/api/company/companies/*/improvement-runs"),\n'
-        + '    MutationRoutePattern::template("/api/company/improvement-runs/*/decision"),\n',
+        + '    MutationRoutePattern::template("/api/company/companies/*/openapi/execute"),\n',
       ))
-    assertGateRejects(fixture, 'decide_improvement_run')
+    assertGateRejects(fixture, 'execute_openapi_tool')
   })
 })
 
@@ -179,7 +181,7 @@ test('gate fails closed on a handler-owned pattern that matches no route', () =>
   withFixture(({ fixture, patch }) => {
     // A dead registry entry must not pass silently: counting matched routes in aggregate hides
     // it, because another pattern matching two routes keeps the total looking correct.
-    patch('src/company_os/http_api.rs', (source) =>
+    patch(ADMISSION_PATH, (source) =>
       source.replace(
         'MutationRoutePattern::template("/api/company/companies/*/thread-sessions")',
         'MutationRoutePattern::template("/api/company/companies/*/thread-sesions")',
@@ -216,6 +218,33 @@ test('gate fails closed when a revalidation-equivalent helper stops enforcing de
   })
 })
 
+test('gate fails closed when the trace-promotion guard stops enforcing delegation', () => {
+  withFixture(({ fixture, patch }) => {
+    // Proposal creation and verification release the middleware guard because
+    // `trace_mutation_guard_tx` owns the same identity/scope/delegation checks.
+    // Prove that the newly registered family loses eligibility if its delegated
+    // trace-promotion authority check is weakened.
+    patch('src/company_os/trace_skill_promotion.rs', (source) =>
+      source.replace(
+        'if delegation_enforced_tx(tx, company_id)',
+        'if trace_delegation_was_not_enforced(company_id)',
+      ))
+    assertGateRejects(fixture, 'trace_mutation_guard_tx')
+  })
+})
+
+test('gate fails closed when the executor-credential class stops checking the credential', () => {
+  withFixture(({ fixture, patch }) => {
+    // executor-credential composes agent-principal with a tenant-bound daemon
+    // credential. The credential check is what makes it stronger rather than a
+    // rename of the class it wraps, so removing it must disqualify the class —
+    // otherwise any principal token would authenticate as the executor.
+    patch('src/company_os/bead_outbox.rs', (source) =>
+      source.replaceAll('trusted_executor_for_company(headers, company_id)', 'true'))
+    assertGateRejects(fixture, 'revalidation class executor-credential no longer holds')
+  })
+})
+
 test('gate fails closed when the admin-only class stops checking the owner/admin role', () => {
   withFixture(({ fixture, patch }) => {
     // The admin-only class exists so admission-control and canary routes are not
@@ -237,18 +266,14 @@ test('gate fails closed when the agent-principal class loses its row-locked iden
     // D1 introduced named authority classes so daemons and admins are not forced through
     // the generic delegation triple. A class must be as unforgiving as the triple it
     // replaces: `require_company_agent_principal_tx` qualifies only while it still binds
-    // the presented token to a LIVE agent row under a share lock. That lock now lives in the
-    // SECURITY DEFINER routine because the runtime role cannot take it directly; remove the SQL
-    // proof the inventory actually validates. The identity can then be revoked between the check
-    // and mutation, so the class must stop qualifying and take its routes with it.
-    patch('migrations/20260806170000__claim_principal_lock_definer.sql', (source) => {
-      const routine = source.indexOf(
-        'CREATE OR REPLACE FUNCTION public.company_principal_agent_lock',
-      )
-      assert.ok(routine >= 0, 'company_principal_agent_lock migration must exist')
-      return source.slice(0, routine)
-        + source.slice(routine).replace('FOR SHARE OF token, agent', '')
-    })
+    // the presented token to a LIVE agent row under a share lock. Drop that lock and the
+    // identity can be revoked between the check and the mutation, so the class must stop
+    // qualifying and take its routes with it.
+    patch('src/company_os/work_package_governance.rs', (source) =>
+      source.replace(
+        '"SELECT company_principal_agent_lock($1,$2,$3)"',
+        '"SELECT NULL::uuid"',
+      ))
     assertGateRejects(fixture, 'revalidation class agent-principal no longer holds')
   })
 })
@@ -315,7 +340,7 @@ test('gate fails closed when a route stops releasing the central guard', () => {
     // across the handler. Nothing else in the gate notices — the route keeps its classification and
     // its evidence — so only the lock-lifetime ratchet stands between that and a silent return of
     // the deadlock this whole migration removed.
-    patch('src/company_os/http_api.rs', (source) =>
+    patch(ADMISSION_PATH, (source) =>
       source.replace(
         '    MutationRoutePattern::template("/api/company/companies/*/workspace/document-parse"),\n',
         '',
@@ -342,7 +367,7 @@ test('gate fails closed when a mutating route claims to be non-mutating', () => 
     // A route in NON_MUTATING_ADMISSION_ROUTES loses the central guard with nothing re-taking the
     // authority lock. The only thing making that safe is its no-mutation classification, so a
     // route that writes must never be admitted to that registry.
-    patch('src/company_os/http_api.rs', (source) =>
+    patch(ADMISSION_PATH, (source) =>
       source.replace(
         '    MutationRoutePattern::template("/api/company/companies/*/workspace/colgrep"),\n',
         '    MutationRoutePattern::template("/api/company/companies/*/workspace/colgrep"),\n'
@@ -354,7 +379,7 @@ test('gate fails closed when a mutating route claims to be non-mutating', () => 
 
 test('gate fails closed on a non-mutating pattern that matches no route', () => {
   withFixture(({ fixture, patch }) => {
-    patch('src/company_os/http_api.rs', (source) =>
+    patch(ADMISSION_PATH, (source) =>
       source.replace(
         'MutationRoutePattern::template("/api/company/companies/*/workspace/colgrep")',
         'MutationRoutePattern::template("/api/company/companies/*/workspace/colgrepp")',

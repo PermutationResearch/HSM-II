@@ -97,9 +97,7 @@ export interface OrgNode extends Agent {
 }
 
 // ── Console (HSM-specific) ──
-export interface TrailEntry {
-  [key: string]: unknown;
-}
+export type TrailEntry = JsonObject;
 
 export interface MemoryFile {
   path: string;
@@ -140,3 +138,4 @@ export interface GovernanceEvent {
   payload?: unknown;
   createdAt: string;
 }
+import type { JsonObject } from "@/app/lib/json-value";

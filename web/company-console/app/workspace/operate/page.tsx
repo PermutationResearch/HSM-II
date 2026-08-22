@@ -1,61 +1,101 @@
 "use client";
 
 import Link from "next/link";
-import { WorkspacePagePattern } from "@/app/components/workspace/WorkspacePagePattern";
-import { createWorkspaceRouteState } from "@/app/lib/workspace-page-contract";
+import { ArrowUpRight, CheckCircle2, CircleGauge, ShieldCheck } from "lucide-react";
 import { WORKSPACE_SURFACE_DIRECTORY } from "@/app/components/console/ConsoleAppShell";
-
-const routeState = createWorkspaceRouteState({
-  kind: "ready",
-  label: "Ready",
-  detail: "Every operating surface is grouped here by job. Nothing was removed — only regrouped.",
-  primaryAction: {
-    label: "Review governance",
-    href: "/workspace/governance",
-  },
-  requirements: [
-    { label: "Company selected in the header", met: true },
-    { label: "Company OS API reachable", met: true, detail: "Health shows in the sidebar footer" },
-  ],
-  evidence: [
-    { label: "Governed actions leave receipts", available: true, detail: "See Proof for run receipts and the trust trail" },
-    { label: "Daemon fires create tasks and receipts", available: true, detail: "Automation section below" },
-  ],
-  recovery: [
-    { label: "Search everything", href: "/workspace/search", detail: "If a surface is not listed where you expect it" },
-    { label: "System health", href: "/workspace/runtime" },
-  ],
-});
 
 export default function OperatePage() {
   return (
-    <WorkspacePagePattern
-      eyebrow="Operate"
-      title="Operate the company"
-      description="Govern who may act, connect data and models, automate repeatable work with daemons, and watch spend and system health."
-      routeState={routeState}
-    >
-      <div className="grid gap-4 md:grid-cols-2">
+    <div className="mx-auto w-full max-w-[1160px] pb-12" data-operate-directory="">
+      <header className="border-b border-[color:var(--apple-separator)] pb-6 pt-1">
+        <p className="font-sans text-[11px] font-semibold uppercase tracking-[0.12em] text-primary">
+          Control plane
+        </p>
+        <div className="mt-2 grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(280px,420px)] lg:items-end">
+          <h1 className="font-sans text-[30px] font-semibold tracking-[-0.035em] text-[color:var(--apple-label)] sm:text-[36px]">
+            Operate the company
+          </h1>
+          <p className="max-w-xl font-sans text-[13px] leading-relaxed text-[color:var(--apple-secondary-label)] lg:text-right">
+            Govern access, connect the stack, automate repeatable work, and inspect the system from one directory.
+          </p>
+        </div>
+      </header>
+
+      <section
+        aria-label="Operating status"
+        className="grid border-b border-[color:var(--apple-separator)] sm:grid-cols-3"
+      >
+        <Link
+          href="/workspace/governance"
+          className="group flex items-center gap-3 border-b border-[color:var(--apple-separator)] py-3.5 sm:border-b-0 sm:border-r sm:pr-4"
+        >
+          <ShieldCheck className="size-4 text-emerald-600" strokeWidth={1.6} aria-hidden />
+          <span className="min-w-0">
+            <span className="block text-[11px] text-[color:var(--apple-tertiary-label)]">Authority</span>
+            <span className="block truncate text-[12.5px] font-medium text-[color:var(--apple-label)] group-hover:text-primary">Governed actions</span>
+          </span>
+        </Link>
+        <Link
+          href="/workspace/quality"
+          className="group flex items-center gap-3 border-b border-[color:var(--apple-separator)] py-3.5 sm:border-b-0 sm:border-r sm:px-4"
+        >
+          <CheckCircle2 className="size-4 text-emerald-600" strokeWidth={1.6} aria-hidden />
+          <span className="min-w-0">
+            <span className="block text-[11px] text-[color:var(--apple-tertiary-label)]">Proof</span>
+            <span className="block truncate text-[12.5px] font-medium text-[color:var(--apple-label)] group-hover:text-primary">Receipts enabled</span>
+          </span>
+        </Link>
+        <Link
+          href="/workspace/runtime"
+          className="group flex items-center gap-3 py-3.5 sm:pl-4"
+        >
+          <CircleGauge className="size-4 text-[color:var(--apple-secondary-label)]" strokeWidth={1.6} aria-hidden />
+          <span className="min-w-0">
+            <span className="block text-[11px] text-[color:var(--apple-tertiary-label)]">Runtime</span>
+            <span className="block truncate text-[12.5px] font-medium text-[color:var(--apple-label)] group-hover:text-primary">Inspect system health</span>
+          </span>
+        </Link>
+      </section>
+
+      <div className="divide-y divide-[color:var(--apple-separator)]">
         {WORKSPACE_SURFACE_DIRECTORY.map((section) => (
           <section
             key={section.heading}
-            aria-label={section.heading}
-            className="rounded-2xl border border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-2)] p-4"
+            aria-labelledby={`operate-${section.heading.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
+            className="grid gap-3 py-6 md:grid-cols-[190px_minmax(0,1fr)] md:gap-8"
           >
-            <h2 className="font-sans text-[15px] font-semibold text-[color:var(--apple-label)]">{section.heading}</h2>
-            <p className="mt-0.5 text-[12.5px] text-[color:var(--apple-secondary-label)]">{section.blurb}</p>
-            <ul className="mt-3 space-y-0.5">
+            <div>
+              <h2
+                id={`operate-${section.heading.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
+                className="font-sans text-[13px] font-semibold text-[color:var(--apple-label)]"
+              >
+                {section.heading}
+              </h2>
+              <p className="mt-1 max-w-[18rem] text-[11.5px] leading-relaxed text-[color:var(--apple-tertiary-label)]">
+                {section.blurb}
+              </p>
+            </div>
+            <ul className="grid gap-x-7 sm:grid-cols-2">
               {section.entries.map((entry) => (
-                <li key={entry.href}>
+                <li key={entry.href} className="border-b border-[color:var(--apple-separator)] last:border-b-0 sm:[&:nth-last-child(-n+2)]:border-b-0">
                   <Link
                     href={entry.href}
                     title={entry.title}
-                    className="flex items-baseline justify-between gap-3 rounded-lg px-2.5 py-1.5 transition-colors duration-[130ms] hover:bg-[color:var(--apple-fill-secondary)]"
+                    className="group flex min-h-14 items-center gap-3 py-2.5"
                   >
-                    <span className="font-sans text-[13.5px] font-medium text-[color:var(--apple-label)]">{entry.label}</span>
-                    <span className="min-w-0 truncate text-right font-sans text-[11.5px] text-[color:var(--apple-tertiary-label)]">
-                      {entry.title}
+                    <span className="min-w-0 flex-1">
+                      <span className="block font-sans text-[13px] font-medium text-[color:var(--apple-label)] group-hover:text-primary">
+                        {entry.label}
+                      </span>
+                      <span className="mt-0.5 block truncate font-sans text-[11.5px] text-[color:var(--apple-tertiary-label)]">
+                        {entry.title}
+                      </span>
                     </span>
+                    <ArrowUpRight
+                      className="size-3.5 shrink-0 text-[color:var(--apple-tertiary-label)] transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-primary"
+                      strokeWidth={1.5}
+                      aria-hidden
+                    />
                   </Link>
                 </li>
               ))}
@@ -63,6 +103,6 @@ export default function OperatePage() {
           </section>
         ))}
       </div>
-    </WorkspacePagePattern>
+    </div>
   );
 }

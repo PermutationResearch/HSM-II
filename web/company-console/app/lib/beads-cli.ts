@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import type { JsonValue } from "@/app/lib/json-value";
 
 const COMMAND_TIMEOUT_MS = 20_000;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -10,7 +11,7 @@ export type BeadsCliResult = {
   ok: boolean;
   command: string;
   status: number | null;
-  data?: unknown;
+  data?: JsonValue | null;
   error?: string;
   stderr?: string;
 };

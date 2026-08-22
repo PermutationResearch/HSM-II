@@ -69,6 +69,7 @@ export function AntiSycophancyPanel({ api, setErr }: Props) {
           max_rounds: maxRounds,
         }),
       });
+      // SAFETY: this POST route returns the typed anti-sycophancy result/error envelope consumed below.
       const j = (await r.json()) as { ok?: boolean; error?: string; result?: RunResult };
       if (!r.ok || !j.ok) {
         setApiErr(j.error ?? r.statusText);

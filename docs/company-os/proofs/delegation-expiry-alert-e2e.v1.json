@@ -1,0 +1,21 @@
+{
+  "schema": "hsm.company_os.delegation_expiry_alert.e2e.v1",
+  "observed_at": "2026-08-14",
+  "command": "bash scripts/company-os-delegation-expiry-alert-e2e.sh",
+  "exit_code": 0,
+  "database": "isolated disposable PostgreSQL 16 cluster under /private/tmp",
+  "tenant_a_first_sweep": 2,
+  "tenant_a_repeat_sweep": 0,
+  "tenant_a_alerts": 2,
+  "tenant_a_governance_receipts": 2,
+  "tenant_b_alerts": 0,
+  "revoked_parent_suppressed": true,
+  "idempotent": true,
+  "runtime_tenant_readback": 2,
+  "append_only_update_rejected": true,
+  "limitations": [
+    "This is isolated migration-chain evidence, not canonical hsm_company_os evidence.",
+    "The expiry-alert migration is currently untracked/unpublished in the shared worktree.",
+    "Supervised producer acceptance remains dependent on tbh.2.3.2 live supervision evidence."
+  ]
+}

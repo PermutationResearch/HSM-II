@@ -1,8 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import type { ReactNode } from "react";
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, memo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, memo } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -30,10 +29,8 @@ import { Input } from "@/app/components/ui/input";
 import { Textarea } from "@/app/components/ui/textarea";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { surfaceForToolEvent } from "@/app/lib/tool-surface-links";
-import { OPERATOR_ETHOS } from "@/app/lib/operator-ethos-copy";
-import type { HsmTaskRow } from "@/app/lib/hsm-api-types";
+import type { ContextWindowUsage, HsmTaskRow } from "@/app/lib/hsm-api-types";
 import {
-  callResolveRunInteraction,
   callResumeRun,
   createCompanyTask,
   getAgentRun,
@@ -46,7 +43,12 @@ import {
 } from "@/app/lib/company-runtime-client";
 import { getAgentChatReplyStreamUrl } from "@/app/lib/console-api-base";
 import { useCompanyAgents, useCompanyTasks, useMemoryArtifacts } from "@/app/lib/hsm-queries";
+import { companyScopedAgentHref } from "@/app/lib/company-scoped-routes";
 import { ExecutionLaneChip } from "@/app/components/console/ExecutionProfileControl";
+import {
+  ContextWindowGaugeBadge,
+  ContextWindowGaugeBreakdown,
+} from "@/app/components/console/ContextWindowGauge";
 import { DocumentSourcesNotebook } from "@/app/components/console/DocumentSourcesNotebook";
 import { MarkdownWithSourceFootnotes } from "@/app/components/console/MarkdownWithSourceFootnotes";
 import type { NotebookSource } from "@/app/lib/notebook-sources";
@@ -68,13 +70,15 @@ import {
 import { cn } from "@/app/lib/utils";
 import { MemorySourceCitations } from "@/app/components/console/MemorySourceCitations";
 import { parseMemorySearchCitations } from "@/app/lib/memory-source-citations";
+import { isBooleanValue, isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonObject, JsonValue } from "@/app/lib/json-value";
 import {
   AnthropicToolUseWireAssembler,
   extractAnthropicStreamTextEffect,
 } from "@/app/lib/claude-stream-shape";
 import { formatLiveAgentTranscriptText } from "@/app/lib/llm-text-content";
 import { OPERATOR_CHAT_CLIENT_POLL_MAX_MS } from "@/app/lib/operator-chat-timeouts";
-import { AgentChatTurnHarness, type HarnessToolEvent, type HarnessTurnItem } from "@/app/lib/agent-chat-harness";
+import { AgentChatTurnHarness, type HarnessTurnItem } from "@/app/lib/agent-chat-harness";
 import { AgentChatRuntimeBadge } from "@/app/components/console/AgentChatRuntimeBadge";
 import {
   isTerminalAgentChatStatus,
@@ -86,8 +90,10 @@ import { buildIssueSpecFromPlan, buildIssueTitleFromPlan, isDoneTask, isPlanTask
 import { AGENT_TEMPLATES } from "@/app/lib/agent-templates";
 import { detectMissingCredential, detectAgentInviteSignal } from "@/app/lib/agent-chat-detectors";
 import { useOperatorDictation } from "@/app/lib/use-operator-dictation";
+import { companyOsUrl } from "@/app/lib/company-api-url";
 import { AgentChatRefinementPreview } from "@/app/components/console/AgentChatRefinementPreview";
 import { parseRefinementTrigger } from "@/app/lib/agent-chat-refinement.mjs";
+import { companyAdoptedFallback } from "@/app/lib/host-model-binding";
 
 /** Markdown body for file preview and agent transcript (stream + notes) — same styling end-to-end. */
 const WORKSPACE_MARKDOWN_PROSE_CN = cn(
@@ -190,15 +196,15 @@ function summarizeRecoveryEvidence(raw: string): RecoveryEvidenceSummary | null 
   const evidence = asArray(obj.evidence);
   const tools = evidence
     .map((item) => asObject(item)?.tool)
-    .filter((tool): tool is string => typeof tool === "string" && tool.trim().length > 0);
+    .filter((tool): tool is string => isStringValue(tool) && tool.trim().length > 0);
   const counts = new Map<string, number>();
   for (const tool of tools) counts.set(tool, (counts.get(tool) ?? 0) + 1);
   const toolText = [...counts.entries()]
     .map(([tool, count]) => (count > 1 ? `${tool} x${count}` : tool))
     .join(", ");
-  const finding = typeof obj.finding === "string" ? obj.finding.trim() : "";
-  const fixStatus = typeof obj.fix_status === "string" ? obj.fix_status.trim() : "";
-  const outcome = typeof obj.terminal_outcome === "string" ? obj.terminal_outcome.trim() : "";
+  const finding = isStringValue(obj.finding) ? obj.finding.trim() : "";
+  const fixStatus = isStringValue(obj.fix_status) ? obj.fix_status.trim() : "";
+  const outcome = isStringValue(obj.terminal_outcome) ? obj.terminal_outcome.trim() : "";
   const lines = [
     `Worker evidence recovered${outcome ? ` (${outcome})` : ""}.`,
     toolText ? `Tools completed: ${toolText}.` : "",
@@ -209,19 +215,15 @@ function summarizeRecoveryEvidence(raw: string): RecoveryEvidenceSummary | null 
 }
 
 function operatorRunText(raw: string | null | undefined): string {
-  const text = typeof raw === "string" ? raw.trim() : "";
+  const text = isStringValue(raw) ? raw.trim() : "";
   if (!text) return "";
   return summarizeRecoveryEvidence(text)?.text ?? text;
 }
 
-/** Defers markdown reconciliation so high-frequency token updates do not block the main thread each chunk. */
-function WorkspaceMarkdownStreamBody({ text, className }: { text: string; className?: string }) {
-  const deferred = useDeferredValue(text);
-  return <WorkspaceMarkdownBody text={deferred} className={className} />;
-}
-
 /** Parse YAML frontmatter block from a markdown string. */
-function parseFrontmatter(text: string): { fm: Record<string, string> | null; body: string } {
+type FrontmatterParseResult = { fm: Record<string, string> | null; body: string };
+
+function parseFrontmatter(text: string): FrontmatterParseResult {
   const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (!match) return { fm: null, body: text };
   const fm: Record<string, string> = {};
@@ -300,15 +302,16 @@ type LiveRun = {
   executionLane?: string;
   executionProfileLabel?: string;
   executionProfileBlocked?: string | null;
+  /** Latest `usage` NDJSON line for this run — absent until the provider closes a turn. */
+  contextWindowUsage?: ContextWindowUsage | null;
 };
-type PendingInteraction = NonNullable<LiveRun["pendingInteractions"]>[number];
 type RuntimeToolEvent = {
   event_type?: string;
   harness_state?: string;
   interaction_kind?: string;
   resume_token?: string;
   checkpoint_ref?: string;
-  interaction?: Record<string, unknown> | null;
+  interaction?: JsonObject | null;
   task_key?: string | null;
   tool_name?: string | null;
   call_id?: string | null;
@@ -317,6 +320,133 @@ type RuntimeToolEvent = {
   input?: unknown;
   ts_ms?: number;
 };
+
+type LiveRunTodoItem = NonNullable<LiveRun["todoQueue"]>[number];
+type LiveRunSubagentTask = NonNullable<LiveRun["subagentTasks"]>[number];
+type LiveRunPendingInteraction = NonNullable<LiveRun["pendingInteractions"]>[number];
+
+function parseTodoQueue(value: JsonValue | undefined): LiveRunTodoItem[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!isRecordValue(item)) return [];
+    return [{
+      id: isStringValue(item.id) ? item.id : undefined,
+      content: isStringValue(item.content) ? item.content : undefined,
+      status: isStringValue(item.status) ? item.status : undefined,
+      updated_at: isStringValue(item.updated_at) ? item.updated_at : undefined,
+    }];
+  });
+}
+
+function parseSubagentTasks(value: JsonValue | undefined): LiveRunSubagentTask[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!isRecordValue(item)) return [];
+    return [{
+      id: isStringValue(item.id) ? item.id : undefined,
+      description: isStringValue(item.description) ? item.description : undefined,
+      subagent_type: isStringValue(item.subagent_type) ? item.subagent_type : undefined,
+      model: isStringValue(item.model) ? item.model : undefined,
+      status: isStringValue(item.status) ? item.status : undefined,
+      updated_at: isStringValue(item.updated_at) ? item.updated_at : undefined,
+    }];
+  });
+}
+
+function parsePendingInteractions(value: JsonValue | undefined): LiveRunPendingInteraction[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!isRecordValue(item)) return [];
+    return [{
+      kind: item.kind === "approval" || item.kind === "elicitation" ? item.kind : undefined,
+      resume_token: isStringValue(item.resume_token) ? item.resume_token : undefined,
+      tool_name: isStringValue(item.tool_name) ? item.tool_name : undefined,
+      call_id: isStringValue(item.call_id) || item.call_id === null ? item.call_id : undefined,
+      message: isStringValue(item.message) ? item.message : undefined,
+      ts_ms: isNumberValue(item.ts_ms) ? item.ts_ms : undefined,
+    }];
+  });
+}
+
+function parseBridgeProxy(value: JsonValue | undefined): NonNullable<LiveRun["bridgeProxy"]> | null {
+  if (!isRecordValue(value)) return null;
+  return {
+    mode: isStringValue(value.mode) ? value.mode : undefined,
+    status: isStringValue(value.status) ? value.status : undefined,
+    last_tool: isStringValue(value.last_tool) || value.last_tool === null ? value.last_tool : undefined,
+    last_mcp_server: isStringValue(value.last_mcp_server) || value.last_mcp_server === null ? value.last_mcp_server : undefined,
+    last_mcp_tool: isStringValue(value.last_mcp_tool) || value.last_mcp_tool === null ? value.last_mcp_tool : undefined,
+    call_count: isNumberValue(value.call_count) ? value.call_count : undefined,
+    last_error: isStringValue(value.last_error) || value.last_error === null ? value.last_error : undefined,
+  };
+}
+
+/**
+ * NDJSON `usage` payload → gauge input. A window of 0 or a foreign schema yields null so the
+ * rail renders no ring rather than an empty-context 0%.
+ */
+function parseContextWindowUsage(value: JsonValue | undefined): ContextWindowUsage | null {
+  if (!isRecordValue(value)) return null;
+  if (value.schema !== "company_os.context_window_usage.v1") return null;
+  const windowTokens = value.window_tokens;
+  if (!isNumberValue(windowTokens) || windowTokens <= 0) return null;
+  const sections = Array.isArray(value.sections)
+    ? value.sections.flatMap((raw) => {
+        if (!isRecordValue(raw)) return [];
+        const section = isStringValue(raw.section) ? raw.section : "";
+        if (!section) return [];
+        return [{
+          section,
+          label: isStringValue(raw.label) ? raw.label : section,
+          chars: isNumberValue(raw.chars) ? raw.chars : 0,
+          tokens: isNumberValue(raw.tokens) ? raw.tokens : 0,
+        }];
+      })
+    : [];
+  // A provider count of 0 means "provider reported nothing", not "prompt was empty" — stay on the estimate.
+  const providerTokens =
+    isNumberValue(value.provider_prompt_tokens) && value.provider_prompt_tokens > 0
+      ? value.provider_prompt_tokens
+      : null;
+  return {
+    schema: "company_os.context_window_usage.v1",
+    window_tokens: windowTokens,
+    estimated_prompt_tokens: isNumberValue(value.estimated_prompt_tokens) ? value.estimated_prompt_tokens : 0,
+    provider_prompt_tokens: providerTokens,
+    compaction_threshold_percent: isNumberValue(value.compaction_threshold_percent)
+      ? value.compaction_threshold_percent
+      : 0.85,
+    sections,
+  };
+}
+
+function parseNotebookSources(value: JsonValue | undefined): NotebookSource[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!isRecordValue(item)) return [];
+    if (
+      !isStringValue(item.id) ||
+      !isNumberValue(item.index) ||
+      !isStringValue(item.title) ||
+      !isStringValue(item.excerpt)
+    ) return [];
+    const matchedVia = Array.isArray(item.matchedVia)
+      ? item.matchedVia.filter(isStringValue)
+      : undefined;
+    return [{
+      id: item.id,
+      index: item.index,
+      title: item.title,
+      excerpt: item.excerpt,
+      artifactId: isStringValue(item.artifactId) || item.artifactId === null ? item.artifactId : undefined,
+      memoryId: isStringValue(item.memoryId) || item.memoryId === null ? item.memoryId : undefined,
+      sourceUri: isStringValue(item.sourceUri) || item.sourceUri === null ? item.sourceUri : undefined,
+      mediaType: isStringValue(item.mediaType) || item.mediaType === null ? item.mediaType : undefined,
+      chunkLabel: isStringValue(item.chunkLabel) || item.chunkLabel === null ? item.chunkLabel : undefined,
+      matchedVia,
+    }];
+  });
+}
 type RunTimelinePhase =
   | "run_start"
   | "tool_start"
@@ -339,12 +469,28 @@ type ChatTranscriptItem =
   | { kind: "tool"; key: string; event: RuntimeToolEvent }
   | { kind: "status"; key: string; text: string };
 
+type AgentChatReplyState = {
+  ok: boolean;
+  reply?: string;
+  at?: string;
+  context_notes?: JsonValue;
+  error?: string;
+  outcome?: string;
+  run_id?: string;
+  skill?: string;
+  status?: string;
+  execution_mode?: string;
+  worker_evidence?: boolean;
+  execution_verified?: boolean;
+  finalized?: boolean;
+};
+
 function formatTurnOrdinal(n: number): string {
   return `#${Math.max(1, Math.trunc(n))}`;
 }
 
 function extractRunOperationalMeta(
-  meta: Record<string, unknown> | null,
+  meta: JsonObject | null,
 ): Pick<
   LiveRun,
   | "todoQueue"
@@ -356,14 +502,14 @@ function extractRunOperationalMeta(
 > {
   const m = meta ?? {};
   return {
-    todoQueue: Array.isArray(m.todo_queue) ? (m.todo_queue as LiveRun["todoQueue"]) : [],
-    subagentTasks: Array.isArray(m.subagent_tasks) ? (m.subagent_tasks as LiveRun["subagentTasks"]) : [],
-    bridgeProxy: m.bridge_proxy && typeof m.bridge_proxy === "object" ? (m.bridge_proxy as LiveRun["bridgeProxy"]) : null,
-    executionLane: typeof m.execution_lane === "string" ? m.execution_lane : undefined,
+    todoQueue: parseTodoQueue(m.todo_queue),
+    subagentTasks: parseSubagentTasks(m.subagent_tasks),
+    bridgeProxy: parseBridgeProxy(m.bridge_proxy),
+    executionLane: isStringValue(m.execution_lane) ? m.execution_lane : undefined,
     executionProfileLabel:
-      typeof m.execution_profile_label === "string" ? m.execution_profile_label : undefined,
+      isStringValue(m.execution_profile_label) ? m.execution_profile_label : undefined,
     executionProfileBlocked:
-      typeof m.execution_profile_blocked === "string"
+      isStringValue(m.execution_profile_blocked)
         ? m.execution_profile_blocked
         : m.execution_profile_blocked === null
           ? null
@@ -376,14 +522,14 @@ function applyOperationalEventToLiveRun(prev: LiveRun, event: RuntimeToolEvent):
   const tool = (event.tool_name ?? "").toLowerCase();
   const input = asObject(event.input);
   if (tool === "todowrite" && input && Array.isArray(input.todos)) {
-    next.todoQueue = (input.todos as LiveRun["todoQueue"]) ?? next.todoQueue;
+    next.todoQueue = parseTodoQueue(input.todos);
   }
   if (tool === "subagent") {
     const item = {
       id: event.call_id ?? `subagent-${Date.now()}`,
-      description: typeof input?.prompt === "string" ? input.prompt : "Subagent task",
-      subagent_type: typeof input?.subagent_type === "string" ? input.subagent_type : undefined,
-      model: typeof input?.model === "string" ? input.model : undefined,
+      description: isStringValue(input?.prompt) ? input.prompt : "Subagent task",
+      subagent_type: isStringValue(input?.subagent_type) ? input.subagent_type : undefined,
+      model: isStringValue(input?.model) ? input.model : undefined,
       status: event.event_type === "tool_error" ? "failed" : event.event_type === "tool_complete" ? "completed" : "running",
       updated_at: new Date().toISOString(),
     };
@@ -395,12 +541,12 @@ function applyOperationalEventToLiveRun(prev: LiveRun, event: RuntimeToolEvent):
   }
   if (tool === "callmcptool" || tool === "webfetch") {
     next.bridgeProxy = {
-      ...(next.bridgeProxy ?? {}),
+      ...next.bridgeProxy,
       mode: tool === "callmcptool" ? "proxy" : next.bridgeProxy?.mode ?? "local",
       status: event.event_type === "tool_error" ? "error" : "active",
       last_tool: event.tool_name ?? null,
-      last_mcp_server: typeof input?.server === "string" ? input.server : next.bridgeProxy?.last_mcp_server ?? null,
-      last_mcp_tool: typeof input?.toolName === "string" ? input.toolName : next.bridgeProxy?.last_mcp_tool ?? null,
+      last_mcp_server: isStringValue(input?.server) ? input.server : next.bridgeProxy?.last_mcp_server ?? null,
+      last_mcp_tool: isStringValue(input?.toolName) ? input.toolName : next.bridgeProxy?.last_mcp_tool ?? null,
       call_count: (next.bridgeProxy?.call_count ?? 0) + 1,
       last_error:
         event.event_type === "tool_error"
@@ -418,7 +564,7 @@ function extractTouchedPathsFromToolEvent(event: RuntimeToolEvent): string[] {
   const out = new Set<string>();
 
   if (tool === "applypatch") {
-    const raw = typeof event.input === "string" ? event.input : "";
+    const raw = isStringValue(event.input) ? event.input : "";
     const re = /^\*\*\* (?:Add|Update) File:\s+(.+)$/gm;
     let m: RegExpExecArray | null = null;
     while ((m = re.exec(raw)) !== null) {
@@ -427,11 +573,11 @@ function extractTouchedPathsFromToolEvent(event: RuntimeToolEvent): string[] {
     }
   }
   if (tool === "editnotebook") {
-    const p = typeof input?.target_notebook === "string" ? normalize(input.target_notebook) : "";
+    const p = isStringValue(input?.target_notebook) ? normalize(input.target_notebook) : "";
     if (p) out.add(p);
   }
   if (tool === "delete") {
-    const p = typeof input?.path === "string" ? normalize(input.path) : "";
+    const p = isStringValue(input?.path) ? normalize(input.path) : "";
     if (p) out.add(p);
   }
   return Array.from(out);
@@ -475,7 +621,6 @@ function OperatorTranscriptToolRow({ event }: { event: RuntimeToolEvent }) {
           }
         })()
       : null;
-  const cid = shortCallId(event.call_id);
   return (
     <div className={cn("chat-tool-row", isErr && "chat-tool-row--error")}>
       <span
@@ -539,12 +684,14 @@ function OperatorTranscriptToolRow({ event }: { event: RuntimeToolEvent }) {
 function OperatorHarnessTurnCard({
   items,
   thinking,
+  thinkingLabel,
   chatPersona,
   notebookSources,
   onSourceClick,
 }: {
   items: HarnessTurnItem[];
   thinking: boolean;
+  thinkingLabel?: string | null;
   chatPersona: string;
   notebookSources?: NotebookSource[];
   onSourceClick?: (s: NotebookSource) => void;
@@ -555,13 +702,13 @@ function OperatorHarnessTurnCard({
       {items.length === 0 && thinking ? (
         <div className="flex items-center gap-2 px-1">
           <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-[#555555]" aria-hidden />
-          <p className="font-sans text-[13px] text-[#666666]">{chatPersona} is thinking…</p>
+          <p className="font-sans text-[13px] text-[#666666]">{thinkingLabel || `${chatPersona} is thinking…`}</p>
         </div>
       ) : null}
       {items.map((it, idx) => {
         if (it.kind === "tool") {
-          if (shouldSuppressAgentChatToolEvent(it.event as RuntimeToolEvent)) return null;
-          return <OperatorTranscriptToolRow key={`h-tool-${it.seq}`} event={it.event as RuntimeToolEvent} />;
+          if (shouldSuppressAgentChatToolEvent(it.event)) return null;
+          return <OperatorTranscriptToolRow key={`h-tool-${it.seq}`} event={it.event} />;
         }
         const isLast = idx === items.length - 1;
         const streamCaret = thinking && isLast;
@@ -594,58 +741,115 @@ const AGENT_REGISTRY_UUID_RE =
 
 type StigNote = { at: string; actor: string; text: string };
 
-/** Stigmergic notes use `actor: "operator"` for the human; show a clearer label in the rail. */
-function noteActorTranscriptLabel(actor: string): string {
-  const a = actor.trim();
-  if (a === "operator") return "You";
-  if (a === "operator_resume") return "You (resume)";
-  return a;
-}
-
 type ChannelPersist = { taskId: string; notes: StigNote[]; toolEvents?: RuntimeToolEvent[] };
+type ChannelStore = Map<string, Record<string, ChannelPersist>>;
 
 function loadChannels(companyId: string): Record<string, ChannelPersist> {
-  if (typeof window === "undefined") return {};
+  const browserWindow = globalThis.window;
+  if (!browserWindow) return {};
   try {
-    const raw = sessionStorage.getItem(CHANNEL_STORAGE_KEY);
+    const raw = browserWindow.sessionStorage.getItem(CHANNEL_STORAGE_KEY);
     if (!raw) return {};
-    const all = JSON.parse(raw) as Record<string, Record<string, ChannelPersist>>;
-    return all[companyId] ?? {};
+    const all = parseChannelMap(JSON.parse(raw));
+    return all.get(companyId) ?? {};
   } catch {
     return {};
   }
 }
 
 function saveChannel(companyId: string, persona: string, data: ChannelPersist) {
-  if (typeof window === "undefined") return;
+  const browserWindow = globalThis.window;
+  if (!browserWindow) return;
   try {
-    const raw = sessionStorage.getItem(CHANNEL_STORAGE_KEY);
-    const all = (raw ? JSON.parse(raw) : {}) as Record<string, Record<string, ChannelPersist>>;
-    if (!all[companyId]) all[companyId] = {};
-    all[companyId][persona] = data;
-    sessionStorage.setItem(CHANNEL_STORAGE_KEY, JSON.stringify(all));
+    const raw = browserWindow.sessionStorage.getItem(CHANNEL_STORAGE_KEY);
+    const all = parseChannelMap(raw ? JSON.parse(raw) : {});
+    const company = all.get(companyId) ?? {};
+    company[persona] = data;
+    all.set(companyId, company);
+    browserWindow.sessionStorage.setItem(CHANNEL_STORAGE_KEY, JSON.stringify(Object.fromEntries(all)));
   } catch {
     /* ignore */
   }
 }
 
-function parseNotesFromResponse(v: unknown): StigNote[] {
+function parseNotesFromResponse(v: JsonValue | undefined): StigNote[] {
   if (!Array.isArray(v)) return [];
   const out: StigNote[] = [];
   for (const item of v) {
-    if (!item || typeof item !== "object") continue;
-    const o = item as Record<string, unknown>;
-    const text = typeof o.text === "string" ? o.text : "";
+    if (!isRecordValue(item)) continue;
+    const o = item;
+    const text = isStringValue(o.text) ? o.text : "";
     if (!text) continue;
-    const actor = typeof o.actor === "string" ? o.actor : "operator";
+    const actor = isStringValue(o.actor) ? o.actor : "operator";
     if (actor !== "operator" && isWorkerDispatchRoutingStubText(text)) continue;
     out.push({
-      at: typeof o.at === "string" ? o.at : "",
+      at: isStringValue(o.at) ? o.at : "",
       actor,
       text,
     });
   }
   return out;
+}
+
+function parseRuntimeToolEvent(value: JsonValue): RuntimeToolEvent | null {
+  if (!isRecordValue(value)) return null;
+  return {
+    event_type: isStringValue(value.event_type) ? value.event_type : undefined,
+    harness_state: isStringValue(value.harness_state) ? value.harness_state : undefined,
+    interaction_kind: isStringValue(value.interaction_kind) ? value.interaction_kind : undefined,
+    resume_token: isStringValue(value.resume_token) ? value.resume_token : undefined,
+    checkpoint_ref: isStringValue(value.checkpoint_ref) ? value.checkpoint_ref : undefined,
+    interaction: asObject(value.interaction),
+    task_key: isStringValue(value.task_key) || value.task_key === null ? value.task_key : undefined,
+    tool_name: isStringValue(value.tool_name) || value.tool_name === null ? value.tool_name : undefined,
+    call_id: isStringValue(value.call_id) || value.call_id === null ? value.call_id : undefined,
+    success: isBooleanValue(value.success) ? value.success : undefined,
+    message: isStringValue(value.message) ? value.message : undefined,
+    input: Object.prototype.hasOwnProperty.call(value, "input") ? value.input : undefined,
+    ts_ms: isNumberValue(value.ts_ms) ? value.ts_ms : undefined,
+  };
+}
+
+function parseChannelMap(value: JsonValue): ChannelStore {
+  const root = asObject(value);
+  if (!root) return new Map();
+  const out: ChannelStore = new Map();
+  for (const [companyId, companyValue] of Object.entries(root)) {
+    const company = asObject(companyValue);
+    if (!company) continue;
+    const channels: Record<string, ChannelPersist> = {};
+    for (const [persona, entry] of Object.entries(company)) {
+      const row = asObject(entry);
+      const taskId = isStringValue(row?.taskId) ? row.taskId : null;
+      if (!taskId) continue;
+      const notes = parseNotesFromResponse(row?.notes);
+      const toolEvents = Array.isArray(row?.toolEvents)
+        ? row.toolEvents.flatMap((item) => {
+            const event = parseRuntimeToolEvent(item);
+            return event ? [event] : [];
+          })
+        : undefined;
+      const channel: ChannelPersist = { taskId, notes };
+      if (toolEvents && toolEvents.length > 0) channel.toolEvents = toolEvents;
+      channels[persona] = channel;
+    }
+    if (Object.keys(channels).length > 0) out.set(companyId, channels);
+  }
+  return out;
+}
+
+function parseWorkspaceEntries(value: JsonValue | undefined): WorkspaceListEntry[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!isRecordValue(item) || !isStringValue(item.name) || !isStringValue(item.path)) return [];
+    if (item.kind !== "dir" && item.kind !== "file") return [];
+    return [{
+      name: item.name,
+      path: item.path,
+      kind: item.kind,
+      size_bytes: isNumberValue(item.size_bytes) || item.size_bytes === null ? item.size_bytes : undefined,
+    }];
+  });
 }
 
 function taskActivityTs(t: HsmTaskRow): number {
@@ -682,7 +886,7 @@ type AgentRow = {
 };
 
 function liveRunExecutionFromMeta(
-  meta: Record<string, unknown> | null | undefined,
+  meta: JsonObject | null | undefined,
   status?: RunStatus,
 ): Pick<LiveRun, "executionMode" | "executionBackend" | "executionPhase" | "executionLabel"> {
   const exec = parseRunExecution(meta, status);
@@ -726,13 +930,6 @@ function mergeToolEventLists(persisted: RuntimeToolEvent[], live: RuntimeToolEve
   for (const e of persisted) map.set(toolEventDedupeKey(e), e);
   for (const e of live) map.set(toolEventDedupeKey(e), e);
   return [...map.values()];
-}
-
-function shortCallId(id: string | null | undefined): string {
-  const s = (id ?? "").trim();
-  if (!s) return "";
-  if (s.length <= 16) return s;
-  return `${s.slice(0, 6)}…${s.slice(-4)}`;
 }
 
 function isBoilerplateToolMessage(m: string): boolean {
@@ -780,7 +977,7 @@ function mergeRuntimeToolGroup(group: RuntimeToolEvent[]): RuntimeToolEvent {
   const first = ordered[0]!;
   const last = ordered[ordered.length - 1]!;
   const tool_name =
-    ordered.map((x) => x.tool_name).find((n) => typeof n === "string" && n.trim().length > 0) ?? first.tool_name;
+    ordered.map((x) => x.tool_name).find((n) => isStringValue(n) && n.trim().length > 0) ?? first.tool_name;
   const call_id = first.call_id;
   const anyErr = ordered.some(
     (x) => x.success === false || /error|fail|blocked|denied/i.test(x.message ?? ""),
@@ -910,8 +1107,8 @@ function WorkspaceRailFileBrowser({
       .then(async (r) => {
         const raw = await r.json().catch(() => ({}));
         const j = asObject(raw);
-        const error = typeof j?.error === "string" ? j.error : undefined;
-        const entries = asArray(j?.entries) as WorkspaceListEntry[];
+        const error = isStringValue(j?.error) ? j.error : undefined;
+        const entries = parseWorkspaceEntries(j?.entries);
         if (!r.ok) throw new Error(error ?? r.statusText);
         if (!cancelled) setEntries(entries);
       })
@@ -958,13 +1155,13 @@ function WorkspaceRailFileBrowser({
         );
         const raw = await r.json().catch(() => ({}));
         const j = asObject(raw);
-        const error = typeof j?.error === "string" ? j.error : undefined;
+        const error = isStringValue(j?.error) ? j.error : undefined;
         if (!r.ok) throw new Error(error ?? r.statusText);
-        const enc = typeof j?.encoding === "string" ? j.encoding : "utf-8";
+        const enc = isStringValue(j?.encoding) ? j.encoding : "utf-8";
         if (enc === "base64") {
-          const b64 = typeof j?.content_base64 === "string" ? j.content_base64 : "";
-          const mime = typeof j?.mime_type === "string" ? j.mime_type : "application/octet-stream";
-          const byteLen = typeof j?.byte_len === "number" ? j.byte_len : 0;
+          const b64 = isStringValue(j?.content_base64) ? j.content_base64 : "";
+          const mime = isStringValue(j?.mime_type) ? j.mime_type : "application/octet-stream";
+          const byteLen = isNumberValue(j?.byte_len) ? j.byte_len : 0;
           if (mime.startsWith("image/")) {
             setSelected({
               kind: "image",
@@ -978,7 +1175,7 @@ function WorkspaceRailFileBrowser({
             setSelected({ kind: "binary", path, name, mimeType: mime, byteLen });
           }
         } else {
-          const content = typeof j?.content === "string" ? j.content : "";
+          const content = isStringValue(j?.content) ? j.content : "";
           setSelected({ kind: "text", path, name, content });
         }
       } catch (e) {
@@ -1017,7 +1214,7 @@ function WorkspaceRailFileBrowser({
       });
       const raw = await r.json().catch(() => ({}));
       const j = asObject(raw);
-      const error = typeof j?.error === "string" ? j.error : undefined;
+      const error = isStringValue(j?.error) ? j.error : undefined;
       if (!r.ok) throw new Error(error ?? r.statusText);
       setSelected({ kind: "text", path: selected.path, name: selected.name, content: editContent });
       setListRev((n) => n + 1);
@@ -1041,7 +1238,7 @@ function WorkspaceRailFileBrowser({
       });
       const raw = await r.json().catch(() => ({}));
       const j = asObject(raw);
-      const error = typeof j?.error === "string" ? j.error : undefined;
+      const error = isStringValue(j?.error) ? j.error : undefined;
       if (!r.ok) throw new Error(error ?? r.statusText);
       setSelected(null);
       setListRev((n) => n + 1);
@@ -1065,7 +1262,7 @@ function WorkspaceRailFileBrowser({
       });
       const raw = await r.json().catch(() => ({}));
       const j = asObject(raw);
-      const error = typeof j?.error === "string" ? j.error : undefined;
+      const error = isStringValue(j?.error) ? j.error : undefined;
       if (!r.ok) throw new Error(error ?? r.statusText);
       setSelected(null);
       setListRev((n) => n + 1);
@@ -1086,7 +1283,7 @@ function WorkspaceRailFileBrowser({
       });
       const raw = await mk.json().catch(() => ({}));
       const j = asObject(raw);
-      const error = typeof j?.error === "string" ? j.error : undefined;
+      const error = isStringValue(j?.error) ? j.error : undefined;
       if (!mk.ok) throw new Error(error ?? mk.statusText);
       setCwd(".recycle");
       setSelected(null);
@@ -1116,7 +1313,7 @@ function WorkspaceRailFileBrowser({
         });
         const raw = await r.json().catch(() => ({}));
         const j = asObject(raw);
-        const error = typeof j?.error === "string" ? j.error : undefined;
+        const error = isStringValue(j?.error) ? j.error : undefined;
         if (!r.ok) throw new Error(error ?? r.statusText);
         setCreateMode(null);
         setCreateName("");
@@ -1129,7 +1326,7 @@ function WorkspaceRailFileBrowser({
         });
         const raw = await r.json().catch(() => ({}));
         const j = asObject(raw);
-        const error = typeof j?.error === "string" ? j.error : undefined;
+        const error = isStringValue(j?.error) ? j.error : undefined;
         if (!r.ok) throw new Error(error ?? r.statusText);
         setCreateMode(null);
         setCreateName("");
@@ -1461,14 +1658,6 @@ function WorkspaceRailFileBrowser({
   );
 }
 
-function rolePillText(row: AgentRow | undefined): string {
-  if (!row) return "AGENT";
-  const t = row.title?.trim();
-  const r = row.role?.trim();
-  const raw = t || r || row.persona;
-  return raw.toUpperCase();
-}
-
 /** True when this persona has active work: run in flight, lease, or in-progress task state. */
 function isPersonaWorking(tasks: HsmTaskRow[], persona: string): boolean {
   const p = persona.trim();
@@ -1488,7 +1677,8 @@ function isPersonaWorking(tasks: HsmTaskRow[], persona: string): boolean {
 }
 
 export function WorkspaceRightRail() {
-  const { apiBase, companyId, propertiesSelection, setPropertiesSelection, refreshWorkspace } = useWorkspace();
+  const { apiBase, companyId, companies, propertiesSelection, setPropertiesSelection, refreshWorkspace } = useWorkspace();
+  const companySlug = companies.find((company) => company.id === companyId)?.slug;
   const qc = useQueryClient();
 
   const { data: agents = [], isLoading: agentsLoading } = useCompanyAgents(apiBase, companyId);
@@ -1508,6 +1698,7 @@ export function WorkspaceRightRail() {
   } | null>(null);
   const [refinementUndo, setRefinementUndo] = useState<string | null>(null);
   const [thinking, setThinking] = useState(false);
+  const [thinkingLabel, setThinkingLabel] = useState<string | null>(null);
   const [liveRuntime, setLiveRuntime] = useState<{ label: string; demoLine?: string; smallModelDemo?: boolean } | null>(null);
   /** Token / partial assistant text from NDJSON stream (OpenRouter deltas or future worker tokens). */
   const [streamAssistantBuf, setStreamAssistantBuf] = useState("");
@@ -1523,7 +1714,6 @@ export function WorkspaceRightRail() {
   const [runNeedsApproval, setRunNeedsApproval] = useState(false);
   const [runActionBusy, setRunActionBusy] = useState(false);
   const [runActionErr, setRunActionErr] = useState<string | null>(null);
-  const [interactionDrafts, setInteractionDrafts] = useState<Record<string, string>>({});
   const [railTab, setRailTab] = useState<"agents" | "files" | "sources">("agents");
   const [turnNotebookSources, setTurnNotebookSources] = useState<NotebookSource[]>([]);
   const [highlightedSourceId, setHighlightedSourceId] = useState<string | null>(null);
@@ -1711,6 +1901,44 @@ export function WorkspaceRightRail() {
       ? (focusedPersona || agentChatPersonaRef.current).trim()
       : "";
 
+  useEffect(() => {
+    if (!companyId) {
+      setThinkingLabel(null);
+      return;
+    }
+    let active = true;
+    const storageKey = `hsm:dsh-status-label:${companyId}`;
+    const refresh = async () => {
+      const response = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/dsh-adaptations`),
+        { cache: "no-store", credentials: "include" },
+      );
+      if (!response.ok) return;
+      const body = asObject(await response.json().catch(() => ({})));
+      const adaptations = asArray(body?.adaptations)
+        .map((item) => asObject(item))
+        .filter((item): item is JsonObject => item !== null);
+      const available = adaptations.some(
+        (item) => item.adaptation_id === "dsh/ui-status-label" && item.lifecycle === "available",
+      );
+      if (active) setThinkingLabel(available ? (localStorage.getItem(storageKey)?.slice(0, 80) || "Mapping the company…") : null);
+    };
+    const onLabel = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const detail = asObject(event.detail);
+      const detailValue = detail?.["value"];
+      if (detail?.companyId === companyId && isStringValue(detailValue)) {
+        setThinkingLabel(String(detailValue).slice(0, 80));
+      }
+    };
+    window.addEventListener("hsm:dsh-status-label", onLabel);
+    void refresh();
+    return () => {
+      active = false;
+      window.removeEventListener("hsm:dsh-status-label", onLabel);
+    };
+  }, [apiBase, companyId]);
+
   const activeAgentTaskId = chatPersona ? (channels[chatPersona]?.taskId ?? "").trim() : "";
   const activeTaskTitle = activeAgentTaskId
     ? (tasks.find((t) => t.id === activeAgentTaskId)?.title ?? "").trim()
@@ -1819,9 +2047,10 @@ export function WorkspaceRightRail() {
       try {
         const { run } = await getAgentRun(apiBase, companyId, liveRun.runId);
         const st = parseRunStatus(run?.status);
-        const summary = (typeof run?.summary === "string" ? run.summary : null) ?? null;
-        const runTaskId = (typeof run?.task_id === "string" ? run.task_id : null) ?? liveRun.taskId ?? null;
-        const runMode = parseExecutionMode(run?.meta?.execution_mode);
+        const summary = (isStringValue(run?.summary) ? run.summary : null) ?? null;
+        const runTaskId = (isStringValue(run?.task_id) ? run.task_id : null) ?? liveRun.taskId ?? null;
+        const runMeta = asObject(run?.meta);
+        const runMode = parseExecutionMode(runMeta?.execution_mode);
 
         if (runTaskId) {
           const taskJson = await listCompanyTasks(apiBase, companyId);
@@ -1831,8 +2060,9 @@ export function WorkspaceRightRail() {
             const observedWorker = taskToolCalls > 0;
 
             if (observedWorker && runMode !== "worker") {
+              const workerMeta = runMeta ? { ...runMeta, execution_mode: "worker" } : { execution_mode: "worker" };
               await patchAgentRun(apiBase, companyId, liveRun.runId, {
-                meta: { ...(run?.meta ?? {}), execution_mode: "worker" },
+                meta: workerMeta,
               });
             }
 
@@ -1840,28 +2070,27 @@ export function WorkspaceRightRail() {
               const finalMode = observedWorker ? "worker" : "llm_simulated";
               const finalSummary =
                 summary ??
-                (typeof task?.run?.log_tail === "string" && task.run.log_tail.trim()
+                (isStringValue(task?.run?.log_tail) && task.run.log_tail.trim()
                   ? task.run.log_tail.slice(-500)
                   : `Task runtime ${taskRunStatus} (${taskToolCalls} tool calls)`);
+              const finalMeta = runMeta ? { ...runMeta, execution_mode: finalMode } : { execution_mode: finalMode };
               await patchAgentRun(apiBase, companyId, liveRun.runId, {
                 status: taskRunStatus,
                 summary: finalSummary,
                 finished_at: true,
-                meta: { ...(run?.meta ?? {}), execution_mode: finalMode },
+                meta: finalMeta,
               });
               clearInterval(runPollingRef.current!);
               setLiveRun((r) =>
                 r
                   ? {
                       ...r,
-                      status: taskRunStatus as RunStatus,
+                      status: parseRunStatus(taskRunStatus),
                       summary: finalSummary,
                       taskId: runTaskId,
                       executionMode: finalMode,
-                      pendingInteractions: Array.isArray(run?.meta?.pending_interactions)
-                        ? (run?.meta?.pending_interactions as LiveRun["pendingInteractions"])
-                        : [],
-                      ...extractRunOperationalMeta((run?.meta as Record<string, unknown> | undefined) ?? null),
+                      pendingInteractions: parsePendingInteractions(runMeta?.pending_interactions),
+                      ...extractRunOperationalMeta(runMeta),
                     }
                   : null,
               );
@@ -1877,11 +2106,9 @@ export function WorkspaceRightRail() {
                   status: st,
                   summary,
                   taskId: runTaskId,
-                  ...liveRunExecutionFromMeta((run?.meta as Record<string, unknown> | undefined) ?? null, st),
-                  pendingInteractions: Array.isArray(run?.meta?.pending_interactions)
-                    ? (run?.meta?.pending_interactions as LiveRun["pendingInteractions"])
-                    : [],
-                  ...extractRunOperationalMeta((run?.meta as Record<string, unknown> | undefined) ?? null),
+                  ...liveRunExecutionFromMeta(runMeta, st),
+                  pendingInteractions: parsePendingInteractions(runMeta?.pending_interactions),
+                  ...extractRunOperationalMeta(runMeta),
                 }
               : null,
           );
@@ -1893,11 +2120,11 @@ export function WorkspaceRightRail() {
                   status: st,
                   summary: summary ?? r.summary,
                   taskId: runTaskId,
-                  ...liveRunExecutionFromMeta((run?.meta as Record<string, unknown> | undefined) ?? null, st),
-                  pendingInteractions: Array.isArray(run?.meta?.pending_interactions)
-                    ? (run?.meta?.pending_interactions as LiveRun["pendingInteractions"])
+                  ...liveRunExecutionFromMeta(runMeta, st),
+                  pendingInteractions: runMeta && Array.isArray(runMeta.pending_interactions)
+                    ? parsePendingInteractions(runMeta.pending_interactions)
                     : r.pendingInteractions,
-                  ...extractRunOperationalMeta((run?.meta as Record<string, unknown> | undefined) ?? null),
+                  ...extractRunOperationalMeta(runMeta),
                 }
               : null,
           );
@@ -1932,7 +2159,7 @@ export function WorkspaceRightRail() {
     es.onmessage = (ev) => {
       const raw = (() => {
         try {
-          return JSON.parse(ev.data) as unknown;
+          return JSON.parse(ev.data);
         } catch {
           return null;
         }
@@ -1940,19 +2167,19 @@ export function WorkspaceRightRail() {
       const obj = asObject(raw);
       const parsed: RuntimeToolEvent | null = obj
         ? {
-            event_type: typeof obj.event_type === "string" ? obj.event_type : undefined,
-              harness_state: typeof obj.harness_state === "string" ? obj.harness_state : undefined,
-              interaction_kind: typeof obj.interaction_kind === "string" ? obj.interaction_kind : undefined,
-              resume_token: typeof obj.resume_token === "string" ? obj.resume_token : undefined,
-              checkpoint_ref: typeof obj.checkpoint_ref === "string" ? obj.checkpoint_ref : undefined,
+            event_type: isStringValue(obj.event_type) ? obj.event_type : undefined,
+              harness_state: isStringValue(obj.harness_state) ? obj.harness_state : undefined,
+              interaction_kind: isStringValue(obj.interaction_kind) ? obj.interaction_kind : undefined,
+              resume_token: isStringValue(obj.resume_token) ? obj.resume_token : undefined,
+              checkpoint_ref: isStringValue(obj.checkpoint_ref) ? obj.checkpoint_ref : undefined,
               interaction: asObject(obj.interaction),
-            task_key: typeof obj.task_key === "string" || obj.task_key === null ? obj.task_key : undefined,
-            tool_name: typeof obj.tool_name === "string" || obj.tool_name === null ? obj.tool_name : undefined,
-            call_id: typeof obj.call_id === "string" || obj.call_id === null ? obj.call_id : undefined,
-            success: typeof obj.success === "boolean" ? obj.success : undefined,
-            message: typeof obj.message === "string" ? obj.message : undefined,
+            task_key: isStringValue(obj.task_key) || obj.task_key === null ? obj.task_key : undefined,
+            tool_name: isStringValue(obj.tool_name) || obj.tool_name === null ? obj.tool_name : undefined,
+            call_id: isStringValue(obj.call_id) || obj.call_id === null ? obj.call_id : undefined,
+            success: isBooleanValue(obj.success) ? obj.success : undefined,
+            message: isStringValue(obj.message) ? obj.message : undefined,
             input: Object.prototype.hasOwnProperty.call(obj, "input") ? obj.input : undefined,
-            ts_ms: typeof obj.ts_ms === "number" ? obj.ts_ms : undefined,
+            ts_ms: isNumberValue(obj.ts_ms) ? obj.ts_ms : undefined,
           }
         : null;
       if (!parsed) return;
@@ -2186,10 +2413,12 @@ export function WorkspaceRightRail() {
       delete next[chatPersona];
       try {
         const raw = sessionStorage.getItem(CHANNEL_STORAGE_KEY);
-        const all = (raw ? JSON.parse(raw) : {}) as Record<string, Record<string, ChannelPersist>>;
-        if (all[companyId]) {
-          delete all[companyId][chatPersona];
-          sessionStorage.setItem(CHANNEL_STORAGE_KEY, JSON.stringify(all));
+        const all = parseChannelMap(raw ? JSON.parse(raw) : {});
+        const company = all.get(companyId);
+        if (company) {
+          delete company[chatPersona];
+          all.set(companyId, company);
+          sessionStorage.setItem(CHANNEL_STORAGE_KEY, JSON.stringify(Object.fromEntries(all)));
         }
       } catch {
         /* ignore */
@@ -2222,8 +2451,8 @@ export function WorkspaceRightRail() {
         const payload: ChannelPersist = {
           taskId,
           notes: cleanedNotes,
-          ...(nextTools && nextTools.length > 0 ? { toolEvents: nextTools } : {}),
         };
+        if (nextTools && nextTools.length > 0) payload.toolEvents = nextTools;
         saveChannel(companyId, persona, payload);
         return { ...prev, [persona]: payload };
       });
@@ -2267,12 +2496,12 @@ export function WorkspaceRightRail() {
               const o = asObject(entry);
               const note = asObject(o?.note);
               return {
-                task_id: typeof o?.task_id === "string" ? o.task_id : "",
+                task_id: isStringValue(o?.task_id) ? o.task_id : "",
                 note: {
-                  at: typeof note?.at === "string" ? note.at : "",
-                  actor: typeof note?.actor === "string" ? note.actor : "operator",
-                  text: typeof note?.text === "string" ? note.text : "",
-                } as StigNote,
+                  at: isStringValue(note?.at) ? note.at : "",
+                  actor: isStringValue(note?.actor) ? note.actor : "operator",
+                  text: isStringValue(note?.text) ? note.text : "",
+                },
               };
             });
             taskNotes = flat
@@ -2289,10 +2518,10 @@ export function WorkspaceRightRail() {
               .map((entry) => {
                 const o = asObject(entry);
                 return {
-                  at: typeof o?.at === "string" ? o.at : "",
-                  actor: typeof o?.actor === "string" ? o.actor : "operator",
-                  text: typeof o?.text === "string" ? o.text : "",
-                } as StigNote;
+                  at: isStringValue(o?.at) ? o.at : "",
+                  actor: isStringValue(o?.actor) ? o.actor : "operator",
+                  text: isStringValue(o?.text) ? o.text : "",
+                };
               })
               .filter((n) => n.text.length > 0);
           }
@@ -2348,19 +2577,17 @@ export function WorkspaceRightRail() {
             taskTitle: activeTaskTitle,
           }),
         });
-        const payload = (await response.json().catch(() => ({}))) as {
-          error?: string;
-          original?: string;
-          refined?: string;
-          model?: string;
-        };
-        if (!response.ok || !payload.refined) {
-          throw new Error(payload.error || `Intent refinement failed (${response.status})`);
+        const payload = asObject(await response.json().catch(() => ({})));
+        const refined = isStringValue(payload?.refined) ? payload.refined : "";
+        if (!response.ok || !refined) {
+          throw new Error(
+            isStringValue(payload?.error) ? payload.error : `Intent refinement failed (${response.status})`,
+          );
         }
         setRefinementPreview({
-          original: payload.original || message,
-          refined: payload.refined,
-          model: payload.model,
+          original: isStringValue(payload?.original) ? payload.original : message,
+          refined,
+          model: isStringValue(payload?.model) ? payload.model : undefined,
         });
       } catch (error) {
         setSendErr(error instanceof Error ? error.message : String(error));
@@ -2397,6 +2624,21 @@ export function WorkspaceRightRail() {
     setHarnessUiVersion((v) => v + 1);
 
     try {
+      // Browser-originated console work is unattended from the host-harness
+      // perspective. Capture the currently adopted model explicitly and send
+      // the immutable fallback snapshot with the run; the server refuses to
+      // mint one from ambient environment defaults.
+      const activeModelRes = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/models/active`),
+        { cache: "no-store", credentials: "include" },
+      );
+      const activeModelBody = asObject(await activeModelRes.json().catch(() => ({})));
+      const activeModel = isStringValue(activeModelBody?.active_model) ? activeModelBody.active_model.trim() : "";
+      if (!activeModelRes.ok || !activeModel) {
+        throw new Error("No Company-adopted model is available; console work is fail-closed");
+      }
+      const hostModelBinding = companyAdoptedFallback(activeModel);
+
       let taskId: string | null =
         channels[persona]?.taskId ?? findBestTaskForPersona(tasks, persona) ?? null;
 
@@ -2454,23 +2696,23 @@ export function WorkspaceRightRail() {
 
       const streamUrl = getAgentChatReplyStreamUrl();
 
-      const ingestRuntimeFromPayload = (raw: unknown) => {
+      const ingestRuntimeFromPayload = (raw: JsonValue) => {
         const obj = asObject(raw);
         const parsed: RuntimeToolEvent | null = obj
           ? {
-              event_type: typeof obj.event_type === "string" ? obj.event_type : undefined,
-              harness_state: typeof obj.harness_state === "string" ? obj.harness_state : undefined,
-              interaction_kind: typeof obj.interaction_kind === "string" ? obj.interaction_kind : undefined,
-              resume_token: typeof obj.resume_token === "string" ? obj.resume_token : undefined,
-              checkpoint_ref: typeof obj.checkpoint_ref === "string" ? obj.checkpoint_ref : undefined,
+              event_type: isStringValue(obj.event_type) ? obj.event_type : undefined,
+              harness_state: isStringValue(obj.harness_state) ? obj.harness_state : undefined,
+              interaction_kind: isStringValue(obj.interaction_kind) ? obj.interaction_kind : undefined,
+              resume_token: isStringValue(obj.resume_token) ? obj.resume_token : undefined,
+              checkpoint_ref: isStringValue(obj.checkpoint_ref) ? obj.checkpoint_ref : undefined,
               interaction: asObject(obj.interaction),
-              task_key: typeof obj.task_key === "string" || obj.task_key === null ? obj.task_key : undefined,
-              tool_name: typeof obj.tool_name === "string" || obj.tool_name === null ? obj.tool_name : undefined,
-              call_id: typeof obj.call_id === "string" || obj.call_id === null ? obj.call_id : undefined,
-              success: typeof obj.success === "boolean" ? obj.success : undefined,
-              message: typeof obj.message === "string" ? obj.message : undefined,
+              task_key: isStringValue(obj.task_key) || obj.task_key === null ? obj.task_key : undefined,
+              tool_name: isStringValue(obj.tool_name) || obj.tool_name === null ? obj.tool_name : undefined,
+              call_id: isStringValue(obj.call_id) || obj.call_id === null ? obj.call_id : undefined,
+              success: isBooleanValue(obj.success) ? obj.success : undefined,
+              message: isStringValue(obj.message) ? obj.message : undefined,
               input: Object.prototype.hasOwnProperty.call(obj, "input") ? obj.input : undefined,
-              ts_ms: typeof obj.ts_ms === "number" ? obj.ts_ms : undefined,
+              ts_ms: isNumberValue(obj.ts_ms) ? obj.ts_ms : undefined,
             }
           : null;
         if (!parsed) return;
@@ -2489,7 +2731,7 @@ export function WorkspaceRightRail() {
           }
         }
         setLiveToolEvents((prev) => [parsed, ...prev].slice(0, 24));
-        if (typeof parsed.tool_name === "string" && parsed.tool_name.trim().length > 0) {
+        if (isStringValue(parsed.tool_name) && parsed.tool_name.trim().length > 0) {
           const hk = `${(parsed.call_id ?? "").trim()}::${parsed.tool_name.trim()}`;
           if (!harnessToolDedupeRef.current.has(hk)) {
             harnessToolDedupeRef.current.add(hk);
@@ -2533,24 +2775,11 @@ export function WorkspaceRightRail() {
           title: selectedRow?.title,
           role: selectedRow?.role,
           notes: notesAfterSend,
+          host_model_binding: hostModelBinding,
         }),
       });
 
-      let replyJ: {
-        ok: boolean;
-        reply?: string;
-        at?: string;
-        context_notes?: unknown;
-        error?: string;
-        outcome?: string;
-        run_id?: string;
-        skill?: string;
-        status?: string;
-        execution_mode?: string;
-        worker_evidence?: boolean;
-        execution_verified?: boolean;
-        finalized?: boolean;
-      } = { ok: false };
+      let replyJ: AgentChatReplyState = { ok: false };
 
       if (!replyRes.ok || !replyRes.body) {
         const errText = await replyRes.text().catch(() => replyRes.statusText);
@@ -2579,41 +2808,43 @@ export function WorkspaceRightRail() {
           const line = lineBuf.slice(0, nl).trim();
           lineBuf = lineBuf.slice(nl + 1);
           if (!line) continue;
-          let ev: Record<string, unknown>;
+          let ev: JsonObject;
           try {
-            ev = JSON.parse(line) as Record<string, unknown>;
+            const parsed = asObject(JSON.parse(line));
+            if (!parsed) continue;
+            ev = parsed;
           } catch {
             continue;
           }
-          const t = typeof ev.type === "string" ? ev.type : "";
+          const t = isStringValue(ev.type) ? ev.type : "";
           if (t === "notebook_sources") {
-            const srcs = Array.isArray(ev.sources) ? (ev.sources as NotebookSource[]) : [];
+            const srcs = parseNotebookSources(ev.sources);
             if (srcs.length > 0) setTurnNotebookSources(srcs);
           } else if (t === "runtime") {
             if (ev.payload) {
               ingestRuntimeFromPayload(ev.payload);
-            } else if (ev.kind === "agent_chat_config" || typeof ev.label === "string") {
-              const lbl = typeof ev.label === "string" ? ev.label : "";
+            } else if (ev.kind === "agent_chat_config" || isStringValue(ev.label)) {
+              const lbl = isStringValue(ev.label) ? ev.label : "";
               if (lbl) {
                 setLiveRuntime({
                   label: lbl,
-                  demoLine: typeof ev.demo_line === "string" ? ev.demo_line : undefined,
+                  demoLine: isStringValue(ev.demo_line) ? ev.demo_line : undefined,
                   smallModelDemo: ev.small_model_demo === true,
                 });
               }
             }
-          } else if (t === "phase" && ev.phase === "thin_harness" && typeof ev.model === "string") {
+          } else if (t === "phase" && ev.phase === "thin_harness" && isStringValue(ev.model)) {
             setLiveRuntime((prev) => ({
               label: prev?.label ? `${prev.label} · thin harness` : `Thin harness · ${ev.model}`,
               demoLine: prev?.demoLine,
               smallModelDemo: true,
             }));
           } else if (t === "phase" && ev.phase === "execution_lane") {
-            const lane = typeof ev.lane === "string" ? ev.lane : undefined;
+            const lane = isStringValue(ev.lane) ? ev.lane : undefined;
             const profileLabel =
-              typeof ev.profile_label === "string" ? ev.profile_label : undefined;
+              isStringValue(ev.profile_label) ? ev.profile_label : undefined;
             const blocked =
-              typeof ev.blocked === "string"
+              isStringValue(ev.blocked)
                 ? ev.blocked
                 : ev.blocked === null
                   ? null
@@ -2622,9 +2853,13 @@ export function WorkspaceRightRail() {
               prev
                 ? {
                     ...prev,
-                    ...(lane ? { executionLane: lane } : {}),
-                    ...(profileLabel ? { executionProfileLabel: profileLabel } : {}),
-                    ...(blocked !== undefined ? { executionProfileBlocked: blocked } : {}),
+                    ...(() => {
+                      const updates: Pick<LiveRun, "executionLane" | "executionProfileLabel" | "executionProfileBlocked"> = {};
+                      if (lane) updates.executionLane = lane;
+                      if (profileLabel) updates.executionProfileLabel = profileLabel;
+                      if (blocked !== undefined) updates.executionProfileBlocked = blocked;
+                      return updates;
+                    })(),
                   }
                 : prev,
             );
@@ -2632,7 +2867,7 @@ export function WorkspaceRightRail() {
             const inner = ev.event;
             const completed = toolWireAssemblerRef.current.consume(inner);
             if (completed) {
-              let input: unknown;
+              let input: JsonValue;
               try {
                 input = completed.input_json.trim().length > 0 ? JSON.parse(completed.input_json) : {};
               } catch {
@@ -2666,15 +2901,20 @@ export function WorkspaceRightRail() {
               hadStreamedText = true;
               scheduleStreamAppend(eff.append);
             }
+          } else if (t === "usage") {
+            const contextWindowUsage = parseContextWindowUsage(ev.context_window_usage);
+            if (contextWindowUsage) {
+              setLiveRun((prev) => (prev ? { ...prev, contextWindowUsage } : prev));
+            }
           } else if (t === "phase" && ev.phase === "context_compaction") {
             // Server compacted old messages into the system prompt — show banner.
             setCompactionBanner({
-              notesCompacted: typeof ev.notes_compacted === "number" ? ev.notes_compacted : 0,
-              notesKept: typeof ev.notes_kept === "number" ? ev.notes_kept : 0,
+              notesCompacted: isNumberValue(ev.notes_compacted) ? ev.notes_compacted : 0,
+              notesKept: isNumberValue(ev.notes_kept) ? ev.notes_kept : 0,
             });
           } else if (t === "phase" && ev.phase === "slash_command") {
-            const command = typeof ev.command === "string" ? ev.command : "command";
-            const skill = typeof ev.skill === "string" ? ` · ${ev.skill}` : "";
+            const command = isStringValue(ev.command) ? ev.command : "command";
+            const skill = isStringValue(ev.skill) ? ` · ${ev.skill}` : "";
             ingestRuntimeFromPayload({
               event_type: "checkpoint",
               tool_name: "slash_command",
@@ -2685,20 +2925,20 @@ export function WorkspaceRightRail() {
           } else if (t === "error") {
             replyJ = {
               ok: false,
-              error: typeof ev.message === "string" ? ev.message : "Stream error",
-              run_id: typeof ev.run_id === "string" ? ev.run_id : undefined,
+              error: isStringValue(ev.message) ? ev.message : "Stream error",
+              run_id: isStringValue(ev.run_id) ? ev.run_id : undefined,
             };
           } else if (t === "done") {
             replyJ = {
               ok: ev.ok === true,
-              outcome: typeof ev.outcome === "string" ? ev.outcome : undefined,
-              reply: typeof ev.reply === "string" ? ev.reply : undefined,
-              at: typeof ev.at === "string" ? ev.at : undefined,
+              outcome: isStringValue(ev.outcome) ? ev.outcome : undefined,
+              reply: isStringValue(ev.reply) ? ev.reply : undefined,
+              at: isStringValue(ev.at) ? ev.at : undefined,
               context_notes: ev.context_notes,
-              run_id: typeof ev.run_id === "string" ? ev.run_id : undefined,
-              skill: typeof ev.skill === "string" ? ev.skill : undefined,
-              status: typeof ev.status === "string" ? ev.status : undefined,
-              execution_mode: typeof ev.execution_mode === "string" ? ev.execution_mode : undefined,
+              run_id: isStringValue(ev.run_id) ? ev.run_id : undefined,
+              skill: isStringValue(ev.skill) ? ev.skill : undefined,
+              status: isStringValue(ev.status) ? ev.status : undefined,
+              execution_mode: isStringValue(ev.execution_mode) ? ev.execution_mode : undefined,
               worker_evidence: ev.worker_evidence === true,
               execution_verified: ev.execution_verified === true,
               finalized: ev.finalized === true,
@@ -2756,7 +2996,7 @@ export function WorkspaceRightRail() {
       if (replyJ.run_id && companyId) {
         const rid = replyJ.run_id;
         const streamStatus =
-          typeof replyJ.status === "string" && replyJ.status.length > 0
+          isStringValue(replyJ.status) && replyJ.status.length > 0
             ? parseRunStatus(replyJ.status)
             : parseRunStatus("running");
         /** Server finished the worker turn in-band — do not poll for a “second” persona note (often never arrives → stuck UI). */
@@ -2775,19 +3015,18 @@ export function WorkspaceRightRail() {
           try {
             const data = await getAgentRun(apiBase, companyId, rid);
             const run = data.run;
+            const runMeta = asObject(run?.meta);
             setLiveRun((prev) =>
               prev?.runId === rid
                 ? {
                     ...prev,
                     status: parseRunStatus(run?.status),
-                    summary: typeof run?.summary === "string" ? run.summary : null,
-                    taskId: typeof run?.task_id === "string" ? run.task_id : null,
+                    summary: isStringValue(run?.summary) ? run.summary : null,
+                    taskId: isStringValue(run?.task_id) ? run.task_id : null,
                     executionMode: parseExecutionMode(run?.meta?.execution_mode),
                     executionVerified: run?.meta?.execution_verified === true,
-                    pendingInteractions: Array.isArray(run?.meta?.pending_interactions)
-                      ? (run?.meta?.pending_interactions as LiveRun["pendingInteractions"])
-                      : [],
-                    ...extractRunOperationalMeta((run?.meta as Record<string, unknown> | undefined) ?? null),
+                    pendingInteractions: parsePendingInteractions(runMeta?.pending_interactions),
+                    ...extractRunOperationalMeta(runMeta),
                   }
               : prev,
             );
@@ -2820,7 +3059,7 @@ export function WorkspaceRightRail() {
         resetStreamAppend();
       }
       const effectiveReply =
-        typeof replyJ.reply === "string" && isWorkerDispatchRoutingStubText(replyJ.reply)
+        isStringValue(replyJ.reply) && isWorkerDispatchRoutingStubText(replyJ.reply)
           ? ""
           : replyJ.reply;
 
@@ -2953,14 +3192,18 @@ export function WorkspaceRightRail() {
           const line = buf.slice(0, nl).trim();
           buf = buf.slice(nl + 1);
           if (!line) continue;
-          let ev: Record<string, unknown>;
-          try { ev = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
-          const t = typeof ev.type === "string" ? ev.type : "";
+          let ev: JsonObject;
+          try {
+            const parsed = asObject(JSON.parse(line));
+            if (!parsed) continue;
+            ev = parsed;
+          } catch { continue; }
+          const t = isStringValue(ev.type) ? ev.type : "";
           if (t === "stream_event") {
             const inner = ev.event;
             const eff = extractAnthropicStreamTextEffect(inner);
             if (eff && eff !== "reset" && "append" in eff) specialistText += eff.append;
-          } else if (t === "done" && typeof ev.reply === "string" && ev.reply.trim()) {
+          } else if (t === "done" && isStringValue(ev.reply) && ev.reply.trim()) {
             specialistText = ev.reply.trim();
           }
         }
@@ -3083,7 +3326,6 @@ export function WorkspaceRightRail() {
   const threadNotes = chatPersona ? channels[chatPersona]?.notes ?? [] : [];
   const visibleNotes = threadNotes.slice(-24);
   const showChat = chatPersona.length > 0;
-  const humanLabel = selectedRow?.title?.trim() || selectedRow?.role?.trim() || chatPersona;
   const harnessSnapshot = useMemo(() => turnHarnessRef.current.getItems(), [harnessUiVersion]);
   const harnessLayoutActive = showChat && (sending || thinking || harnessSnapshot.length > 0);
   const transcriptItems = useMemo((): ChatTranscriptItem[] => {
@@ -3126,7 +3368,7 @@ export function WorkspaceRightRail() {
         text:
           liveRun?.status === "running"
             ? `${chatPersona} is running tools and composing a reply…`
-            : `${chatPersona} is thinking…`,
+            : thinkingLabel || `${chatPersona} is thinking…`,
       });
     }
     return out;
@@ -3136,6 +3378,7 @@ export function WorkspaceRightRail() {
     harnessLayoutActive,
     liveRun?.runId,
     liveRun?.status,
+    thinkingLabel,
     liveToolEvents,
     sending,
     streamAssistantBuf,
@@ -3274,6 +3517,7 @@ export function WorkspaceRightRail() {
           >
             {liveRun.status}
           </Badge>
+          <ContextWindowGaugeBadge usage={liveRun.contextWindowUsage} />
           <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-[#a8a8a8]">
             Run · {liveRun.skill}
             {liveRun.executionLabel ? <span className="text-[#555555]"> · {liveRun.executionLabel}</span> : null}
@@ -3372,6 +3616,7 @@ export function WorkspaceRightRail() {
               </div>
             </div>
           ) : null}
+          <ContextWindowGaugeBreakdown usage={liveRun.contextWindowUsage} />
           {runTimeline.length > 0 ? (
             <div className="rounded border border-[#2b2b2b] bg-black/50 p-1.5">
               <p className="mb-1 font-mono text-[9px] uppercase tracking-wide text-[#8ea3bd]">Run timeline</p>
@@ -3642,9 +3887,9 @@ export function WorkspaceRightRail() {
                           </div>
                         </button>
                         <div className="flex shrink-0 items-center self-center pr-1">
-                          {row.registryId ? (
+                          {row.registryId && companySlug ? (
                             <Link
-                              href={`/workspace/agents/${row.registryId}?tab=workspace`}
+                              href={companyScopedAgentHref(companySlug, row.registryId, "tab=workspace")}
                               className="flex size-9 items-center justify-center rounded-lg text-[#444444] transition-colors hover:bg-white/[0.06] hover:text-[#999999]"
                               title="Open agent page"
                               aria-label={`Open full page for ${row.persona}`}
@@ -3844,6 +4089,7 @@ export function WorkspaceRightRail() {
                   <OperatorHarnessTurnCard
                     items={harnessSnapshot}
                     thinking={thinking}
+                    thinkingLabel={thinkingLabel}
                     chatPersona={chatPersona}
                     notebookSources={turnNotebookSources}
                     onSourceClick={onNotebookSourceClick}

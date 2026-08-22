@@ -17,6 +17,8 @@ test("governance administration exposes every lifecycle route", () => {
   assert.match(client, /principal-tokens\/\$\{[^}]+\}\/rotate/);
   assert.match(client, /\$\{root\([^)]*\)\}\/delegations/);
   assert.match(client, /delegations\/\$\{[^}]+\}\/revoke/);
+  assert.match(client, /delegation-expiry-warning-windows/);
+  assert.match(client, /actionable:\s*boolean/);
   assert.match(client, /useGovernancePolicy/);
   assert.match(client, /usePrincipalTokens/);
   assert.match(client, /useDelegations/);
@@ -38,6 +40,7 @@ test("governance page supports policy, token, and delegation operations safely",
   assert.match(panel, /Rotate/);
   assert.match(panel, /Revoke/);
   assert.match(panel, /Grant delegation/);
+  assert.match(panel, /Warning windows/);
   assert.match(panel, /One-time token/);
   assert.match(panel, /Dismiss secret/);
   assert.match(panel, /status/i);
@@ -54,6 +57,7 @@ test("governance page supports policy, token, and delegation operations safely",
   assert.match(panel, /Administrative authority required/);
   assert.match(client, /effective:\s*boolean/);
   assert.match(panel, /delegation\.effective/);
+  assert.match(panel, /historical \/ no longer actionable/);
   assert.match(panel, /expired\/ineffective/);
   assert.match(panel, /self-service or owner\/admin/i);
   assert.match(panel, /activeTokenCount/);
@@ -118,12 +122,17 @@ test("AgentChat and dedicated mutation proxies inherit server-only Company OS cr
 
 test("company creation surfaces and preserves the one-time bootstrap token", () => {
   const adapter = read("app/api-adapter/companies.ts");
-  const main = read("app/page.tsx");
+  // The front door now redirects to /workspace. Company creation is exposed
+  // by the workspace marketplace and its shared catalog adapter instead of
+  // the retired root dashboard.
+  const main = read("app/workspace/marketplace/page.tsx");
+  const creation = read("app/lib/create-from-catalog.ts");
   const onboarding = read("app/components/OnboardingWizard.tsx");
 
   assert.match(adapter, /principal_token/);
   assert.match(adapter, /bootstrap/);
-  assert.match(main, /bootstrap[^\n]*governance[^\n]*principal_token|principal_token[^\n]*bootstrap/s);
+  assert.match(creation, /bootstrap[^\n]*governance[^\n]*principal_token|principal_token[^\n]*bootstrap/s);
+  assert.match(main, /bootstrapSecret/);
   assert.match(main, /one-time owner token/i);
   assert.match(onboarding, /principal_token/);
 });

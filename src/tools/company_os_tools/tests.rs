@@ -7,7 +7,8 @@ use super::*;
 use serde_json::json;
 use sqlx::PgPool;
 use std::ffi::OsString;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use tokio::sync::Mutex;
 
 fn env_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -194,9 +195,7 @@ fn durable_research_plan_ledger_preserves_dependencies_and_budgets() {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn research_evidence_append_and_independent_reread_round_trip(pool: PgPool) {
-    let _guard = env_lock()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = env_lock().lock().await;
     let _transport = EnvRestore::set(
         "HSM_COMPANY_API_BEARER_TOKEN",
         "research-round-trip-transport",
@@ -461,9 +460,7 @@ fn web_run_tool_exposes_verticals_and_never_accepts_conversation_input() {
 
 #[tokio::test]
 async fn web_run_tool_requires_company_scope() {
-    let _guard = env_lock()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = env_lock().lock().await;
     let prior_company = std::env::var("HSM_COMPANY_ID").ok();
     let prior_task = std::env::var("HSM_COMPANY_TASK_ID").ok();
     std::env::remove_var("HSM_COMPANY_ID");
@@ -487,9 +484,7 @@ async fn web_run_tool_requires_company_scope() {
 
 #[tokio::test]
 async fn agent_mail_refuses_anonymous_runtime_identity() {
-    let _guard = env_lock()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = env_lock().lock().await;
     let prior_company = std::env::var("HSM_COMPANY_ID").ok();
     let prior_primary = std::env::var("HSM_COMPANY_PRINCIPAL_TOKEN").ok();
     let prior_alias = std::env::var("HSM_PRINCIPAL_TOKEN").ok();
@@ -580,6 +575,47 @@ async fn concurrent_company_tool_scopes_do_not_cross_contaminate() {
     assert_eq!(second["task_id"], "task-b");
 }
 
+#[tokio::test]
+async fn verified_principal_overrides_model_actor_inside_tool_scope() {
+    let principal = crate::harness::PrincipalRef::verified(
+        "agent:trusted",
+        None::<String>,
+        ["company_os:tasks"],
+        Some("operator:owner"),
+    );
+    let actor = with_company_tool_principal(Some(principal), async {
+        resolve_actor(&json!({ "actor": "agent:forged" }))
+    })
+    .await;
+    assert_eq!(actor, "agent:trusted");
+}
+
+#[tokio::test]
+async fn concurrent_principal_scopes_do_not_cross_contaminate() {
+    async fn scoped_actor(principal: &'static str) -> String {
+        let principal = crate::harness::PrincipalRef::verified(
+            principal,
+            None::<String>,
+            std::iter::empty::<String>(),
+            None::<String>,
+        );
+        with_company_tool_principal(Some(principal), async move {
+            tokio::task::yield_now().await;
+            resolve_actor(&json!({ "actor": "model-supplied" }))
+        })
+        .await
+    }
+
+    let first = tokio::spawn(scoped_actor("agent:first"));
+    let second = tokio::spawn(scoped_actor("agent:second"));
+    let (first, second) = tokio::join!(first, second);
+    assert_eq!(first.expect("first principal scope joins"), "agent:first");
+    assert_eq!(
+        second.expect("second principal scope joins"),
+        "agent:second"
+    );
+}
+
 #[test]
 fn integration_import_auth_uses_operator_and_governance_credentials() {
     let (operator, principal) = resolve_company_console_auth(|key| match key {
@@ -660,9 +696,7 @@ fn company_http_tools_prefer_the_canonical_server_bearer() {
 
 #[tokio::test]
 async fn workspace_session_create_get_close_round_trip() {
-    let _guard = env_lock()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = env_lock().lock().await;
     let dir = tempfile::tempdir().expect("tempdir");
     std::env::set_var("HSM_COMPANY_EPHEMERAL_SESSION_ROOT", dir.path());
     let tool = CompanyWorkspaceSessionRunTool::new();

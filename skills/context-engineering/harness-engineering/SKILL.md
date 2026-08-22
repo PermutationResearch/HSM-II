@@ -32,7 +32,7 @@ Use this as an adapted context-engineering playbook for HSM-II. It guides code a
    - `docs/company-os/turn-plan-contract.md`
    - `skills/company-os-closed-loops/SKILL.md`
 2. Trace the event path before editing:
-   - Worker loop: `rlm_repl` / `native_hermes` / optional Claude runner.
+   - Worker loop: `rlm_repl` / `hsm_native_worker` / optional Claude runner.
    - Runtime events: `CompletionEvent` (`tool_start`, `tool_completion`, `background_completion`, real `stream_event` only when provider events exist).
    - Console routes: JSON reply and NDJSON stream must expose the same terminal truth.
    - Eval: `evaluate_turn.py` and `failure_taxonomy.py` must score the same contract the UI shows.

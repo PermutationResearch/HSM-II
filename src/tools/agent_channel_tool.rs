@@ -47,7 +47,14 @@ pub struct AgentChannelTool {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct AttestedAgentPrincipal(String);
+pub(crate) struct AttestedAgentPrincipal {
+    name: String,
+    /// Optional HTTP-verified principal context. Assignment-created
+    /// principals intentionally keep this absent and therefore retain the
+    /// legacy compatibility behavior (no registry scope enforcement).
+    context: Option<crate::harness::PrincipalRef>,
+    enforce_scopes: bool,
+}
 
 impl AttestedAgentPrincipal {
     /// Mint only after the host has resolved an active canonical assignment.
@@ -56,12 +63,49 @@ impl AttestedAgentPrincipal {
         if principal.is_empty() {
             None
         } else {
-            Some(Self(principal.to_owned()))
+            Some(Self {
+                name: principal.to_owned(),
+                context: None,
+                enforce_scopes: false,
+            })
+        }
+    }
+
+    /// Carry a boundary-verified harness principal through external worker
+    /// lanes without exposing a bearer credential.
+    pub(crate) fn from_principal_ref(
+        principal: crate::harness::PrincipalRef,
+        enforce_scopes: bool,
+    ) -> Option<Self> {
+        let name = principal.principal.trim().to_string();
+        if name.is_empty() {
+            None
+        } else {
+            Some(Self {
+                name,
+                context: Some(principal),
+                enforce_scopes,
+            })
         }
     }
 
     pub(crate) fn as_str(&self) -> &str {
-        &self.0
+        &self.name
+    }
+
+    pub(crate) fn principal_ref(&self) -> crate::harness::PrincipalRef {
+        self.context.clone().unwrap_or_else(|| {
+            crate::harness::PrincipalRef::verified(
+                self.name.clone(),
+                None::<String>,
+                std::iter::empty::<String>(),
+                None::<String>,
+            )
+        })
+    }
+
+    pub(crate) fn enforces_scopes(&self) -> bool {
+        self.enforce_scopes
     }
 }
 
@@ -213,13 +257,13 @@ impl Tool for AgentChannelTool {
                         Err(_) => {
                             return ToolOutput::error(
                                 "send requires `reply_to_message_id` to be a UUID",
-                            )
+                            );
                         }
                     },
                     Some(_) => {
                         return ToolOutput::error(
                             "send requires `reply_to_message_id` to be a UUID string",
-                        )
+                        );
                     }
                 };
                 match send_message_with_reply(

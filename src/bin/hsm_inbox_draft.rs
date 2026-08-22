@@ -1,5 +1,7 @@
-//! Poll IMAP, save `.eml` under `outbound/inbox_staging/`, run [`hyper_stigmergy::personal::EnhancedPersonalAgent::draft_email_reply`],
-//! write drafts under `outbound/email_drafts/`. Use with cron/LaunchAgent after setting `HSM_IMAP_*` (Outlook: `outlook.office365.com:993` when IMAP is enabled).
+//! Poll IMAP, save `.eml` under `outbound/inbox_staging/`, and draft replies
+//! through the canonical RuntimeSession adapter before writing
+//! `outbound/email_drafts/`. Use with cron/LaunchAgent after setting
+//! `HSM_IMAP_*` (Outlook: `outlook.office365.com:993` when IMAP is enabled).
 //!
 //! Example:
 //! ```text
@@ -12,6 +14,8 @@ use clap::Parser;
 use std::path::PathBuf;
 use tracing::info;
 
+use hsm_agent_runtime::RuntimeSurface;
+use hyper_stigmergy::company_os::native_runtime_adapter::run_managed_model_turn;
 use hyper_stigmergy::email::email_config_from_env;
 use hyper_stigmergy::personal::{resolve_hsmii_home, EnhancedPersonalAgent};
 use hyper_stigmergy::EmailClient;
@@ -80,8 +84,6 @@ async fn main() -> Result<()> {
         info!(count = fetched.len(), "fetched messages; drafting replies");
     }
 
-    let mut agent = EnhancedPersonalAgent::initialize(&home).await?;
-
     for item in fetched {
         let uid = item.email.id.clone();
         let safe_uid = path_safe_fragment(&uid, "message", 64);
@@ -105,10 +107,20 @@ async fn main() -> Result<()> {
             rel.trim_start_matches('/')
         );
 
-        let draft = agent
-            .draft_email_reply(&inbound)
-            .await
-            .with_context(|| format!("draft_email_reply failed for uid {}", uid))?;
+        let session_id = format!("inbox-draft-{safe_uid}");
+        let runtime_prompt = inbound.clone();
+        let agent_home = home.clone();
+        let draft = run_managed_model_turn(
+            RuntimeSurface::HeadlessCli,
+            &session_id,
+            &runtime_prompt,
+            async move {
+                let mut agent = EnhancedPersonalAgent::initialize(&agent_home).await?;
+                agent.draft_email_reply(&inbound).await
+            },
+        )
+        .await
+        .with_context(|| format!("draft_email_reply failed for uid {}", uid))?;
 
         let slug = path_safe_fragment(&item.email.subject, "message", 48);
         let out_name = format!("{}_{}.txt", safe_uid, slug);

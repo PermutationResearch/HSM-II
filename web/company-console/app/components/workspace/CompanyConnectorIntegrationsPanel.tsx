@@ -23,6 +23,7 @@ import {
   useTriggerSubscriptions,
 } from "@/app/lib/hsm-queries";
 import type { HsmConnectorAccount } from "@/app/lib/hsm-api-types";
+import { isRecordValue, type JsonObject } from "@/app/lib/json-value";
 
 type Props = {
   apiBase: string;
@@ -45,7 +46,7 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId }: Props)
   const deliverTriggerMut = useDeliverTriggerSubscriptionMutation(apiBase, companyId);
 
   const [discoverQ, setDiscoverQ] = useState("");
-  const [discoverHits, setDiscoverHits] = useState<Record<string, unknown>[] | null>(null);
+  const [discoverHits, setDiscoverHits] = useState<JsonObject[] | null>(null);
 
   const [tplRole, setTplRole] = useState("operator");
   const [tplLabel, setTplLabel] = useState("Default operator");
@@ -77,8 +78,9 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId }: Props)
   );
 
   async function runDiscover() {
-    const j = await discoverMut.mutateAsync({ query: discoverQ || undefined, limit: 12 });
-    setDiscoverHits((j.results as Record<string, unknown>[]) ?? []);
+    const query = discoverQ.trim();
+    const j = await discoverMut.mutateAsync(query ? { query, limit: 12 } : { limit: 12 });
+    setDiscoverHits(Array.isArray(j.results) ? j.results.filter(isRecordValue) : []);
   }
 
   async function saveTemplate() {
@@ -106,7 +108,7 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId }: Props)
   }
 
   async function createTrigger() {
-    const filter_spec: Record<string, unknown> = {};
+    const filter_spec: JsonObject = {};
     if (trKind === "poll" || trKind === "schedule") {
       const n = parseInt(trInterval, 10);
       filter_spec.interval_sec = Number.isFinite(n) && n >= 30 ? n : 120;
@@ -137,13 +139,15 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId }: Props)
   }
 
   async function upsertAccount() {
-    let auth_state: Record<string, unknown> = {};
+    let auth_state: JsonObject = {};
     try {
-      auth_state = JSON.parse(acctAuthJson || "{}") as Record<string, unknown>;
+      const parsed = JSON.parse(acctAuthJson || "{}");
+      if (!isRecordValue(parsed)) throw new Error("auth_state must be a JSON object");
+      auth_state = parsed;
     } catch {
       throw new Error("auth_state must be valid JSON");
     }
-    const body: Record<string, unknown> = {
+    const body: JsonObject = {
       provider: acctProvider.trim().toLowerCase(),
       account_ref: acctRef.trim(),
       auth_state,
@@ -427,7 +431,12 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId }: Props)
               <select
                 className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm"
                 value={trKind}
-                onChange={(e) => setTrKind(e.target.value as typeof trKind)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  if (next === "poll" || next === "schedule" || next === "webhook" || next === "manual") {
+                    setTrKind(next);
+                  }
+                }}
               >
                 <option value="poll">poll</option>
                 <option value="schedule">schedule</option>

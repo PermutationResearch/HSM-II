@@ -15,6 +15,14 @@ cargo run -p hsm-agent-cli --bin hsm_agent -- \
   --output-format streaming-json
 ```
 
+Provider-backed turns also require the authenticated, immutable host handoff
+`HSM_AGENT_VERIFIED_HOST_MODEL_BINDING` (the JSON value uses schema
+`hsm.company_os.host_model_binding.v1`). Its `effective_model` is authoritative;
+`--model` is only a consistency assertion. A missing or contradictory binding
+fails before provider initialization. `HSM_ACP_VERIFIED_HOST_MODEL_BINDING` is
+accepted as a compatibility handoff for hosts that share the ACP launcher.
+Keyless `--replay-jsonl` remains available without a live model authority.
+
 Use `--api-key-env OPENROUTER_API_KEY` for authenticated endpoints. Secrets are
 read from that environment variable and are never accepted as CLI values.
 
@@ -54,3 +62,24 @@ The headless CLI is a local/CI embedder, not a second Company OS product path.
 It does not provide Company OS tenancy, task/run ledger, memory, governance, or
 tool execution. Gate 4 converges supported product and worker callers on the
 same runtime API; it must not treat this thin adapter as product authority.
+
+For keyless replay of a recorded event stream, pass `--replay-jsonl
+recording.jsonl` instead of provider configuration. The same runtime lifecycle
+is used; captured `model.call.completed` responses are consumed exactly once,
+and under/over-consumption fails closed. To exercise deterministic failure
+paths without rewriting the recording, add a versioned sidecar:
+
+```json
+{
+  "schema": "hsm.agent.replay.overrides.v1",
+  "overrides": [
+    {"frame": 0, "fault": {"kind": "provider_failure", "message": "fixture outage", "permanent": true}}
+  ]
+}
+```
+
+Then pass `--replay-overrides faults.json`. Frame indexes are zero-based model
+calls. Supported faults are `hang`, `cancelled`, `not_dispatched`,
+`provider_failure`, and `ambiguous`; duplicate or out-of-range indexes are
+rejected before the runtime boots. The sidecar is diagnostic test input only;
+it cannot alter production provider or Company OS authority.

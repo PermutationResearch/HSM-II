@@ -3,6 +3,7 @@ import path from "path";
 import { spawn } from "child_process";
 
 import { NextRequest, NextResponse } from "next/server";
+import { isBooleanValue, isJsonValue, isNumberValue, isRecordValue, type JsonObject } from "@/app/lib/json-value";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -29,7 +30,7 @@ type CompanyYcBenchProfile = {
   display_name: string;
   controller_prompt: string;
   benchmark_spec: {
-    labels?: Record<string, unknown>;
+    labels?: JsonObject;
     setup_commands?: string[][];
     command?: string[];
     cwd_hint?: string;
@@ -38,7 +39,7 @@ type CompanyYcBenchProfile = {
 
 type ExternalBenchmarkResult = {
   name: string;
-  labels: Record<string, unknown>;
+  labels: JsonObject;
   exit_code: number | null;
   passed: boolean;
   timed_out: boolean;
@@ -113,7 +114,7 @@ function resolveYcBenchDir(): string {
 }
 
 function resolveTimeoutSec(input?: number): number {
-  if (typeof input === "number" && Number.isFinite(input) && input > 0) return input;
+  if (isNumberValue(input) && Number.isFinite(input) && input > 0) return input;
   const envValue = Number(process.env.HSM_YC_BENCH_TIMEOUT_SEC ?? "");
   if (Number.isFinite(envValue) && envValue > 0) return envValue;
   return 7200;
@@ -127,7 +128,10 @@ function parseEnvJson<T>(key: string): T | null {
   const raw = process.env[key]?.trim();
   if (!raw) return null;
   try {
-    return JSON.parse(raw) as T;
+    const parsed = JSON.parse(raw);
+    if (!isJsonValue(parsed)) throw new Error("not JSON");
+    // SAFETY: callers bind this environment value to the documented command-array schema.
+    return parsed as T;
   } catch {
     throw new Error(`${key} must be valid JSON.`);
   }
@@ -156,6 +160,7 @@ async function fetchProfile(companyId: string): Promise<CompanyYcBenchProfile> {
     headers: { Accept: "application/json" },
     cache: "no-store",
   });
+  // SAFETY: this Company OS route owns the YC-Bench profile response contract.
   const payload = (await response.json()) as { profile?: CompanyYcBenchProfile; error?: string };
   if (!response.ok || !payload.profile) {
     throw new Error(payload.error ?? `Failed to load YC-Bench profile for company ${companyId}`);
@@ -209,12 +214,15 @@ async function runCommand(command: string[], cwd: string, env: NodeJS.ProcessEnv
   });
 }
 
-function deriveScore(stdout: string, success: boolean, timedOut: boolean): { passed: boolean; score: number } {
+type DerivedScore = { passed: boolean; score: number };
+
+function deriveScore(stdout: string, success: boolean, timedOut: boolean): DerivedScore {
   if (timedOut) return { passed: false, score: 0 };
   try {
-    const parsed = JSON.parse(stdout) as { pass?: boolean; passed?: boolean; score?: number };
-    const passed = parsed.pass ?? parsed.passed ?? success;
-    const score = typeof parsed.score === "number" && Number.isFinite(parsed.score) ? parsed.score : passed ? 1 : 0;
+    const raw = JSON.parse(stdout);
+    const parsed = isJsonValue(raw) && isRecordValue(raw) ? raw : {};
+    const passed = isBooleanValue(parsed.pass) ? parsed.pass : isBooleanValue(parsed.passed) ? parsed.passed : success;
+    const score = isNumberValue(parsed.score) && Number.isFinite(parsed.score) ? parsed.score : passed ? 1 : 0;
     return { passed, score };
   } catch {
     return { passed: success, score: success ? 1 : 0 };
@@ -232,7 +240,7 @@ async function executeBenchmark(
   promptDir: string
 ): Promise<ExternalBenchmarkResult> {
   const labels = {
-    ...(profile.benchmark_spec.labels ?? {}),
+    ...profile.benchmark_spec.labels,
     benchmark: "yc_bench",
     company_pack: companyPack,
     marketplace_slug: companyPack,
@@ -315,6 +323,7 @@ export async function POST(request: NextRequest) {
     const gate = requireLocalProcessOperatorGate(request);
     if (gate) return gate;
 
+    // SAFETY: the authenticated route consumes the documented YC-Bench run request envelope.
     const body = (await request.json()) as RunRequest;
     const companies = Array.isArray(body.companies) ? body.companies.filter((row) => row?.company_id) : [];
     if (companies.length === 0) {

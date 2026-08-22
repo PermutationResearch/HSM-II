@@ -1,0 +1,305 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm.local/schemas/company_os_workflow_definition.v2.json",
+  "title": "Company OS Workflow Definition v2",
+  "description": "Validated, literal-only workflow definition IR. This schema grants no execution behavior.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "name", "version", "root"],
+  "properties": {
+    "schema": {
+      "const": "hsm.company_os.workflow_definition.v2"
+    },
+    "name": {
+      "$ref": "#/$defs/literalString"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "description": {
+      "$ref": "#/$defs/literalString"
+    },
+    "tags": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/listString"
+      }
+    },
+    "inputs": {
+      "$ref": "#/$defs/stringMap"
+    },
+    "outputs": {
+      "$ref": "#/$defs/stringMap"
+    },
+    "driPolicy": { "$ref": "#/$defs/literalString" },
+    "capabilities": { "$ref": "#/$defs/stringList" },
+    "budgets": { "$ref": "#/$defs/workflowBudgets" },
+    "root": {
+      "$ref": "#/$defs/node"
+    }
+  },
+  "$defs": {
+    "literalString": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^[^{}<>\"\\r\\n]+$"
+    },
+    "listString": {
+      "allOf": [
+        { "$ref": "#/$defs/literalString" },
+        { "pattern": "^[^,\\s](?:[^,]*[^,\\s])?$" }
+      ]
+    },
+    "mapKey": {
+      "allOf": [
+        { "$ref": "#/$defs/literalString" },
+        { "pattern": "^[^:\\s](?:[^:]*[^:\\s])?$" }
+      ]
+    },
+    "nodeId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "stringMap": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/literalString"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/mapKey"
+      }
+    },
+    "stringList": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": { "$ref": "#/$defs/listString" }
+    },
+    "positiveInteger": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "workflowBudgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxTokens": { "$ref": "#/$defs/positiveInteger" },
+        "maxSpendMicros": { "$ref": "#/$defs/positiveInteger" },
+        "maxDurationSeconds": { "$ref": "#/$defs/positiveInteger" },
+        "maxParallelism": { "type": "integer", "minimum": 1, "maximum": 64 }
+      }
+    },
+    "executionPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "profile": { "$ref": "#/$defs/literalString" },
+        "output": { "$ref": "#/$defs/literalString" },
+        "when": { "$ref": "#/$defs/literalString" },
+        "capabilities": { "$ref": "#/$defs/stringList" },
+        "tools": { "$ref": "#/$defs/stringList" },
+        "sandbox": { "$ref": "#/$defs/literalString" },
+        "egress": { "$ref": "#/$defs/literalString" },
+        "contextBudgetTokens": { "$ref": "#/$defs/positiveInteger" },
+        "tokenBudget": { "$ref": "#/$defs/positiveInteger" },
+        "adapterClasses": { "$ref": "#/$defs/stringList" },
+        "fallback": { "$ref": "#/$defs/literalString" }
+      }
+    },
+    "node": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/sequence"
+        },
+        {
+          "$ref": "#/$defs/task"
+        },
+        {
+          "$ref": "#/$defs/parallel"
+        },
+        {
+          "$ref": "#/$defs/loop"
+        },
+        {
+          "$ref": "#/$defs/approval"
+        },
+        {
+          "$ref": "#/$defs/review"
+        },
+        {
+          "$ref": "#/$defs/wait"
+        }
+      ]
+    },
+    "sequence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "children"],
+      "properties": {
+        "kind": {
+          "const": "sequence"
+        },
+        "id": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "label": {
+          "$ref": "#/$defs/literalString"
+        },
+        "children": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/node"
+          }
+        }
+      }
+    },
+    "task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": {
+          "const": "task"
+        },
+        "id": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "label": {
+          "$ref": "#/$defs/literalString"
+        },
+        "executionPolicy": {
+          "$ref": "#/$defs/executionPolicy"
+        }
+      }
+    },
+    "parallel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "maxConcurrency", "children"],
+      "properties": {
+        "kind": {
+          "const": "parallel"
+        },
+        "id": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "label": {
+          "$ref": "#/$defs/literalString"
+        },
+        "maxConcurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "children": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/node"
+          }
+        }
+      }
+    },
+    "loop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "maxIterations", "until", "children"],
+      "properties": {
+        "kind": {
+          "const": "loop"
+        },
+        "id": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "label": {
+          "$ref": "#/$defs/literalString"
+        },
+        "maxIterations": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "until": {
+          "$ref": "#/$defs/literalString"
+        },
+        "children": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1024,
+          "items": { "$ref": "#/$defs/node" }
+        }
+      }
+    },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "authority"],
+      "properties": {
+        "kind": {
+          "const": "approval"
+        },
+        "id": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "label": {
+          "$ref": "#/$defs/literalString"
+        },
+        "authority": {
+          "$ref": "#/$defs/literalString"
+        },
+        "when": {
+          "$ref": "#/$defs/literalString"
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "independent"],
+      "properties": {
+        "kind": {
+          "const": "review"
+        },
+        "id": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "label": {
+          "$ref": "#/$defs/literalString"
+        },
+        "independent": {
+          "const": true
+        },
+        "executionPolicy": {
+          "$ref": "#/$defs/executionPolicy"
+        }
+      }
+    },
+    "wait": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "predicate"],
+      "properties": {
+        "kind": {
+          "const": "wait"
+        },
+        "id": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "label": {
+          "$ref": "#/$defs/literalString"
+        },
+        "predicate": {
+          "$ref": "#/$defs/literalString"
+        }
+      }
+    }
+  }
+}

@@ -28,6 +28,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.10.2",
+    "pi-mcp-adapter": "2.5.4",
     "zod": "^3.25.76"
   },
   "devDependencies": {

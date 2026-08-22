@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, ShieldCheck, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { claimWork, queryOperatingContext } from "@/app/lib/company-control-v2";
+import { isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 
 type HandoffState =
   | { kind: "idle" }
@@ -12,15 +13,13 @@ type HandoffState =
   | { kind: "success"; operationId: string; status: string }
   | { kind: "error"; message: string };
 
-type JsonObject = Record<string, unknown>;
-
-function object(value: unknown): JsonObject {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as JsonObject : {};
+function object(value: JsonValue | undefined): JsonObject {
+  return isRecordValue(value) ? value : {};
 }
 
 function errorMessage(body: JsonObject, fallback: string): string {
-  const error = typeof body.error === "string" ? body.error : fallback;
-  const reason = typeof body.reason === "string" ? body.reason : null;
+  const error = isStringValue(body.error) ? body.error : fallback;
+  const reason = isStringValue(body.reason) ? body.reason : null;
   return reason ? `${error} · ${reason.replaceAll("_", " ")}` : error;
 }
 
@@ -71,7 +70,7 @@ export function FlywheelClaimHandoff({
         },
       );
       const selection = object(await selectionResponse.json().catch(() => ({})));
-      if (!selectionResponse.ok || typeof selection.decision_id !== "string") {
+      if (!selectionResponse.ok || !isStringValue(selection.decision_id)) {
         throw new Error(errorMessage(selection, `Selection failed (${selectionResponse.status})`));
       }
 

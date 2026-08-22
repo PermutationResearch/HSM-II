@@ -27,9 +27,11 @@ fn fixture(sensitive: bool) -> (ReviewScopeBinding, DiffManifest, ValidatedRevie
             status: DiffFileStatus::Modified,
             binary: false,
             sensitive,
-            sensitive_reasons: sensitive
-                .then(|| vec!["authorization".into()])
-                .unwrap_or_default(),
+            sensitive_reasons: if sensitive {
+                vec!["authorization".into()]
+            } else {
+                Vec::new()
+            },
             hunk_ids: vec!["hunk:one".into()],
         }],
         hunks: vec![DiffManifestHunk {

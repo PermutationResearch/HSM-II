@@ -51,6 +51,7 @@ export default function WorkspaceArchitecturePage() {
     try {
       const r = await fetch(`${apiBase}/api/architecture`);
       if (!r.ok) throw new Error(`architecture ${r.status}`);
+      // SAFETY: `/api/architecture` is the owner of this versioned response shape.
       const j = (await r.json()) as ArchitectureApiResponse;
       setData(j);
     } catch (e) {

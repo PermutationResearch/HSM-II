@@ -2949,10 +2949,10 @@ mod override_tests {
         );
 
         admission_tx.commit().await.expect("finish prior admission");
-        hold.await
+        let _ = hold
+            .await
             .expect("hold task")
-            .expect("hold after admission")
-            .0;
+            .expect("hold after admission");
 
         let mut retry_tx = pool.begin().await.expect("retry transaction");
         let retry = crate::company_os::task_admission::check_task_readiness_tx(

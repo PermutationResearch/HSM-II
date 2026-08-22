@@ -13,7 +13,7 @@ import {
   ArrowRight,
 } from "lucide-react";
 import { getApiBase, useCompanies, useCompanyAgents } from "@/app/lib/hsm-queries";
-import type { PackConfig, EvalTask, Scorer } from "@/app/api/eval-run/route";
+import type { PackConfig, EvalTask, KpiMap, Scorer } from "@/app/api/eval-run/route";
 
 // ── KPIs an agent is measured on — real jobs the company pays for ────────────
 
@@ -24,7 +24,7 @@ const KPIS: {
   job: string;
   humanMinutes: number;
   prompt: string;
-  kpis: Record<string, unknown>;
+  kpis: KpiMap;
 }[] = [
   {
     id: "task_state",
@@ -86,6 +86,7 @@ const DEFAULT_KPIS: Scorer[] = ["task_state", "memory_grounding", "answer_keywor
 const DEFAULT_RATE = 75;
 
 type Cadence = "today" | "week";
+const CADENCES = ["today", "week"] as const satisfies readonly Cadence[];
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -102,7 +103,7 @@ function hrs(min: number): string {
   const h = min / 60;
   return h >= 10 ? `${Math.round(h)} hrs` : `${h.toFixed(1)} hrs`;
 }
-function verdict(score: number): { word: string; color: string } {
+function verdict(score: number) {
   if (score >= 0.8) return { word: "On target", color: "var(--nd-success)" };
   if (score >= 0.5) return { word: "Below target", color: "var(--nd-warning)" };
   return { word: "Missed", color: "var(--nd-accent)" };
@@ -204,13 +205,15 @@ export default function EvalSetupPage() {
   const toggleAgent = (slug: string) =>
     setPickedAgents((s) => {
       const n = new Set(s);
-      n.has(slug) ? n.delete(slug) : n.add(slug);
+      if (n.has(slug)) n.delete(slug);
+      else n.add(slug);
       return n;
     });
   const toggleKpi = (id: Scorer) =>
     setPickedKpis((s) => {
       const n = new Set(s);
-      n.has(id) ? n.delete(id) : n.add(id);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
       return n;
     });
 
@@ -499,7 +502,7 @@ export default function EvalSetupPage() {
         <div className="space-y-3">
           <Label>Review period</Label>
           <div className="flex gap-2">
-            {(["today", "week"] as Cadence[]).map((c) => {
+            {CADENCES.map((c) => {
               const on = cadence === c;
               return (
                 <button

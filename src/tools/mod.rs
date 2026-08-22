@@ -84,6 +84,7 @@ pub mod apple_container_tool;
 pub mod browser_tools;
 pub mod browser_use_tool;
 pub mod calculation_tools;
+pub mod descriptive_statistics_tool;
 #[cfg(feature = "email-imap")]
 pub mod email_tools;
 pub mod git_tools;
@@ -105,6 +106,7 @@ pub use company_work_package_tools::{
     CompanyDaemonWakeTool, CompanyHaloTraceReportTool, CompanyWorkflowCompileTool,
     CompanyWorkflowDoctorTool, CompanyWorkflowTriggerTool,
 };
+pub use descriptive_statistics_tool::DescriptiveStatisticsTool;
 pub use file_tools::{EditTool, ReadTool, WriteTool};
 pub use firecrawl_tool::FirecrawlScrapeTool;
 pub use integrated_executor::IntegratedToolExecutor;
@@ -336,6 +338,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "git_log"
         | "git_diff"
         | "calculator"
+        | "descriptive_statistics"
         | "convert"
         | "random"
         | "json_parse"
@@ -449,6 +452,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "browser_wait"
         | "browser_close" => "network_request",
         "company_create_task"
+        | "company_delegate_subagent"
         | "company_update_task"
         | "company_memory_append"
         | "company_run_feedback_append"
@@ -856,6 +860,10 @@ pub fn object_schema(properties: Vec<(&str, &str, bool)>) -> Value {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::items_after_test_module,
+    reason = "descriptor tests stay beside schema construction while registry assembly follows"
+)]
 mod descriptor_tests {
     use super::*;
     use serde_json::json;
@@ -976,6 +984,7 @@ mod descriptor_tests {
     fn company_os_annotations_distinguish_real_mutations_from_reads() {
         for name in [
             "company_create_task",
+            "company_delegate_subagent",
             "company_update_task",
             "company_memory_append",
             "company_run_feedback_append",
@@ -1302,6 +1311,9 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyAgentRunFeedbackTool::new()));
     registry.register(Arc::new(CompanyPromoteFeedbackToTaskTool::new()));
     registry.register(Arc::new(CompanyCreateTaskTool::new()));
+    registry.register(Arc::new(
+        company_os_tools::CompanyDelegateSubagentTool::new(),
+    ));
     registry.register(Arc::new(CompanySensorParkRunTool::new()));
     registry.register(Arc::new(CompanyUpdateTaskTool::new()));
     registry.register(Arc::new(CompanyOperatingContextTool::new()));
@@ -1322,6 +1334,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
 
     // Calculation tools
     registry.register(Arc::new(CalculatorTool::new()));
+    registry.register(Arc::new(DescriptiveStatisticsTool::new()));
     registry.register(Arc::new(UnitConversionTool::new()));
     registry.register(Arc::new(RandomTool::new()));
     registry.register(Arc::new(HashTool::new()));

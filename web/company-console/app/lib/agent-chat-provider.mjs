@@ -1,14 +1,14 @@
-const DEFAULT_MODEL = "openrouter/elephant-alpha";
-const DEFAULT_OLLAMA_MODEL = "qwen3.5:4b";
-const DEFAULT_SGLANG_MODEL = "nvidia/Nemotron-Labs-Diffusion-8B";
+import { isRecordValue, isStringValue } from "./runtime-value-predicates.mjs";
+
 const DEFAULT_SGLANG_BASE_URL = "http://127.0.0.1:30000/v1";
 
-export function normalizeModel(m) {
-  const t = String(m ?? "").trim();
-  if (!t.startsWith("openrouter/")) return t;
-  const rest = t.slice("openrouter/".length);
-  return rest.includes("/") ? rest : t;
-}
+/**
+ * Transport-neutral request/response helpers for the Company OS runtime.
+ * Canonical routes receive their backend from `readCompanyRuntimeChatBackend`
+ * and this module must not inspect runtime environment variables or resolve
+ * provider credentials.
+ * Local-provider objects may still be used by isolated compatibility tests.
+ */
 
 function trimBaseUrl(raw, fallback) {
   const value = String(raw ?? "").trim() || fallback;
@@ -18,67 +18,6 @@ function trimBaseUrl(raw, fallback) {
 export function normalizeOpenAiCompatibleBaseUrl(raw, fallback = DEFAULT_SGLANG_BASE_URL) {
   const base = trimBaseUrl(raw, fallback);
   return base.endsWith("/v1") ? base : `${base}/v1`;
-}
-
-function readOpenRouterApiKeyFromEnv(env) {
-  const a = typeof env.OPENROUTER_API_KEY === "string" ? env.OPENROUTER_API_KEY.trim() : "";
-  const b = typeof env.HSM_OPENROUTER_API_KEY === "string" ? env.HSM_OPENROUTER_API_KEY.trim() : "";
-  return a || b || "";
-}
-
-export function resolveAgentChatBackendFromEnv(env = process.env) {
-  const provider = String(env.HSM_AGENT_CHAT_PROVIDER ?? "").trim().toLowerCase();
-  const openRouterKey = readOpenRouterApiKeyFromEnv(env);
-  const chatModel = normalizeModel(env.HSM_AGENT_CHAT_MODEL ?? env.DEFAULT_LLM_MODEL ?? DEFAULT_MODEL);
-
-  if (provider === "openrouter") {
-    if (!openRouterKey) return null;
-    return {
-      provider: "openrouter",
-      label: "openrouter",
-      model: chatModel,
-      baseUrl: trimBaseUrl(env.OPENROUTER_API_BASE, "https://openrouter.ai/api/v1"),
-      apiKey: openRouterKey,
-    };
-  }
-
-  if (provider === "sglang" || provider === "nemotron_sglang") {
-    return {
-      provider: "sglang",
-      label: "sglang",
-      model: String(env.HSM_AGENT_CHAT_MODEL ?? env.DEFAULT_LLM_MODEL ?? DEFAULT_SGLANG_MODEL).trim() || DEFAULT_SGLANG_MODEL,
-      baseUrl: normalizeOpenAiCompatibleBaseUrl(
-        env.HSM_SGLANG_BASE_URL ?? env.HSM_NEMOTRON_SGLANG_BASE_URL ?? env.OPENAI_BASE_URL,
-      ),
-      apiKey: String(env.HSM_SGLANG_API_KEY ?? env.OPENAI_API_KEY ?? "local-sglang").trim() || "local-sglang",
-    };
-  }
-
-  if (provider === "ollama") {
-    return {
-      provider: "ollama",
-      label: "ollama",
-      model: String(env.HSM_AGENT_CHAT_MODEL ?? env.OLLAMA_MODEL ?? DEFAULT_OLLAMA_MODEL).trim() || DEFAULT_OLLAMA_MODEL,
-      baseUrl: trimBaseUrl(env.OLLAMA_URL ?? env.OLLAMA_HOST, "http://127.0.0.1:11434"),
-    };
-  }
-
-  if (openRouterKey) {
-    return {
-      provider: "openrouter",
-      label: "openrouter",
-      model: chatModel,
-      baseUrl: trimBaseUrl(env.OPENROUTER_API_BASE, "https://openrouter.ai/api/v1"),
-      apiKey: openRouterKey,
-    };
-  }
-
-  return {
-    provider: "ollama",
-    label: "ollama",
-    model: String(env.HSM_AGENT_CHAT_MODEL ?? env.OLLAMA_MODEL ?? DEFAULT_OLLAMA_MODEL).trim() || DEFAULT_OLLAMA_MODEL,
-    baseUrl: trimBaseUrl(env.OLLAMA_URL ?? env.OLLAMA_HOST, "http://127.0.0.1:11434"),
-  };
 }
 
 export function isOpenAiCompatibleBackend(backend) {
@@ -99,20 +38,15 @@ export function chatCompletionsUrl(backend) {
 export function buildChatCompletionRequest(params) {
   const { backend, messages, maxTokens, temperature, stream } = params;
   const openAiCompat = isOpenAiCompatibleBackend(backend);
-  const headers = openAiCompat
-    ? {
-        Authorization: `Bearer ${backend.apiKey ?? "local-sglang"}`,
-        "Content-Type": "application/json",
-        ...(backend.provider === "openrouter"
-          ? {
-              "HTTP-Referer": "https://hsm.ai",
-              "X-Title": "HSM Company Console",
-            }
-          : {}),
-      }
-    : {
-        "Content-Type": "application/json",
-      };
+  /** @type {Record<string, string>} */
+  const headers = { "Content-Type": "application/json" };
+  if (openAiCompat) {
+    headers.Authorization = `Bearer ${backend.apiKey ?? "local-sglang"}`;
+  }
+  if (openAiCompat && backend.provider === "openrouter") {
+    headers["HTTP-Referer"] = "https://hsm.ai";
+    headers["X-Title"] = "HSM Company Console";
+  }
   const body = openAiCompat
     ? {
         model: backend.model,
@@ -120,6 +54,7 @@ export function buildChatCompletionRequest(params) {
         max_tokens: maxTokens,
         temperature,
         stream,
+        ...(backend.hostModelBinding ? { host_model_binding: backend.hostModelBinding } : {}),
       }
     : {
         model: backend.model,
@@ -129,6 +64,7 @@ export function buildChatCompletionRequest(params) {
           temperature,
           num_predict: maxTokens,
         },
+        ...(backend.hostModelBinding ? { host_model_binding: backend.hostModelBinding } : {}),
       };
   return {
     url: chatCompletionsUrl(backend),
@@ -138,14 +74,14 @@ export function buildChatCompletionRequest(params) {
 }
 
 export function normalizeChatContent(content) {
-  if (typeof content === "string") return content;
+  if (isStringValue(content)) return content;
   if (Array.isArray(content)) {
     return content
       .map((part) => {
-        if (typeof part === "string") return part;
-        if (part && typeof part === "object") {
-          if (typeof part.text === "string") return part.text;
-          if (typeof part.content === "string") return part.content;
+        if (isStringValue(part)) return part;
+        if (isRecordValue(part)) {
+          if (isStringValue(part.text)) return part.text;
+          if (isStringValue(part.content)) return part.content;
         }
         return "";
       })
@@ -156,14 +92,14 @@ export function normalizeChatContent(content) {
 
 export function extractChatCompletionText(payload) {
   const choices = Array.isArray(payload?.choices) ? payload.choices : [];
-  const first = choices[0] && typeof choices[0] === "object" ? choices[0] : {};
-  const message = first.message && typeof first.message === "object" ? first.message : {};
+  const first = isRecordValue(choices[0]) ? choices[0] : {};
+  const message = isRecordValue(first.message) ? first.message : {};
   const content = normalizeChatContent(message.content).trim();
   if (content) return content;
-  return typeof message.reasoning === "string" ? message.reasoning.trim() : "";
+  return isStringValue(message.reasoning) ? message.reasoning.trim() : "";
 }
 
 export function openAiStreamDeltaToText(delta) {
-  if (!delta || typeof delta !== "object") return "";
+  if (!isRecordValue(delta)) return "";
   return normalizeChatContent(delta.content);
 }

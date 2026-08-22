@@ -12,6 +12,10 @@ import assert from 'node:assert/strict';
 
 import { buildDialogueIngestRequest, dialogueTurnId } from './runner.ts';
 import type { AgentChatSessionRecord } from './types.ts';
+import {
+  companyAdoptedFallback,
+  validateHostModelBinding,
+} from './host-model-binding.ts';
 
 const BASE = 'http://os.example';
 const COMPANY = '11111111-2222-3333-4444-555555555555';
@@ -23,6 +27,17 @@ function record(over: Partial<AgentChatSessionRecord> = {}): AgentChatSessionRec
     company_id: COMPANY,
     task_id: 'task-1',
     persona: 'ops',
+    host_model_binding: {
+      schema: 'hsm.company_os.host_model_binding.v1',
+      provider: 'ollama',
+      model: 'qwen2.5:1.5b',
+      effective_model: 'qwen2.5:1.5b',
+      source: 'company_adopted_fallback',
+      attestation: { authority: 'company_os', reference: 'company_active_model:qwen2.5:1.5b' },
+      fallback_policy: 'company_adopted',
+      fallback_reason: 'test fallback',
+      requested_model: null,
+    },
     updated_at: '2026-07-16T00:00:00Z',
     elapsed_ms: 10,
     raw_lines: ['{"type":"done"}'],
@@ -80,4 +95,25 @@ test('missing assistant text degrades to empty string, not undefined', () => {
   );
   assert.ok(req);
   assert.equal(req.body.assistant_text, '');
+});
+
+test('company fallback is explicit and carries the effective model authority', () => {
+  const binding = companyAdoptedFallback('qwen2.5:1.5b');
+  assert.equal(binding.source, 'company_adopted_fallback');
+  assert.equal(binding.provider, 'ollama');
+  assert.equal(binding.effective_model, 'qwen2.5:1.5b');
+  assert.equal(binding.attestation.authority, 'company_os');
+  assert.doesNotThrow(() => validateHostModelBinding(binding));
+});
+
+test('contradictory host authority is refused before a network call', () => {
+  const binding = companyAdoptedFallback('qwen2.5:1.5b');
+  assert.throws(
+    () => validateHostModelBinding({ ...binding, attestation: { ...binding.attestation, authority: 'zeron' } }),
+    /company fallback model binding authority contradicts source/,
+  );
+  assert.throws(
+    () => validateHostModelBinding({ ...binding, effective_model: 'other/model' }),
+    /model\/effective_model contradict|host model binding/,
+  );
 });

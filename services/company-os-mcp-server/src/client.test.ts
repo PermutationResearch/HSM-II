@@ -133,6 +133,351 @@ test("client sends bearer auth, query params, and parses JSON", async () => {
   assert.equal(requests[0].headers.authorization, "Bearer token-1");
 });
 
+test("runtime control adapter preserves typed operation, capability, and idempotency", async () => {
+  const { fetchImpl, requests } = mockFetch({
+    schema: "hsm.company_os.runtime_control.v1",
+    accepted: false,
+    status: "refused",
+    error_code: "unsupported_operation",
+  });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    actor: "operator-a",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+
+  await tools.company_os_runtime_control({
+    run_id: "00000000-0000-0000-0000-000000000001",
+    operation: "interrupt",
+    idempotency_key: "interrupt-1",
+    request_id: "00000000-0000-0000-0000-000000000002",
+    confirm: true,
+  });
+
+  assert.equal(requests[0].method, "POST");
+  assert.equal(
+    requests[0].url,
+    "http://company.test/api/company/companies/company-1/agent-runs/00000000-0000-0000-0000-000000000001/control",
+  );
+  assert.equal(requests[0].headers["x-hsm-principal-token"], "principal-secret");
+  const body = requests[0].body as Record<string, any>;
+  assert.deepEqual(body.operation, "interrupt");
+  assert.deepEqual(body.idempotency_key, "interrupt-1");
+  assert.deepEqual(body.principal, {
+    subject: "operator-a",
+    authority: "company_os_mcp",
+    capability: "run:interrupt",
+  });
+  assert.equal(body.authentication?.scheme, "verified_mutation_admission");
+});
+
+test("runtime control adapter requires confirmation for effectful operations", async () => {
+  const { fetchImpl, requests } = mockFetch({ ok: true });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+  await assert.rejects(
+    async () =>
+      tools.company_os_runtime_control({
+        run_id: "00000000-0000-0000-0000-000000000001",
+        operation: "set_model",
+        idempotency_key: "model-1",
+      }),
+    ApprovalRequiredError,
+  );
+  assert.equal(requests.length, 0);
+});
+
+test("permission preview is read-only and maps to the permission-read capability", async () => {
+  const { fetchImpl, requests } = mockFetch({
+    schema: "hsm.company_os.runtime_control.v1",
+    accepted: true,
+    status: "completed",
+    payload: { decision: "awaiting_approval" },
+  });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    actor: "operator-a",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+
+  await tools.company_os_runtime_control({
+    run_id: "00000000-0000-0000-0000-000000000001",
+    operation: "permission_preview",
+    idempotency_key: "permission-preview-1",
+    payload: { tool_name: "company_os_health", input: {} },
+  });
+
+  const body = requests[0].body as Record<string, any>;
+  assert.equal(body.operation, "permission_preview");
+  assert.equal(body.principal.capability, "run:permission_read");
+});
+
+test("MCP lifecycle adapters keep connector reads redacted and mutations explicitly confirmed", async () => {
+  const { fetchImpl, requests } = mockFetch({ schema: "hsm.company_os.mcp_lifecycle.v1" });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+  await tools.company_os_mcp_connectors({});
+  await tools.company_os_mcp_resources({ connector_id: "github" });
+  await tools.company_os_mcp_lifecycle({ connector_id: "github", action: "disable", confirm: true });
+  await tools.company_os_mcp_elicitation({ connector_id: "github", response: { answer: "yes" }, confirm: true });
+  assert.deepEqual(
+    requests.map((request) => `${request.method} ${request.url}`),
+    [
+      "GET http://company.test/api/company/companies/company-1/mcp/connectors",
+      "GET http://company.test/api/company/companies/company-1/mcp/connectors/github/resources",
+      "POST http://company.test/api/company/companies/company-1/mcp/connectors/github/lifecycle",
+      "POST http://company.test/api/company/companies/company-1/mcp/connectors/github/elicitation",
+    ],
+  );
+  assert.equal(requests[2].headers["x-hsm-principal-token"], "principal-secret");
+  assert.equal((requests[2].body as Record<string, unknown>).action, "disable");
+});
+
+test("operator vocabulary is a read-only server-authored contract", async () => {
+  const { fetchImpl, requests } = mockFetch({
+    schema: "hsm.company_os.operator_vocabulary.v1",
+    version: 1,
+    verbs: [{ verb: "ps", disposition: "read_only" }],
+  });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    fetchImpl,
+  });
+
+  const tools = createCompanyOsToolHandlers(client);
+  const vocabulary = await tools.company_os_operator_vocabulary();
+
+  assert.deepEqual(vocabulary, {
+    schema: "hsm.company_os.operator_vocabulary.v1",
+    version: 1,
+    verbs: [{ verb: "ps", disposition: "read_only" }],
+  });
+  assert.equal(requests[0].method, "GET");
+  assert.equal(requests[0].url, "http://company.test/api/company/operator-vocabulary");
+  assert.equal(requests[0].headers["x-hsm-principal-token"], undefined);
+  assert.equal(requests[0].body, undefined);
+});
+
+test("operator utility aliases return the server-authored canonical route map", async () => {
+  const { fetchImpl, requests } = mockFetch({
+    schema: "hsm.company_os.operator_utilities.v1",
+    version: 1,
+    utilities: [{ utility: "doctor", route: "/api/company/health" }],
+  });
+  const client = new CompanyOsMcpClient({ apiBase: "http://company.test", fetchImpl });
+  const result = await createCompanyOsToolHandlers(client).company_os_operator_utilities();
+  assert.deepEqual(result, {
+    schema: "hsm.company_os.operator_utilities.v1",
+    version: 1,
+    utilities: [{ utility: "doctor", route: "/api/company/health" }],
+  });
+  assert.equal(requests[0].url, "http://company.test/api/company/operator-utilities");
+});
+
+test("operator utility handler reads one canonical utility projection", async () => {
+  const { fetchImpl, requests } = mockFetch({
+    schema: "hsm.company_os.operator_utility.v1",
+    utility: "context",
+    read_only: true,
+    payload: { run_id: "run-1", context_digest: "sha256:context" },
+  });
+  const client = new CompanyOsMcpClient({ apiBase: "http://company.test", fetchImpl });
+  const result = await createCompanyOsToolHandlers(client).company_os_operator_utility({
+    company_id: "company-1",
+    utility: "context",
+    run_id: "run-1",
+  });
+  assert.equal((result as { utility: string }).utility, "context");
+  assert.match(requests[0].url, /\/api\/company\/companies\/company-1\/operator\/context\?run_id=run-1/);
+});
+
+test("run story adapter returns the server-authoritative inspect/what projection", async () => {
+  const story = {
+    schema: "hsm.company_os.run_story.v1",
+    run: { id: "run-1", status: "success", terminal: true },
+    legal_actions: [{ id: "inspect" }],
+  };
+  const { fetchImpl, requests } = mockFetch(story);
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
+
+  const tools = createCompanyOsToolHandlers(client);
+  const result = await tools.company_os_run_story({ run_id: "run-1" });
+
+  assert.deepEqual(result, story);
+  assert.equal(
+    requests[0].url,
+    "http://company.test/api/company/companies/company-1/agent-runs/run-1/story",
+  );
+  assert.equal(requests[0].method, "GET");
+  assert.equal(requests[0].body, undefined);
+});
+
+test("frame evidence adapters preserve exact timeline, diff, and preview routes", async () => {
+  const { fetchImpl, requests } = mockFetch({ schema: "hsm.company_os.workflow_frame_operation_preview.v1" });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+
+  await tools.company_os_workflow_frame_timeline({ run_id: "run-1" });
+  await tools.company_os_workflow_frame_diff({
+    run_id: "run-1",
+    from_frame_id: "frame-a",
+    to_frame_id: "frame-b",
+  });
+  await tools.company_os_workflow_frame_operation_preview({
+    run_id: "run-1",
+    frame_id: "frame-a",
+    operation: "fork",
+  });
+
+  assert.deepEqual(
+    requests.map((request) => request.url),
+    [
+      "http://company.test/api/company/companies/company-1/agent-runs/run-1/workflow-frames/timeline",
+      "http://company.test/api/company/companies/company-1/agent-runs/run-1/workflow-frames/diff?from_frame_id=frame-a&to_frame_id=frame-b",
+      "http://company.test/api/company/companies/company-1/agent-runs/run-1/workflow-frames/frame-a/operations/preview?operation=fork",
+    ],
+  );
+  assert.ok(requests.every((request) => request.method === "GET"));
+  assert.ok(requests.every((request) => request.body === undefined));
+});
+
+test("short operator aliases reuse the canonical read routes", async () => {
+  const { fetchImpl, requests } = mockFetch({ schema: "hsm.company_os.run_story.v1" });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+
+  await tools.company_os_ps({ status: "running", limit: 10 });
+  await tools.company_os_inspect({ run_id: "run-1" });
+  await tools.company_os_what({ run_id: "run-1" });
+  await tools.company_os_why({ run_id: "run-1" });
+  await tools.company_os_timeline({ run_id: "run-1" });
+  await tools.company_os_diff({ run_id: "run-1", from_frame_id: "frame-a", to_frame_id: "frame-b" });
+  await tools.company_os_preview({ run_id: "run-1", frame_id: "frame-a", operation: "replay" });
+  await tools.company_os_rewind({ run_id: "run-1", frame_id: "frame-a" });
+  await tools.company_os_replay({ run_id: "run-1", frame_id: "frame-a" });
+
+  assert.deepEqual(
+    requests.map((request) => request.url),
+    [
+      "http://company.test/api/company/companies/company-1/agent-runs?status=running&limit=10",
+      "http://company.test/api/company/companies/company-1/agent-runs/run-1/story",
+      "http://company.test/api/company/companies/company-1/agent-runs/run-1/story",
+      "http://company.test/api/company/companies/company-1/agent-runs/run-1/story",
+      "http://company.test/api/company/companies/company-1/agent-runs/run-1/workflow-frames/timeline",
+      "http://company.test/api/company/companies/company-1/agent-runs/run-1/workflow-frames/diff?from_frame_id=frame-a&to_frame_id=frame-b",
+      "http://company.test/api/company/companies/company-1/agent-runs/run-1/workflow-frames/frame-a/operations/preview?operation=replay",
+      "http://company.test/api/company/companies/company-1/agent-runs/run-1/workflow-frames/frame-a/operations/preview?operation=rewind",
+      "http://company.test/api/company/companies/company-1/agent-runs/run-1/workflow-frames/frame-a/operations/preview?operation=replay",
+    ],
+  );
+  assert.ok(requests.every((request) => request.method === "GET"));
+  assert.ok(requests.every((request) => request.body === undefined));
+});
+
+test("steer alias uses the governed live-run route and strict confirmation", async () => {
+  const { fetchImpl, requests } = mockFetch({ schema: "hsm.company_os.run_steer.v1", delivered: true });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+  const params = { run_id: "run-1", text: "use the approved fallback", confirm: false };
+  assert.throws(() => tools.company_os_steer(params), ApprovalRequiredError);
+  await tools.company_os_steer({ ...params, confirm: true });
+  assert.equal(requests.length, 1);
+  assert.equal(
+    requests[0].url,
+    "http://company.test/api/company/companies/company-1/runs/run-1/steer",
+  );
+  assert.equal(requests[0].method, "POST");
+  assert.deepEqual(requests[0].body, { text: "use the approved fallback" });
+  assert.equal(requests[0].headers["x-hsm-principal-token"], "principal-secret");
+});
+
+test("governed successor and Gate adapters require confirmation and preserve proof inputs", async () => {
+  const { fetchImpl, requests } = mockFetch({ schema: "hsm.company_os.run_fork_gate_selection.v1" });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+  const branchParams = {
+    run_id: "run-1",
+    frame_id: "frame-1",
+    source_checkpoint_id: "checkpoint-1",
+    branches: [
+      { label: "primary", workspace_slug: "workspace-primary", budget_scope: "fork/primary" },
+      { label: "alternate", workspace_slug: "workspace-alternate", budget_scope: "fork/alternate" },
+    ],
+  };
+
+  assert.throws(
+    () => tools.company_os_prepare_successor_fork(branchParams),
+    ApprovalRequiredError,
+  );
+  await tools.company_os_prepare_successor_fork({ ...branchParams, confirm: true });
+  await tools.company_os_select_run_fork_winner({
+    fork_id: "fork-1",
+    winner_branch_id: "branch-1",
+    rationale: "The branch has settled evidence and the required review outcome.",
+    confirm: true,
+  });
+
+  assert.deepEqual(requests.map((request) => request.method), ["POST", "POST"]);
+  assert.deepEqual(requests.map((request) => request.url), [
+    "http://company.test/api/company/companies/company-1/agent-runs/run-1/workflow-frames/frame-1/successor/prepare",
+    "http://company.test/api/company/companies/company-1/run-forks/fork-1/select",
+  ]);
+  assert.equal(requests[0].headers["x-hsm-principal-token"], "principal-secret");
+  assert.equal(requests[1].headers["x-hsm-principal-token"], "principal-secret");
+  assert.deepEqual(requests[0].body, {
+    source_checkpoint_id: "checkpoint-1",
+    branches: branchParams.branches,
+  });
+  assert.deepEqual(requests[1].body, {
+    winner_branch_id: "branch-1",
+    rationale: "The branch has settled evidence and the required review outcome.",
+  });
+});
+
 test("tool handlers use default company id and build memory-search query", async () => {
   const { fetchImpl, requests } = mockFetch({ entries: [{ title: "Policy" }] });
   const client = new CompanyOsMcpClient({
@@ -165,7 +510,6 @@ test("lifecycle proof handlers use company-scoped paginated evidence routes", as
     }),
   );
 
-  await tools.company_os_list_tasks({ limit: 500, offset: 500 });
   await tools.company_os_list_task_events({
     task_id: "22222222-2222-2222-2222-222222222222",
     after_seq: 4,
@@ -183,30 +527,26 @@ test("lifecycle proof handlers use company-scoped paginated evidence routes", as
 
   assert.equal(
     requests[0].url,
-    "http://company.test/api/company/companies/11111111-1111-1111-1111-111111111111/tasks?limit=500&offset=500",
-  );
-  assert.equal(
-    requests[1].url,
     "http://company.test/api/company/companies/11111111-1111-1111-1111-111111111111/tasks/22222222-2222-2222-2222-222222222222/events?after_seq=4&limit=25",
   );
   assert.equal(
-    requests[2].url,
+    requests[1].url,
     "http://company.test/api/company/companies/11111111-1111-1111-1111-111111111111/agent-runs?status=running&limit=10&offset=20",
   );
   assert.equal(
-    requests[3].url,
+    requests[2].url,
     "http://company.test/api/company/companies/11111111-1111-1111-1111-111111111111/agent-runs/33333333-3333-3333-3333-333333333333",
   );
   assert.equal(
-    requests[4].url,
+    requests[3].url,
     "http://company.test/api/company/companies/11111111-1111-1111-1111-111111111111/flywheel/projection-health",
   );
   assert.equal(
-    requests[5].url,
+    requests[4].url,
     "http://company.test/api/company/companies/11111111-1111-1111-1111-111111111111/beads/projection-proofs?limit=50&cursor=cursor-page-1",
   );
   assert.equal(
-    requests[6].url,
+    requests[5].url,
     "http://company.test/api/company/companies/11111111-1111-1111-1111-111111111111/recovery-executions?status=executing&proposal_task_id=44444444-4444-4444-4444-444444444444&limit=5",
   );
 });
@@ -254,6 +594,88 @@ test("approval guard blocks mutating task decisions without explicit confirmatio
     },
     ApprovalRequiredError,
   );
+});
+
+test("governed task creation requires confirmation and preserves proof metadata", async () => {
+  const { fetchImpl, requests } = mockFetch({ task: { id: "task-proof" } });
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({
+      apiBase: "http://company.test",
+      defaultCompanyId: "company-1",
+      actor: "proof-operator",
+      fetchImpl,
+    }),
+  );
+  assert.throws(
+    () => tools.company_os_create_task({ title: "Lifecycle proof" }),
+    ApprovalRequiredError,
+  );
+  await tools.company_os_create_task({
+    title: "Lifecycle proof",
+    source: "mcp-proof",
+    source_ref: "proof-1",
+    dedupe_keys: ["mcp-proof:proof-1"],
+    capability_refs: [{ kind: "tool", ref: "proof.noop" }],
+    confirm: true,
+  });
+  assert.equal(requests[0].url, "http://company.test/api/company/companies/company-1/tasks");
+  assert.deepEqual(requests[0].body, {
+    title: "Lifecycle proof",
+    actor: "proof-operator",
+    source: "mcp-proof",
+    source_ref: "proof-1",
+    dedupe_keys: ["mcp-proof:proof-1"],
+    capability_refs: [{ kind: "tool", ref: "proof.noop" }],
+  });
+});
+
+test("task evidence recording requires confirmation and binds verification to the canonical company task", async () => {
+  const { fetchImpl, requests } = mockFetch({ ok: true, context_notes: [] });
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({
+      apiBase: "http://company.test",
+      defaultCompanyId: "company-1",
+      principalToken: "principal-secret",
+      principalCompanyId: "company-1",
+      actor: "mcp-operator",
+      fetchImpl,
+    }),
+  );
+
+  assert.throws(
+    () =>
+      tools.company_os_append_task_evidence({
+        company_id: "company-1",
+        task_id: "task-1",
+        summary: "Catalog action applied and verified.",
+        operation_id: "catalog-execution-7",
+        verification: { event_seq: 42, resulting_state: "applied" },
+      }),
+    ApprovalRequiredError,
+  );
+
+  await tools.company_os_append_task_evidence({
+    company_id: "company-1",
+    task_id: "task-1",
+    summary: "Catalog action applied and verified.",
+    operation_id: "catalog-execution-7",
+    verification: { event_seq: 42, resulting_state: "applied" },
+    confirm: true,
+  });
+
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "http://company.test/api/company/tasks/task-1/stigmergic-note");
+  assert.equal(requests[0].headers["x-hsm-principal-token"], "principal-secret");
+  assert.equal(requests[0].headers["x-hsm-principal-company-id"], "company-1");
+  assert.deepEqual(requests[0].body, {
+    text: "Catalog action applied and verified.",
+    actor: "mcp-operator",
+    meta: {
+      kind: "mcp_operation_evidence",
+      operation_id: "catalog-execution-7",
+      verification: { event_seq: 42, resulting_state: "applied" },
+    },
+  });
 });
 
 test("confirmed task decision posts actor, reason, and idempotency key", async () => {

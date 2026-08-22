@@ -392,24 +392,29 @@ export type MemoryGateDecision = {
   scope?: DurableMemoryScope;
 };
 
-const MEMORY_SCOPES = new Set<DurableMemoryScope>([
+const MEMORY_SCOPES: ReadonlySet<string> = new Set([
   "user_preference",
   "project_fact",
   "relationship",
   "business_rule",
 ]);
 
+function isDurableMemoryScope(value: string): value is DurableMemoryScope {
+  return MEMORY_SCOPES.has(value);
+}
+
 export function shouldWriteDurableMemory(candidate: MemoryCandidate): MemoryGateDecision {
   const reasons: string[] = [];
   if (candidate.confidence < 0.8) reasons.push("confidence below durable-memory threshold");
-  if (!MEMORY_SCOPES.has(candidate.scope as DurableMemoryScope)) reasons.push("unsupported memory scope");
+  const scope = isDurableMemoryScope(candidate.scope) ? candidate.scope : undefined;
+  if (!scope) reasons.push("unsupported memory scope");
   if (candidate.source === "raw_conversation_history") reasons.push("raw conversation history is not a durable memory source");
   if (!candidate.text.trim()) reasons.push("memory text is empty");
 
   return {
     allow: reasons.length === 0,
     reasons,
-    scope: MEMORY_SCOPES.has(candidate.scope as DurableMemoryScope) ? (candidate.scope as DurableMemoryScope) : undefined,
+    scope,
   };
 }
 
@@ -437,7 +442,9 @@ export type CompiledToolAuditPolicy = {
   enforcement: string[];
 };
 
-const TOOL_RISK_CLASSES = new Set<ToolRiskClass>([
+type ToolAuditValidation = { ok: boolean; missing: string[] };
+
+const TOOL_RISK_CLASSES: ReadonlySet<string> = new Set([
   "read_only",
   "internal_write",
   "external_side_effect",
@@ -445,17 +452,21 @@ const TOOL_RISK_CLASSES = new Set<ToolRiskClass>([
   "unknown",
 ]);
 
-export function validateToolAuditContract(candidate: ToolAuditCandidate): { ok: boolean; missing: string[] } {
+function isToolRiskClass(value: string): value is ToolRiskClass {
+  return TOOL_RISK_CLASSES.has(value);
+}
+
+export function validateToolAuditContract(candidate: ToolAuditCandidate): ToolAuditValidation {
   const missing: string[] = [];
   if (!candidate.intent?.trim()) missing.push("intent");
   if (
     !candidate.riskClass ||
     candidate.riskClass === "unknown" ||
-    !TOOL_RISK_CLASSES.has(candidate.riskClass as ToolRiskClass)
+    !isToolRiskClass(candidate.riskClass)
   ) {
     missing.push("riskClass");
   }
-  if (typeof candidate.requiredApproval !== "boolean") missing.push("requiredApproval");
+  if (candidate.requiredApproval !== true && candidate.requiredApproval !== false) missing.push("requiredApproval");
   if (!candidate.inputSchema) missing.push("inputSchema");
   if (!candidate.userVisiblePreview?.trim()) missing.push("userVisiblePreview");
   if (!candidate.postToolVerification?.trim()) missing.push("postToolVerification");
@@ -468,7 +479,7 @@ function approvalRequiredForRisk(riskClass: ToolRiskClass | "invalid"): boolean 
 }
 
 function canonicalRiskClass(riskClass: ToolAuditCandidate["riskClass"]): ToolRiskClass | "invalid" {
-  if (!riskClass || !TOOL_RISK_CLASSES.has(riskClass as ToolRiskClass) || riskClass === "unknown") return "invalid";
+  if (!riskClass || riskClass === "unknown" || !isToolRiskClass(riskClass)) return "invalid";
   return riskClass;
 }
 

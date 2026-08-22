@@ -13,6 +13,8 @@ import {
 import { runBrJson } from "@/app/lib/beads-cli";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { companyOsServerFetch, withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonValue } from "@/app/lib/json-value";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -46,7 +48,7 @@ export async function POST(req: NextRequest) {
     );
   }
   const raw = boundedBody.text;
-  let parsed: unknown = {};
+  let parsed: JsonValue = {};
   if (raw.trim()) {
     try {
       parsed = JSON.parse(raw);
@@ -54,7 +56,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "invalid JSON body" }, { status: 400 });
     }
   }
-  if (!isRecord(parsed)) {
+  if (!isRecordValue(parsed)) {
     return NextResponse.json({ error: "JSON body must be an object" }, { status: 400 });
   }
 
@@ -149,7 +151,7 @@ async function putConnectorAccount(
     });
     const body = await response.json().catch(() => null);
     if (!response.ok) {
-      const detail = isRecord(body) && typeof body.error === "string" ? body.error : response.statusText;
+      const detail = isRecordValue(body) && isStringValue(body.error) ? body.error : response.statusText;
       return { ok: false, status: response.status, body, error: detail };
     }
     return { ok: true, status: response.status, body };
@@ -162,10 +164,6 @@ async function putConnectorAccount(
   }
 }
 
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+function asString(value: JsonValue | null | undefined): string | undefined {
+  return isStringValue(value) && value.trim() ? value.trim() : undefined;
 }

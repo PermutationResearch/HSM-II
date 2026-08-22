@@ -1,0 +1,1296 @@
+//! Company OS-governed presence gateway.
+//!
+//! Platform SDKs transport messages. This module owns durable thread/task
+//! identity, policy admission, idempotency, outbox state, and receipts.
+
+use axum::{
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    routing::{get, post},
+    Json, Router,
+};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::types::Json as SqlxJson;
+use uuid::Uuid;
+
+use crate::console::ConsoleState;
+
+use super::http_api::VerifiedMutationAdmission;
+use super::work_package_governance::{redact_secret_text, redact_value, with_governance};
+
+pub const GATEWAY_CONTRACT_VERSION: &str = "hsm.company_os.gateway.v1";
+const MAX_GATEWAY_TEXT_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayPlatform {
+    Telegram,
+    Discord,
+    Slack,
+    Email,
+    Browser,
+    Web,
+}
+
+impl GatewayPlatform {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "telegram" => Ok(Self::Telegram),
+            "discord" => Ok(Self::Discord),
+            "slack" => Ok(Self::Slack),
+            "email" | "mail" => Ok(Self::Email),
+            "browser" => Ok(Self::Browser),
+            "web" | "web_chat" => Ok(Self::Web),
+            other => Err(format!("unsupported gateway platform {other:?}")),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Telegram => "telegram",
+            Self::Discord => "discord",
+            Self::Slack => "slack",
+            Self::Email => "email",
+            Self::Browser => "browser",
+            Self::Web => "web",
+        }
+    }
+
+    fn display_name(self) -> &'static str {
+        match self {
+            Self::Telegram => "Telegram",
+            Self::Discord => "Discord",
+            Self::Slack => "Slack",
+            Self::Email => "Email",
+            Self::Browser => "Browser",
+            Self::Web => "Web",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayOutboundStatus {
+    Queued,
+    Claimed,
+    Delivered,
+    Failed,
+}
+
+impl GatewayOutboundStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Claimed => "claimed",
+            Self::Delivered => "delivered",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn transition(self, action: GatewayOutboundAction) -> Result<Self, String> {
+        match (self, action) {
+            (Self::Queued, GatewayOutboundAction::Claim) => Ok(Self::Claimed),
+            (Self::Claimed, GatewayOutboundAction::Deliver) => Ok(Self::Delivered),
+            (Self::Claimed, GatewayOutboundAction::Fail) => Ok(Self::Failed),
+            (Self::Claimed, GatewayOutboundAction::Retry) => Ok(Self::Queued),
+            _ => Err(format!(
+                "invalid gateway outbox transition: {self:?} + {action:?}"
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayOutboundAction {
+    Claim,
+    Deliver,
+    Fail,
+    Retry,
+}
+
+pub fn inbound_idempotency_key(
+    platform: GatewayPlatform,
+    external_workspace_id: &str,
+    external_message_id: &str,
+) -> Result<String, String> {
+    let workspace = external_workspace_id.trim();
+    let message = external_message_id.trim();
+    if workspace.is_empty() || message.is_empty() {
+        return Err("external_workspace_id and external_message_id are required".to_string());
+    }
+    if workspace.len() > 512 || message.len() > 512 {
+        return Err("gateway external identifiers must be at most 512 bytes".to_string());
+    }
+    let canonical = format!("{}\0{}\0{}", platform.as_str(), workspace, message);
+    Ok(format!("sha256:{:x}", Sha256::digest(canonical.as_bytes())))
+}
+
+pub fn outbound_idempotency_key(
+    platform: GatewayPlatform,
+    external_workspace_id: &str,
+    external_thread_id: &str,
+    request_key: &str,
+) -> Result<String, String> {
+    let workspace = external_workspace_id.trim();
+    let thread = external_thread_id.trim();
+    let request = request_key.trim();
+    if workspace.is_empty() || thread.is_empty() || request.is_empty() {
+        return Err(
+            "external_workspace_id, external_thread_id, and idempotency_key are required"
+                .to_string(),
+        );
+    }
+    if workspace.len() > 512 || thread.len() > 512 || request.len() > 512 {
+        return Err("gateway idempotency inputs must be at most 512 bytes".to_string());
+    }
+    let canonical = format!(
+        "{}\0{}\0{}\0{}",
+        platform.as_str(),
+        workspace,
+        thread,
+        request
+    );
+    Ok(format!("sha256:{:x}", Sha256::digest(canonical.as_bytes())))
+}
+
+fn gateway_db_error(error: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": error.to_string() })),
+    )
+}
+
+fn bounded_gateway_text(value: &str) -> Result<String, (StatusCode, Json<Value>)> {
+    if value.len() > MAX_GATEWAY_TEXT_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": "gateway text exceeds 64 KiB" })),
+        ));
+    }
+    let redacted = redact_secret_text(value).trim().to_string();
+    if redacted.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "text is required" })),
+        ));
+    }
+    Ok(redacted)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GatewayInboundBody {
+    platform: String,
+    external_workspace_id: String,
+    external_thread_id: String,
+    external_message_id: String,
+    sender_ref: String,
+    text: String,
+    #[serde(default)]
+    subject: Option<String>,
+    #[serde(default)]
+    metadata: Value,
+    #[serde(default)]
+    artifact_refs: Vec<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct ExistingInboundRow {
+    event_id: Uuid,
+    thread_id: Uuid,
+    task_id: Uuid,
+    receipt_id: Option<Uuid>,
+}
+
+async fn post_inbound(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<GatewayInboundBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(super::no_db());
+    };
+    let platform = GatewayPlatform::parse(&body.platform)
+        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+    let text = bounded_gateway_text(&body.text)?;
+    let workspace_id = redact_secret_text(&body.external_workspace_id)
+        .trim()
+        .to_string();
+    let thread_external_id = redact_secret_text(&body.external_thread_id)
+        .trim()
+        .to_string();
+    let message_external_id = redact_secret_text(&body.external_message_id)
+        .trim()
+        .to_string();
+    if thread_external_id.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "external_thread_id is required" })),
+        ));
+    }
+    let idempotency_key = inbound_idempotency_key(platform, &workspace_id, &message_external_id)
+        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+    admission.require_company(company_id)?;
+    let mut tx = pool.begin().await.map_err(gateway_db_error)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+
+    // Serialize both duplicate deliveries and first messages racing to create
+    // the same external thread before consulting either unique key.
+    for lock_key in [
+        format!("gateway:inbound:{company_id}:{idempotency_key}"),
+        format!(
+            "gateway:thread:{company_id}:{}:{workspace_id}:{thread_external_id}",
+            platform.as_str()
+        ),
+    ] {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(lock_key)
+            .execute(&mut *tx)
+            .await
+            .map_err(gateway_db_error)?;
+    }
+
+    if let Some(existing) = sqlx::query_as::<_, ExistingInboundRow>(
+        r#"SELECT id AS event_id, thread_id, task_id, receipt_id
+           FROM company_gateway_events
+           WHERE company_id=$1 AND idempotency_key=$2"#,
+    )
+    .bind(company_id)
+    .bind(&idempotency_key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(gateway_db_error)?
+    {
+        tx.commit().await.map_err(gateway_db_error)?;
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "reused": true,
+                "event_id": existing.event_id,
+                "thread_id": existing.thread_id,
+                "task_id": existing.task_id,
+                "receipt_id": existing.receipt_id,
+                "idempotency_key": idempotency_key,
+            })),
+        ));
+    }
+
+    let existing_thread: Option<(Uuid, Uuid)> = sqlx::query_as(
+        r#"SELECT id, task_id FROM company_gateway_threads
+           WHERE company_id=$1 AND platform=$2
+             AND external_workspace_id=$3 AND external_thread_id=$4"#,
+    )
+    .bind(company_id)
+    .bind(platform.as_str())
+    .bind(&workspace_id)
+    .bind(&thread_external_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(gateway_db_error)?;
+
+    let (thread_id, task_id) = if let Some(existing) = existing_thread {
+        existing
+    } else {
+        let display_number = super::next_task_display_number_tx(&mut tx, company_id)
+            .await
+            .map_err(gateway_db_error)?;
+        let title = body
+            .subject
+            .as_deref()
+            .map(redact_secret_text)
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.chars().take(180).collect::<String>())
+            .unwrap_or_else(|| format!("{} conversation", platform.display_name()));
+        let task_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO tasks (
+                   company_id, primary_goal_id, project_id, goal_ancestry, title,
+                   specification, workspace_attachment_paths, capability_refs,
+                   owner_persona, checked_out_by, parent_task_id, spawned_by_rule_id,
+                   blocked_by_task_id, due_at, display_number, priority
+               ) VALUES (
+                   $1,NULL,NULL,'[]'::jsonb,$2,$3,'[]'::jsonb,'[]'::jsonb,
+                   NULL,NULL,NULL,NULL,NULL,NULL,$4,0
+               ) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(&title)
+        .bind(format!(
+            "Company OS gateway thread from {}.\n\nInitial message:\n{}",
+            platform.display_name(),
+            text
+        ))
+        .bind(display_number)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(gateway_db_error)?;
+        let thread_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_gateway_threads (
+                   company_id, platform, external_workspace_id, external_thread_id, task_id
+               ) VALUES ($1,$2,$3,$4,$5) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(platform.as_str())
+        .bind(&workspace_id)
+        .bind(&thread_external_id)
+        .bind(task_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(gateway_db_error)?;
+        (thread_id, task_id)
+    };
+
+    let event_id = Uuid::new_v4();
+    let receipt_id = Uuid::new_v4();
+    let payload = json!({
+        "schema": GATEWAY_CONTRACT_VERSION,
+        "sender_ref": redact_secret_text(&body.sender_ref),
+        "text": text,
+        "metadata": redact_value(&body.metadata),
+        "artifact_refs": body.artifact_refs,
+        "external_workspace_id": workspace_id,
+        "external_thread_id": thread_external_id,
+        "external_message_id": message_external_id,
+    });
+    sqlx::query(
+        r#"INSERT INTO company_gateway_events (
+               id, company_id, thread_id, task_id, direction, event_type, platform,
+               external_message_id, idempotency_key, actor, payload, policy_decision,
+               artifact_refs, receipt_id
+           ) VALUES ($1,$2,$3,$4,'inbound','message_received',$5,$6,$7,$8,$9,$10,$11,$12)"#,
+    )
+    .bind(event_id)
+    .bind(company_id)
+    .bind(thread_id)
+    .bind(task_id)
+    .bind(platform.as_str())
+    .bind(&message_external_id)
+    .bind(&idempotency_key)
+    .bind(redact_secret_text(&body.sender_ref))
+    .bind(SqlxJson(payload.clone()))
+    .bind(SqlxJson(
+        json!({ "decision": "admitted", "scope": "company_os:tasks" }),
+    ))
+    .bind(SqlxJson(json!(body.artifact_refs)))
+    .bind(receipt_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(gateway_db_error)?;
+    sqlx::query(
+        r#"INSERT INTO governance_events
+             (id,company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES ($1,$2,$3,'gateway_inbound_received','gateway_event',$4,$5,'info','system')"#,
+    )
+    .bind(receipt_id)
+    .bind(company_id)
+    .bind(&actor)
+    .bind(event_id.to_string())
+    .bind(SqlxJson(with_governance(payload, &governance)))
+    .execute(&mut *tx)
+    .await
+    .map_err(gateway_db_error)?;
+    tx.commit().await.map_err(gateway_db_error)?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "reused": false,
+            "event_id": event_id,
+            "thread_id": thread_id,
+            "task_id": task_id,
+            "receipt_id": receipt_id,
+            "idempotency_key": idempotency_key,
+        })),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QueueOutboundBody {
+    platform: String,
+    external_workspace_id: String,
+    external_thread_id: String,
+    idempotency_key: String,
+    task_id: Uuid,
+    text: String,
+    #[serde(default)]
+    artifact_refs: Vec<String>,
+}
+
+async fn post_outbound(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<QueueOutboundBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(super::no_db());
+    };
+    let platform = GatewayPlatform::parse(&body.platform)
+        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+    let text = bounded_gateway_text(&body.text)?;
+    let idempotency_key = outbound_idempotency_key(
+        platform,
+        &body.external_workspace_id,
+        &body.external_thread_id,
+        &body.idempotency_key,
+    )
+    .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+    admission.require_company(company_id)?;
+    let mut tx = pool.begin().await.map_err(gateway_db_error)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let connector: Option<(Uuid, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT id, policy FROM company_connectors
+           WHERE company_id=$1 AND provider_key=$2
+             AND status IN ('configured','connected','active')
+           ORDER BY updated_at DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(platform.as_str())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(gateway_db_error)?;
+    let Some((connector_id, policy)) = connector else {
+        return Err((
+            StatusCode::FAILED_DEPENDENCY,
+            Json(json!({ "error": "active gateway connector not found" })),
+        ));
+    };
+    if policy.0.get("outbound_enabled").and_then(Value::as_bool) != Some(true) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "gateway outbound is disabled by connector policy",
+                "required_policy": { "outbound_enabled": true }
+            })),
+        ));
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("gateway:outbound:{company_id}:{idempotency_key}"))
+        .execute(&mut *tx)
+        .await
+        .map_err(gateway_db_error)?;
+    let existing: Option<(Uuid, String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT outbox.id,outbox.status,event.id,event.receipt_id
+           FROM company_gateway_outbox outbox
+           LEFT JOIN company_gateway_events event
+             ON event.company_id=outbox.company_id
+            AND event.idempotency_key=('outbound:' || outbox.idempotency_key || ':queued')
+           WHERE outbox.company_id=$1 AND outbox.idempotency_key=$2"#,
+    )
+    .bind(company_id)
+    .bind(&idempotency_key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(gateway_db_error)?;
+    if let Some((outbox_id, status, event_id, receipt_id)) = existing {
+        tx.commit().await.map_err(gateway_db_error)?;
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "reused": true,
+                "outbox_id": outbox_id,
+                "event_id": event_id,
+                "receipt_id": receipt_id,
+                "status": status,
+                "idempotency_key": idempotency_key,
+            })),
+        ));
+    }
+    let thread_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT id FROM company_gateway_threads
+           WHERE company_id=$1 AND platform=$2 AND external_workspace_id=$3
+             AND external_thread_id=$4 AND task_id=$5"#,
+    )
+    .bind(company_id)
+    .bind(platform.as_str())
+    .bind(body.external_workspace_id.trim())
+    .bind(body.external_thread_id.trim())
+    .bind(body.task_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(gateway_db_error)?;
+    let Some(thread_id) = thread_id else {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "outbound destination is not bound to this Company OS task" })),
+        ));
+    };
+    let outbox_id = Uuid::new_v4();
+    let event_id = Uuid::new_v4();
+    let receipt_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO company_gateway_outbox (
+               id,company_id,thread_id,task_id,connector_id,platform,
+               external_workspace_id,external_thread_id,body,artifact_refs,idempotency_key,status
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'queued')"#,
+    )
+    .bind(outbox_id)
+    .bind(company_id)
+    .bind(thread_id)
+    .bind(body.task_id)
+    .bind(connector_id)
+    .bind(platform.as_str())
+    .bind(body.external_workspace_id.trim())
+    .bind(body.external_thread_id.trim())
+    .bind(&text)
+    .bind(SqlxJson(json!(body.artifact_refs)))
+    .bind(&idempotency_key)
+    .execute(&mut *tx)
+    .await
+    .map_err(gateway_db_error)?;
+    let event_payload = json!({
+        "schema": GATEWAY_CONTRACT_VERSION,
+        "outbox_id": outbox_id,
+        "connector_id": connector_id,
+        "text": text,
+        "artifact_refs": body.artifact_refs,
+    });
+    sqlx::query(
+        r#"INSERT INTO company_gateway_events (
+               id,company_id,thread_id,task_id,direction,event_type,platform,
+               idempotency_key,actor,payload,policy_decision,artifact_refs,receipt_id
+           ) VALUES ($1,$2,$3,$4,'outbound','queued',$5,$6,$7,$8,$9,$10,$11)"#,
+    )
+    .bind(event_id)
+    .bind(company_id)
+    .bind(thread_id)
+    .bind(body.task_id)
+    .bind(platform.as_str())
+    .bind(format!("outbound:{idempotency_key}:queued"))
+    .bind(&actor)
+    .bind(SqlxJson(event_payload.clone()))
+    .bind(SqlxJson(json!({
+        "decision": "admitted",
+        "connector_id": connector_id,
+        "policy": policy.0,
+    })))
+    .bind(SqlxJson(json!(body.artifact_refs)))
+    .bind(receipt_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(gateway_db_error)?;
+    sqlx::query(
+        r#"INSERT INTO governance_events
+             (id,company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES ($1,$2,$3,'gateway_outbound_queued','gateway_outbox',$4,$5,'info','system')"#,
+    )
+    .bind(receipt_id)
+    .bind(company_id)
+    .bind(&actor)
+    .bind(outbox_id.to_string())
+    .bind(SqlxJson(with_governance(event_payload, &governance)))
+    .execute(&mut *tx)
+    .await
+    .map_err(gateway_db_error)?;
+    tx.commit().await.map_err(gateway_db_error)?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "reused": false,
+            "outbox_id": outbox_id,
+            "event_id": event_id,
+            "receipt_id": receipt_id,
+            "status": "queued",
+            "idempotency_key": idempotency_key,
+        })),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct OutboxQuery {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+struct GatewayOutboxRow {
+    id: Uuid,
+    company_id: Uuid,
+    thread_id: Uuid,
+    task_id: Uuid,
+    connector_id: Uuid,
+    platform: String,
+    external_workspace_id: String,
+    external_thread_id: String,
+    body: String,
+    artifact_refs: SqlxJson<Value>,
+    status: String,
+    claimed_by: Option<String>,
+    claim_token: Option<Uuid>,
+    created_at: DateTime<Utc>,
+    claimed_at: Option<DateTime<Utc>>,
+    delivered_at: Option<DateTime<Utc>>,
+    last_error: Option<String>,
+    attempt_count: i32,
+    max_attempts: i32,
+    next_attempt_at: DateTime<Utc>,
+    claim_expires_at: Option<DateTime<Utc>>,
+}
+
+async fn get_outbox(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<OutboxQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(super::no_db());
+    };
+    let status = query.status.as_deref().unwrap_or("queued").trim();
+    if !matches!(status, "queued" | "claimed" | "delivered" | "failed") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid outbox status" })),
+        ));
+    }
+    let rows = sqlx::query_as::<_, GatewayOutboxRow>(
+        r#"SELECT id,company_id,thread_id,task_id,connector_id,platform,
+                  external_workspace_id,external_thread_id,body,artifact_refs,status,
+                  claimed_by,claim_token,created_at,claimed_at,delivered_at,last_error,
+                  attempt_count,max_attempts,next_attempt_at,claim_expires_at
+           FROM company_gateway_outbox
+           WHERE company_id=$1 AND (
+               ($2='queued' AND (
+                   (status='queued' AND next_attempt_at <= NOW() AND attempt_count < max_attempts)
+                   OR (status='claimed' AND claim_expires_at <= NOW() AND attempt_count < max_attempts)
+               ))
+               OR ($2<>'queued' AND status=$2)
+           )
+           ORDER BY created_at ASC LIMIT $3"#,
+    )
+    .bind(company_id)
+    .bind(status)
+    .bind(query.limit.unwrap_or(50).clamp(1, 200))
+    .fetch_all(pool)
+    .await
+    .map_err(gateway_db_error)?;
+    Ok(Json(json!({ "outbox": rows, "status": status })))
+}
+
+#[derive(Debug, Deserialize)]
+struct ClaimOutboundBody {
+    worker_id: String,
+}
+
+async fn post_claim_outbound(
+    State(st): State<ConsoleState>,
+    Path((company_id, outbox_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<ClaimOutboundBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(super::no_db());
+    };
+    let worker_id = redact_secret_text(&body.worker_id).trim().to_string();
+    if worker_id.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "worker_id is required" })),
+        ));
+    }
+    admission.require_company(company_id)?;
+    let mut tx = pool.begin().await.map_err(gateway_db_error)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    GatewayOutboundStatus::Queued
+        .transition(GatewayOutboundAction::Claim)
+        .expect("static gateway transition must remain valid");
+    let claim_token = Uuid::new_v4();
+    let row: Option<(Uuid, Uuid, String, i32)> = sqlx::query_as(
+        r#"UPDATE company_gateway_outbox
+           SET status='claimed',claimed_by=$3,claim_token=$4,claimed_at=NOW(),
+               claim_expires_at=NOW()+interval '5 minutes',attempt_count=attempt_count+1
+           WHERE company_id=$1 AND id=$2 AND attempt_count < max_attempts AND (
+               (status='queued' AND next_attempt_at <= NOW())
+               OR (status='claimed' AND claim_expires_at <= NOW())
+           )
+           RETURNING thread_id,task_id,platform,attempt_count"#,
+    )
+    .bind(company_id)
+    .bind(outbox_id)
+    .bind(&worker_id)
+    .bind(claim_token)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(gateway_db_error)?;
+    let Some((thread_id, task_id, platform, attempt_count)) = row else {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "outbox item is not queued" })),
+        ));
+    };
+    let event_id = Uuid::new_v4();
+    let receipt_id = Uuid::new_v4();
+    let payload = json!({
+        "outbox_id": outbox_id,
+        "worker_id": worker_id,
+        "attempt": attempt_count,
+        "claim_lease_seconds": 300,
+    });
+    append_outbound_event_and_receipt(
+        &mut tx,
+        company_id,
+        thread_id,
+        task_id,
+        &platform,
+        event_id,
+        receipt_id,
+        "claimed",
+        &actor,
+        payload,
+        &governance,
+    )
+    .await
+    .map_err(gateway_db_error)?;
+    tx.commit().await.map_err(gateway_db_error)?;
+    Ok(Json(json!({
+        "outbox_id": outbox_id,
+        "status": "claimed",
+        "claim_token": claim_token,
+        "attempt": attempt_count,
+        "event_id": event_id,
+        "receipt_id": receipt_id,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompleteOutboundBody {
+    claim_token: Uuid,
+    success: bool,
+    #[serde(default)]
+    external_message_id: Option<String>,
+    #[serde(default)]
+    transcript: Value,
+    #[serde(default)]
+    artifacts: Value,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    retryable: bool,
+    #[serde(default)]
+    retry_after_ms: Option<u64>,
+}
+
+async fn post_complete_outbound(
+    State(st): State<ConsoleState>,
+    Path((company_id, outbox_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<CompleteOutboundBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(super::no_db());
+    };
+    admission.require_company(company_id)?;
+    let mut tx = pool.begin().await.map_err(gateway_db_error)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let row: Option<(Uuid, Uuid, String, String, Option<Uuid>, i32, i32)> = sqlx::query_as(
+        r#"SELECT thread_id,task_id,platform,status,claim_token,attempt_count,max_attempts
+           FROM company_gateway_outbox
+           WHERE company_id=$1 AND id=$2 FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(outbox_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(gateway_db_error)?;
+    let Some((
+        thread_id,
+        task_id,
+        platform,
+        status,
+        stored_claim_token,
+        attempt_count,
+        max_attempts,
+    )) = row
+    else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "outbox item not found" })),
+        ));
+    };
+    if status != "claimed" || stored_claim_token != Some(body.claim_token) {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "claim token or outbox state mismatch" })),
+        ));
+    }
+    let retry_scheduled = !body.success && body.retryable && attempt_count < max_attempts;
+    let action = if body.success {
+        GatewayOutboundAction::Deliver
+    } else if retry_scheduled {
+        GatewayOutboundAction::Retry
+    } else {
+        GatewayOutboundAction::Fail
+    };
+    let next_status = GatewayOutboundStatus::Claimed
+        .transition(action)
+        .map_err(|error| (StatusCode::CONFLICT, Json(json!({ "error": error }))))?;
+    sqlx::query(
+        r#"UPDATE company_gateway_outbox
+           SET status=$3,
+               delivered_at=CASE WHEN $3='delivered' THEN NOW() ELSE delivered_at END,
+               external_message_id=$4,last_error=$5,
+               claimed_by=CASE WHEN $3='queued' THEN NULL ELSE claimed_by END,
+               claim_token=CASE WHEN $3='queued' THEN NULL ELSE claim_token END,
+               claimed_at=CASE WHEN $3='queued' THEN NULL ELSE claimed_at END,
+               claim_expires_at=CASE WHEN $3='queued' THEN NULL ELSE claim_expires_at END,
+               next_attempt_at=CASE WHEN $3='queued'
+                   THEN NOW()+($6::bigint * interval '1 millisecond') ELSE next_attempt_at END
+           WHERE company_id=$1 AND id=$2"#,
+    )
+    .bind(company_id)
+    .bind(outbox_id)
+    .bind(next_status.as_str())
+    .bind(body.external_message_id.as_deref())
+    .bind(body.error.as_deref().map(redact_secret_text))
+    .bind(body.retry_after_ms.unwrap_or(5_000).clamp(1_000, 300_000) as i64)
+    .execute(&mut *tx)
+    .await
+    .map_err(gateway_db_error)?;
+    let event_id = Uuid::new_v4();
+    let receipt_id = Uuid::new_v4();
+    let payload = json!({
+        "outbox_id": outbox_id,
+        "external_message_id": body.external_message_id,
+        "transcript": redact_value(&body.transcript),
+        "artifacts": redact_value(&body.artifacts),
+        "error": body.error.map(|error| redact_secret_text(&error)),
+        "attempt": attempt_count,
+        "retry_scheduled": retry_scheduled,
+        "retry_after_ms": body.retry_after_ms,
+    });
+    append_outbound_event_and_receipt(
+        &mut tx,
+        company_id,
+        thread_id,
+        task_id,
+        &platform,
+        event_id,
+        receipt_id,
+        if retry_scheduled {
+            "retry_scheduled"
+        } else {
+            next_status.as_str()
+        },
+        &actor,
+        payload,
+        &governance,
+    )
+    .await
+    .map_err(gateway_db_error)?;
+    tx.commit().await.map_err(gateway_db_error)?;
+    Ok(Json(json!({
+        "outbox_id": outbox_id,
+        "status": next_status,
+        "retry_scheduled": retry_scheduled,
+        "event_id": event_id,
+        "receipt_id": receipt_id,
+    })))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn append_outbound_event_and_receipt(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    thread_id: Uuid,
+    task_id: Uuid,
+    platform: &str,
+    event_id: Uuid,
+    receipt_id: Uuid,
+    event_type: &str,
+    actor: &str,
+    payload: Value,
+    governance: &Value,
+) -> Result<(), sqlx::Error> {
+    let outbox_id = payload
+        .get("outbox_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    sqlx::query(
+        r#"INSERT INTO company_gateway_events (
+               id,company_id,thread_id,task_id,direction,event_type,platform,
+               idempotency_key,actor,payload,policy_decision,artifact_refs,receipt_id
+           ) VALUES ($1,$2,$3,$4,'outbound',$5,$6,$7,$8,$9,$10,$11,$12)"#,
+    )
+    .bind(event_id)
+    .bind(company_id)
+    .bind(thread_id)
+    .bind(task_id)
+    .bind(event_type)
+    .bind(platform)
+    .bind(format!("outbound:{outbox_id}:{event_type}:{event_id}"))
+    .bind(actor)
+    .bind(SqlxJson(payload.clone()))
+    .bind(SqlxJson(json!({ "decision": "admitted" })))
+    .bind(SqlxJson(
+        payload
+            .get("artifacts")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+    ))
+    .bind(receipt_id)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO governance_events
+             (id,company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES ($1,$2,$3,$4,'gateway_event',$5,$6,'info','system')"#,
+    )
+    .bind(receipt_id)
+    .bind(company_id)
+    .bind(actor)
+    .bind(format!("gateway_outbound_{event_type}"))
+    .bind(event_id.to_string())
+    .bind(SqlxJson(with_governance(payload, governance)))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn get_contract() -> Json<Value> {
+    Json(json!({
+        "schema": GATEWAY_CONTRACT_VERSION,
+        "ownership": "company_os",
+        "platforms": ["telegram", "discord", "slack", "email", "browser", "web"],
+        "inbound": {
+            "idempotent": true,
+            "creates": ["task", "gateway_thread", "gateway_event", "governance_receipt"]
+        },
+        "outbound": {
+            "policy_required": { "connector.policy.outbound_enabled": true },
+            "states": ["queued", "claimed", "delivered", "failed"],
+            "claim_lease_seconds": 300,
+            "max_attempts_default": 5,
+            "transient_failure": "claimed -> queued with bounded backoff",
+            "receipts_required": true
+        }
+    }))
+}
+
+pub fn router() -> Router<ConsoleState> {
+    Router::new()
+        .route("/api/company/gateway/contract", get(get_contract))
+        .route(
+            "/api/company/companies/:company_id/gateway/inbound",
+            post(post_inbound),
+        )
+        .route(
+            "/api/company/companies/:company_id/gateway/outbox",
+            get(get_outbox).post(post_outbound),
+        )
+        .route(
+            "/api/company/companies/:company_id/gateway/outbox/:outbox_id/claim",
+            post(post_claim_outbound),
+        )
+        .route(
+            "/api/company/companies/:company_id/gateway/outbox/:outbox_id/complete",
+            post(post_complete_outbound),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platforms_normalize_to_company_os_gateway_ids() {
+        assert_eq!(
+            GatewayPlatform::parse("Telegram").unwrap(),
+            GatewayPlatform::Telegram
+        );
+        assert_eq!(
+            GatewayPlatform::parse("discord").unwrap(),
+            GatewayPlatform::Discord
+        );
+        assert_eq!(
+            GatewayPlatform::parse("SLACK").unwrap(),
+            GatewayPlatform::Slack
+        );
+        assert!(GatewayPlatform::parse("unknown-chat").is_err());
+    }
+
+    #[test]
+    fn inbound_idempotency_is_platform_and_external_message_scoped() {
+        let first = inbound_idempotency_key(GatewayPlatform::Slack, "team-1", "message-7")
+            .expect("valid inbound key");
+        let replay = inbound_idempotency_key(GatewayPlatform::Slack, "team-1", "message-7")
+            .expect("same inbound key");
+        let other = inbound_idempotency_key(GatewayPlatform::Slack, "team-1", "message-8")
+            .expect("different inbound key");
+        assert_eq!(first, replay);
+        assert_ne!(first, other);
+    }
+
+    #[test]
+    fn outbound_idempotency_is_destination_and_request_scoped() {
+        let first =
+            outbound_idempotency_key(GatewayPlatform::Slack, "team-1", "thread-1", "request-7")
+                .expect("valid outbound key");
+        let replay =
+            outbound_idempotency_key(GatewayPlatform::Slack, "team-1", "thread-1", "request-7")
+                .expect("same outbound key");
+        let other_thread =
+            outbound_idempotency_key(GatewayPlatform::Slack, "team-1", "thread-2", "request-7")
+                .expect("different destination key");
+        assert_eq!(first, replay);
+        assert_ne!(first, other_thread);
+    }
+
+    #[test]
+    fn outbound_lifecycle_fails_closed() {
+        assert_eq!(
+            GatewayOutboundStatus::Queued
+                .transition(GatewayOutboundAction::Claim)
+                .unwrap(),
+            GatewayOutboundStatus::Claimed
+        );
+        assert_eq!(
+            GatewayOutboundStatus::Claimed
+                .transition(GatewayOutboundAction::Deliver)
+                .unwrap(),
+            GatewayOutboundStatus::Delivered
+        );
+        assert!(GatewayOutboundStatus::Queued
+            .transition(GatewayOutboundAction::Deliver)
+            .is_err());
+        assert!(GatewayOutboundStatus::Delivered
+            .transition(GatewayOutboundAction::Claim)
+            .is_err());
+        assert_eq!(
+            GatewayOutboundStatus::Claimed
+                .transition(GatewayOutboundAction::Retry)
+                .unwrap(),
+            GatewayOutboundStatus::Queued
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn live_postgres_gateway_round_trip_is_idempotent_and_receipted(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(format!("gateway-e2e-{}", Uuid::new_v4().simple()))
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        sqlx::query(
+            r#"INSERT INTO company_connectors
+               (company_id,connector_key,label,provider_key,policy,status)
+               VALUES($1,'slack-gateway','Slack gateway','slack',
+                      '{"inbound_enabled":true,"outbound_enabled":true}'::jsonb,
+                      'configured')"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("seed governed connector");
+        let headers = super::super::work_package_api::governed_test_headers(
+            &pool,
+            company_id,
+            "gateway-worker",
+            &[
+                super::super::work_package_governance::SCOPE_TASKS,
+                super::super::work_package_governance::SCOPE_TOOLS,
+            ],
+        )
+        .await;
+        let admission = VerifiedMutationAdmission {
+            company_id,
+            actor: "gateway-worker".to_string(),
+            platform_authority: false,
+        };
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-gateway-e2e"),
+            Some(pool.clone()),
+        );
+        let inbound = GatewayInboundBody {
+            platform: "slack".to_string(),
+            external_workspace_id: "T-fixture".to_string(),
+            external_thread_id: "C-fixture:1.0".to_string(),
+            external_message_id: "Ev-fixture".to_string(),
+            sender_ref: "U-fixture".to_string(),
+            text: "Create a governed task".to_string(),
+            subject: Some("Slack fixture".to_string()),
+            metadata: json!({ "signed_fixture": true }),
+            artifact_refs: vec![],
+        };
+        let (created_status, created) = post_inbound(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(inbound),
+        )
+        .await
+        .expect("first inbound admitted");
+        assert_eq!(created_status, StatusCode::CREATED);
+        assert_eq!(created.0["reused"], json!(false));
+        let task_id: Uuid = serde_json::from_value(created.0["task_id"].clone()).unwrap();
+
+        let (replay_status, replay) = post_inbound(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(GatewayInboundBody {
+                platform: "slack".to_string(),
+                external_workspace_id: "T-fixture".to_string(),
+                external_thread_id: "C-fixture:1.0".to_string(),
+                external_message_id: "Ev-fixture".to_string(),
+                sender_ref: "U-fixture".to_string(),
+                text: "duplicate delivery".to_string(),
+                subject: None,
+                metadata: json!({}),
+                artifact_refs: vec![],
+            }),
+        )
+        .await
+        .expect("duplicate inbound is idempotent");
+        assert_eq!(replay_status, StatusCode::OK);
+        assert_eq!(replay.0["reused"], json!(true));
+        assert_eq!(replay.0["task_id"], json!(task_id));
+
+        let (queued_status, queued) = post_outbound(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(QueueOutboundBody {
+                platform: "slack".to_string(),
+                external_workspace_id: "T-fixture".to_string(),
+                external_thread_id: "C-fixture:1.0".to_string(),
+                idempotency_key: "reply-1".to_string(),
+                task_id,
+                text: "Governed reply".to_string(),
+                artifact_refs: vec![],
+            }),
+        )
+        .await
+        .expect("outbound queued under connector policy");
+        assert_eq!(queued_status, StatusCode::ACCEPTED);
+        let outbox_id: Uuid = serde_json::from_value(queued.0["outbox_id"].clone()).unwrap();
+
+        let claim = post_claim_outbound(
+            State(state.clone()),
+            Path((company_id, outbox_id)),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(ClaimOutboundBody {
+                worker_id: "transport-fixture".to_string(),
+            }),
+        )
+        .await
+        .expect("transport claims exact outbox row");
+        let claim_token: Uuid = serde_json::from_value(claim.0["claim_token"].clone()).unwrap();
+        let completed = post_complete_outbound(
+            State(state),
+            Path((company_id, outbox_id)),
+            headers,
+            Extension(admission),
+            Json(CompleteOutboundBody {
+                claim_token,
+                success: true,
+                external_message_id: Some("2.0".to_string()),
+                transcript: json!({ "fixture": "slack-http" }),
+                artifacts: json!([]),
+                error: None,
+                retryable: false,
+                retry_after_ms: None,
+            }),
+        )
+        .await
+        .expect("delivery completion persists receipt");
+        assert_eq!(completed.0["status"], json!("delivered"));
+
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM company_gateway_outbox WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(outbox_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "delivered");
+        let event_types: Vec<String> = sqlx::query_scalar(
+            "SELECT event_type FROM company_gateway_events WHERE company_id=$1 ORDER BY created_at,id",
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        for expected in ["message_received", "queued", "claimed", "delivered"] {
+            assert!(
+                event_types.iter().any(|event| event == expected),
+                "missing {expected} event"
+            );
+        }
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM governance_events WHERE company_id=$1 AND action LIKE 'gateway_%'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipts, 4);
+    }
+}

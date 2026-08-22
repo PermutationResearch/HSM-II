@@ -2,14 +2,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  buildFocusedPatch,
   deliverReviewArtifactAnnotation,
   getLocalPatchStats,
+  filePathAtPhysicalDiffLine,
   isBoundedLocalPatch,
   isCompleteUnifiedPatch,
   localPatchByteLength,
   MAX_LOCAL_PATCH_BYTES,
   loadReviewArtifact,
   loadReviewArtifactAnnotations,
+  loadLatestReadingDiff,
+  riskOrderedFocuses,
   splitReviewArtifactPatchFiles,
   splitUnifiedPatchFiles,
   submitReviewArtifactAnnotation,
@@ -74,11 +78,47 @@ test("extracts text hunks while retaining non-renderable files as proof-only UI 
   assert.deepEqual(splitReviewArtifactPatchFiles(mixed).map((file) => file.label), ["app/first.ts", "app/second.ts"]);
 });
 
+test("risk orders Review Map focuses and builds only manifest-owned exact hunks", () => {
+  const lines = TWO_FILE_PATCH.split("\n");
+  const firstHeader = lines.findIndex((line) => line.startsWith("@@ -1,2")) + 1;
+  const secondHeader = lines.findIndex((line) => line.startsWith("@@ -4")) + 1;
+  const manifest = {
+    schema: "company-os.diff-manifest/v1",
+    patch_digest: "a".repeat(64),
+    manifest_digest: "b".repeat(64),
+    files: [
+      { id: "file:first", old_path: "app/first.ts", new_path: "app/first.ts", display_path: "app/first.ts", status: "modified", binary: false, sensitive: false, sensitive_reasons: [], hunk_ids: ["hunk:first"] },
+      { id: "file:second", old_path: "app/second.ts", new_path: "app/second.ts", display_path: "app/second.ts", status: "modified", binary: false, sensitive: false, sensitive_reasons: [], hunk_ids: ["hunk:second"] },
+    ],
+    hunks: [
+      { id: "hunk:first", file_id: "file:first", old_start: 1, old_count: 2, new_start: 1, new_count: 2, header: "", physical_start_line: firstHeader, physical_end_line: firstHeader + 3, additions: 1, deletions: 1, context_rows: 1 },
+      { id: "hunk:second", file_id: "file:second", old_start: 4, old_count: 1, new_start: 4, new_count: 2, header: "", physical_start_line: secondHeader, physical_end_line: secondHeader + 2, additions: 1, deletions: 0, context_rows: 1 },
+    ],
+    changed_rows: 3,
+    untrusted_patch_data: true,
+  };
+  const focused = buildFocusedPatch(TWO_FILE_PATCH, manifest, { hunk_refs: ["hunk:second"] });
+  assert.equal(isCompleteUnifiedPatch(focused), true);
+  assert.match(focused, /app\/second\.ts/);
+  assert.doesNotMatch(focused, /app\/first\.ts/);
+  assert.equal(buildFocusedPatch(TWO_FILE_PATCH, manifest, { hunk_refs: ["invented"] }), "");
+  assert.deepEqual(riskOrderedFocuses([
+    { id: "low", risk: "low" },
+    { id: "critical", risk: "critical" },
+    { id: "high", risk: "high" },
+  ]).map((focus) => focus.id), ["critical", "high", "low"]);
+  assert.equal(filePathAtPhysicalDiffLine(TWO_FILE_PATCH, secondHeader), "app/second.ts");
+  assert.equal(filePathAtPhysicalDiffLine(TWO_FILE_PATCH, 0), null);
+});
+
 test("scoped client reloads and delivers annotations with exact idempotency and no browser bearer access", async () => {
   const previousFetch = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (url, init) => {
     calls.push({ url, init });
+    if (init.method === "GET" && String(url).endsWith("/intelligence/reading-diff")) {
+      return Response.json({ reading_diff_id: "reading-1", outcome: { outcome: "reading" } });
+    }
     if (init.method === "GET" && String(url).endsWith("/annotations")) {
       return Response.json({ annotations: [{ id: "annotation-1", delivery: { state: "acknowledged" } }] });
     }
@@ -97,6 +137,7 @@ test("scoped client reloads and delivers annotations with exact idempotency and 
   try {
     const scope = { companyId: "company-1", taskId: "task-1", runId: "run-1", artifactId: "artifact-1" };
     assert.equal((await loadReviewArtifact(scope)).id, "artifact-1");
+    assert.equal((await loadLatestReadingDiff(scope)).reading_diff_id, "reading-1");
     assert.equal((await loadReviewArtifactAnnotations(scope))[0].delivery.state, "acknowledged");
     const request = {
       path: "app/first.ts",
@@ -112,11 +153,11 @@ test("scoped client reloads and delivers annotations with exact idempotency and 
     const delivery = { channel_id: "channel-1", recipient: "worker-1", delivery_idempotency_key: "delivery-key" };
     await deliverReviewArtifactAnnotation(scope, "annotation-1", delivery);
     await deliverReviewArtifactAnnotation(scope, "annotation-1", delivery);
-    assert.equal(calls.length, 6);
-    assert.equal(calls[2].url, calls[3].url);
-    assert.equal(calls[2].init.body, calls[3].init.body);
-    assert.equal(calls[4].url, calls[5].url);
-    assert.equal(calls[4].init.body, calls[5].init.body);
+    assert.equal(calls.length, 7);
+    assert.equal(calls[3].url, calls[4].url);
+    assert.equal(calls[3].init.body, calls[4].init.body);
+    assert.equal(calls[5].url, calls[6].url);
+    assert.equal(calls[5].init.body, calls[6].init.body);
     for (const call of calls) {
       assert.equal(call.init.headers["x-hsm-principal-token"], undefined);
       assert.equal(call.init.credentials, "same-origin");

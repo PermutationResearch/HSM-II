@@ -31,8 +31,11 @@ import {
 import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
 import {
   buildCompactedContextBundle,
+  buildContextWindowUsage,
   buildStrictToolFlowTrace,
   buildSystemPrompt,
+  contextSectionUsage,
+  type ContextSectionUsage,
   classifyAgentChatOutcome,
   companyOsHarnessAddendum,
   compactNotesForLlm,
@@ -42,7 +45,6 @@ import {
   dispatchSkillToWorker,
   finalizeAgentRun,
   createAgentRun,
-  looksLikeExecutionIntent,
   looksLikeImplicitWorkspacePointer,
   looksLikeQuickToolIntent,
   looksLikePureAnswerRequest,
@@ -51,11 +53,9 @@ import {
   looksLikeRepoInfoQuestion,
   looksLikeSkillsOrCatalogQuestion,
   looksLikeOperatorMetaQuestion,
-  looksPurelyConversationalChitChat,
   operatorChatQuickToolPromptMode,
   executeTaskAction,
   executeWorkflowEconomicsConversation,
-  operatorChatShouldRouteWorker,
   operatorChatTurnPlan,
   parseOptimizeCommand,
   planWorkflowEconomicsFromNotes,
@@ -75,6 +75,11 @@ import {
   workerLoopStateForStatus,
 } from "@/app/lib/agent-chat-server";
 import { resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
+import {
+  bindingReceiptFields,
+  validateHostModelBinding,
+  type HostModelBinding,
+} from "@/app/lib/host-model-binding";
 import { resolveProfileDispatchFromRequest } from "@/app/lib/execution-profiles-server";
 import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
 import { shouldPromoteChatToWorker } from "@/app/lib/chat-worker-promotion";
@@ -101,9 +106,10 @@ import {
 } from "@/app/lib/agent-chat-provider.mjs";
 import { openRouterStreamDeltaToText, normalizeChatCompletionMessageContent } from "@/app/lib/llm-text-content";
 import { asObject } from "@/app/lib/runtime-contract";
+import { isBooleanValue, isJsonValue, isNumberValue, isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 
 async function emitExecutionLanePhase(
-  write: (line: Record<string, unknown>) => Promise<void>,
+  write: (line: JsonObject) => Promise<void>,
   params: {
     cookieHeader: string | null | undefined;
     powerMode: ReturnType<typeof parsePowerModeCookieHeader>;
@@ -155,11 +161,19 @@ export type AgentChatRequestBody = {
   notes: Array<{ at: string; actor: string; text: string }>;
   /** When true, skip conversational fallback and dispatch operator-chat to the worker (tool telemetry). */
   forceWorkerDispatch?: boolean;
+  /** Host-authoritative model snapshot; absent only for UI calls that resolve the adopted fallback below. */
+  hostModelBinding?: HostModelBinding;
   cookieHeader?: string | null;
   powerMode?: import("@/app/lib/power-mode").PowerModeState | null;
 };
 
-export type NdjsonLineWriter = (obj: Record<string, unknown>) => Promise<void>;
+// The Company OS runtime remains the canonical backend factory
+// `readCompanyRuntimeChatBackend(companyId)`; the optional binding argument
+// only replaces the model identity and never introduces a local provider lane.
+
+export type NdjsonLineValue = JsonValue | undefined;
+export type NdjsonLine = { [key: string]: NdjsonLineValue };
+export type NdjsonLineWriter = (obj: NdjsonLine) => Promise<void>;
 
 async function emitNotebookContextForTurn(
   write: NdjsonLineWriter,
@@ -184,22 +198,97 @@ async function emitNotebookContextForTurn(
   }
 }
 
-type RuntimePayloadHandler = (payload: Record<string, unknown>) => void | Promise<void>;
+type RuntimePayloadHandler = (payload: JsonObject) => void | Promise<void>;
 type ChatBackend = ReturnType<typeof readCompanyRuntimeChatBackend>;
 
-function logBestEffortFailure(context: string, error: unknown): void {
+function logBestEffortFailure<T>(context: string, error: T): void {
   const detail = error instanceof Error ? error.message : String(error);
   console.warn(`[agent-chat-stream] ${context}: ${detail}`);
 }
 
-async function fetchJsonOrNull(url: string, context: string): Promise<unknown | null> {
+async function fetchJsonOrNull(url: string, context: string): Promise<JsonValue | null> {
   try {
     const res = await fetch(url);
-    return await readJsonCapped(res);
+    return await readJsonCapped<JsonValue>(res);
   } catch (error) {
     logBestEffortFailure(context, error);
     return null;
   }
+}
+
+/**
+ * Resolve the binding exactly once for a stream. The caller must provide the
+ * host's immutable snapshot (including an explicit Company-adopted fallback
+ * for unattended work). A missing binding is an authority failure: this
+ * function deliberately does not mint one from an environment variable or a
+ * database read because that would turn an implicit default into run authority.
+ */
+export async function resolveAgentChatHostModelBinding(
+  companyId: string,
+  requested?: HostModelBinding,
+): Promise<HostModelBinding> {
+  if (!companyId.trim()) throw new Error("host_model_binding_required: company scope is missing");
+  if (!requested) {
+    throw new Error(
+      "host_model_binding_required: caller must provide an attended host binding or an explicit Company-adopted fallback",
+    );
+  }
+  validateHostModelBinding(requested);
+  if (requested.source === "codex_host" || requested.source === "claude_host") {
+    throw new Error(
+      `host_model_binding_lane_mismatch: ${requested.source} must execute through its host harness, not Company AgentChat`,
+    );
+  }
+  if (requested.source === "company_adopted_fallback") {
+    const active = await fetchJsonOrNull(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/models/active`,
+      "active Company model validation",
+    );
+    const activeModel = asObject(active)?.active_model;
+    if (!isStringValue(activeModel) || activeModel !== requested.effective_model) {
+      throw new Error(
+        "host_model_binding_contradiction: supplied Company-adopted fallback does not match the current adopted model",
+      );
+    }
+  }
+  return requested;
+}
+
+export function bindingEventFields(binding: HostModelBinding): JsonObject {
+  const fields = bindingReceiptFields(binding);
+  return {
+    host_model_binding: binding,
+    provider: fields.provider,
+    requested_model: fields.requested_model,
+    effective_model: fields.effective_model,
+    model: fields.effective_model,
+    model_source: fields.source,
+    fallback_reason: fields.fallback_reason,
+  };
+}
+
+type ChatUsage = {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+};
+
+export function bindingRunReceipt(
+  binding: HostModelBinding,
+  usage?: ChatUsage | null,
+  costUsd?: number | null,
+): JsonObject {
+  return {
+    schema: "hsm.company_os.agent_chat_run_receipt.v1",
+    host_model_binding: binding,
+    ...bindingReceiptFields(binding),
+    usage: {
+      prompt_tokens: usage?.prompt_tokens ?? null,
+      completion_tokens: usage?.completion_tokens ?? null,
+      total_tokens: usage?.total_tokens ?? null,
+    },
+    cost_usd: costUsd ?? null,
+  };
 }
 
 type MutableRunArtifact = {
@@ -232,6 +321,10 @@ type OperationalTodoItem = {
   status: "pending" | "in_progress" | "completed" | "cancelled";
   updated_at: string;
 };
+
+function isOperationalTodoStatus<T>(value: T): value is T & OperationalTodoItem["status"] {
+  return isStringValue(value) && ["pending", "in_progress", "completed", "cancelled"].some((status) => status === value);
+}
 
 type OperationalSubagentTask = {
   id: string;
@@ -341,9 +434,9 @@ function makeOperationalAccumulator(): OperationalStateAccumulator {
   };
 }
 
-function captureOperationalStateFromRuntime(payload: Record<string, unknown>, acc: OperationalStateAccumulator): void {
-  const eventType = typeof payload.event_type === "string" ? payload.event_type : "";
-  const toolName = typeof payload.tool_name === "string" ? payload.tool_name : "";
+function captureOperationalStateFromRuntime(payload: JsonObject, acc: OperationalStateAccumulator): void {
+  const eventType = isStringValue(payload.event_type) ? payload.event_type : "";
+  const toolName = isStringValue(payload.tool_name) ? payload.tool_name : "";
   const now = new Date().toISOString();
   const toolCompleted = eventType === "tool_complete" || eventType === "tool_completion" || eventType === "tool_end";
   if (eventType === "tool_start" || toolCompleted || eventType === "tool_error") {
@@ -355,51 +448,48 @@ function captureOperationalStateFromRuntime(payload: Record<string, unknown>, ac
   const input = asObject(payload.input);
   if (toolName === "TodoWrite" && input && Array.isArray(input.todos)) {
     for (const item of input.todos) {
-      if (!item || typeof item !== "object") continue;
-      const id = typeof (item as { id?: unknown }).id === "string" ? String((item as { id: unknown }).id) : "";
+      if (!isRecordValue(item)) continue;
+      const id = isStringValue(item.id) ? item.id : "";
       if (!id) continue;
       acc.todo_queue.set(id, {
         id,
-        content: typeof (item as { content?: unknown }).content === "string" ? String((item as { content: unknown }).content) : "",
-        status:
-          typeof (item as { status?: unknown }).status === "string"
-            ? ((item as { status: unknown }).status as OperationalTodoItem["status"])
-            : "pending",
+        content: isStringValue(item.content) ? item.content : "",
+        status: isOperationalTodoStatus(item.status) ? item.status : "pending",
         updated_at: now,
       });
     }
   }
   if (toolName === "Subagent") {
     const id =
-      (typeof payload.call_id === "string" && payload.call_id) ||
-      (typeof payload.task_key === "string" && payload.task_key) ||
+      (isStringValue(payload.call_id) && payload.call_id) ||
+      (isStringValue(payload.task_key) && payload.task_key) ||
       `subagent-${acc.subagent_tasks.size + 1}`;
     acc.subagent_tasks.set(id, {
       id,
-      description: typeof input?.prompt === "string" ? input.prompt : "Subagent task",
-      subagent_type: typeof input?.subagent_type === "string" ? input.subagent_type : undefined,
-      model: typeof input?.model === "string" ? input.model : undefined,
+      description: isStringValue(input?.prompt) ? input.prompt : "Subagent task",
+      subagent_type: isStringValue(input?.subagent_type) ? input.subagent_type : undefined,
+      model: isStringValue(input?.model) ? input.model : undefined,
       status: eventType === "tool_error" ? "failed" : toolCompleted ? "completed" : "running",
       updated_at: now,
     });
   }
   if (toolName === "CallMcpTool") {
     acc.bridge_proxy.mode = "proxy";
-    acc.bridge_proxy.last_mcp_server = typeof input?.server === "string" ? input.server : acc.bridge_proxy.last_mcp_server;
+    acc.bridge_proxy.last_mcp_server = isStringValue(input?.server) ? input.server : acc.bridge_proxy.last_mcp_server;
     acc.bridge_proxy.last_mcp_tool =
-      typeof input?.toolName === "string" ? input.toolName : acc.bridge_proxy.last_mcp_tool;
+      isStringValue(input?.toolName) ? input.toolName : acc.bridge_proxy.last_mcp_tool;
     acc.bridge_proxy.updated_at = now;
   }
   if (eventType === "tool_error") {
     acc.bridge_proxy.last_error =
-      typeof payload.message === "string" ? payload.message : acc.bridge_proxy.last_error;
+      isStringValue(payload.message) ? payload.message : acc.bridge_proxy.last_error;
   }
 }
 
 const ARTIFACT_SNAPSHOT_MAX_CHARS = 800;
 
-function truncateSnapshot(input: unknown): string | null {
-  if (typeof input !== "string") return null;
+function truncateSnapshot<T>(input: T): string | null {
+  if (!isStringValue(input)) return null;
   const trimmed = input.trim();
   if (!trimmed) return null;
   return trimmed.length > ARTIFACT_SNAPSHOT_MAX_CHARS
@@ -407,17 +497,17 @@ function truncateSnapshot(input: unknown): string | null {
     : trimmed;
 }
 
-function extractPathFromInput(input: Record<string, unknown> | null): string | null {
+function extractPathFromInput(input: JsonObject | null): string | null {
   if (!input) return null;
-  const raw = typeof input.path === "string" ? input.path : typeof input.file_path === "string" ? input.file_path : "";
+  const raw = isStringValue(input.path) ? input.path : isStringValue(input.file_path) ? input.file_path : "";
   const p = raw.trim().replace(/^\.\/+/, "");
   return p.length > 0 ? p : null;
 }
 
-function captureRunArtifactFromRuntime(payload: Record<string, unknown>, bag: Map<string, MutableRunArtifact>) {
-  const eventType = typeof payload.event_type === "string" ? payload.event_type : "";
+function captureRunArtifactFromRuntime(payload: JsonObject, bag: Map<string, MutableRunArtifact>) {
+  const eventType = isStringValue(payload.event_type) ? payload.event_type : "";
   if (eventType !== "tool_start") return;
-  const toolName = typeof payload.tool_name === "string" ? payload.tool_name.trim() : "";
+  const toolName = isStringValue(payload.tool_name) ? payload.tool_name.trim() : "";
   if (!toolName) return;
   const input = asObject(payload.input);
   const path = extractPathFromInput(input);
@@ -484,12 +574,12 @@ async function patchRunArtifactsMeta(
   try {
     const runRes = await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`);
     if (!runRes.ok) return;
-    const runJson = (await runRes.json().catch(() => ({}))) as { run?: { meta?: Record<string, unknown> } };
-    const currentMeta = asObject(runJson.run?.meta) ?? {};
-    const mergedMeta: Record<string, unknown> = {
+    const runJson = asObject(await runRes.json().catch(() => ({})));
+    const currentMeta = asObject(asObject(runJson?.run)?.meta) ?? {};
+    const mergedMeta = {
       ...currentMeta,
       run_artifacts: artifacts,
-    };
+    } satisfies JsonObject;
     await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -538,8 +628,10 @@ export async function mirrorVerifiedAgentChatRunToCoordination(params: {
       body: JSON.stringify({ kind: "named", name: "agent-chat" }),
     });
     if (!channelResponse.ok) return { sent: false, reason: "channel_refused" };
-    const channelPayload = await channelResponse.json().catch(() => ({})) as { channel?: { id?: unknown } };
-    const channelId = typeof channelPayload.channel?.id === "string" ? channelPayload.channel.id : null;
+    const channelPayload = asObject(await channelResponse.json().catch(() => ({})));
+    const channel = asObject(channelPayload?.channel);
+    const channelIdValue = channel?.id;
+    const channelId = isStringValue(channelIdValue) ? channelIdValue : null;
     if (!channelId || !UUID_V4_OR_COMPAT_RE.test(channelId)) return { sent: false, reason: "channel_refused" };
 
     const message = [
@@ -691,8 +783,8 @@ export type RuntimeSseScope = {
   companyId?: string;
 };
 
-function eventMatchesScope(payload: Record<string, unknown>, scope: RuntimeSseScope): boolean {
-  const taskKey = typeof payload.task_key === "string" ? payload.task_key : null;
+function eventMatchesScope(payload: JsonObject, scope: RuntimeSseScope): boolean {
+  const taskKey = isStringValue(payload.task_key) ? payload.task_key : null;
   // Events without a task_key are process-level (e.g. background_completion for
   // internal bookkeeping). Always forward these so the UI doesn't miss lifecycle events.
   if (!taskKey) return true;
@@ -746,7 +838,8 @@ export async function forwardRuntimeSseAsNdjson(
         const data = t.slice(5).trim();
         if (!data || data === "[DONE]") continue;
         try {
-          const payload = JSON.parse(data) as Record<string, unknown>;
+          const payload = asObject(JSON.parse(data));
+          if (!payload) continue;
           // Scope filter: drop events belonging to a different task/company when a
           // scope is provided. The observer callback still fires for all events so
           // internal accumulators remain consistent even for filtered events.
@@ -759,10 +852,10 @@ export async function forwardRuntimeSseAsNdjson(
             }
           }
           if (!inScope) continue;
-          const et = typeof payload.event_type === "string" ? payload.event_type : "";
+          const et = isStringValue(payload.event_type) ? payload.event_type : "";
           const inner = payload.stream_event;
-          if (et === "stream_event" && inner != null && typeof inner === "object") {
-            await write(wrapSdkStreamEvent(inner as Record<string, unknown>) as Record<string, unknown>);
+          if (et === "stream_event" && isRecordValue(inner)) {
+            await write(wrapSdkStreamEvent(inner));
           } else {
             if (shouldExposeRuntimePayload(payload)) {
               await write({ type: "runtime", payload });
@@ -781,15 +874,18 @@ async function streamAgentChatFromResponse(
   res: Response,
   backend: ChatBackend,
   write: NdjsonLineWriter,
+  contextSections?: ContextSectionUsage[],
+  onUsage?: (usage: ChatUsage) => void,
 ): Promise<string> {
-  await write(wrapSdkStreamEvent(anthropicMessageStart(backend.model)) as Record<string, unknown>);
-  await write(wrapSdkStreamEvent(anthropicContentBlockStartText()) as Record<string, unknown>);
+  await write(wrapSdkStreamEvent(anthropicMessageStart(backend.model)));
+  await write(wrapSdkStreamEvent(anthropicContentBlockStartText()));
 
   const reader = res.body!.getReader();
   const dec = new TextDecoder();
   let buf = "";
   let full = "";
-  let usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number } | null = null;
+  let usage: ChatUsage | null = null;
+  let observedModel: string | null = null;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -804,27 +900,31 @@ async function streamAgentChatFromResponse(
           if (!t.startsWith("data:")) continue;
           const data = t.slice(5).trim();
           if (data === "[DONE]") continue;
-          const j = JSON.parse(data) as Record<string, unknown>;
+          const j = asObject(JSON.parse(data));
+          if (!j) throw new Error("stream payload is not a JSON object");
+          if (isStringValue(j.model) && j.model.trim()) observedModel = j.model.trim();
           // Capture usage from final chunk (OpenRouter sends it with finish_reason)
-          if (j.usage && typeof j.usage === "object") {
-            const u = j.usage as Record<string, unknown>;
+          if (isRecordValue(j.usage)) {
+            const u = j.usage;
             usage = {
-              prompt_tokens: (u.prompt_tokens as number) || 0,
-              completion_tokens: (u.completion_tokens as number) || 0,
-              total_tokens: (u.total_tokens as number) || 0,
+              prompt_tokens: isNumberValue(u.prompt_tokens) ? u.prompt_tokens : 0,
+              completion_tokens: isNumberValue(u.completion_tokens) ? u.completion_tokens : 0,
+              total_tokens: isNumberValue(u.total_tokens) ? u.total_tokens : 0,
             };
           }
           const choices = Array.isArray(j.choices) ? j.choices : [];
           const ch0 = asObject(choices[0]);
           piece = openRouterStreamDeltaToText(ch0?.delta);
         } else {
-          const j = JSON.parse(t) as Record<string, unknown>;
+          const j = asObject(JSON.parse(t));
+          if (!j) continue;
+          if (isStringValue(j.model) && j.model.trim()) observedModel = j.model.trim();
           const message = asObject(j.message);
           piece = normalizeChatCompletionMessageContent(message?.content);
         }
         if (piece) {
           full += piece;
-          await write(wrapSdkStreamEvent(anthropicTextDelta(piece)) as Record<string, unknown>);
+          await write(wrapSdkStreamEvent(anthropicTextDelta(piece)));
         }
       } catch {
         /* skip malformed chunk */
@@ -837,14 +937,16 @@ async function streamAgentChatFromResponse(
       const data = tail.slice(5).trim();
       if (data && data !== "[DONE]") {
         try {
-          const j = JSON.parse(data) as Record<string, unknown>;
+          const j = asObject(JSON.parse(data));
+          if (!j) throw new Error("stream payload is not a JSON object");
+          if (isStringValue(j.model) && j.model.trim()) observedModel = j.model.trim();
           // Capture usage from tail chunk too
-          if (j.usage && typeof j.usage === "object" && !usage) {
-            const u = j.usage as Record<string, unknown>;
+          if (isRecordValue(j.usage) && !usage) {
+            const u = j.usage;
             usage = {
-              prompt_tokens: (u.prompt_tokens as number) || 0,
-              completion_tokens: (u.completion_tokens as number) || 0,
-              total_tokens: (u.total_tokens as number) || 0,
+              prompt_tokens: isNumberValue(u.prompt_tokens) ? u.prompt_tokens : 0,
+              completion_tokens: isNumberValue(u.completion_tokens) ? u.completion_tokens : 0,
+              total_tokens: isNumberValue(u.total_tokens) ? u.total_tokens : 0,
             };
           }
           const choices = Array.isArray(j.choices) ? j.choices : [];
@@ -852,36 +954,118 @@ async function streamAgentChatFromResponse(
           const piece = openRouterStreamDeltaToText(ch0?.delta);
           if (piece) {
             full += piece;
-            await write(wrapSdkStreamEvent(anthropicTextDelta(piece)) as Record<string, unknown>);
+            await write(wrapSdkStreamEvent(anthropicTextDelta(piece)));
           }
         } catch { /* ignore */ }
       }
     } else if (backend.provider === "ollama") {
       try {
-        const j = JSON.parse(tail) as Record<string, unknown>;
+        const j = asObject(JSON.parse(tail));
+        if (!j) throw new Error("stream payload is not a JSON object");
+        if (isStringValue(j.model) && j.model.trim()) observedModel = j.model.trim();
         const message = asObject(j.message);
         const piece = normalizeChatCompletionMessageContent(message?.content);
         if (piece) {
           full += piece;
-          await write(wrapSdkStreamEvent(anthropicTextDelta(piece)) as Record<string, unknown>);
+          await write(wrapSdkStreamEvent(anthropicTextDelta(piece)));
         }
       } catch { /* ignore */ }
     }
   }
-  await write(wrapSdkStreamEvent(anthropicContentBlockStop()) as Record<string, unknown>);
-  // Emit token usage as NDJSON event for cost tracking (Pareto frontier economics)
-  if (usage) {
+  if (backend.hostModelBinding) {
+    validateObservedHostModel(backend.hostModelBinding, observedModel);
+  }
+  await write(wrapSdkStreamEvent(anthropicContentBlockStop()));
+  // Emit token usage as NDJSON event for cost tracking (Pareto frontier economics).
+  // `context_window_usage` rides along so the console can draw the context gauge:
+  // `provider_prompt_tokens` is the exact count when the provider reported one,
+  // `sections[]` is always the chars/4 estimate.
+  if (backend.hostModelBinding || usage || contextSections?.length) {
     await write({
       type: "usage",
       model: backend.model,
-      prompt_tokens: usage.prompt_tokens,
-      completion_tokens: usage.completion_tokens,
-      total_tokens: usage.total_tokens,
+      ...(backend.hostModelBinding ? bindingEventFields(backend.hostModelBinding) : {}),
+      prompt_tokens: usage?.prompt_tokens ?? 0,
+      completion_tokens: usage?.completion_tokens ?? 0,
+      total_tokens: usage?.total_tokens ?? 0,
+      // Provider billing is not returned by the streaming transport. Keep the
+      // receipt field explicit and null rather than inferring a price locally.
+      cost_usd: null,
+      ...(contextSections?.length
+        ? { context_window_usage: buildContextWindowUsage(contextSections, usage?.prompt_tokens ?? null) }
+        : {}),
     });
   }
-  await write(wrapSdkStreamEvent(anthropicMessageDelta()) as Record<string, unknown>);
-  await write(wrapSdkStreamEvent(anthropicMessageStop()) as Record<string, unknown>);
+  if (usage) onUsage?.(usage);
+  await write(wrapSdkStreamEvent(anthropicMessageDelta()));
+  await write(wrapSdkStreamEvent(anthropicMessageStop()));
   return full;
+}
+
+export function validateObservedHostModel(binding: HostModelBinding, observedModel: string | null): void {
+  if (!observedModel || observedModel.trim().length === 0) {
+    throw new Error("host-bound provider did not report a model identity");
+  }
+  const observed = observedModel.trim();
+  const equivalentOpenRouterId =
+    binding.provider === "openrouter" &&
+    binding.effective_model.startsWith("openrouter/") &&
+    binding.effective_model.slice("openrouter/".length) === observed;
+  if (observed !== binding.effective_model && !equivalentOpenRouterId) {
+    throw new Error(
+      `host-bound provider reported a contradictory model (reported=${observed}, effective=${binding.effective_model})`,
+    );
+  }
+}
+
+async function streamBoundRuntimeCompletion(
+  res: Response,
+  backend: ChatBackend,
+  write: NdjsonLineWriter,
+  contextSections: ContextSectionUsage[] | undefined,
+  onUsage?: (usage: ChatUsage) => void,
+): Promise<string> {
+  const payload = await readJsonCapped<JsonObject>(res).catch(() => null);
+  if (!payload) throw new Error("Company Runtime returned an invalid completion payload");
+  validateObservedHostModel(
+    backend.hostModelBinding!,
+    isStringValue(payload.model) ? payload.model : null,
+  );
+  const usageValue = isRecordValue(payload.usage) ? payload.usage : null;
+  const usage: ChatUsage | null = usageValue
+    ? {
+        prompt_tokens: isNumberValue(usageValue.prompt_tokens) ? usageValue.prompt_tokens : 0,
+        completion_tokens: isNumberValue(usageValue.completion_tokens) ? usageValue.completion_tokens : 0,
+        total_tokens: isNumberValue(usageValue.total_tokens) ? usageValue.total_tokens : 0,
+      }
+    : null;
+  const text = extractChatCompletionText(payload);
+  await write(wrapSdkStreamEvent(anthropicMessageStart(backend.model)));
+  await write(wrapSdkStreamEvent(anthropicContentBlockStartText()));
+  if (text) await write(wrapSdkStreamEvent(anthropicTextDelta(text)));
+  await write(wrapSdkStreamEvent(anthropicContentBlockStop()));
+  if (usage || contextSections?.length) {
+    await write({
+      type: "usage",
+      model: backend.model,
+      ...bindingEventFields(backend.hostModelBinding!),
+      prompt_tokens: usage?.prompt_tokens ?? 0,
+      completion_tokens: usage?.completion_tokens ?? 0,
+      total_tokens: usage?.total_tokens ?? 0,
+      cost_usd: isNumberValue(payload.cost_usd)
+        ? payload.cost_usd
+        : isNumberValue(asObject(payload._hsm)?.cost_usd)
+          ? (asObject(payload._hsm)?.cost_usd as number)
+          : null,
+      ...(contextSections?.length
+        ? { context_window_usage: buildContextWindowUsage(contextSections, usage?.prompt_tokens ?? null) }
+        : {}),
+    });
+  }
+  if (usage) onUsage?.(usage);
+  await write(wrapSdkStreamEvent(anthropicMessageDelta()));
+  await write(wrapSdkStreamEvent(anthropicMessageStop()));
+  return text;
 }
 
 async function streamAgentChat(params: {
@@ -890,9 +1074,22 @@ async function streamAgentChat(params: {
   maxTokens: number;
   temperature: number;
   write: NdjsonLineWriter;
+  /** Prompt-section accounting emitted with the `usage` event; omit for sidecar streams. */
+  contextSections?: ContextSectionUsage[];
+  onUsage?: (usage: ChatUsage) => void;
 }): Promise<string> {
-  const { backend, messages, maxTokens, temperature, write } = params;
-  const req = buildChatCompletionRequest({ backend, messages, maxTokens, temperature, stream: true });
+  const { backend, messages, maxTokens, temperature, write, contextSections, onUsage } = params;
+  // The Rust Company Runtime can prove a bound model only on a complete
+  // response. Use its non-streaming contract and synthesize the same NDJSON
+  // stream shape after validation; unbound compatibility providers retain SSE.
+  const boundCompanyRuntime = backend.provider === "company_os" && !!backend.hostModelBinding;
+  const req = buildChatCompletionRequest({
+    backend,
+    messages,
+    maxTokens,
+    temperature,
+    stream: !boundCompanyRuntime,
+  });
   const res = await fetch(req.url, {
     method: "POST",
     headers: req.headers,
@@ -907,7 +1104,13 @@ async function streamAgentChat(params: {
       const maxRetries = 3;
       for (let attempt = 1; attempt <= maxRetries; attempt++) {
         await new Promise((r) => setTimeout(r, waitMs * attempt));
-        const retryReq = buildChatCompletionRequest({ backend, messages, maxTokens, temperature, stream: true });
+        const retryReq = buildChatCompletionRequest({
+          backend,
+          messages,
+          maxTokens,
+          temperature,
+          stream: !boundCompanyRuntime,
+        });
         const retryRes = await fetch(retryReq.url, {
           method: "POST",
           headers: retryReq.headers,
@@ -915,7 +1118,9 @@ async function streamAgentChat(params: {
         });
         if (retryRes.ok && retryRes.body) {
           // Replace res reference — continue with retry response
-          return streamAgentChatFromResponse(retryRes, backend, write);
+          return boundCompanyRuntime
+            ? streamBoundRuntimeCompletion(retryRes, backend, write, contextSections, onUsage)
+            : streamAgentChatFromResponse(retryRes, backend, write, contextSections, onUsage);
         }
         if (retryRes.status !== 429) {
           const errText = (await readTextCapped(retryRes).catch(() => "")) || retryRes.statusText;
@@ -928,7 +1133,9 @@ async function streamAgentChat(params: {
     throw new Error(`LLM ${res.status}: ${errText}`);
   }
 
-  return streamAgentChatFromResponse(res, backend, write);
+  return boundCompanyRuntime
+    ? streamBoundRuntimeCompletion(res, backend, write, contextSections, onUsage)
+    : streamAgentChatFromResponse(res, backend, write, contextSections, onUsage);
 }
 
 type SemanticTurnRoute = {
@@ -942,17 +1149,14 @@ function parseSemanticRouterJson(raw: string): SemanticTurnRoute | null {
   if (!t) return null;
   const candidate = t.match(/\{[\s\S]*\}/)?.[0] ?? t;
   try {
-    const parsed = JSON.parse(candidate) as {
-      actionable?: unknown;
-      confidence?: unknown;
-      reason?: unknown;
-    };
-    if (typeof parsed.actionable !== "boolean") return null;
-    const confidenceRaw = typeof parsed.confidence === "number" ? parsed.confidence : 0.5;
+    const parsed = asObject(JSON.parse(candidate));
+    if (!parsed) return null;
+    if (!isBooleanValue(parsed.actionable)) return null;
+    const confidenceRaw = isNumberValue(parsed.confidence) ? parsed.confidence : 0.5;
     const confidence = Number.isFinite(confidenceRaw)
       ? Math.max(0, Math.min(1, confidenceRaw))
       : 0.5;
-    const reason = typeof parsed.reason === "string" ? parsed.reason.trim() : "";
+    const reason = isStringValue(parsed.reason) ? parsed.reason.trim() : "";
     return {
       actionable: parsed.actionable,
       confidence,
@@ -1008,7 +1212,7 @@ async function classifySemanticTurnRoute(params: {
       body: req.body,
     });
     if (!res.ok) return null;
-    const json = await readJsonCapped<Record<string, unknown>>(res).catch(() => null);
+    const json = await readJsonCapped<JsonObject>(res).catch(() => null);
     if (!json) return null;
     let out = "";
     if (isOpenAiCompatibleBackend(backend)) {
@@ -1047,6 +1251,47 @@ async function withRuntimeMirror(
  */
 export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write: NdjsonLineWriter): Promise<void> {
   const { taskId, persona, companyId, notes, forceWorkerDispatch, cookieHeader: bodyCookie } = body;
+  let hostModelBinding: HostModelBinding;
+  try {
+    hostModelBinding = await resolveAgentChatHostModelBinding(companyId, body.hostModelBinding);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    await write({
+      type: "error",
+      code: "host_model_authority_invalid",
+      message,
+    });
+    return;
+  }
+  const modelReceiptFields = bindingEventFields(hostModelBinding);
+  await write({ type: "phase", phase: "host_model_binding", ...modelReceiptFields });
+  // Prompt-section accounting for the context-window gauge; filled by the prompt
+  // assemblers below and emitted with the `usage` event at the end of the stream.
+  const contextSections: ContextSectionUsage[] = [];
+  let turnUsage: ChatUsage | null = null;
+  let turnCostUsd: number | null = null;
+  const recordUsage = (usage: ChatUsage) => {
+    turnUsage = turnUsage
+      ? {
+          prompt_tokens: turnUsage.prompt_tokens + usage.prompt_tokens,
+          completion_tokens: turnUsage.completion_tokens + usage.completion_tokens,
+          total_tokens: turnUsage.total_tokens + usage.total_tokens,
+        }
+      : usage;
+  };
+  const recordRuntimeUsage = (payload: JsonObject) => {
+    const usage = isRecordValue(payload.usage) ? payload.usage : null;
+    if (usage) {
+      recordUsage({
+        prompt_tokens: isNumberValue(usage.prompt_tokens) ? usage.prompt_tokens : 0,
+        completion_tokens: isNumberValue(usage.completion_tokens) ? usage.completion_tokens : 0,
+        total_tokens: isNumberValue(usage.total_tokens) ? usage.total_tokens : 0,
+      });
+    }
+    if (isNumberValue(payload.cost_usd)) turnCostUsd = payload.cost_usd;
+    const receipt = asObject(payload.receipt);
+    if (receipt && isNumberValue(receipt.cost_usd)) turnCostUsd = receipt.cost_usd;
+  };
   const powerMode = body.powerMode ?? parsePowerModeCookieHeader(bodyCookie ?? null);
   const cookieHeader = bodyCookie ?? null;
   const rawLastOperatorText = [...notes].reverse().find((n) => n.actor === "operator")?.text ?? "";
@@ -1081,6 +1326,8 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       tool_name: "sentinel_reputation",
       execution_verified: true,
       finalized: true,
+      ...modelReceiptFields,
+      run_receipt: bindingRunReceipt(hostModelBinding, turnUsage, turnCostUsd),
     });
     return;
   }
@@ -1103,7 +1350,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
   }
 
   let agentRegistryId: string | undefined;
-  let agentAdapterConfig: Record<string, unknown> | null = null;
+  let agentAdapterConfig: JsonObject | null = null;
   let detectedSkill: string | null = null;
   let slashCommand: ReturnType<typeof parseAgentChatSlashCommand> = null;
 
@@ -1113,7 +1360,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       persona,
     );
     agentRegistryId = aid;
-    agentAdapterConfig = cfg;
+    agentAdapterConfig = isRecordValue(cfg) ? cfg : null;
     slashCommand = parseAgentChatSlashCommand(rawLastOperatorText, allKnownSlugs);
     if (slashCommand) {
       lastOperatorText = slashCommandWorkerInstruction(slashCommand);
@@ -1140,12 +1387,15 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       companyId,
       taskId,
       agentRegistryId,
+      usageSections: contextSections,
       budgetBytes: 5200,
     });
     const companionOptOut = process.env.HSM_DISABLE_WORKER_COMPANION_STREAM === "1";
     const workerCompanionEnabled = process.env.HSM_WORKER_COMPANION_STREAM === "1";
     const companionBackend =
-      companionOptOut || !workerCompanionEnabled ? null : readCompanyRuntimeChatBackend(companyId);
+      companionOptOut || !workerCompanionEnabled
+        ? null
+        : readCompanyRuntimeChatBackend(companyId, hostModelBinding);
     await write({
       type: "phase",
       phase: "skill_dispatch_runtime",
@@ -1179,6 +1429,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         skillSlug: detectedSkill,
         powerMode,
         cookieHeader,
+        hostModelBinding,
         externalSystem: "worker-dispatch",
         persistAgentNote: true,
         waitForTelemetryMs: BUILD_HEAVY_SKILLS.has(detectedSkill)
@@ -1205,6 +1456,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
           notebook_source_count: notebookSources.length,
           reference_atlas_context: referenceAtlasContextBlock.slice(0, 12_000),
           reference_atlas_item_count: referenceAtlasItems.length,
+          host_model_binding: hostModelBinding,
         },
       });
       if (companionBackend) {
@@ -1222,6 +1474,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
           maxTokens: 640,
           temperature: 0.45,
           write: ser,
+          onUsage: recordUsage,
         }).catch(() => "");
         const [, r] = await Promise.all([companion, dispatchPromise]);
         result = r;
@@ -1230,6 +1483,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       }
       },
       (payload) => {
+        recordRuntimeUsage(payload);
         captureRunArtifactFromRuntime(payload, runArtifacts);
         captureOperationalStateFromRuntime(payload, operationalState);
       },
@@ -1266,7 +1520,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       },
     });
     const finalizedSummary =
-      typeof result.summary === "string" && result.summary.trim().length > 0 ? result.summary.trim() : "";
+      isStringValue(result.summary) && result.summary.trim().length > 0 ? result.summary.trim() : "";
     const skillReply = result.status === "waiting"
       ? finalizedSummary || `Worker runtime is waiting for operator input before continuing \`${detectedSkill}\`.`
       : result.finalized
@@ -1320,6 +1574,8 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       worker_evidence: result.workerEvidence,
       execution_verified: result.executionVerified,
       finalized: result.finalized,
+      ...bindingEventFields(hostModelBinding),
+      run_receipt: bindingRunReceipt(hostModelBinding, turnUsage, turnCostUsd),
     });
     if (result.finalized && result.status !== "waiting") {
       await write({
@@ -1355,7 +1611,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         at: new Date().toISOString(),
         task_action: actionResult.kind,
         task_id: actionResult.taskId,
-        data: actionResult.data,
+        data: isJsonValue(actionResult.data) ? actionResult.data : null,
       });
       return;
     }
@@ -1411,7 +1667,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         tool_name: "company_scenario_run",
         tool_schema: "company_os.tool.company_scenario_run.v2",
         tool_call_route: "workflow_economics_conversation",
-        tool_parameters: economicsPlan.parameters,
+        tool_parameters: isJsonValue(economicsPlan.parameters) ? economicsPlan.parameters : null,
         tool_evidence: economicsResult.ok,
         execution_verified:
           economicsResult.ok &&
@@ -1419,12 +1675,12 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
           !economicsResult.confirmationRequired,
         requires_confirmation: economicsResult.confirmationRequired ?? false,
         missing_inputs: economicsResult.needsInput ?? false,
-        numeric_sources: economicsResult.numericSources ?? [],
+        numeric_sources: isJsonValue(economicsResult.numericSources) ? economicsResult.numericSources : [],
         scenario_id: economicsResult.scenarioId,
         scenario_run_id: economicsResult.runId,
         scenario_report_id: economicsResult.reportId,
         task_id: economicsResult.taskId,
-        proof: economicsResult.data,
+        proof: isJsonValue(economicsResult.data) ? economicsResult.data : null,
         authority: {
           can_approve: false,
           can_dispatch: false,
@@ -1441,6 +1697,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         companyId,
         taskId,
         agentRegistryId,
+        usageSections: contextSections,
         budgetBytes: 5200,
       });
       const policy = deriveToolExecutionPolicy(agentAdapterConfig);
@@ -1448,6 +1705,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         externalSystem: "optimize-chat",
         executionMode: "pending",
         summary: `Optimize command: ${lastOperatorText.slice(0, 140)}`,
+        hostModelBinding,
       });
       if (!optimizeRunId) {
         await write({ type: "error", message: "Failed to create optimize run" });
@@ -1455,7 +1713,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       }
 
       let endpoint = `${UPSTREAM}/api/optimize`;
-      let optimizeBody: Record<string, unknown> = {
+      let optimizeBody: JsonObject = {
         artifact: {
           kind: "company_task",
           company_id: companyId,
@@ -1480,8 +1738,8 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       const optRaw = await optRes.json().catch(() => ({}));
       const optObj = asObject(optRaw);
       const optJson = {
-        error: typeof optObj?.error === "string" ? optObj.error : undefined,
-        result: typeof optObj?.result === "string" ? optObj.result : undefined,
+        error: isStringValue(optObj?.error) ? optObj.error : undefined,
+        result: isStringValue(optObj?.result) ? optObj.result : undefined,
       };
       if (!optRes.ok) {
         await finalizeAgentRun(companyId, optimizeRunId, `Optimize failed: ${optJson.error ?? optRes.statusText}`, "error");
@@ -1546,13 +1804,15 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         run_id: optimizeRunId,
         skill: `optimize:${optimize.kind}`,
         context_notes: noteObj?.context_notes,
+        ...bindingEventFields(hostModelBinding),
+        run_receipt: bindingRunReceipt(hostModelBinding, turnUsage, turnCostUsd),
       });
       return;
     }
   }
 
   if (!detectedSkill && companyId) {
-    const chatBackend = readCompanyRuntimeChatBackend(companyId);
+    const chatBackend = readCompanyRuntimeChatBackend(companyId, hostModelBinding);
     let turnPlan = operatorChatTurnPlan({
       lastOperatorText,
       hasChatBackend: !!chatBackend,
@@ -1561,7 +1821,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     const promotedLane = shouldPromoteChatToWorker(turnPlan, lastOperatorText);
     if (promotedLane) {
       await write(
-        turnUpgradedPayload(turnPlan, promotedLane, "chat_promotion_actionable") as Record<string, unknown>,
+        turnUpgradedPayload(turnPlan, promotedLane, "chat_promotion_actionable"),
       );
       turnPlan = {
         ...turnPlan,
@@ -1673,6 +1933,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         companyId,
         taskId,
         agentRegistryId,
+        usageSections: contextSections,
         budgetBytes: 5200,
       });
       const ser = createSerializedNdjsonWriter(write);
@@ -1707,6 +1968,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
           requireWorkerEvidence: true,
           terminalOnTelemetryTimeout: forceWorkerDispatch === true,
           forceWorkerDispatch: forceWorkerDispatch === true,
+          hostModelBinding,
           runSummary: `Operator turn via agent loop runtime: ${lastOperatorText.slice(0, 120)}`,
           extraMeta: {
             trigger: "operator_chat",
@@ -1728,6 +1990,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
             notebook_source_count: notebookSources.length,
             reference_atlas_context: referenceAtlasContextBlock.slice(0, 12_000),
             reference_atlas_item_count: referenceAtlasItems.length,
+            host_model_binding: hostModelBinding,
           },
         });
         if (companionBackend) {
@@ -1748,6 +2011,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
             maxTokens: 768,
             temperature: 0.45,
             write: ser,
+            onUsage: recordUsage,
           }).catch(() => "");
           const [, r] = await Promise.all([companion, dispatchPromise]);
           result = r;
@@ -1756,6 +2020,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         }
         },
         (payload) => {
+          recordRuntimeUsage(payload);
           captureRunArtifactFromRuntime(payload, runArtifacts);
           captureOperationalStateFromRuntime(payload, operationalState);
         },
@@ -1847,6 +2112,8 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         execution_verified: result.executionVerified,
         finalized: result.finalized,
         streaming: true,
+        ...bindingEventFields(hostModelBinding),
+        run_receipt: bindingRunReceipt(hostModelBinding, turnUsage, turnCostUsd),
       });
       return;
     }
@@ -1858,15 +2125,24 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     });
   }
 
-  const chatBackend = readCompanyRuntimeChatBackend(companyId);
+  const chatBackend = readCompanyRuntimeChatBackend(companyId, hostModelBinding);
 
   await write({ type: "phase", phase: `${chatBackend.label}_llm`, chat_backend: chatBackend.label });
   const thin = isThinHarnessModel(chatBackend.model);
   if (thin) {
     await write({ type: "phase", phase: "thin_harness", model: chatBackend.model });
   }
+  // Accounting rows land in a staging array: if the 7 s fallback wins the race the
+  // assembled sections describe a prompt that was never sent, so they are dropped.
+  const promptSections: ContextSectionUsage[] = [];
+  let promptAssembled = false;
   const system = await Promise.race([
-    buildSystemPrompt(persona, companyId, detectedSkill, taskId, "operator_chat", thin),
+    buildSystemPrompt(persona, companyId, detectedSkill, taskId, "operator_chat", thin, promptSections).then(
+      (text) => {
+        promptAssembled = true;
+        return text;
+      },
+    ),
     new Promise<string>((resolve) =>
       setTimeout(
         () =>
@@ -1877,6 +2153,9 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       ),
     ),
   ]);
+  contextSections.push(
+    ...(promptAssembled ? promptSections : [contextSectionUsage("identity", "Identity", system)]),
+  );
   let enrichedSystem = system;
   if (companyId) {
     const [taskCtxData, threadData] = await Promise.all([
@@ -1888,8 +2167,10 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
           )
         : Promise.resolve(null),
     ]);
-    const addon = (taskCtxData as { combined_system_addon?: string } | null)?.combined_system_addon ?? "";
-    const compactDigest = (threadData as { compact_digest?: string } | null)?.compact_digest ?? "";
+    const taskContext = asObject(taskCtxData);
+    const threadContext = asObject(threadData);
+    const addon = isStringValue(taskContext?.combined_system_addon) ? taskContext.combined_system_addon : "";
+    const compactDigest = isStringValue(threadContext?.compact_digest) ? threadContext.compact_digest : "";
     // Thin mode: dramatically tighten enrichment caps so the model has headroom
     const addonCap   = thin ? 600  : 2800;
     const digestCap  = thin ? 400  : 1800;
@@ -1974,6 +2255,12 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     enrichedSystem = `${enrichedSystem}\n\n## Direct Answer Request\nAnswer only the latest operator request. Ignore prior thread tasks unless the operator explicitly references them. Preserve requested formatting exactly, including bullet counts and short-answer constraints.`;
   }
 
+  if (enrichedSystem.length > system.length) {
+    contextSections.push(
+      contextSectionUsage("bundle", "Context bundle", enrichedSystem.slice(system.length)),
+    );
+  }
+
   let temporalTwoPassUsed = false;
   let reply: string;
   try {
@@ -2017,6 +2304,8 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
           maxTokens: detectedSkill ? 1024 : 768,
           temperature: detectedSkill ? 0.35 : 0.55,
           write,
+          contextSections,
+          onUsage: recordUsage,
         });
         if (temporalVerifyEnabled()) {
           const supported = await verifyTemporalGrounding({
@@ -2041,6 +2330,8 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
           maxTokens: detectedSkill ? 1024 : 768,
           temperature: detectedSkill ? 0.4 : 0.7,
           write,
+          contextSections,
+          onUsage: recordUsage,
         });
       }
     } else {
@@ -2050,6 +2341,8 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         maxTokens: detectedSkill ? 1024 : 768,
         temperature: detectedSkill ? 0.4 : 0.7,
         write,
+        contextSections,
+        onUsage: recordUsage,
       });
     }
   } catch (e) {
@@ -2088,5 +2381,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     finalized: true,
     execution_mode: temporalTwoPassUsed ? "conversational_llm_temporal_two_pass" : "conversational_llm",
     temporal_two_pass: temporalTwoPassUsed,
+    ...bindingEventFields(hostModelBinding),
+    run_receipt: bindingRunReceipt(hostModelBinding, turnUsage, turnCostUsd),
   });
 }

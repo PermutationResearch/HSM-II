@@ -13,6 +13,8 @@ import { Input } from "@/app/components/ui/input";
 import { ScrollArea } from "@/app/components/ui/scroll-area";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { Textarea } from "@/app/components/ui/textarea";
+import { asObject } from "@/app/lib/runtime-contract";
+import { isNumberValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
 export type WorkspaceListEntry = {
   name: string;
   path: string;
@@ -21,17 +23,26 @@ export type WorkspaceListEntry = {
   modified_at?: string | null;
 };
 
-function normalizeListEntry(x: unknown): WorkspaceListEntry | null {
-  if (!x || typeof x !== "object") return null;
-  const o = x as Record<string, unknown>;
-  const name = typeof o.name === "string" ? o.name : "";
-  const path = typeof o.path === "string" ? o.path : "";
+function normalizeListEntry<T>(x: T): WorkspaceListEntry | null {
+  const o = asObject(x);
+  if (!o) return null;
+  const name = isStringValue(o.name) ? o.name : "";
+  const path = isStringValue(o.path) ? o.path : "";
   const kind = o.kind === "dir" || o.kind === "file" ? o.kind : null;
   if (!name || !path || !kind) return null;
   const size_bytes =
-    typeof o.size_bytes === "number" && Number.isFinite(o.size_bytes) ? o.size_bytes : null;
-  const modified_at = typeof o.modified_at === "string" ? o.modified_at : null;
+    isNumberValue(o.size_bytes) && Number.isFinite(o.size_bytes) ? o.size_bytes : null;
+  const modified_at = isStringValue(o.modified_at) ? o.modified_at : null;
   return { name, path, kind, size_bytes, modified_at };
+}
+
+async function readResponseJson(res: Response): Promise<JsonValue> {
+  return res.json().catch(() => ({}));
+}
+
+function responseError(json: JsonValue, fallback: string): string {
+  const error = asObject(json)?.error;
+  return isStringValue(error) && error.trim() ? error : fallback;
 }
 
 function formatBytes(n: number | null | undefined): string {
@@ -173,16 +184,13 @@ export function AgentWorkspacePanel({
       const r = await fetch(
         companyOsUrl(apiBase, `/api/company/companies/${companyId}/workspace/list?${qs.toString()}`),
       );
-      const j = (await r.json().catch(() => ({}))) as {
-        error?: string;
-        entries?: unknown[];
-        hsmii_home?: string;
-      };
+      const j = await readResponseJson(r);
+      const object = asObject(j) ?? {};
       if (!r.ok) {
-        throw new Error(j.error ?? `${r.status}`);
+        throw new Error(responseError(j, `${r.status}`));
       }
-      setHsmiiHomeHint(typeof j.hsmii_home === "string" ? j.hsmii_home : null);
-      const raw = Array.isArray(j.entries) ? j.entries : [];
+      setHsmiiHomeHint(isStringValue(object.hsmii_home) ? object.hsmii_home : null);
+      const raw = Array.isArray(object.entries) ? object.entries : [];
       const normalized = raw.map(normalizeListEntry).filter((x): x is WorkspaceListEntry => x !== null);
       normalized.sort((a, b) => {
         if (a.kind !== b.kind) return a.kind === "dir" ? -1 : 1;
@@ -249,9 +257,10 @@ export function AgentWorkspacePanel({
             `/api/company/companies/${companyId}/workspace/file?path=${encodeURIComponent(relPath)}`,
           ),
         );
-        const j = (await r.json().catch(() => ({}))) as { error?: string; content?: string };
-        if (!r.ok) throw new Error(j.error ?? `${r.status}`);
-        const c = typeof j.content === "string" ? j.content : "";
+        const j = await readResponseJson(r);
+        const object = asObject(j) ?? {};
+        if (!r.ok) throw new Error(responseError(j, `${r.status}`));
+        const c = isStringValue(object.content) ? object.content : "";
         setEditorContent(c);
         setBaselineContent(c);
       } catch (e) {
@@ -299,8 +308,8 @@ export function AgentWorkspacePanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path: openFilePath, content: editorContent }),
       });
-      const j = (await r.json().catch(() => ({}))) as { error?: string };
-      if (!r.ok) throw new Error(j.error ?? `${r.status}`);
+      const j = await readResponseJson(r);
+      if (!r.ok) throw new Error(responseError(j, `${r.status}`));
       setBaselineContent(editorContent);
       setSaveState("saved");
       setTimeout(() => setSaveState("idle"), 2000);
@@ -326,8 +335,8 @@ export function AgentWorkspacePanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path: rel, content: "" }),
       });
-      const j = (await r.json().catch(() => ({}))) as { error?: string };
-      if (!r.ok) throw new Error(j.error ?? `${r.status}`);
+      const j = await readResponseJson(r);
+      if (!r.ok) throw new Error(responseError(j, `${r.status}`));
       void loadList();
       void openFile(rel);
     } catch (e) {
@@ -350,6 +359,7 @@ export function AgentWorkspacePanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path: rel }),
       });
+      // SAFETY: the workspace-file mutation route returns only the documented optional error on failure.
       const j = (await r.json().catch(() => ({}))) as { error?: string };
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       void loadList();
@@ -375,9 +385,9 @@ export function AgentWorkspacePanel({
       try {
         const r = await deleteWorkspaceFileRel(apiBase, companyId, relPath);
         const raw = await r.text();
-        let j = {} as { error?: string };
+        let j: JsonValue = {};
         try {
-          j = raw ? (JSON.parse(raw) as { error?: string }) : {};
+          j = raw ? JSON.parse(raw) : {};
         } catch {
           j = {};
         }
@@ -387,8 +397,8 @@ export function AgentWorkspacePanel({
               "This API build does not allow workspace file delete (HTTP 405). Rebuild and restart hsm_console from the repo: cargo run -p hyper-stigmergy --bin hsm_console",
             );
           }
-          const msg = typeof j.error === "string" && j.error.trim() ? j.error.trim() : `delete ${r.status}`;
-          if (r.status === 404 && !j.error) {
+          const msg = responseError(j, `delete ${r.status}`);
+          if (r.status === 404 && !asObject(j)?.error) {
             throw new Error(
               `${msg} — workspace delete may be missing on the server. Rebuild hsm_console, or use POST …/workspace/file/delete / DELETE …/workspace/file from a current binary.`,
             );

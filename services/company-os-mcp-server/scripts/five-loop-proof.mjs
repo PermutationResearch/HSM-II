@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { validateFiveLoopArtifact } from "./five-loop-artifact.mjs";
 
 const serviceRoot = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(serviceRoot, "../..");
@@ -29,11 +30,97 @@ function required(value, name) {
   return value;
 }
 
+function safeFailureMessage(error) {
+  return String(error instanceof Error ? error.message : error)
+    .replace(/(authorization|bearer|principal[ _-]?token|api[ _-]?key|password|secret)\s*[:=]\s*\S+/gi, "$1=[redacted]")
+    .replace(/[A-Za-z0-9_-]{64,}/g, "[redacted-long-value]")
+    .slice(0, 1_000);
+}
+
 function boundValue(envValue, bindingValue, name) {
   if (envValue && bindingValue && envValue !== bindingValue) {
     throw new Error(`${name} disagrees with the canonical Beads binding`);
   }
   return required(envValue || bindingValue, name);
+}
+
+function preflightReport() {
+  const checks = [];
+  const add = (name, ok) => checks.push({ name, ok: Boolean(ok) });
+  const bindingPath = resolve(repoRoot, process.env.HSM_BR_BV_BINDING_FILE || ".env.br-bv.local");
+  const binding = parseBinding(bindingPath);
+  const bound = (name, bindingName = name) => {
+    const envValue = process.env[name]?.trim() || "";
+    const bindingValue = binding[bindingName]?.trim() || "";
+    return {
+      value: envValue || bindingValue,
+      matches: !envValue || !bindingValue || envValue === bindingValue,
+    };
+  };
+
+  add("isolated_runtime", process.env.HSM_FIVE_LOOP_ISOLATED_RUNTIME === "1");
+  add("mutation_authorization", process.env.HSM_FIVE_LOOP_ALLOW_MUTATION === "1");
+  add("process_kill_authorization", process.env.HSM_FIVE_LOOP_ALLOW_PROCESS_KILL === "1");
+
+  const scope = bound("HSM_FIVE_LOOP_SCOPE_LABEL", "HSM_BR_BV_PROJECTION_SCOPE_LABEL");
+  add(
+    "scope_binding",
+    scope.matches && /^mcp-five-loop-proof-scope-[a-z0-9-]{8,24}$/.test(scope.value),
+  );
+
+  const checkpointDir = process.env.HSM_HARNESS_CHECKPOINT_DIR?.trim() || "";
+  add("checkpoint_directory", checkpointDir.length > 0 && existsSync(checkpointDir));
+
+  const company = bound("HSM_COMPANY_ID");
+  add("company_binding", company.matches && UUID_RE.test(company.value));
+  const principal = bound("HSM_PRINCIPAL_TOKEN");
+  add("principal_binding", principal.matches && principal.value.length > 0);
+  const executor = bound("HSM_BEADS_OUTBOX_EXECUTOR_TOKEN");
+  add("executor_binding", executor.matches && executor.value.length > 0);
+
+  const authHome = process.env.HSM_COMPANY_OS_AUTH_HOME || process.env.HSMII_HOME || resolve(homedir(), ".hsmii");
+  const bearerPath = process.env.HSM_COMPANY_API_BEARER_FILE || resolve(authHome, "company-os-api.bearer");
+  let bearerAvailable = Boolean(process.env.HSM_COMPANY_API_BEARER_TOKEN?.trim());
+  if (!bearerAvailable && existsSync(bearerPath)) {
+    try {
+      bearerAvailable = readFileSync(bearerPath, "utf8").trim().length > 0;
+    } catch {
+      bearerAvailable = false;
+    }
+  }
+  add("canonical_bearer", bearerAvailable);
+
+  const projectionPidFile = process.env.HSM_BEADS_PROJECTION_PID_FILE || resolve(authHome, "beads-projection-sync.pid");
+  const outboxPidFile = process.env.HSM_BEADS_OUTBOX_PID_FILE || resolve(authHome, "beads-outbox-worker.pid");
+  const projectionPid = readPid(projectionPidFile);
+  const outboxPid = readPid(outboxPidFile);
+  add("sidecar_pid_files", Boolean(projectionPid && pidAlive(projectionPid) && outboxPid && pidAlive(outboxPid)));
+
+  let loopbackApi = false;
+  try {
+    const apiUrl = new URL(
+      (process.env.HSM_COMPANY_API_BASE || process.env.HSM_CONSOLE_URL || "http://127.0.0.1:3847").replace(/\/+$/, ""),
+    );
+    loopbackApi = ["127.0.0.1", "localhost", "::1"].includes(apiUrl.hostname);
+  } catch {
+    loopbackApi = false;
+  }
+  add("loopback_api", loopbackApi);
+
+  return {
+    schema: "company_os.mcp_five_loop_preflight.v1",
+    ready: checks.every((check) => check.ok),
+    checks,
+  };
+}
+
+function usage() {
+  return [
+    "Usage: five-loop-proof.mjs [--preflight]",
+    "",
+    "--preflight  Read environment and binding readiness without connecting, mutating, or killing a process.",
+    "             The real proof still requires all explicit isolation, mutation, and process-kill gates.",
+  ].join("\n");
 }
 
 function command(commandName, args, env, timeout = 120_000) {
@@ -103,6 +190,21 @@ async function run() {
   if (process.env.HSM_FIVE_LOOP_ALLOW_PROCESS_KILL !== "1") {
     throw new Error("set HSM_FIVE_LOOP_ALLOW_PROCESS_KILL=1 to authorize the controlled hsm_console crash");
   }
+  const scopeLabel = boundValue(
+    process.env.HSM_FIVE_LOOP_SCOPE_LABEL,
+    process.env.HSM_BR_BV_PROJECTION_SCOPE_LABEL,
+    "HSM_FIVE_LOOP_SCOPE_LABEL",
+  );
+  if (!/^mcp-five-loop-proof-scope-[a-z0-9-]{8,24}$/.test(scopeLabel)) {
+    throw new Error("HSM_FIVE_LOOP_SCOPE_LABEL must be a unique mcp-five-loop-proof-scope-* label supplied before runtime startup");
+  }
+  const checkpointDir = required(
+    process.env.HSM_HARNESS_CHECKPOINT_DIR?.trim(),
+    "HSM_HARNESS_CHECKPOINT_DIR",
+  );
+  if (!existsSync(checkpointDir)) {
+    throw new Error(`HSM_HARNESS_CHECKPOINT_DIR does not exist: ${checkpointDir}`);
+  }
   const binding = parseBinding(resolve(repoRoot, process.env.HSM_BR_BV_BINDING_FILE || ".env.br-bv.local"));
   const authHome = process.env.HSM_COMPANY_OS_AUTH_HOME || process.env.HSMII_HOME || resolve(homedir(), ".hsmii");
   const bearerPath = process.env.HSM_COMPANY_API_BEARER_FILE || resolve(authHome, "company-os-api.bearer");
@@ -129,6 +231,8 @@ async function run() {
   const timeoutMs = Number(process.env.HSM_FIVE_LOOP_TIMEOUT_MS || 15 * 60_000);
   const soakMs = Number(process.env.HSM_FIVE_LOOP_SOAK_MS || 120_000);
   const pidFile = process.env.HSM_CONSOLE_PID_FILE || resolve(authHome, "hsm-console.pid");
+  const projectionPidFile = process.env.HSM_BEADS_PROJECTION_PID_FILE || resolve(authHome, "beads-projection-sync.pid");
+  const outboxPidFile = process.env.HSM_BEADS_OUTBOX_PID_FILE || resolve(authHome, "beads-outbox-worker.pid");
   const suffix = `${Date.now()}-${randomUUID().slice(0, 8)}`;
   const env = {
     ...process.env,
@@ -142,6 +246,9 @@ async function run() {
     HSM_COMPANY_API_BEARER_TOKEN: bearerToken,
     HSM_COMPANY_MCP_APPROVAL_MODE: "strict",
     HSM_COMPANY_TASK_ACTOR: "five-loop-proof",
+    HSM_FIVE_LOOP_SCOPE_LABEL: scopeLabel,
+    HSM_BR_BV_PROJECTION_SCOPE_LABEL: scopeLabel,
+    HSM_HARNESS_CHECKPOINT_DIR: checkpointDir,
   };
   const apiRequest = async (method, path, body, idempotencyKey, requestPrincipalToken = principalToken) => {
     const headers = {
@@ -171,8 +278,15 @@ async function run() {
     proof_id: suffix,
     company_id: companyId,
     isolated_runtime: true,
+    projection_scope_label: scopeLabel,
     started_at: new Date().toISOString(),
     fixture_setup: [],
+    runtime_profile: {
+      llm_provider: process.env.HSM_AGENT_CHAT_PROVIDER || null,
+      llm_model: process.env.HSM_AGENT_CHAT_MODEL || process.env.OLLAMA_MODEL || null,
+      retrieval_playbook_enabled: process.env.HSM_COMPANY_WORKER_RETRIEVAL_PLAYBOOK !== "0",
+      supervisor_playbook_enabled: process.env.HSM_COMPANY_WORKER_SUPERVISOR_PLAYBOOK !== "0",
+    },
     automatic_claim_and_completion: null,
     crash_and_resume: null,
     approved_recovery: null,
@@ -219,6 +333,45 @@ async function run() {
     const page = await call("company_os_list_agent_runs", { company_id: companyId, task_id: taskId, limit: 200 });
     return Array.isArray(page?.runs) ? page.runs : [];
   };
+  const recoveryReceiptForRun = async (taskId, runId) => {
+    const page = await call("company_os_list_task_events", {
+      company_id: companyId,
+      task_id: taskId,
+      limit: 2_000,
+    });
+    const events = Array.isArray(page?.events) ? page.events : [];
+    const receipts = events.filter((event) =>
+      event.event_type === "execution_recovered"
+      && event.payload?.run_id === runId
+    );
+    return receipts.length > 0 ? { count: receipts.length, latest: receipts.at(-1) } : null;
+  };
+  const ensureCleanProofTenant = async () => {
+    const tasks = await listTasks();
+    const correlationsEnvelope = await apiRequest(
+      "GET",
+      `/api/company/companies/${companyId}/beads/correlations?limit=1&offset=0`,
+    );
+    const correlations = Array.isArray(correlationsEnvelope?.correlations)
+      ? correlationsEnvelope.correlations
+      : [];
+    const runsEnvelope = await call("company_os_list_agent_runs", {
+      company_id: companyId,
+      limit: 1,
+    });
+    const runs = Array.isArray(runsEnvelope?.runs) ? runsEnvelope.runs : [];
+    if (tasks.length !== 0 || correlations.length !== 0 || runs.length !== 0) {
+      throw new Error("proof tenant must start with zero tasks, correlations, and runs");
+    }
+    evidence.fixture_setup.push({
+      kind: "clean_scoped_tenant_preflight",
+      at: new Date().toISOString(),
+      scope_label: scopeLabel,
+      tasks: 0,
+      correlations: 0,
+      runs: 0,
+    });
+  };
   const sync = () => {
     try {
       const stdout = command(process.execPath, [resolve(repoRoot, "scripts/sync-br-bv-company-os.mjs")], env, 180_000);
@@ -238,7 +391,7 @@ async function run() {
       "create", title,
       "--type", "task",
       "--description", description,
-      "--labels", "company-os-auto,mcp-five-loop-proof",
+      "--labels", `company-os-auto,mcp-five-loop-proof,${scopeLabel}`,
       "--priority", "0",
       "--actor", "five-loop-proof",
       "--json",
@@ -252,18 +405,39 @@ async function run() {
       "GET",
       `/api/company/companies/${companyId}/agents?limit=500&offset=0`,
     );
+    let owner = agentsEnvelope?.agents?.find((agent) => agent.name === "owner" && agent.status === "active");
+    if (!owner) {
+      const created = await apiRequest("POST", `/api/company/companies/${companyId}/agents`, {
+        name: "owner",
+        role: "owner",
+        title: "Five-loop proof owner",
+        adapter_config: { source: "isolated-five-loop-proof" },
+      });
+      owner = created?.agent;
+    }
+    if (!owner?.id) throw new Error("failed to establish the active owner proof agent");
+
     let worker = agentsEnvelope?.agents?.find((agent) => agent.name === "codex" && agent.status === "active");
     if (!worker) {
       const created = await apiRequest("POST", `/api/company/companies/${companyId}/agents`, {
         name: "codex",
         role: "worker",
         title: "Five-loop proof worker",
+        reports_to: owner.id,
         adapter_type: "codex",
         adapter_config: { source: "isolated-five-loop-proof" },
       });
       worker = created?.agent;
+    } else if (worker.reports_to !== owner.id) {
+      const updated = await apiRequest(
+        "PATCH",
+        `/api/company/companies/${companyId}/agents/${worker.id}`,
+        { reports_to: owner.id },
+      );
+      worker = updated?.agent;
     }
     if (!worker?.id) throw new Error("failed to establish the active codex proof worker");
+    if (worker.reports_to !== owner.id) throw new Error("codex proof worker is not attached to the owner reporting line");
 
     const issued = await apiRequest(
       "POST",
@@ -318,7 +492,9 @@ async function run() {
     evidence.fixture_setup.push({
       kind: "verified_worker_authority",
       at: new Date().toISOString(),
-      agent_id: worker.id,
+      owner_agent_id: owner.id,
+      worker_agent_id: worker.id,
+      worker_reports_to: worker.reports_to,
       principal_token_id: issued.token_id,
       delegation_ids: workerDelegations.map((delegation) => delegation.id),
       policy_receipt_id: policy?.receiptId ?? policy?.receipt_id ?? null,
@@ -362,6 +538,7 @@ async function run() {
     return applied;
   };
 
+  let failure = null;
   try {
     const initialHealth = await call("company_os_health");
     if (initialHealth?.postgres_ok !== true) throw new Error("Company OS PostgreSQL is not healthy");
@@ -390,6 +567,38 @@ async function run() {
       executor_instance_id: stableExecutor.external_instance_id,
       executor_restart_count: stableExecutor.restart_count,
     });
+    const initialOutboxPid = required(readPid(outboxPidFile), `live Beads outbox pid file ${outboxPidFile}`);
+    const outboxCommand = command("ps", ["-p", String(initialOutboxPid), "-o", "command="], env);
+    if (!outboxCommand.includes("company-os-beads-outbox-worker.mjs") || !outboxCommand.includes("--watch")) {
+      throw new Error(`refused to kill pid ${initialOutboxPid}: command is not the supervised Beads outbox worker`);
+    }
+    process.kill(initialOutboxPid, "SIGKILL");
+    const restartedOutbox = await waitFor("shell-supervised Beads outbox restart", async () => {
+      const pid = readPid(outboxPidFile);
+      if (!pid || pid === initialOutboxPid || !pidAlive(pid)) return null;
+      const health = await call("company_os_health");
+      const executor = health?.worker_supervision?.workers?.["beads-outbox-executor"]?.health;
+      return health?.worker_supervision?.healthy === true
+        && executor?.external_instance_id
+        && executor.external_instance_id !== stableExecutor.external_instance_id
+        && executor.restart_count > stableExecutor.restart_count
+        ? { pid, executor }
+        : null;
+    }, { timeoutMs: 120_000, intervalMs: 500 });
+    evidence.sidecar_restart = {
+      sidecar: "beads-outbox-executor",
+      pid_file: outboxPidFile,
+      pid_before: initialOutboxPid,
+      pid_after: restartedOutbox.pid,
+      old_pid_dead: !pidAlive(initialOutboxPid),
+      new_pid_alive: pidAlive(restartedOutbox.pid),
+      external_instance_id_before: stableExecutor.external_instance_id,
+      external_instance_id_after: restartedOutbox.executor.external_instance_id,
+      restart_count_before: stableExecutor.restart_count,
+      restart_count_after: restartedOutbox.executor.restart_count,
+      projection_pid_observed: required(readPid(projectionPidFile), `live Beads projection pid file ${projectionPidFile}`),
+    };
+    await ensureCleanProofTenant();
     const workerToken = await ensureProofWorkerAuthority();
 
     const crashBead = createBead(
@@ -416,9 +625,10 @@ async function run() {
     const recoveredRun = await waitFor("expired native lease reclaim", async () => {
       const detail = await call("company_os_get_agent_run", { company_id: companyId, run_id: initialRun.id });
       const run = detail.run;
-      return run?.lease?.recovery_count >= 1
-        && run.lease.worker_lease_generation !== initialRunDetail.lease.worker_lease_generation
-        ? run
+      const receipt = await recoveryReceiptForRun(crashTask.id, initialRun.id);
+      return receipt
+        && run?.lease?.worker_lease_generation !== initialRunDetail.lease.worker_lease_generation
+        ? { run, receipt }
         : null;
     }, { timeoutMs, intervalMs: 2_000 });
     evidence.crash_and_resume = {
@@ -426,14 +636,15 @@ async function run() {
       run_id: initialRun.id,
       claim_operation_id: crashClaim.id,
       native_session_id_before: initialRunDetail.lease.native_session_id,
-      native_session_id_after: recoveredRun.lease.native_session_id,
+      native_session_id_after: recoveredRun.run.lease.native_session_id,
       lease_generation_before: initialRunDetail.lease.worker_lease_generation,
-      lease_generation_after: recoveredRun.lease.worker_lease_generation,
-      recovery_count: recoveredRun.lease.recovery_count,
+      lease_generation_after: recoveredRun.run.lease.worker_lease_generation,
+      recovery_count: recoveredRun.receipt.count,
+      recovery_receipt: recoveredRun.receipt.latest,
       console_pid_before: initialPid,
       console_pid_after: restartedPid,
-      same_run: recoveredRun.id === initialRun.id,
-      same_session: recoveredRun.lease.native_session_id === initialRunDetail.lease.native_session_id,
+      same_run: recoveredRun.run.id === initialRun.id,
+      same_session: recoveredRun.run.lease.native_session_id === initialRunDetail.lease.native_session_id,
     };
     if (!evidence.crash_and_resume.same_run || !evidence.crash_and_resume.same_session) {
       throw new Error("crash recovery changed the run or native session identity");
@@ -505,7 +716,14 @@ async function run() {
         cursor = page.next_cursor || undefined;
       } while (cursor);
       const proofBeadsPresent = [crashBead.id, failureBead.id].every((id) => pages.some((page) => page.proofs?.some((proof) => proof.bead_id === id)));
-      return proofBeadsPresent && pages.every((page) => page.zero_drift === true) ? pages : null;
+      const proofIds = new Set([crashBead.id, failureBead.id]);
+      const scopedOnly = pages.every((page) =>
+        page.total_links === proofIds.size
+        && page.proofs?.every((proof) => proofIds.has(proof.bead_id))
+      );
+      return proofBeadsPresent && scopedOnly && pages.every((page) => page.zero_drift === true)
+        ? pages
+        : null;
     }, { timeoutMs: 300_000, intervalMs: 5_000 });
     const finalProjection = projectionPages.at(-1);
     if (!projectionPages.every((page) => page.zero_drift === true && page.complete === (page.next_cursor == null))) {
@@ -518,6 +736,8 @@ async function run() {
       integrity: projectionPages[0].integrity,
       zero_drift: finalProjection.zero_drift,
       proof_beads_present: [crashBead.id, failureBead.id].every((id) => projectionPages.some((page) => page.proofs?.some((proof) => proof.bead_id === id))),
+      scope_label: scopeLabel,
+      scoped_only: projectionPages.every((page) => page.total_links === 2),
     };
     if (!evidence.beads_synchronization.proof_beads_present) throw new Error("proof Beads were missing from the complete MCP scan");
 
@@ -534,7 +754,36 @@ async function run() {
     evidence.unattended_soak = { duration_ms: Date.now() - soakStarted, samples };
     evidence.completed_at = new Date().toISOString();
     evidence.passed = true;
+  } catch (error) {
+    failure = {
+      name: error instanceof Error ? error.name : "Error",
+      message: safeFailureMessage(error),
+    };
+    throw error;
   } finally {
+    if (failure) evidence.failure = failure;
+    if (failure) {
+      // A failed run must not strand its P0 fixture beads in_progress (five
+      // accumulated before this cleanup existed). Best-effort, outcome recorded
+      // in the artifact.
+      for (const entry of evidence.fixture_setup) {
+        if (entry.kind !== "governed_bead_created") continue;
+        try {
+          command(process.execPath, [
+            resolve(repoRoot, "scripts/br-governed.mjs"),
+            "close", entry.bead_id,
+            "--reason", `five-loop proof ${suffix} failed (${failure.message}); closing its fixture bead so it cannot strand in_progress`,
+            "--actor", "five-loop-proof",
+          ], env);
+          entry.cleanup = "closed_after_failure";
+        } catch (cleanupError) {
+          entry.cleanup = `close_failed: ${safeFailureMessage(cleanupError)}`;
+        }
+      }
+    }
+    const acceptance = validateFiveLoopArtifact(evidence);
+    evidence.acceptance = acceptance;
+    if (evidence.passed === true && !acceptance.ok) evidence.passed = false;
     await client.close();
     const artifactDir = resolve(repoRoot, "artifacts/company-os-five-loop");
     mkdirSync(artifactDir, { recursive: true, mode: 0o700 });
@@ -544,7 +793,15 @@ async function run() {
   }
 }
 
-run().catch((error) => {
-  process.stderr.write(`company-os-five-loop-proof: ${error instanceof Error ? error.stack || error.message : String(error)}\n`);
-  process.exitCode = 1;
-});
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  process.stdout.write(`${usage()}\n`);
+} else if (process.argv.includes("--preflight")) {
+  const report = preflightReport();
+  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  process.exitCode = report.ready ? 0 : 1;
+} else {
+  run().catch((error) => {
+    process.stderr.write(`company-os-five-loop-proof: ${error instanceof Error ? error.stack || error.message : String(error)}\n`);
+    process.exitCode = 1;
+  });
+}

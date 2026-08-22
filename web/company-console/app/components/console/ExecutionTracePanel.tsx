@@ -10,17 +10,18 @@ import {
   listExecutionBackends,
 } from "@/app/lib/execution-controller-client";
 import { cn } from "@/app/lib/utils";
+import type { JsonObject } from "@/app/lib/json-value";
 
 type ExecutionEvent = {
   seq: number;
   event_type: string;
   actor: string;
-  payload: Record<string, unknown>;
+  payload: JsonObject;
   created_at?: string;
 };
 
 export function ExecutionTracePanel() {
-  const { apiBase, companyId } = useWorkspace();
+  const { apiBase } = useWorkspace();
   const [taskId, setTaskId] = useState("");
   const [afterSeq, setAfterSeq] = useState(0);
   const [events, setEvents] = useState<ExecutionEvent[]>([]);
@@ -45,6 +46,7 @@ export function ExecutionTracePanel() {
       try {
         const seq = reset ? 0 : afterSeq;
         const res = await fetchTaskExecutionEvents(apiBase, taskId.trim(), seq);
+        // SAFETY: fetchTaskExecutionEvents decodes its versioned execution-event rows before returning them.
         const incoming = res.events as ExecutionEvent[];
         setEvents((prev) => (reset ? incoming : [...prev, ...incoming]));
         if (res.last_seq != null) {

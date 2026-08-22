@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { Identity } from "./Identity";
 import { timeAgo } from "../lib/timeAgo";
 import { cn } from "../lib/utils";
+import { readKnownValue } from "@/app/lib/known-value";
+import { isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 
 /** Minimal event shape compatible with Paperclip-style rows (HSM maps governance → here). */
 export interface ActivityEvent {
@@ -12,7 +14,7 @@ export interface ActivityEvent {
   actorType: "agent" | "user" | "system";
   entityType: string;
   entityId: string;
-  details?: Record<string, unknown> | null;
+  details?: JsonObject | null;
 }
 
 export interface AgentLite {
@@ -23,21 +25,20 @@ export interface AgentLite {
   role?: string;
 }
 
-const ACTION_VERBS: Record<string, string> = {
+const ACTION_VERBS = {
   "issue.created": "created",
   "issue.updated": "updated",
   "governance.note": "noted on",
   "governance.apply": "applied on",
-};
+} satisfies Record<string, string>;
 
-function humanizeValue(value: unknown): string {
-  if (typeof value !== "string") return String(value ?? "none");
-  return value.replace(/_/g, " ");
+function humanizeValue(value: JsonValue): string {
+  return isStringValue(value) ? value.replace(/_/g, " ") : String(value ?? "none");
 }
 
-function formatVerb(action: string, details?: Record<string, unknown> | null): string {
+function formatVerb(action: string, details?: JsonObject | null): string {
   if (action === "issue.updated" && details) {
-    const previous = (details._previous ?? {}) as Record<string, unknown>;
+    const previous = isRecordValue(details._previous) ? details._previous : {};
     if (details.status !== undefined) {
       const from = previous.status;
       return from
@@ -45,7 +46,7 @@ function formatVerb(action: string, details?: Record<string, unknown> | null): s
         : `changed status to ${humanizeValue(details.status)} on`;
     }
   }
-  return ACTION_VERBS[action] ?? action.replace(/[._]/g, " ");
+  return readKnownValue(ACTION_VERBS, action) ?? action.replace(/[._]/g, " ");
 }
 
 interface ActivityRowProps {

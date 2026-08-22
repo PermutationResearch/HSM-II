@@ -26,7 +26,8 @@ import { WorkspacePagePattern } from "@/app/components/workspace/WorkspacePagePa
 import { readEconomicsReport } from "@/app/components/workspace/scenario-economics-model";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { companyOsUrl } from "@/app/lib/company-api-url";
-import { asArray, asObject } from "@/app/lib/runtime-contract";
+import { isNumberValue, isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
+import { asObject } from "@/app/lib/runtime-contract";
 import { createWorkspaceRouteState } from "@/app/lib/workspace-page-contract";
 import { cn } from "@/app/lib/utils";
 
@@ -37,8 +38,8 @@ type ScenarioRecord = {
   scenario_type?: string;
   status?: string;
   updated_at?: string;
-  latest_report?: unknown;
-  recent_runs?: unknown[];
+  latest_report?: JsonValue;
+  recent_runs?: JsonValue[];
 };
 
 const SCENARIO_TYPES = [
@@ -53,15 +54,15 @@ const SCENARIO_TYPES = [
 const STARTER_PROMPT =
   "What if support tickets increase 30% next week? Simulate customer impact, staffing risk, approval needs, and the tasks we should create.";
 
-function stringValue(input: unknown, fallback = ""): string {
-  return typeof input === "string" && input.trim() ? input.trim() : fallback;
+function stringValue(input: JsonValue | undefined, fallback = ""): string {
+  return isStringValue(input) && input.trim() ? input.trim() : fallback;
 }
 
-function numberValue(input: unknown, fallback = 0): number {
-  return typeof input === "number" && Number.isFinite(input) ? input : fallback;
+function numberValue(input: JsonValue | undefined, fallback = 0): number {
+  return isNumberValue(input) && Number.isFinite(input) ? input : fallback;
 }
 
-function formatShortDate(input: unknown): string {
+function formatShortDate(input: JsonValue | undefined): string {
   const raw = stringValue(input);
   if (!raw) return "unknown";
   const date = new Date(raw);
@@ -69,9 +70,9 @@ function formatShortDate(input: unknown): string {
   return date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-function itemLabel(input: unknown): string {
+function itemLabel(input: JsonValue): string {
   const obj = asObject(input);
-  if (!obj) return stringValue(input, JSON.stringify(input));
+  if (!obj) return stringValue(input, JSON.stringify(input) ?? "");
   return (
     stringValue(obj.title) ||
     stringValue(obj.text) ||
@@ -83,7 +84,7 @@ function itemLabel(input: unknown): string {
   );
 }
 
-function itemDetail(input: unknown): string {
+function itemDetail(input: JsonValue): string {
   const obj = asObject(input);
   if (!obj) return "";
   return (
@@ -93,6 +94,24 @@ function itemDetail(input: unknown): string {
     stringValue(obj.source) ||
     stringValue(obj.status)
   );
+}
+
+function jsonArray(input: JsonValue | undefined): JsonValue[] {
+  return Array.isArray(input) ? input : [];
+}
+
+function scenarioRecords(input: JsonValue | undefined): ScenarioRecord[] {
+  if (!Array.isArray(input)) return [];
+  return input.filter(isRecordValue).map((record) => ({
+    id: isStringValue(record.id) ? record.id : undefined,
+    title: isStringValue(record.title) ? record.title : undefined,
+    prompt: isStringValue(record.prompt) ? record.prompt : undefined,
+    scenario_type: isStringValue(record.scenario_type) ? record.scenario_type : undefined,
+    status: isStringValue(record.status) ? record.status : undefined,
+    updated_at: isStringValue(record.updated_at) ? record.updated_at : undefined,
+    latest_report: record.latest_report,
+    recent_runs: Array.isArray(record.recent_runs) ? record.recent_runs : undefined,
+  }));
 }
 
 function ProofList({
@@ -105,7 +124,7 @@ function ProofList({
 }: {
   title: string;
   icon: ReactNode;
-  items: unknown[];
+  items: JsonValue[];
   empty: string;
   taskLinks?: boolean;
   id?: string;
@@ -164,7 +183,7 @@ export default function WorkspaceScenariosPage() {
       const res = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/scenarios`));
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(String(asObject(json)?.error ?? res.statusText));
-      return asArray(asObject(json)?.scenarios) as ScenarioRecord[];
+      return scenarioRecords(asObject(json)?.scenarios);
     },
     refetchInterval: 20_000,
   });
@@ -216,18 +235,18 @@ export default function WorkspaceScenariosPage() {
     [scenarios, selectedId],
   );
   const detail = asObject(detailQuery.data);
-  const reports = asArray(detail?.reports);
+  const reports = jsonArray(detail?.reports);
   const latestReport = asObject(reports[0]);
   const latestRunProof = asObject(asObject(runMutation.data)?.proof);
   const proof = latestRunProof && selectedId === stringValue(asObject(asObject(runMutation.data)?.scenario)?.id)
     ? latestRunProof
     : asObject(latestReport?.proof);
-  const assumptions = asArray(proof?.assumptions);
-  const dataUsed = asArray(proof?.data_used);
-  const agents = asArray(proof?.simulated_agents);
-  const timeline = asArray(proof?.timeline);
-  const recommendations = asArray(proof?.recommendations);
-  const tasksCreated = asArray(proof?.tasks_created);
+  const assumptions = jsonArray(proof?.assumptions);
+  const dataUsed = jsonArray(proof?.data_used);
+  const agents = jsonArray(proof?.simulated_agents);
+  const timeline = jsonArray(proof?.timeline);
+  const recommendations = jsonArray(proof?.recommendations);
+  const tasksCreated = jsonArray(proof?.tasks_created);
 
   // A scenario selection or a fresh run result from one company must never
   // survive a switch to another company's workspace.
@@ -265,7 +284,7 @@ export default function WorkspaceScenariosPage() {
           };
         })
         .filter(
-          (entry): entry is { id: string; label: string; proof: Record<string, unknown> } =>
+          (entry): entry is { id: string; label: string; proof: JsonObject } =>
             entry !== null,
         ),
     [reports, companyId],

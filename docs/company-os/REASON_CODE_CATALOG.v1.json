@@ -1,0 +1,462 @@
+{
+  "schema": "hsm.company-os.reason-code-catalog.v1",
+  "version": 1,
+  "description": "Stable codes emitted by bounded Company OS reason-code fields and APIs. Human-facing reason prose is outside this catalog.",
+  "emitter_contracts": [
+    {
+      "name": "rust_reason_code_assignments",
+      "kind": "rust_reason_code_assignments",
+      "sources": [
+        "src/company_os/memory_admission.rs",
+        "src/tools/company_os_tools.rs"
+      ]
+    },
+    {
+      "name": "memory_lineage_error_codes",
+      "kind": "rust_return_error_literals",
+      "sources": [
+        "src/company_os/memory_admission.rs"
+      ],
+      "function": "normalized_lineage"
+    },
+    {
+      "name": "adaptive_retrieval_channel_reasons",
+      "kind": "rust_named_call_string_arguments",
+      "sources": [
+        "src/company_os/adaptive_retrieval.rs"
+      ],
+      "calls": [
+        "enabled",
+        "skipped"
+      ]
+    },
+    {
+      "name": "code_mode_policy_reason",
+      "kind": "rust_then_some_literals",
+      "sources": [
+        "src/company_os/code_mode_receipts.rs"
+      ]
+    },
+    {
+      "name": "run_settlement_code",
+      "kind": "rust_named_constant",
+      "sources": [
+        "src/company_os/run_execution_events.rs"
+      ],
+      "constant": "RUN_EVENTS_SETTLEMENT_PENDING_CODE"
+    },
+    {
+      "name": "vcs_rewind_reason_code",
+      "kind": "source_literal_with_context",
+      "sources": [
+        "src/company_os/vcs_workspace_ledger.rs"
+      ],
+      "literal": "active_leases",
+      "context": "reason_code"
+    }
+  ],
+  "codes": [
+    {
+      "code": "active_leases",
+      "match": "exact",
+      "meaning": "VCS restore was refused because relevant file leases remain active.",
+      "emitter": "vcs_rewind_reason_code",
+      "owner": "vcs-rewind",
+      "remediation": "Release or expire the conflicting leases, then retry the governed restore.",
+      "retryable": true
+    },
+    {
+      "code": "baseline_for_every_route",
+      "match": "exact",
+      "meaning": "Lexical retrieval is retained as the baseline channel for every route.",
+      "emitter": "adaptive_retrieval_channel_reasons",
+      "owner": "retrieval-planner",
+      "remediation": "No action; use the route plan when diagnosing retrieval composition.",
+      "retryable": false
+    },
+    {
+      "code": "semantic_route",
+      "match": "exact",
+      "meaning": "Dense retrieval is enabled for a semantic route.",
+      "emitter": "adaptive_retrieval_channel_reasons",
+      "owner": "retrieval-planner",
+      "remediation": "No action; inspect the bounded route intent if the channel is unexpected.",
+      "retryable": false
+    },
+    {
+      "code": "exact_route_forbids_embeddings",
+      "match": "exact",
+      "meaning": "Dense retrieval is suppressed because the request selected an exact route.",
+      "emitter": "adaptive_retrieval_channel_reasons",
+      "owner": "retrieval-planner",
+      "remediation": "Use a semantic route only when approximate retrieval is intended.",
+      "retryable": false
+    },
+    {
+      "code": "bounded_semantic_slate",
+      "match": "exact",
+      "meaning": "Reranking is enabled over a bounded semantic candidate slate.",
+      "emitter": "adaptive_retrieval_channel_reasons",
+      "owner": "retrieval-planner",
+      "remediation": "No action; inspect candidate and budget bounds if reranking is costly.",
+      "retryable": false
+    },
+    {
+      "code": "route_does_not_need_reranking",
+      "match": "exact",
+      "meaning": "Reranking is suppressed because the route does not require it.",
+      "emitter": "adaptive_retrieval_channel_reasons",
+      "owner": "retrieval-planner",
+      "remediation": "Choose a route with reranking only when its bounded evidence is needed.",
+      "retryable": false
+    },
+    {
+      "code": "temporal_intent_or_filter",
+      "match": "exact",
+      "meaning": "Temporal and recency retrieval is enabled by temporal intent or a filter.",
+      "emitter": "adaptive_retrieval_channel_reasons",
+      "owner": "retrieval-planner",
+      "remediation": "No action; verify the request's temporal scope.",
+      "retryable": false
+    },
+    {
+      "code": "no_temporal_intent_or_filter",
+      "match": "exact",
+      "meaning": "Temporal and recency retrieval is suppressed without temporal evidence.",
+      "emitter": "adaptive_retrieval_channel_reasons",
+      "owner": "retrieval-planner",
+      "remediation": "Supply an explicit temporal filter when time-bounded retrieval is required.",
+      "retryable": false
+    },
+    {
+      "code": "relational_or_research_route",
+      "match": "exact",
+      "meaning": "Graph retrieval is enabled for a relational or research route.",
+      "emitter": "adaptive_retrieval_channel_reasons",
+      "owner": "retrieval-planner",
+      "remediation": "No action; inspect the bounded intent classifier if this is unexpected.",
+      "retryable": false
+    },
+    {
+      "code": "no_relational_intent",
+      "match": "exact",
+      "meaning": "Graph retrieval is suppressed because relational intent is absent.",
+      "emitter": "adaptive_retrieval_channel_reasons",
+      "owner": "retrieval-planner",
+      "remediation": "Use a relational or research intent when graph traversal is required.",
+      "retryable": false
+    },
+    {
+      "code": "global_or_research_route",
+      "match": "exact",
+      "meaning": "Community summaries are enabled for a global or research route.",
+      "emitter": "adaptive_retrieval_channel_reasons",
+      "owner": "retrieval-planner",
+      "remediation": "No action; verify the route has no conflicting temporal filter.",
+      "retryable": false
+    },
+    {
+      "code": "bitemporal_filters_bypass_community_summaries",
+      "match": "exact",
+      "meaning": "Community summaries are suppressed because their aggregate lacks bitemporal predicates.",
+      "emitter": "adaptive_retrieval_channel_reasons",
+      "owner": "retrieval-planner",
+      "remediation": "Use the temporal retrieval channels or add a separately governed temporal summary contract.",
+      "retryable": false
+    },
+    {
+      "code": "no_global_synthesis_intent",
+      "match": "exact",
+      "meaning": "Community summaries are suppressed without global-synthesis intent.",
+      "emitter": "adaptive_retrieval_channel_reasons",
+      "owner": "retrieval-planner",
+      "remediation": "Choose global synthesis only when aggregate context is requested.",
+      "retryable": false
+    },
+    {
+      "code": "explicit_research_route",
+      "match": "exact",
+      "meaning": "The research DAG channel is enabled by explicit research intent.",
+      "emitter": "adaptive_retrieval_channel_reasons",
+      "owner": "retrieval-planner",
+      "remediation": "No action; inspect the bounded research route if it was not requested.",
+      "retryable": false
+    },
+    {
+      "code": "not_a_research_route",
+      "match": "exact",
+      "meaning": "Research-only channels are suppressed for a non-research route.",
+      "emitter": "adaptive_retrieval_channel_reasons",
+      "owner": "retrieval-planner",
+      "remediation": "Use explicit research intent when independent citation verification is needed.",
+      "retryable": false
+    },
+    {
+      "code": "research_requires_independent_verification",
+      "match": "exact",
+      "meaning": "The citation verifier is enabled because research requires independent verification.",
+      "emitter": "adaptive_retrieval_channel_reasons",
+      "owner": "retrieval-planner",
+      "remediation": "No action; do not treat a research result as verified without this channel.",
+      "retryable": false
+    },
+    {
+      "code": "capability_denied",
+      "match": "exact",
+      "meaning": "Code-mode dispatch was refused by the governed capability policy.",
+      "emitter": "code_mode_policy_reason",
+      "owner": "code-mode-governance",
+      "remediation": "Request an explicitly admitted capability or use a permitted tool.",
+      "retryable": false
+    },
+    {
+      "code": "run_events_settlement_pending",
+      "match": "exact",
+      "meaning": "Run-event mutation is refused while an external close settlement is pending.",
+      "emitter": "run_settlement_code",
+      "owner": "run-runtime",
+      "remediation": "Wait for settlement or reconcile the external close before appending events.",
+      "retryable": true
+    },
+    {
+      "code": "missing_provenance:",
+      "match": "prefix",
+      "meaning": "Memory admission is missing one or more required provenance fields.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "memory-admission",
+      "remediation": "Supply the missing provenance fields and retry admission.",
+      "retryable": true
+    },
+    {
+      "code": "invalid_policy_version",
+      "match": "exact",
+      "meaning": "The memory admission policy version is empty or invalid.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "memory-admission",
+      "remediation": "Load a non-empty supported admission policy version.",
+      "retryable": true
+    },
+    {
+      "code": "invalid_entity_key",
+      "match": "exact",
+      "meaning": "The memory candidate entity key failed validation.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "memory-admission",
+      "remediation": "Correct the entity key before retrying admission.",
+      "retryable": true
+    },
+    {
+      "code": "invalid_consolidation_method",
+      "match": "exact",
+      "meaning": "A consolidation lineage declared an unsupported method.",
+      "emitter": "memory_lineage_error_codes",
+      "owner": "memory-admission",
+      "remediation": "Use a registered consolidation method.",
+      "retryable": true
+    },
+    {
+      "code": "invalid_consolidation_parent_count",
+      "match": "exact",
+      "meaning": "A consolidation lineage declared an invalid number of parents.",
+      "emitter": "memory_lineage_error_codes",
+      "owner": "memory-admission",
+      "remediation": "Provide the bounded number of required parents.",
+      "retryable": true
+    },
+    {
+      "code": "cross_tenant_consolidation_lineage",
+      "match": "exact",
+      "meaning": "A consolidation lineage referenced a parent from another tenant.",
+      "emitter": "memory_lineage_error_codes",
+      "owner": "memory-admission",
+      "remediation": "Use parents from the same tenant as the candidate.",
+      "retryable": false
+    },
+    {
+      "code": "invalid_consolidation_parent",
+      "match": "exact",
+      "meaning": "A consolidation parent had an invalid identity or content hash.",
+      "emitter": "memory_lineage_error_codes",
+      "owner": "memory-admission",
+      "remediation": "Repair the parent identity and content hash before retrying.",
+      "retryable": true
+    },
+    {
+      "code": "conflicting_consolidation_parent_hash",
+      "match": "exact",
+      "meaning": "The same consolidation parent identity appeared with conflicting hashes.",
+      "emitter": "memory_lineage_error_codes",
+      "owner": "memory-admission",
+      "remediation": "Rebuild the lineage from one authoritative parent hash.",
+      "retryable": true
+    },
+    {
+      "code": "unverified_consolidation_parent",
+      "match": "exact",
+      "meaning": "The number of distinct verified consolidation parents did not match the declaration.",
+      "emitter": "memory_lineage_error_codes",
+      "owner": "memory-admission",
+      "remediation": "Provide the exact set of verified parents required by the lineage.",
+      "retryable": true
+    },
+    {
+      "code": "exact_content_duplicate",
+      "match": "exact",
+      "meaning": "Memory admission found an exact supported duplicate.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "memory-admission",
+      "remediation": "Reuse the existing memory identity; no retry is required.",
+      "retryable": false
+    },
+    {
+      "code": "ambiguous_contradiction_requires_review",
+      "match": "exact",
+      "meaning": "Conflicting memory evidence is ambiguous and requires human review.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "memory-admission",
+      "remediation": "Resolve the contradiction through the governed review path.",
+      "retryable": false
+    },
+    {
+      "code": "equal_authority_contradiction_requires_review",
+      "match": "exact",
+      "meaning": "Equal-authority cross-source memory evidence requires human review.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "memory-admission",
+      "remediation": "Provide an attributable review decision before retrying admission.",
+      "retryable": false
+    },
+    {
+      "code": "trusted_same_key_compatible_authority",
+      "match": "exact",
+      "meaning": "A trusted source supersedes a compatible same-key memory claim.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "memory-admission",
+      "remediation": "No retry is required; inspect the supersession lineage if unexpected.",
+      "retryable": false
+    },
+    {
+      "code": "obvious_conflict_without_authority_dominance",
+      "match": "exact",
+      "meaning": "A conflicting memory claim lacks authority dominance and is rejected.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "memory-admission",
+      "remediation": "Use a governed source with sufficient authority or request review.",
+      "retryable": false
+    },
+    {
+      "code": "consolidation_with_verified_lineage",
+      "match": "exact",
+      "meaning": "Memory admission accepted a candidate with verified consolidation lineage.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "memory-admission",
+      "remediation": "No action; retain the lineage references for audit.",
+      "retryable": false
+    },
+    {
+      "code": "novel_supported_memory",
+      "match": "exact",
+      "meaning": "Memory admission accepted a novel supported candidate.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "memory-admission",
+      "remediation": "No action; retain the supporting provenance.",
+      "retryable": false
+    },
+    {
+      "code": "unevaluated",
+      "match": "exact",
+      "meaning": "An admission receipt has been initialized but not evaluated.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "memory-admission",
+      "remediation": "Treat the receipt as non-terminal until evaluation completes.",
+      "retryable": true
+    },
+    {
+      "code": "durable_evidence_content_verified",
+      "match": "exact",
+      "meaning": "Persisted evidence content matched the expected source and digest.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "evidence-verifier",
+      "remediation": "No action; retain the verified evidence reference.",
+      "retryable": false
+    },
+    {
+      "code": "unknown_durable_evidence_ref",
+      "match": "exact",
+      "meaning": "A citation referenced an evidence record that could not be resolved.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "evidence-verifier",
+      "remediation": "Resolve the durable evidence reference before retrying verification.",
+      "retryable": true
+    },
+    {
+      "code": "durable_evidence_reread_failed",
+      "match": "exact",
+      "meaning": "Independent reread of durable evidence failed.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "evidence-verifier",
+      "remediation": "Repair the tenant-scoped evidence read path, then retry verification.",
+      "retryable": true
+    },
+    {
+      "code": "durable_evidence_schema_invalid",
+      "match": "exact",
+      "meaning": "Persisted evidence did not satisfy the expected bounded schema.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "evidence-verifier",
+      "remediation": "Write a versioned evidence record that satisfies the schema contract.",
+      "retryable": false
+    },
+    {
+      "code": "durable_evidence_content_mismatch",
+      "match": "exact",
+      "meaning": "Persisted evidence content did not match the expected citation record.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "evidence-verifier",
+      "remediation": "Reconcile the evidence identity; never treat the citation as verified.",
+      "retryable": false
+    },
+    {
+      "code": "durable_evidence_does_not_extractively_support_claim",
+      "match": "exact",
+      "meaning": "The independently reread evidence does not contain the bounded claim.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "evidence-verifier",
+      "remediation": "Revise the claim or provide evidence that directly supports it.",
+      "retryable": false
+    },
+    {
+      "code": "durable_evidence_extractive_claim_verified",
+      "match": "exact",
+      "meaning": "The bounded claim was extractively supported by independently reread evidence.",
+      "emitter": "rust_reason_code_assignments",
+      "owner": "evidence-verifier",
+      "remediation": "No action; retain the evidence and verifier references.",
+      "retryable": false
+    }
+  ],
+  "metric_contract": {
+    "schema": "hsm.company-os.metric-contract.v1",
+    "cardinality_rule": "Counters and histograms may use only closed enum labels; never use run_id, task_id, company_id, principal, free-text reason, or provider response as a metric label.",
+    "series": [
+      {
+        "name": "hsm_reason_code_emissions_total",
+        "type": "counter",
+        "labels": ["contract", "code", "outcome"],
+        "owner": "observability"
+      },
+      {
+        "name": "hsm_reason_code_unknown_total",
+        "type": "counter",
+        "labels": ["contract"],
+        "owner": "observability"
+      },
+      {
+        "name": "hsm_phase_duration_seconds",
+        "type": "histogram",
+        "labels": ["phase", "outcome"],
+        "owner": "observability"
+      }
+    ]
+  }
+}

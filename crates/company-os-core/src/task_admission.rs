@@ -6,6 +6,7 @@
 
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, Postgres, Transaction};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// SQL predicate for a task alias `t`. Keep every frontier/dispatcher query on
@@ -52,6 +53,14 @@ pub const EFFECTIVE_OPERATOR_OVERRIDE_SQL: &str = r#"SELECT DISTINCT ON (o.task_
 pub enum TaskAdmissionKind {
     Fresh,
     Renewal,
+}
+
+/// Checkout admission plus the time spent acquiring its canonical task lock
+/// scope. Policy queries run after `lock_wait` has stopped.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ObservedTaskAdmission {
+    pub admission: Result<TaskAdmissionKind, TaskAdmissionRefusal>,
+    pub lock_wait: Duration,
 }
 
 impl TaskAdmissionKind {
@@ -205,14 +214,39 @@ pub async fn check_checkout_admission_tx(
     task_id: Uuid,
     requested_agent: &str,
 ) -> Result<Result<TaskAdmissionKind, TaskAdmissionRefusal>, sqlx::Error> {
-    check_task_admission_tx(
+    check_checkout_admission_observed_tx(tx, company_id, task_id, requested_agent)
+        .await
+        .map(|observed| observed.admission)
+}
+
+/// Checkout admission with exact `FOR UPDATE` lock-wait observation.
+pub async fn check_checkout_admission_observed_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+    requested_agent: &str,
+) -> Result<ObservedTaskAdmission, sqlx::Error> {
+    let lock_started = Instant::now();
+    let locked = lock_task_admission_scope_tx(tx, company_id, task_id).await?;
+    let lock_wait = lock_started.elapsed();
+    if !locked {
+        return Ok(ObservedTaskAdmission {
+            admission: Err(TaskAdmissionRefusal::NotFound),
+            lock_wait,
+        });
+    }
+    let admission = check_task_admission_after_lock_tx(
         tx,
         company_id,
         task_id,
         requested_agent,
         AdmissionPurpose::Execution,
     )
-    .await
+    .await?;
+    Ok(ObservedTaskAdmission {
+        admission,
+        lock_wait,
+    })
 }
 
 /// Lock and evaluate whether a task is ready for advisory selection or for
@@ -248,6 +282,16 @@ async fn check_task_admission_tx(
     if !lock_task_admission_scope_tx(tx, company_id, task_id).await? {
         return Ok(Err(TaskAdmissionRefusal::NotFound));
     }
+    check_task_admission_after_lock_tx(tx, company_id, task_id, requested_agent, purpose).await
+}
+
+async fn check_task_admission_after_lock_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+    requested_agent: &str,
+    purpose: AdmissionPurpose,
+) -> Result<Result<TaskAdmissionKind, TaskAdmissionRefusal>, sqlx::Error> {
     let task = sqlx::query_as::<_, AdmissionTaskRow>(
         r#"SELECT state, requires_human, checked_out_by, checked_out_until, step_policy
              FROM tasks
@@ -1067,6 +1111,43 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ready, Ok(TaskAdmissionKind::Fresh));
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn observed_checkout_reports_the_actual_task_lock_wait(pool: sqlx::PgPool) {
+        let (company_id, _, task_id) =
+            seed_company_and_tasks(&pool, "checkout-lock-wait-observation").await;
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM tasks WHERE id=$1 FOR UPDATE")
+            .bind(task_id)
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+
+        let competing_pool = pool.clone();
+        let competing = tokio::spawn(async move {
+            let mut tx = competing_pool.begin().await.unwrap();
+            let observed =
+                check_checkout_admission_observed_tx(&mut tx, company_id, task_id, "worker-a")
+                    .await
+                    .unwrap();
+            tx.rollback().await.unwrap();
+            observed
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            !competing.is_finished(),
+            "the observed checkout must really be blocked on the task lock"
+        );
+        blocker.rollback().await.unwrap();
+
+        let observed = competing.await.unwrap();
+        assert_eq!(observed.admission, Ok(TaskAdmissionKind::Fresh));
+        assert!(
+            observed.lock_wait >= std::time::Duration::from_millis(75),
+            "reported lock wait {:?} excluded time demonstrably spent on FOR UPDATE",
+            observed.lock_wait
+        );
     }
 
     #[sqlx::test(migrations = "../../migrations")]

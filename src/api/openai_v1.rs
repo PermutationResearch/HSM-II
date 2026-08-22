@@ -44,6 +44,7 @@ use hsm_agent_runtime::{RuntimeSession, RuntimeSurface, RuntimeTerminal};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::company_os::host_model_binding::HostModelBinding;
 use crate::llm::{LlmClient, LlmRequest, LlmResponse, LlmStreamEvent, Message, Usage};
 
 use super::ApiState;
@@ -54,6 +55,10 @@ use super::ApiState;
 pub struct OpenAiChatRequest {
     pub model: Option<String>,
     pub messages: Vec<OpenAiMessage>,
+    /// Immutable host authority. A raw model name is only a consistency
+    /// check; Company Runtime requests refuse to execute without this object.
+    #[serde(default, alias = "hostModelBinding")]
+    pub host_model_binding: Option<Value>,
     #[serde(default)]
     pub temperature: Option<f64>,
     #[serde(default)]
@@ -236,6 +241,7 @@ struct OpenAiRuntimeExecutor {
     client: LlmClient,
     request: Option<LlmRequest>,
     exchange: Arc<RuntimeExchange>,
+    host_model_binding: Option<HostModelBinding>,
 }
 
 impl TurnExecutor for OpenAiRuntimeExecutor {
@@ -261,17 +267,33 @@ impl TurnExecutor for OpenAiRuntimeExecutor {
             ));
         }
         let model = request.model.clone();
+        let input_messages = request.messages.clone();
         drop(events.emit(
             AgentEventKind::ModelCallStarted,
-            json!({ "surface": "openai_v1", "model": model }),
+            json!({
+                "surface": "openai_v1",
+                "model": model,
+                "input": {"messages": input_messages, "tools": []}
+            }),
         ));
         if request.stream {
             self.execute_stream(request, events, cancellation).await
         } else {
+            let binding = self.host_model_binding.clone();
+            let client = &self.client;
             let response = tokio::select! {
                 biased;
                 () = cancellation.cancelled() => return Err(AgentError::Cancelled),
-                response = self.client.chat(request) => response,
+                response = async {
+                    if let Some(binding) = binding {
+                        crate::company_os::model_gateway::with_host_model_binding(
+                            binding,
+                            client.chat(request),
+                        ).await
+                    } else {
+                        client.chat(request).await
+                    }
+                } => response,
             };
             match response {
                 Ok(response) => {
@@ -316,10 +338,21 @@ impl OpenAiRuntimeExecutor {
         cancellation: TurnCancellation,
     ) -> Result<String, AgentError> {
         let model = request.model.clone();
+        let binding = self.host_model_binding.clone();
+        let client = &self.client;
         let mut upstream = tokio::select! {
             biased;
             () = cancellation.cancelled() => return Err(AgentError::Cancelled),
-            stream = self.client.chat_stream(request) => stream,
+            stream = async {
+                if let Some(binding) = binding {
+                    crate::company_os::model_gateway::with_host_model_binding(
+                        binding,
+                        client.chat_stream(request),
+                    ).await
+                } else {
+                    client.chat_stream(request).await
+                }
+            } => stream,
         }
         .map_err(|error| AgentError::Turn(error.to_string()))?;
         let mut content = String::new();
@@ -425,6 +458,52 @@ pub(crate) async fn chat_completions_authorized(
     body: OpenAiChatRequest,
     surface: RuntimeSurface,
 ) -> Result<axum::response::Response, (StatusCode, Json<Value>)> {
+    let binding = body
+        .host_model_binding
+        .as_ref()
+        .map(|value| {
+            HostModelBinding::parse(value, None).map_err(|error| {
+                err_json(
+                    StatusCode::BAD_REQUEST,
+                    &format!("host_model_binding is invalid: {error}"),
+                    "host_model_binding_invalid",
+                )
+            })
+        })
+        .transpose()?;
+    if matches!(surface, RuntimeSurface::Console) && binding.is_none() {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            "Company Runtime requires an immutable host_model_binding; a raw model name is not authority",
+            "host_model_binding_required",
+        ));
+    }
+    if let Some(binding) = binding.as_ref() {
+        if body
+            .model
+            .as_deref()
+            .is_some_and(|model| model.trim() != binding.effective_model)
+        {
+            return Err(err_json(
+                StatusCode::BAD_REQUEST,
+                "model contradicts host_model_binding.effective_model",
+                "host_model_binding_model_mismatch",
+            ));
+        }
+        return crate::company_os::model_gateway::with_host_model_binding(
+            binding.clone(),
+            chat_completions_authorized_inner(body, surface, Some(binding.clone())),
+        )
+        .await;
+    }
+    chat_completions_authorized_inner(body, surface, None).await
+}
+
+async fn chat_completions_authorized_inner(
+    body: OpenAiChatRequest,
+    surface: RuntimeSurface,
+    host_model_binding: Option<HostModelBinding>,
+) -> Result<axum::response::Response, (StatusCode, Json<Value>)> {
     if body.messages.is_empty() {
         return Err(err_json(
             StatusCode::BAD_REQUEST,
@@ -452,6 +531,7 @@ pub(crate) async fn chat_completions_authorized(
         .map(|m| Message {
             role: m.role.clone(),
             content: content_to_string(&m.content),
+            external_source: None,
         })
         .collect();
 
@@ -482,6 +562,7 @@ pub(crate) async fn chat_completions_authorized(
         client,
         request: Some(req),
         exchange: Arc::clone(&exchange),
+        host_model_binding,
     };
     let session_id = format!("openai-v1:{}", new_completion_id());
     let runtime = RuntimeSession::new(surface, session_id, executor).map_err(|error| {

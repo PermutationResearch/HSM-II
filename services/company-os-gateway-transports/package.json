@@ -1,0 +1,15 @@
+{
+  "name": "@hsm/company-os-gateway-transports",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Signed Telegram, Discord, and Slack transports for the governed Company OS gateway",
+  "scripts": {
+    "start": "node src/index.mjs",
+    "test": "node --test src/*.test.mjs",
+    "config-check": "node src/index.mjs --config-check"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

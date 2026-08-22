@@ -199,7 +199,6 @@ pub struct DialogueEvent {
 
 impl DialogueEvent {
     /// Build an event, computing its payload hash from the payload.
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         event_id: DialogueEventId,
         parent_id: Option<DialogueEventId>,

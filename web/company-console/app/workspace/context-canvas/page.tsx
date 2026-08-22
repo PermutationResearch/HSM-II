@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { BookOpen, GitBranch, MessageSquareText, Plus, ShieldAlert, Sparkles } from "lucide-react";
 import { Button } from "@/app/components/ui/button";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 import { cn } from "@/app/lib/utils";
 
 const LENSES = [
@@ -63,15 +64,16 @@ export default function WorkspaceContextCanvasPage() {
           createBead: true,
         }),
       });
-      const data = await res.json().catch(() => ({}));
+      const raw = await res.json().catch(() => ({}));
+      const data = isRecordValue(raw) ? raw : {};
       if (!res.ok) {
-        const message = typeof data?.error === "string" ? data.error : `Request failed with HTTP ${res.status}`;
+        const message = isStringValue(data.error) ? data.error : `Request failed with HTTP ${res.status}`;
         throw new Error(message);
       }
       setSaveState({
         kind: "success",
         message: "Branch saved. Company OS created a receipt and optional Bead task for the next action trail.",
-        result: data?.persisted ?? data,
+        result: data.persisted ?? data,
       });
     } catch (error) {
       setSaveState({ kind: "error", message: error instanceof Error ? error.message : String(error) });

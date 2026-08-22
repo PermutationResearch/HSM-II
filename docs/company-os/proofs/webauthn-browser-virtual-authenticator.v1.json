@@ -1,0 +1,36 @@
+{
+  "schema": "hsm.company_os.webauthn.browser_virtual_authenticator.v1",
+  "observed_at": "2026-08-14T01:18:07.366Z",
+  "command": "node scripts/webauthn-browser-proof.mjs",
+  "origin": "http://localhost:3050",
+  "rp_id": "localhost",
+  "browser": "Chrome virtual authenticator via CDP WebAuthn",
+  "registration": {
+    "ceremony_id": "b5b3b842-34c3-4205-9259-5c1f81c75c6f",
+    "challenge": "Z82NlkFzai7GYtuEqn1OMJ5ZuKsiJKW8gAlTXgrxrNY",
+    "request_body_sha256": "3d9e670c067568640277f067d8a47cfa067b14a9a2a9068490086ac838c79a88",
+    "response_body_sha256": "551ae6ee8ebbe1a84d08458b47fad63451cf2fd3a9b569e998589cf6bee7bd59",
+    "credential_id": "eafqv-35cIdf-AZc4QxctVGyigsb9u1sMwfmPPRdaww"
+  },
+  "authentication": {
+    "ceremony_id": "3d166b7a-d3f1-4213-bc97-af93721e13de",
+    "challenge": "U6sxPH041MekYH6Vt5reFCMsekpEhpMfhXr8J_YqUXg",
+    "request_body_sha256": "59a849efde170562730371bc4a0310a5d17c8be35942c8f38c5bdd9336dc3c85",
+    "response_body_sha256": "d770231683dc0d2d77386398156c77a2e5eb34daac110910dbcdadcf9d4d20b5",
+    "assertion_type": "public-key",
+    "assertion_raw_id": "eafqv-35cIdf-AZc4QxctVGyigsb9u1sMwfmPPRdaww",
+    "assertion_client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVTZzeFBIMDQxTWVrWUg2VnQ1cmVGQ01zZWtwRWhwTWZoWHI4Sl9ZcVVYZyIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6MzA1MCIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+    "assertion_authenticator_data": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAg",
+    "assertion_signature": "MEYCIQCShjWRyzZUDZrCJSNnEDLXH7gUISHh7KBREzWpEzRQWwIhAPRSvpD7E4VTHYAPv4SIVCI9N4K-IRZ8OP8mj4KQAHm1"
+  },
+  "assertions": {
+    "registration_ui_completed": true,
+    "authentication_ui_completed": true,
+    "ceremony_id_forwarded": true,
+    "serialized_assertion_forwarded": true
+  },
+  "limitations": [
+    "HTTP API responses were intercepted and were not sent to a canonical Company OS tenant.",
+    "Use tests/webauthn_human_approval.rs for disposable PostgreSQL and Rust binding coverage."
+  ]
+}

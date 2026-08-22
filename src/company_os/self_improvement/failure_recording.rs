@@ -15,6 +15,24 @@ pub async fn record_failure_event(
     company_id: Uuid,
     input: FailureInput<'_>,
 ) -> Result<Option<Uuid>, sqlx::Error> {
+    use crate::control_loop_metrics::{Phase, PhaseOutcome, PhaseTimer};
+    let timer = PhaseTimer::start(Phase::Repair);
+    let result = record_failure_event_inner(pool, company_id, input).await;
+    match &result {
+        Ok(Some(_)) => timer.finish(PhaseOutcome::Ok),
+        Err(_) => timer.finish(PhaseOutcome::Failed),
+        // Telemetry disabled or the terminal status did not classify as a
+        // failure: no repair artifact exists, so emitting would be dishonest.
+        Ok(None) => {}
+    }
+    result
+}
+
+async fn record_failure_event_inner(
+    pool: &PgPool,
+    company_id: Uuid,
+    input: FailureInput<'_>,
+) -> Result<Option<Uuid>, sqlx::Error> {
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;

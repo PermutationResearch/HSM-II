@@ -51,7 +51,9 @@ pub enum Event {
     Output(Chunk),
     /// This viewer fell behind and the named number of chunks were dropped for
     /// it. Other viewers are unaffected — lag is per-viewer, not per-session.
-    Gap { skipped: u64 },
+    Gap {
+        skipped: u64,
+    },
     /// The producer is gone and no further output will arrive.
     Closed,
 }
@@ -193,9 +195,7 @@ impl Attachment {
                     self.last_replayed = chunk.seq;
                     return Event::Output(chunk);
                 }
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    return Event::Gap { skipped }
-                }
+                Err(broadcast::error::RecvError::Lagged(skipped)) => return Event::Gap { skipped },
                 Err(broadcast::error::RecvError::Closed) => return Event::Closed,
             }
         }
@@ -285,7 +285,10 @@ mod tests {
         }
         let viewer = session.attach();
         let retained: usize = viewer.replay.iter().map(|c| c.bytes.len()).sum();
-        assert!(retained <= 10, "retained {retained} bytes over a 10-byte cap");
+        assert!(
+            retained <= 10,
+            "retained {retained} bytes over a 10-byte cap"
+        );
         assert!(session.evicted() > 0);
         assert_eq!(viewer.evicted_before_attach, session.evicted());
     }

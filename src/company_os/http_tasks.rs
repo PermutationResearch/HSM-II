@@ -27,7 +27,7 @@ use super::http_api::{emit_task_event, enforce_runtime_budget_stop};
 use super::http_goals::compute_goal_ancestry;
 use super::http_governance::normalize_decision;
 use super::no_db;
-use super::reputation::{query_reputation, record_reputation_event};
+use super::reputation_v1::{query, record_event, ReputationSubject};
 use super::separate_verifier;
 use super::work_package_governance::{
     delegation_enforced_tx, governance_context_tx, hash_principal_token, redact_secret_text,
@@ -94,6 +94,11 @@ async fn task_mutation_guard_tx(
     claimed_actor: &str,
     default_actor: &str,
 ) -> Result<(String, Value), ApiError> {
+    // Install the request envelope before any task projection write.  The
+    // immutable task ledgers copy these transaction-local settings in their
+    // BEFORE/AFTER triggers; requests without Idempotency-Key intentionally
+    // retain nullable legacy provenance.
+    super::event_provenance::install_from_headers_tx(tx, headers).await?;
     // Take the canonical authority lock before resolving identity, matching the order the central
     // guard uses (company first). Every route reaching this helper is registered as handler-owned,
     // so the guard has already released its connection; the serialization it used to provide now
@@ -235,7 +240,7 @@ async fn task_mutation_receipt_tx(
     subject_id: &str,
     payload: Value,
     governance: &Value,
-) -> Result<(), ApiError> {
+) -> Result<Uuid, ApiError> {
     let origin = if matches!(
         governance.get("auth_mode").and_then(Value::as_str),
         Some("principal_token" | "internal_system")
@@ -244,10 +249,11 @@ async fn task_mutation_receipt_tx(
     } else {
         "external"
     };
-    sqlx::query(
+    let receipt_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO governance_events
            (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
-           VALUES ($1,$2,$3,$4,$5,$6,'info',$7)"#,
+           VALUES ($1,$2,$3,$4,$5,$6,'info',$7)
+           RETURNING id"#,
     )
     .bind(company_id)
     .bind(actor)
@@ -256,10 +262,10 @@ async fn task_mutation_receipt_tx(
     .bind(subject_id)
     .bind(SqlxJson(with_governance(payload, governance)))
     .bind(origin)
-    .execute(&mut **tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(task_db_err)?;
-    Ok(())
+    Ok(receipt_id)
 }
 
 async fn register_task_idempotency_tx(
@@ -359,10 +365,18 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/tasks/:task_id/context",
             patch(patch_task_context),
         )
+        .route(
+            "/api/company/tasks/:task_id/metadata",
+            get(get_task_metadata),
+        )
         .route("/api/company/tasks/:task_id/sla", patch(patch_task_sla))
         .route(
             "/api/company/tasks/:task_id/decision",
             post(post_task_decision),
+        )
+        .route(
+            "/api/company/tasks/:task_id/channel-decision-request",
+            post(post_channel_task_decision_request),
         )
         .route(
             "/api/company/tasks/:task_id/requires-human",
@@ -568,7 +582,7 @@ async fn post_task_stigmergic_note(
             )
         })?;
 
-    task_mutation_receipt_tx(
+    let receipt_id = task_mutation_receipt_tx(
         &mut tx,
         company_id,
         &actor,
@@ -590,7 +604,11 @@ async fn post_task_stigmergic_note(
     )
     .await;
 
-    Ok(Json(json!({ "ok": true, "context_notes": new_notes })))
+    Ok(Json(json!({
+        "ok": true,
+        "context_notes": new_notes,
+        "receipt_id": receipt_id,
+    })))
 }
 
 fn note_is_harness_overlay(n: &Value) -> bool {
@@ -1132,9 +1150,14 @@ async fn list_tasks(
             AND task.id=snapshot.task_id
            WHERE snapshot.company_id = $1
              AND snapshot.task_id=ANY($2)
-             AND (
+           AND (
                  task.state NOT IN ('done','closed')
                  OR snapshot.run_id=task.terminal_run_id
+                 -- Older terminal settlements can have a durable snapshot
+                 -- before the task projection receives terminal_run_id. Keep
+                 -- that one-per-task snapshot visible so worker pollers and
+                 -- operators can still read the verified terminal result.
+                 OR task.terminal_run_id IS NULL
              )"#,
     )
     .bind(company_id)
@@ -1156,6 +1179,7 @@ async fn list_tasks(
             if let Value::Object(ref mut obj) = v {
                 let run_val = if let Some(s) = smap.get(&t.id) {
                     json!({
+                        "run_id": s.run_id,
                         "status": s.run_status,
                         "tool_calls": s.tool_calls,
                         "log_tail": if s.run_status == "settlement_pending" {
@@ -1368,6 +1392,23 @@ async fn create_task(
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
     Json(body): Json<CreateTaskBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    use crate::control_loop_metrics::{Phase, PhaseOutcome, PhaseTimer};
+    let timer = PhaseTimer::start(Phase::Signal);
+    let result = create_task_inner(st, company_id, headers, body).await;
+    timer.finish(if result.is_ok() {
+        PhaseOutcome::Ok
+    } else {
+        PhaseOutcome::Failed
+    });
+    result
+}
+
+async fn create_task_inner(
+    st: ConsoleState,
+    company_id: Uuid,
+    headers: HeaderMap,
+    body: CreateTaskBody,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
@@ -1783,6 +1824,45 @@ async fn patch_task_sla(
     Ok(Json(redact_value(&json!({ "task": task }))))
 }
 
+/// `GET /api/company/tasks/:task_id/metadata` — expose the canonical replayed
+/// metadata aggregate and its event-log version. The mutable `tasks` row is
+/// used only to resolve the tenant and verify that the projection is live.
+async fn get_task_metadata(
+    State(st): State<ConsoleState>,
+    Path(task_id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let company_id: Option<Uuid> = sqlx::query_scalar("SELECT company_id FROM tasks WHERE id=$1")
+        .bind(task_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(task_db_err)?;
+    let Some(company_id) = company_id else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "task not found" })),
+        ));
+    };
+    let replay: (Option<SqlxJson<Value>>, i64, bool) = sqlx::query_as(
+        "SELECT metadata, aggregate_version, deleted \
+           FROM company_replay_task_metadata($1,$2)",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(pool)
+    .await
+    .map_err(task_db_err)?;
+    Ok(Json(redact_value(&json!({
+        "task_id": task_id,
+        "company_id": company_id,
+        "metadata": replay.0.map(|value| value.0).unwrap_or(Value::Null),
+        "aggregate_version": replay.1,
+        "deleted": replay.2,
+    }))))
+}
+
 #[derive(Deserialize, Default)]
 struct PatchTaskContextBody {
     #[serde(default)]
@@ -1793,6 +1873,10 @@ struct PatchTaskContextBody {
     capability_refs: Option<Vec<Value>>,
     #[serde(default)]
     actor: Option<String>,
+    /// Optional optimistic-concurrency fence for the immutable task-metadata
+    /// aggregate. Omitting it preserves compatibility with older callers.
+    #[serde(default)]
+    expected_version: Option<i64>,
 }
 
 async fn patch_task_context(
@@ -1815,6 +1899,14 @@ async fn patch_task_context(
             ),
         ));
     }
+    if body.expected_version.is_some_and(|version| version < 1) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "expected_version must be a positive aggregate version"
+            })),
+        ));
+    }
     let ws_bind: Option<SqlxJson<Value>> = body
         .workspace_attachment_paths
         .as_ref()
@@ -1828,31 +1920,40 @@ async fn patch_task_context(
     } else {
         None
     };
-    let company_id = sqlx::query_scalar::<_, Uuid>("SELECT company_id FROM tasks WHERE id=$1")
-        .bind(task_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":e.to_string()})),
-            )
-        })?
-        .ok_or_else(|| {
-            (
-                StatusCode::NOT_FOUND,
-                Json(json!({"error":"task not found"})),
-            )
-        })?;
-    let mut tx = pool.begin().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":e.to_string()})),
-        )
-    })?;
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let company_id = task_company_id_tx(&mut tx, task_id).await?;
     let claimed = body.actor.as_deref().unwrap_or("operator");
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, claimed, "operator").await?;
+    // `task_company_id_tx` holds the task row before the authority lock and
+    // this event-row lock, matching the database trigger's predecessor check
+    // and preventing a stale expected_version from slipping into UPDATE.
+    let current_version: i64 = sqlx::query_scalar(
+        r#"SELECT aggregate_version
+             FROM company_task_metadata_events
+            WHERE company_id=$1 AND task_id=$2
+            ORDER BY aggregate_version DESC
+            LIMIT 1
+            FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(task_db_err)?;
+    if let Some(expected_version) = body.expected_version {
+        if current_version != expected_version {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "task metadata changed after the caller event-log snapshot",
+                    "code": "task_metadata_version_stale",
+                    "expected_version": expected_version,
+                    "current_version": current_version,
+                })),
+            ));
+        }
+    }
     let row = sqlx::query_as::<_, TaskRow>(
         r#"UPDATE tasks SET
             specification = COALESCE($2, specification),
@@ -1896,13 +1997,23 @@ async fn patch_task_context(
         &governance,
     )
     .await?;
-    tx.commit().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":e.to_string()})),
-        )
-    })?;
-    Ok(Json(redact_value(&json!({ "task": task }))))
+    let aggregate_version: i64 = sqlx::query_scalar(
+        r#"SELECT aggregate_version
+             FROM company_task_metadata_events
+            WHERE company_id=$1 AND task_id=$2
+            ORDER BY aggregate_version DESC
+            LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(task_db_err)?;
+    tx.commit().await.map_err(task_db_err)?;
+    Ok(Json(redact_value(&json!({
+        "task": task,
+        "aggregate_version": aggregate_version,
+    }))))
 }
 
 #[derive(Deserialize, Default)]
@@ -2052,6 +2163,142 @@ struct PostTaskDecisionBody {
     actor: String,
     #[serde(default)]
     reason: String,
+    #[serde(default)]
+    webauthn_ceremony_id: Option<Uuid>,
+    #[serde(default)]
+    webauthn_response: Option<webauthn_rs::prelude::PublicKeyCredential>,
+}
+
+#[derive(Deserialize)]
+struct PostChannelTaskDecisionRequestBody {
+    proposed_state: String,
+    source_channel_id: Uuid,
+    idempotency_key: String,
+    body: String,
+    #[serde(default)]
+    actor: String,
+    #[serde(default)]
+    reason: String,
+}
+
+async fn post_channel_task_decision_request(
+    State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Path(task_id): Path<Uuid>,
+    Json(body): Json<PostChannelTaskDecisionRequestBody>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let proposed_state = body.proposed_state.trim().to_ascii_lowercase();
+    if !matches!(proposed_state.as_str(), "done" | "closed") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"proposed_state must be done|closed"})),
+        ));
+    }
+    let reason = redact_text(body.reason.trim());
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let company_id = task_company_id_tx(&mut tx, task_id).await?;
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "agent").await?;
+    let (source_message, created) = super::agent_channel::request_task_state_decision_tx(
+        &mut tx,
+        company_id,
+        body.source_channel_id,
+        &actor,
+        &body.idempotency_key,
+        &body.body,
+        task_id,
+        &proposed_state,
+    )
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
+    if !created {
+        let already_recorded: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM governance_events WHERE company_id=$1 AND action='channel_task_decision_requested' AND subject_type='task' AND subject_id=$2 AND payload->>'source_message_id'=$3)",
+        )
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .bind(source_message.id.to_string())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(task_db_err)?;
+        if already_recorded {
+            tx.rollback().await.map_err(task_db_err)?;
+            return Ok((
+                StatusCode::OK,
+                Json(json!({
+                    "ok":true,
+                    "idempotent":true,
+                    "task_id":task_id,
+                    "proposed_state":proposed_state,
+                    "source_channel_id":body.source_channel_id,
+                    "source_message_id":source_message.id,
+                })),
+            ));
+        }
+    }
+    sqlx::query(
+        r#"UPDATE tasks SET requires_human=TRUE,
+              status_reason='channel_decision_request:' || $2::text || ':' || $3::text,
+              updated_at=NOW()
+           WHERE company_id=$1 AND id=$4"#,
+    )
+    .bind(company_id)
+    .bind(body.source_channel_id)
+    .bind(source_message.id)
+    .bind(task_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(task_db_err)?;
+    task_mutation_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "channel_task_decision_requested",
+        "task",
+        &task_id.to_string(),
+        json!({
+            "schema":"company_os.channel_task_decision_request.v1",
+            "proposed_state":proposed_state,
+            "reason":reason,
+            "source_channel_id":body.source_channel_id,
+            "source_message_id":source_message.id,
+        }),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(task_db_err)?;
+    emit_task_event(
+        pool,
+        task_id,
+        company_id,
+        "requires_human",
+        &actor,
+        json!({
+            "requires_human":true,
+            "proposed_state":proposed_state,
+            "source_channel_id":body.source_channel_id,
+            "source_message_id":source_message.id,
+        }),
+    )
+    .await;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "ok":true,
+            "task_id":task_id,
+            "proposed_state":proposed_state,
+            "source_channel_id":body.source_channel_id,
+            "source_message_id":source_message.id,
+        })),
+    ))
 }
 
 async fn post_task_decision(
@@ -2101,8 +2348,8 @@ async fn post_task_decision(
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "admin").await?;
     require_human_task_authority_tx(&mut tx, company_id, &actor, &governance).await?;
-    let task_identity: (Option<Uuid>, SqlxJson<Value>) = sqlx::query_as(
-        "SELECT parent_task_id,capability_refs FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE",
+    let task_identity: (Option<Uuid>, SqlxJson<Value>, String, bool, String) = sqlx::query_as(
+        "SELECT parent_task_id,capability_refs,state,requires_human,updated_at::text FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE",
     )
     .bind(task_id)
     .bind(company_id)
@@ -2118,6 +2365,23 @@ async fn post_task_decision(
             })
         })
     });
+    let approval_payload = super::webauthn_api::task_decision_signing_payload(
+        task_id,
+        decision,
+        &reason,
+        &task_identity.2,
+        task_identity.3,
+        &task_identity.4,
+    );
+    let webauthn_assertion = super::webauthn_api::verify_human_approval_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        body.webauthn_ceremony_id,
+        body.webauthn_response.as_ref(),
+        &approval_payload,
+    )
+    .await?;
     let recovery_action = if recovery_parent.is_some() && decision == "auto" {
         Some(
             super::replanner::RecoveryAction::from_status_reason(Some(&status_reason)).ok_or_else(
@@ -2312,7 +2576,14 @@ async fn post_task_decision(
         "task_policy_decision",
         "task",
         &task_id.to_string(),
-        json!({"decision_mode":decision,"reason":reason}),
+        json!({
+            "decision_mode":decision,
+            "reason":reason,
+            "approval_payload":approval_payload,
+            "webauthn":webauthn_assertion
+                .as_ref()
+                .map(super::webauthn_api::assertion_receipt_evidence),
+        }),
         &governance,
     )
     .await?;
@@ -2356,29 +2627,12 @@ async fn post_task_requires_human(
         pre_tx.commit().await.map_err(task_db_err)?;
         (company_id, actor)
     };
-    let mut reason = redact_text(body.reason.trim());
-    let mut requires_human = body.requires_human;
-    let reputation_query = format!(
-        "task_requires_human:{} actor:{} reason:{}",
-        task_id, pre_actor, reason
-    );
-    let reputation_score = query_reputation(&reputation_query).await;
-    if reputation_score.low_reputation {
-        requires_human = true;
-        let rep_reason = format!(
-            "reputation_low:{}",
-            reputation_score
-                .score
-                .map(|s| format!("{s:.2}"))
-                .unwrap_or_else(|| "unknown".to_string())
-        );
-        if reason.is_empty() {
-            reason = rep_reason;
-        } else if !reason.contains("reputation_low") {
-            reason.push_str(" | ");
-            reason.push_str(&rep_reason);
-        }
-    }
+    let reason = redact_text(body.reason.trim());
+    let requires_human = body.requires_human;
+    let reputation_score = match ReputationSubject::agent(company_id, &pre_actor) {
+        Some(subject) => Some(query(&subject).await),
+        None => None,
+    };
     let mut tx = pool.begin().await.map_err(task_db_err)?;
     let current_company_id = task_company_id_tx(&mut tx, task_id).await?;
     if current_company_id != company_id {
@@ -2431,24 +2685,24 @@ async fn post_task_requires_human(
     };
     task_mutation_receipt_tx(&mut tx, company_id, &actor, "task_requires_human", "task", &task_id.to_string(), json!({"requires_human":requires_human,"reason":reason.clone(),"reputation_score":reputation_score.clone()}), &governance).await?;
     tx.commit().await.map_err(task_db_err)?;
-    record_reputation_event(
-        Some(pool),
-        Some(task.company_id),
-        Some(task.id),
-        None,
-        Some(&actor),
-        "approval",
-        &task.id.to_string(),
-        if requires_human { "approval" } else { "query" },
-        Some(&reputation_score),
-        json!({
-            "surface": "company_task_requires_human",
-            "requested_requires_human": body.requires_human,
-            "effective_requires_human": requires_human,
-            "reason": reason.clone(),
-        }),
-    )
-    .await;
+    if let Some(reputation_score) = &reputation_score {
+        record_event(
+            Some(pool),
+            Some(task.company_id),
+            Some(task.id),
+            None,
+            Some(&actor),
+            if requires_human { "approval" } else { "query" },
+            reputation_score,
+            json!({
+                "surface": "company_task_requires_human",
+                "requested_requires_human": body.requires_human,
+                "effective_requires_human": requires_human,
+                "reason": reason.clone(),
+            }),
+        )
+        .await;
+    }
     // Emit task event
     emit_task_event(
         pool,
@@ -2570,10 +2824,18 @@ async fn checkout_task(
         .map_err(|error| task_db_err(sqlx::Error::Protocol(error.to_string())))?;
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, &agent, "agent").await?;
-    let admission =
-        super::task_admission::check_checkout_admission_tx(&mut tx, company_id, task_id, &agent)
-            .await
-            .map_err(task_db_err)?;
+    let observed = super::task_admission::check_checkout_admission_observed_tx(
+        &mut tx, company_id, task_id, &agent,
+    )
+    .await
+    .map_err(task_db_err)?;
+    crate::control_loop_metrics::record(|metrics| {
+        metrics.observe_lock_wait(
+            crate::control_loop_metrics::LockKind::TaskCheckout,
+            observed.lock_wait.as_secs_f64(),
+        )
+    });
+    let admission = observed.admission;
     let admission_kind = match admission {
         Ok(kind) => kind,
         Err(refusal) => {
@@ -2758,10 +3020,23 @@ struct PatchTaskStateBody {
     actor: String,
     #[serde(default)]
     expected_state: Option<String>,
+    /// Optimistic-concurrency fence for the immutable task-state aggregate.
+    /// `None` preserves compatibility with older callers; when supplied it
+    /// must equal the latest `company_task_state_events.aggregate_version`.
+    #[serde(default)]
+    expected_version: Option<i64>,
     #[serde(default)]
     reason: Option<String>,
     #[serde(default)]
     source_revision: Option<String>,
+    #[serde(default)]
+    source_channel_id: Option<Uuid>,
+    #[serde(default)]
+    source_message_id: Option<Uuid>,
+    #[serde(default)]
+    webauthn_ceremony_id: Option<Uuid>,
+    #[serde(default)]
+    webauthn_response: Option<webauthn_rs::prelude::PublicKeyCredential>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -2806,18 +3081,57 @@ async fn patch_task_state(
             ),
         ));
     }
+    if body.expected_version.is_some_and(|version| version < 1) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "expected_version must be a positive aggregate version"
+            })),
+        ));
+    }
     let mut tx = pool.begin().await.map_err(task_db_err)?;
     let company_id = task_company_id_tx(&mut tx, task_id).await?;
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "operator").await?;
     require_human_task_authority_tx(&mut tx, company_id, &actor, &governance).await?;
-    let current_state: String =
-        sqlx::query_scalar("SELECT state FROM tasks WHERE company_id=$1 AND id=$2")
+    let (current_state, current_requires_human, current_updated_at, current_status_reason): (
+        String,
+        bool,
+        String,
+        Option<String>,
+    ) =
+        sqlx::query_as("SELECT state,requires_human,updated_at::text,status_reason FROM tasks WHERE company_id=$1 AND id=$2")
             .bind(company_id)
             .bind(task_id)
             .fetch_one(&mut *tx)
             .await
             .map_err(task_db_err)?;
+    let current_version: i64 = sqlx::query_scalar(
+        r#"SELECT aggregate_version
+             FROM company_task_state_events
+            WHERE company_id=$1 AND task_id=$2
+            ORDER BY aggregate_version DESC
+            LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(task_db_err)?;
+    if let Some(expected_version) = body.expected_version {
+        if current_version != expected_version {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "task state changed after the caller event-log snapshot",
+                    "code": "task_state_version_stale",
+                    "expected_version": expected_version,
+                    "current_version": current_version,
+                    "current_state": current_state,
+                })),
+            ));
+        }
+    }
     if let Some(expected_state) = body
         .expected_state
         .as_deref()
@@ -2832,6 +3146,7 @@ async fn patch_task_state(
                     "code":"task_state_snapshot_stale",
                     "expected_state":expected_state,
                     "current_state":current_state,
+                    "current_version":current_version,
                 })),
             ));
         }
@@ -2855,6 +3170,140 @@ async fn patch_task_state(
             Json(json!({"error":"state transition evidence exceeds bounds"})),
         ));
     }
+    let mut channel_approval_payload = None;
+    let mut channel_webauthn_assertion = None;
+    if matches!(current_state.as_str(), "done" | "closed")
+        && (body.webauthn_ceremony_id.is_some() || body.webauthn_response.is_some())
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"an already-terminal task cannot consume a fresh approval assertion",
+                "code":"task_already_terminal",
+            })),
+        ));
+    }
+    if matches!(state.as_str(), "done" | "closed")
+        && current_status_reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with("channel_decision_request:"))
+    {
+        let persisted_source = current_status_reason
+            .as_deref()
+            .and_then(|reason| reason.strip_prefix("channel_decision_request:"))
+            .and_then(|ids| ids.split_once(':'))
+            .and_then(|(channel_id, message_id)| {
+                Some((
+                    Uuid::parse_str(channel_id).ok()?,
+                    Uuid::parse_str(message_id).ok()?,
+                ))
+            })
+            .ok_or_else(|| {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error":"persisted channel completion source is malformed",
+                        "code":"channel_decision_source_malformed",
+                    })),
+                )
+            })?;
+        let (Some(source_channel_id), Some(source_message_id)) =
+            (body.source_channel_id, body.source_message_id)
+        else {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"channel completion request requires its source channel and message",
+                    "code":"channel_decision_source_required",
+                })),
+            ));
+        };
+        if persisted_source != (source_channel_id, source_message_id) {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"channel completion source does not match the pending request",
+                    "code":"channel_decision_source_stale",
+                })),
+            ));
+        }
+        let typed_request: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1
+                   FROM agent_channel_messages message
+                   CROSS JOIN LATERAL jsonb_array_elements(message.attachment_refs) attachment
+                   WHERE message.company_id=$1
+                     AND message.id=$2
+                     AND message.channel_id=$3
+                     AND message.task_id=$4
+                     AND attachment->>'kind'='task_state_decision'
+                     AND attachment->>'proposed_state'=$5
+                     AND attachment->>'ref'=
+                         'company-os://tasks/' || $4::text || '/decisions/' ||
+                         message.idempotency_key
+               )"#,
+        )
+        .bind(company_id)
+        .bind(source_message_id)
+        .bind(source_channel_id)
+        .bind(task_id)
+        .bind(&state)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(task_db_err)?;
+        if !typed_request {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"channel completion source is not the typed pending task-state request",
+                    "code":"channel_decision_evidence_invalid",
+                })),
+            ));
+        }
+        let payload = super::webauthn_api::task_state_decision_signing_payload(
+            task_id,
+            &state,
+            &current_state,
+            current_requires_human,
+            &current_updated_at,
+            source_channel_id,
+            source_message_id,
+        );
+        let assertion = super::webauthn_api::verify_human_approval_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            body.webauthn_ceremony_id,
+            body.webauthn_response.as_ref(),
+            &payload,
+        )
+        .await?;
+        if assertion.is_none() {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error":"channel completion requires a WebAuthn assertion",
+                    "policy":"channel_task_decision_webauthn",
+                })),
+            ));
+        }
+        // The assertion authorizes releasing this exact human gate. Keep the
+        // signed payload bound to the pre-approval snapshot (`requires_human`
+        // is still true above), then clear the gate in this same transaction
+        // before canonical terminal settlement revalidates the task. Clearing
+        // it earlier would let an unverified channel request bypass HITL;
+        // leaving it set makes every valid assertion fail the settlement gate.
+        sqlx::query(
+            "UPDATE tasks SET requires_human=FALSE, updated_at=NOW() WHERE company_id=$1 AND id=$2 AND requires_human=TRUE",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(task_db_err)?;
+        channel_approval_payload = Some(payload);
+        channel_webauthn_assertion = assertion;
+    }
     if current_state == "close_pending" && !matches!(state.as_str(), "done" | "closed") {
         return Err((
             StatusCode::CONFLICT,
@@ -2865,7 +3314,51 @@ async fn patch_task_state(
         ));
     }
     let mut state_changed = true;
-    if matches!(state.as_str(), "done" | "closed") {
+    let terminal_transition = matches!(state.as_str(), "done" | "closed");
+    // `execution_log::append_tx` allocates its per-task sequence by updating
+    // `tasks.next_event_seq`. Once the constrained procedure has made the row
+    // terminal, the runtime authority trigger correctly refuses any further
+    // task-row UPDATE. Append terminal-transition evidence first, inside this
+    // same transaction, so a later settlement refusal still rolls it back and
+    // a successful settlement is the final task-row mutation.
+    if terminal_transition && !matches!(current_state.as_str(), "done" | "closed") {
+        task_mutation_receipt_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            "task_state_changed",
+            "task",
+            &task_id.to_string(),
+            json!({
+                "from":current_state,
+                "to":state,
+                "reason":reason.clone(),
+                "source_revision":source_revision,
+                "channel_approval_payload":channel_approval_payload,
+                "webauthn":channel_webauthn_assertion
+                    .as_ref()
+                    .map(super::webauthn_api::assertion_receipt_evidence),
+            }),
+            &governance,
+        )
+        .await?;
+        super::execution_log::append_tx(
+            &mut tx,
+            task_id,
+            company_id,
+            "state_change",
+            &actor,
+            json!({
+                "from":current_state,
+                "to":state,
+                "reason":reason.clone(),
+                "source_revision":source_revision,
+            }),
+        )
+        .await
+        .map_err(task_db_err)?;
+    }
+    if terminal_transition {
         let target = if state == "done" {
             super::task_terminal_settlement::TerminalTaskState::Done
         } else {
@@ -2934,7 +3427,7 @@ async fn patch_task_state(
             Json(json!({ "error": "task not found" })),
         ));
     };
-    if state_changed {
+    if state_changed && !terminal_transition {
         task_mutation_receipt_tx(
             &mut tx,
             company_id,
@@ -2947,6 +3440,10 @@ async fn patch_task_state(
                 "to":state,
                 "reason":reason.clone(),
                 "source_revision":source_revision,
+                "channel_approval_payload":channel_approval_payload,
+                "webauthn":channel_webauthn_assertion
+                    .as_ref()
+                    .map(super::webauthn_api::assertion_receipt_evidence),
             }),
             &governance,
         )
@@ -2967,8 +3464,24 @@ async fn patch_task_state(
         .await
         .map_err(task_db_err)?;
     }
+    let aggregate_version: i64 = sqlx::query_scalar(
+        r#"SELECT aggregate_version
+             FROM company_task_state_events
+            WHERE company_id=$1 AND task_id=$2
+            ORDER BY aggregate_version DESC
+            LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(task_db_err)?;
     tx.commit().await.map_err(task_db_err)?;
-    Ok(Json(json!({ "task": t, "idempotent": !state_changed })))
+    Ok(Json(json!({
+        "task": t,
+        "aggregate_version": aggregate_version,
+        "idempotent": !state_changed
+    })))
 }
 
 /// `PATCH /api/company/tasks/:task_id/blocker` — set or clear `blocked_by_task_id`.

@@ -1,9 +1,7 @@
 import { api } from "./client";
 import type { Company } from "./types";
-
-interface HsmCompanyRow {
-  id: string; slug: string; display_name: string; hsmii_home?: string | null; issue_key_prefix?: string; created_at: string;
-}
+import type { HsmCompanyRow } from "../lib/hsm-api-types";
+import type { JsonObject, JsonValue } from "../lib/json-value";
 
 export type CompanyBootstrap = {
   ownerPrincipal: string;
@@ -13,6 +11,8 @@ export type CompanyBootstrap = {
 };
 
 export type CreatedCompany = { company: Company; bootstrap?: CompanyBootstrap };
+export type CompanyExport = JsonObject;
+export type CompanyImportResult = JsonObject;
 
 function mapCompany(raw: HsmCompanyRow): Company {
   return {
@@ -52,10 +52,10 @@ export async function createCompany(input: { slug: string; name: string; hsmiiHo
   };
 }
 
-export async function exportCompany(companyId: string): Promise<unknown> {
-  return api.get(`/api/company/companies/${companyId}/export`);
+export async function exportCompany(companyId: string): Promise<CompanyExport> {
+  return api.get<CompanyExport>(`/api/company/companies/${companyId}/export`);
 }
 
-export async function importCompany(data: unknown): Promise<unknown> {
-  return api.post("/api/company/import", data);
+export async function importCompany(data: JsonValue): Promise<CompanyImportResult> {
+  return api.post<CompanyImportResult, JsonValue>("/api/company/import", data);
 }

@@ -15,7 +15,9 @@ use super::{Tool, ToolOutput};
 use crate::company_os::adaptive_retrieval::{
     build_adaptive_retrieval_plan, AdaptiveRetrievalRequest, RetrievalIntent,
 };
-use crate::company_os::dynamic_workflow::{dynamic_workflow_pattern, dynamic_workflow_steps};
+use crate::company_os::dynamic_workflow::{
+    build_dynamic_workflow_plan_v1, DynamicWorkflowPlanRequest,
+};
 use crate::company_os::research_workflow::{
     claim_is_extractively_supported, CancellationToken as ResearchCancellationToken, Citation,
     CitationVerdict, EvidenceArtifact, EvidenceRef, ResearchBudget, ResearchPlan, ResearchStep,
@@ -46,6 +48,10 @@ const MAX_COMPANY_PROVIDER_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 tokio::task_local! {
     static COMPANY_TOOL_SCOPE: (String, String);
+    /// Boundary-verified principal for the current async tool turn.  Unlike
+    /// the legacy environment fallback this cannot bleed between concurrent
+    /// workers in one process.
+    static COMPANY_TOOL_PRINCIPAL: Option<crate::harness::PrincipalRef>;
     static COMPANY_RESEARCH_CANCELLATION: ResearchCancellationToken;
 }
 
@@ -62,6 +68,19 @@ where
     COMPANY_TOOL_SCOPE
         .scope((company_id.into(), task_id.into()), future)
         .await
+}
+
+/// Bind a verified principal to one async tool turn.  The principal reference
+/// contains no bearer credential; it is safe to carry through registry/tool
+/// dispatch and is used to derive immutable governance attribution.
+pub async fn with_company_tool_principal<F>(
+    principal: Option<crate::harness::PrincipalRef>,
+    future: F,
+) -> F::Output
+where
+    F: std::future::Future,
+{
+    COMPANY_TOOL_PRINCIPAL.scope(principal, future).await
 }
 
 /// Bind caller-owned cancellation to research tool calls made by one async turn.
@@ -94,6 +113,10 @@ fn scope_company_id() -> Option<String> {
 
 fn scope_task_id() -> Option<String> {
     COMPANY_TOOL_SCOPE.try_with(|(_, tid)| tid.clone()).ok()
+}
+
+pub(crate) fn scope_principal() -> Option<crate::harness::PrincipalRef> {
+    COMPANY_TOOL_PRINCIPAL.try_with(Clone::clone).ok().flatten()
 }
 
 fn param_str_empty(params: &Value, key: &str) -> bool {
@@ -227,6 +250,12 @@ fn apply_company_console_auth(req: reqwest::RequestBuilder) -> reqwest::RequestB
 }
 
 fn resolve_actor(params: &Value) -> String {
+    // A verified turn principal is authoritative.  Model-supplied `actor`
+    // text and process environment values are only compatibility fallbacks
+    // for unbound legacy calls.
+    if let Some(principal) = scope_principal() {
+        return principal.principal;
+    }
     params
         .get("actor")
         .and_then(|v| v.as_str())
@@ -295,7 +324,7 @@ fn apply_company_api_auth_values(
     req
 }
 
-fn apply_company_bearer(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+pub(crate) fn apply_company_bearer(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
     let bearer = resolve_company_bearer(|key| std::env::var(key).ok());
     let principal = resolve_company_principal(|key| std::env::var(key).ok());
     apply_company_api_auth_values(req, bearer.as_deref(), principal.as_deref())
@@ -2267,7 +2296,9 @@ impl Tool for CompanyMemorySearchTool {
          Default mode is shared when omitted. Use `both` when you need company policy plus this agent's private scoped rows in one pass. \
          Uses GET /api/company/companies/{company_id}/memory. \
          Provide `company_id` or `HSM_COMPANY_ID`, or `task_id` / `HSM_COMPANY_TASK_ID` to resolve company + agent from GET …/llm-context. \
-         For mine/both, `company_agent_id` or `HSM_COMPANY_AGENT_ID` or a task-bound llm-context with resolved agent is required."
+         For mine/both, `company_agent_id` or `HSM_COMPANY_AGENT_ID` or a task-bound llm-context with resolved agent is required. \
+         Hybrid results include an `evidence` array with supporting chunks, lineage, provenance labels, and stable `[memory:<uuid>]` citation tokens. \
+         Cite the exact returned token for claims grounded in company memory; never invent a memory ID."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -2948,6 +2979,280 @@ impl Tool for CompanyPromoteFeedbackToTaskTool {
 
 // ── company_create_task ───────────────────────────────────────────────────────
 
+const TOOL_DELEGATE_SUBAGENT: &str = "company_delegate_subagent";
+
+/// Delegate one focused unit of work to a governed subagent child run
+/// (bead `hsm-subagent-delegate-tool-l4lk`).  Prepares the spawn on the
+/// server's spawn ledger, then (by default) dispatches the child through the
+/// canonical execute-worker path.
+pub struct CompanyDelegateSubagentTool {
+    client: Client,
+}
+
+impl CompanyDelegateSubagentTool {
+    pub fn new() -> Self {
+        Self {
+            client: company_client(),
+        }
+    }
+}
+
+impl Default for CompanyDelegateSubagentTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyDelegateSubagentTool {
+    fn name(&self) -> &str {
+        TOOL_DELEGATE_SUBAGENT
+    }
+
+    fn description(&self) -> &str {
+        "Delegate one focused unit of work to a governed subagent: a child agent run spawned \
+         under a fixed role. Roles: `scout` (codebase/system reconnaissance), `researcher` \
+         (evidence gathering with citations), `reviewer` (assess work, report ranked findings), \
+         `oracle` (challenge assumptions) — all read-only scout lane — and `worker` (implement \
+         changes, full lane). The child is an ordinary governed task/run with parent lineage; \
+         spawn depth and per-run-tree spawn budgets are enforced server-side, so a refused spawn \
+         means the tree budget or depth cap is exhausted — do not retry with a new wording. \
+         `parent_run_id` defaults to the current task's running run. Set `dispatch: false` to \
+         prepare the child without executing it. Retrying the same role+directive is idempotent. \
+         Calls POST /api/company/companies/{company_id}/runs/{parent_run_id}/subagents."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "company_id": {
+                    "type": "string",
+                    "description": "Company UUID (or set HSM_COMPANY_ID env var)."
+                },
+                "role": {
+                    "type": "string",
+                    "enum": ["scout", "researcher", "reviewer", "oracle", "worker"],
+                    "description": "REQUIRED. Subagent role; decides the child's worker lane (only `worker` may mutate)."
+                },
+                "directive": {
+                    "type": "string",
+                    "description": "REQUIRED. The focused instruction the child executes. Self-contained: the child does not see this conversation."
+                },
+                "parent_run_id": {
+                    "type": "string",
+                    "description": "Delegating run UUID. Defaults to the running run of the current task."
+                },
+                "spawn_key": {
+                    "type": "string",
+                    "description": "Optional sha256:<64 lowercase hex> idempotency key for response-loss-safe retries."
+                },
+                "dispatch": {
+                    "type": "boolean",
+                    "description": "Execute the child immediately (default true). false prepares the spawn only."
+                }
+            },
+            "required": ["role", "directive"]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let mut params = params;
+        inject_company_tool_defaults(&mut params);
+        let company_id = match resolve_company_id_for_tool(&self.client, &params).await {
+            Ok(cid) => cid,
+            Err(e) => {
+                return ToolOutput::error(format!(
+                    "company_delegate_subagent: company_id required (param, HSM_COMPANY_ID, or task scope): {e}"
+                ));
+            }
+        };
+        let role = match params
+            .get("role")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(r) => r.to_ascii_lowercase(),
+            None => return ToolOutput::error("company_delegate_subagent: role is required"),
+        };
+        let directive = match params
+            .get("directive")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(d) => d.to_string(),
+            None => return ToolOutput::error("company_delegate_subagent: directive is required"),
+        };
+        let base = company_api_base();
+
+        let parent_run_id = match params
+            .get("parent_run_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(id) => id.to_string(),
+            None => {
+                // Resolve the delegating run from the scoped task: the
+                // canonical runtime keeps at most one running run per task.
+                let Some(task_id) = params
+                    .get("task_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return ToolOutput::error(
+                        "company_delegate_subagent: parent_run_id is required when no task scope is bound",
+                    );
+                };
+                let url = format!(
+                    "{base}/api/company/companies/{company_id}/agent-runs?task_id={task_id}&status=running&limit=2"
+                );
+                let resp = match apply_company_bearer(self.client.get(&url)).send().await {
+                    Ok(resp) => resp,
+                    Err(e) => {
+                        return ToolOutput::error(format!(
+                            "company_delegate_subagent: parent run lookup failed: {e}"
+                        ));
+                    }
+                };
+                let status = resp.status();
+                let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
+                if !status.is_success() {
+                    return ToolOutput::error(format!(
+                        "company_delegate_subagent: parent run lookup HTTP {}: {}",
+                        status.as_u16(),
+                        text.chars().take(400).collect::<String>()
+                    ));
+                }
+                let runs = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|v| v.get("runs").cloned())
+                    .and_then(|v| v.as_array().cloned())
+                    .unwrap_or_default();
+                let ids: Vec<String> = runs
+                    .iter()
+                    .filter_map(|r| r.get("id").and_then(|v| v.as_str()).map(str::to_string))
+                    .collect();
+                match ids.as_slice() {
+                    [only] => only.clone(),
+                    [] => {
+                        return ToolOutput::error(
+                            "company_delegate_subagent: no running run found for the current task; pass parent_run_id explicitly",
+                        );
+                    }
+                    _ => {
+                        return ToolOutput::error(
+                            "company_delegate_subagent: multiple running runs found for the current task; pass parent_run_id explicitly",
+                        );
+                    }
+                }
+            }
+        };
+
+        let mut spawn_body = json!({ "role": role, "directive": directive });
+        if let Some(key) = params
+            .get("spawn_key")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            spawn_body["spawn_key"] = json!(key);
+        }
+        let spawn_url =
+            format!("{base}/api/company/companies/{company_id}/runs/{parent_run_id}/subagents");
+        let resp = match apply_company_bearer(
+            self.client
+                .post(&spawn_url)
+                .header("Content-Type", "application/json")
+                .json(&spawn_body),
+        )
+        .send()
+        .await
+        {
+            Ok(resp) => resp,
+            Err(e) => {
+                return ToolOutput::error(format!(
+                    "company_delegate_subagent: spawn request failed: {e}"
+                ));
+            }
+        };
+        let status = resp.status();
+        let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+            .await
+            .unwrap_or_default();
+        if !status.is_success() {
+            return ToolOutput::error(format!(
+                "company_delegate_subagent: spawn HTTP {}: {}",
+                status.as_u16(),
+                text.chars().take(600).collect::<String>()
+            ));
+        }
+        let spawn: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let Some(spawn_id) = spawn.get("spawn_id").and_then(|v| v.as_str()) else {
+            return ToolOutput::error(format!(
+                "company_delegate_subagent: spawn response carried no spawn_id: {}",
+                text.chars().take(400).collect::<String>()
+            ));
+        };
+        let spawn_id = spawn_id.to_string();
+
+        let dispatch = params
+            .get("dispatch")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        if !dispatch {
+            return ToolOutput::success(format!(
+                "subagent spawn prepared (not dispatched): {role} spawn {spawn_id}"
+            ))
+            .with_metadata(json!({ "spawn": spawn }));
+        }
+
+        let execute_url =
+            format!("{base}/api/company/companies/{company_id}/subagent-spawns/{spawn_id}/execute");
+        let resp = match apply_company_bearer(
+            self.client
+                .post(&execute_url)
+                .header("Content-Type", "application/json")
+                .json(&json!({ "resume_if_stale": false })),
+        )
+        .send()
+        .await
+        {
+            Ok(resp) => resp,
+            Err(e) => {
+                return ToolOutput::error(format!(
+                    "company_delegate_subagent: spawn {spawn_id} prepared but dispatch request failed: {e}"
+                ));
+            }
+        };
+        let status = resp.status();
+        let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+            .await
+            .unwrap_or_default();
+        if !status.is_success() {
+            return ToolOutput::error(format!(
+                "company_delegate_subagent: spawn {spawn_id} prepared but dispatch HTTP {}: {}",
+                status.as_u16(),
+                text.chars().take(600).collect::<String>()
+            ));
+        }
+        let dispatched: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        ToolOutput::success(format!(
+            "delegated {role} subagent: spawn {spawn_id} dispatched; child task {}",
+            spawn
+                .get("child_task_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("<unknown>")
+        ))
+        .with_metadata(json!({ "spawn": spawn, "dispatch": dispatched }))
+    }
+}
+
 const TOOL_CREATE_TASK: &str = "company_create_task";
 
 /// Create a new Company OS task, optionally pre-assigning it to another agent.
@@ -3290,6 +3595,7 @@ impl Tool for CompanyUpdateTaskTool {
          declare a dependency, or append a stigmergic note. \
          Use `state=done` to mark work complete. Use `note` to leave handoff context for \
          the next agent. Use `assign_to` to hand the task off (validated against team roster). \
+         Use `expected_version` when changing state from a known task-state event-log snapshot. \
          Use `due_at` (ISO 8601) to set or update a deadline. Use `blocked_by_task_id` to \
          declare a blocker dependency. \
          Calls PATCH /api/company/tasks/{task_id}/state, PATCH …/sla, POST …/checkout, \
@@ -3307,6 +3613,11 @@ impl Tool for CompanyUpdateTaskTool {
                 "state": {
                     "type": "string",
                     "description": "New task state: open | in_progress | done | cancelled | blocked."
+                },
+                "expected_version": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Optional aggregate_version observed from the task-state event log; stale values are rejected."
                 },
                 "assign_to": {
                     "type": "string",
@@ -3343,6 +3654,7 @@ impl Tool for CompanyUpdateTaskTool {
         let actor = resolve_actor(&params);
         let base = company_api_base();
         let mut results: Vec<String> = Vec::new();
+        let mut aggregate_versions: Vec<i64> = Vec::new();
         let mut had_error = false;
 
         // 1. Update state — PATCH /api/company/tasks/{id}/state (not bare /tasks/{id}).
@@ -3369,8 +3681,23 @@ impl Tool for CompanyUpdateTaskTool {
                 ));
             }
 
+            let expected_version = match params.get("expected_version") {
+                None => None,
+                Some(value) => match value.as_i64() {
+                    Some(version) if version > 0 => Some(version),
+                    _ => {
+                        return ToolOutput::error(
+                            "company_update_task: expected_version must be a positive integer",
+                        );
+                    }
+                },
+            };
+
             let url = format!("{base}/api/company/tasks/{task_id}/state");
-            let body = json!({ "state": state, "actor": actor });
+            let mut body = json!({ "state": state, "actor": actor });
+            if let Some(version) = expected_version {
+                body["expected_version"] = json!(version);
+            }
             let req = apply_company_bearer(
                 self.client
                     .patch(&url)
@@ -3384,7 +3711,18 @@ impl Tool for CompanyUpdateTaskTool {
                         .await
                         .unwrap_or_default();
                     if status.is_success() {
-                        results.push(format!("state → {state}"));
+                        let version =
+                            serde_json::from_str::<Value>(&text)
+                                .ok()
+                                .and_then(|payload| {
+                                    payload.get("aggregate_version").and_then(Value::as_i64)
+                                });
+                        if let Some(version) = version {
+                            aggregate_versions.push(version);
+                            results.push(format!("state → {state} (aggregate_version {version})"));
+                        } else {
+                            results.push(format!("state → {state}"));
+                        }
                     } else {
                         had_error = true;
                         results.push(format!(
@@ -3560,7 +3898,11 @@ impl Tool for CompanyUpdateTaskTool {
         }
 
         let summary = results.join("; ");
-        let meta = json!({ "task_id": task_id, "operations": results });
+        let meta = json!({
+            "task_id": task_id,
+            "operations": results,
+            "aggregate_versions": aggregate_versions,
+        });
         if had_error {
             // Populate both fields so UIs that only show `error` still get the full per-op summary
             // (e.g. "note appended" when state PATCH wrongly 404'd on the old bare /tasks/{id} path).
@@ -6532,80 +6874,37 @@ impl Tool for CompanyDynamicWorkflowRunTool {
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default();
-        let explicit_pattern = p.get("pattern").and_then(|v| v.as_str());
-        let pattern = dynamic_workflow_pattern(goal, explicit_pattern, items.len());
-        let max_agents = p
-            .get("max_agents")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(3)
-            .clamp(1, 8);
-        let token_budget = p
-            .get("token_budget")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(10_000)
-            .clamp(1_000, 100_000);
-        let max_iterations = p
-            .get("max_iterations")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(3)
-            .clamp(1, 10);
-        let quarantine = p
-            .get("requires_quarantine")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(pattern == "triage_quarantine");
-        let adversarial = p
-            .get("adversarial_verification")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(matches!(
-                pattern.as_str(),
-                "adversarial_verification" | "lightweight_eval" | "tournament"
-            ));
-        let workflow_id = uuid::Uuid::new_v4().to_string();
-        let artifact = json!({
-            "schema": "hsm.company_os.dynamic_workflow.v1",
-            "artifact_kind": "workflow_plan",
-            "workflow_id": workflow_id,
-            "goal": goal,
-            "pattern": pattern,
-            "dri": p.get("dri").cloned().unwrap_or_else(|| json!(resolve_actor(&p))),
-            "budgets": {
-                "token_budget": token_budget,
-                "max_agents": max_agents,
-                "max_iterations": max_iterations,
-                "item_count": items.len()
-            },
-            "runtime": {
-                "default_lane": "native_react",
-                "structured_concurrency": "rust_tokio_current",
-                "asupersync_status": "optional_future_lane_not_dependency",
-                "use_ephemeral_sessions": p.get("use_ephemeral_sessions").and_then(|v| v.as_bool()).unwrap_or(items.len() > 1),
-                "snapshot_tool": "company_snapshot_session_run",
-                "session_tool": "company_workspace_session_run"
-            },
-            "safety": {
-                "quarantine_untrusted_inputs": quarantine,
-                "adversarial_verification": adversarial,
-                "no_auto_swarm": true,
-                "human_gate_required_for_destructive_actions": true
-            },
-            "steps": dynamic_workflow_steps(&pattern, items.len(), adversarial),
-            "stop_conditions": [
-                "terminal_outcome is success, needs_human, blocked, tool_error, or timeout",
-                "budget exhausted",
-                "no new verified findings",
-                "human gate required"
-            ],
-            "artifact_requirements": {
-                "evidence_required": true,
-                "final_schema_required": true,
-                "promotion_gate": "repeated successful cheap-graded traces only"
-            },
-            "rubric": p.get("rubric").cloned().unwrap_or(Value::Null),
-            "items": items,
-            "metadata": p.get("metadata").cloned().unwrap_or_else(|| json!({})),
-            "created_at": chrono::Utc::now().to_rfc3339(),
-            "terminal_outcome": "success"
+        let plan = build_dynamic_workflow_plan_v1(DynamicWorkflowPlanRequest {
+            workflow_id: uuid::Uuid::new_v4().to_string(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            goal: goal.to_owned(),
+            pattern: p.get("pattern").and_then(|v| v.as_str()).map(str::to_owned),
+            items,
+            adversarial: p.get("adversarial_verification").and_then(|v| v.as_bool()),
+            quarantine: p.get("requires_quarantine").and_then(|v| v.as_bool()),
+            token_budget: p
+                .get("token_budget")
+                .and_then(|v| v.as_u64())
+                .map(|value| value.min(u32::MAX as u64) as u32),
+            agent_budget: p
+                .get("max_agents")
+                .and_then(|v| v.as_u64())
+                .map(|value| value.min(u32::MAX as u64) as u32),
+            iteration_budget: p
+                .get("max_iterations")
+                .and_then(|v| v.as_u64())
+                .map(|value| value.min(u32::MAX as u64) as u32),
+            dri: p
+                .get("dri")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+                .or_else(|| Some(resolve_actor(&p))),
+            rubric: p.get("rubric").cloned(),
+            use_ephemeral_sessions: p.get("use_ephemeral_sessions").and_then(|v| v.as_bool()),
+            metadata: p.get("metadata").cloned().unwrap_or_else(|| json!({})),
         });
+        let pattern = plan.pattern.clone();
+        let artifact = serde_json::to_value(plan).expect("DynamicWorkflowPlanV1 always serializes");
 
         let persist = p
             .get("persist")

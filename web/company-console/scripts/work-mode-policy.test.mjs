@@ -13,6 +13,14 @@ test("resolves practical work modes from signals and text", () => {
   assert.equal(resolveWorkMode("find the bug in src/company_os/http_worker.rs", { coding: true }, "repo-intel"), "repo_diagnosis");
   assert.equal(resolveWorkMode("extract fields from this PDF", {}, ""), "document_extract");
   assert.equal(resolveWorkMode("should we choose BaseLayer or browser-use?", {}, ""), "decision_memo");
+  assert.equal(
+    resolveWorkMode(
+      "Research three competitors and create a launch memo with supporting evidence, risks, and a next-step plan.",
+      { actionable: true },
+      "",
+    ),
+    "research_brief",
+  );
 });
 
 test("context budgets and schemas are mode-specific", () => {

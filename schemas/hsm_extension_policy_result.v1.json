@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/hsm_extension_policy_result.v1.json",
+  "title": "HSM Effective Extension Policy Result v1",
+  "description": "Deterministic receipt-grade result of host policy and constrained advice composition.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "decision", "humanDecision", "inputDigest", "adviceDigest", "contributors", "reasonCodes"
+  ],
+  "properties": {
+    "schema": { "const": "hsm.extension.policy_result.v1" },
+    "decision": { "enum": ["allow", "require_human_approval", "deny"] },
+    "humanDecision": { "enum": ["not_required", "pending", "approved", "denied"] },
+    "inputDigest": { "$ref": "#/$defs/digest" },
+    "adviceDigest": { "$ref": "#/$defs/digest" },
+    "contributors": {
+      "type": "array",
+      "maxItems": 69,
+      "items": { "$ref": "#/$defs/identifier" }
+    },
+    "reasonCodes": {
+      "type": "array",
+      "maxItems": 2048,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/identifier" }
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/-]*$"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[A-Fa-f0-9]{64}$"
+    }
+  }
+}

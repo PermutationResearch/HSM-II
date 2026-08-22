@@ -20,7 +20,7 @@ Any architecture note that says "use OpenHands as the harness" maps to HSM-II na
 
 | External idea | HSM-II native implementation |
 | --- | --- |
-| OpenHands SDK agent | `execute-worker` using the HSM-II native ReAct loop (`native_hermes` token) |
+| OpenHands SDK agent | `execute-worker` using the HSM-II native ReAct loop (`hsm_native_worker`) |
 | OpenHands terminal/file/browser tools | Rust tool registry, workspace tools, browser/session tools, and `company_*` APIs |
 | OpenHands conversation wrapper | `agent_runs`, `run_execution_events`, task telemetry, and operator stream events |
 | OpenHands sandbox | HSM-II tool sandbox policy, SRT where enabled, Docker/Colima only for local services |

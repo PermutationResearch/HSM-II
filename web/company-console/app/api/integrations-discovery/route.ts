@@ -7,6 +7,8 @@ import {
   type IntegrationSurfaceKind,
 } from "@/app/lib/integration-discovery";
 import { declaredBodyTooLarge, readBoundedUtf8Body } from "@/app/lib/integration-import";
+import { isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonValue } from "@/app/lib/json-value";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -42,7 +44,7 @@ export async function POST(req: NextRequest) {
     );
   }
   const raw = boundedBody.text;
-  let parsed: unknown = {};
+  let parsed: JsonValue = {};
   if (raw.trim()) {
     try {
       parsed = JSON.parse(raw);
@@ -50,7 +52,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "invalid JSON body" }, { status: 400 });
     }
   }
-  if (!isRecord(parsed)) {
+  if (!isRecordValue(parsed)) {
     return NextResponse.json({ error: "JSON body must be an object" }, { status: 400 });
   }
   const request: IntegrationDiscoveryRequest = {
@@ -60,7 +62,7 @@ export async function POST(req: NextRequest) {
     declaredName: asString(parsed.declaredName) ?? asString(parsed.name),
     category: asString(parsed.category),
     desiredSurfaces: asSurfaceArray(parsed.desiredSurfaces ?? parsed.surfaces),
-    limit: typeof parsed.limit === "number" ? parsed.limit : undefined,
+    limit: isNumberValue(parsed.limit) ? parsed.limit : undefined,
   };
   return NextResponse.json(responseFor(request), { headers: { "Cache-Control": "no-store" } });
 }
@@ -92,27 +94,25 @@ function parseSurfaces(value?: string): IntegrationSurfaceKind[] {
   return value
     .split(",")
     .map((item) => item.trim())
-    .filter((item): item is IntegrationSurfaceKind => SURFACE_KINDS.has(item as IntegrationSurfaceKind));
+    .filter(isIntegrationSurfaceKind);
 }
 
-function asSurfaceArray(value: unknown): IntegrationSurfaceKind[] {
+function asSurfaceArray(value: JsonValue | undefined): IntegrationSurfaceKind[] {
   if (Array.isArray(value)) {
-    return value.filter((item): item is IntegrationSurfaceKind =>
-      typeof item === "string" && SURFACE_KINDS.has(item as IntegrationSurfaceKind),
-    );
+    return value.filter(isIntegrationSurfaceKind);
   }
-  return typeof value === "string" ? parseSurfaces(value) : [];
+  return isStringValue(value) ? parseSurfaces(value) : [];
 }
 
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+function asString(value: JsonValue | undefined): string | undefined {
+  return isStringValue(value) && value.trim() ? value.trim() : undefined;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+function isIntegrationSurfaceKind(value: JsonValue | undefined): value is IntegrationSurfaceKind {
+  return isStringValue(value) && SURFACE_KINDS.has(value);
 }
 
-const SURFACE_KINDS = new Set<IntegrationSurfaceKind>([
+const SURFACE_KINDS: ReadonlySet<string> = new Set([
   "http",
   "openapi",
   "graphql",

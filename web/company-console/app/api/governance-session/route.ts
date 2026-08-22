@@ -2,6 +2,8 @@ import type { NextRequest } from "next/server";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { companyOsServerFetch, withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
 import { normalizeCompanyId } from "@/app/lib/proxy-safety";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonValue } from "@/app/lib/json-value";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -63,19 +65,21 @@ async function validatePrincipalSession(companyId: string, principalToken: strin
 
 async function validatedPayload(companyId: string, principalToken: string): Promise<Response> {
   const upstream = await validatePrincipalSession(companyId, principalToken);
-  const body = await upstream.json().catch(() => ({})) as Record<string, unknown>;
+  const raw: JsonValue = await upstream.json().catch(() => null);
+  const body = isRecordValue(raw) ? raw : {};
   if (!upstream.ok) {
     return Response.json(body, { status: upstream.status || 401 });
   }
-  const upstreamCompanyId = normalizeCompanyId(typeof body.company_id === "string" ? body.company_id : null);
-  if (upstreamCompanyId !== companyId || typeof body.principal !== "string") {
+  const upstreamCompanyId = normalizeCompanyId(isStringValue(body.company_id) ? body.company_id : null);
+  const principal = isStringValue(body.principal) ? body.principal : null;
+  if (upstreamCompanyId !== companyId || principal === null) {
     return Response.json({ error: "Company OS returned an invalid principal-session binding" }, { status: 502 });
   }
   return Response.json({
     ok: true,
     active: true,
     company_id: companyId,
-    principal: body.principal,
+    principal,
     expires_at: body.expires_at ?? null,
     expires_in_seconds: MAX_AGE_SECONDS,
   });
@@ -96,9 +100,10 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
-  const body = (await req.json().catch(() => null)) as { principalToken?: unknown; companyId?: unknown } | null;
-  const principalToken = typeof body?.principalToken === "string" ? body.principalToken.trim() : "";
-  const requestedCompanyId = typeof body?.companyId === "string" ? body.companyId.trim() : "";
+  const raw: JsonValue = await req.json().catch(() => null);
+  const body = isRecordValue(raw) ? raw : {};
+  const principalToken = isStringValue(body.principalToken) ? body.principalToken.trim() : "";
+  const requestedCompanyId = isStringValue(body.companyId) ? body.companyId.trim() : "";
   if (!principalToken || principalToken.length > 512 || !COMPANY_ID.test(requestedCompanyId)) {
     return Response.json({ error: "principalToken and a valid companyId are required" }, { status: 400 });
   }

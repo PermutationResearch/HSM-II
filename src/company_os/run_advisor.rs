@@ -17,7 +17,15 @@
 //! count of advisory messages this advisor already posted for this run), so
 //! a crashed or restarted advisor cannot reset its budget.
 
-use serde_json::json;
+use std::{sync::Arc, time::Duration};
+
+use async_trait::async_trait;
+use company_os_core::run_advisor::{
+    self as advisor_core, AdvisorBudget, AdvisorContext, AdvisorDecision, AdvisorScope,
+    AdvisoryKind, AdvisoryProposal,
+};
+use serde_json::{json, Value};
+use sha2::Digest;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -99,6 +107,188 @@ pub struct AdvisorNoteOutcome {
     pub notes_used: u32,
 }
 
+/// One explicitly registered run the advisor may observe.
+///
+/// The channel id is caller-provided because channels are a coordination
+/// projection rather than a hidden run-authority foreign key. The watcher
+/// therefore cannot discover a foreign tenant channel from a run id alone.
+#[derive(Clone, Debug)]
+pub struct AdvisorWatch {
+    pub company_id: Uuid,
+    pub run_id: Uuid,
+    pub channel_id: Uuid,
+    pub advisor_principal: String,
+    pub policy: AdvisorNotePolicy,
+    pub after_seq: i64,
+    pub poll_interval: Duration,
+}
+
+impl AdvisorWatch {
+    #[must_use]
+    pub fn new(
+        company_id: Uuid,
+        run_id: Uuid,
+        channel_id: Uuid,
+        advisor_principal: impl Into<String>,
+    ) -> Self {
+        Self {
+            company_id,
+            run_id,
+            channel_id,
+            advisor_principal: advisor_principal.into(),
+            policy: AdvisorNotePolicy::default(),
+            after_seq: 0,
+            poll_interval: Duration::from_secs(15),
+        }
+    }
+}
+
+/// Model output before the pure advisor decision layer inspects it.
+#[derive(Clone, Debug)]
+pub struct AdvisorModelProposal {
+    pub kind: AdvisoryKind,
+    pub body: String,
+    pub concern_key: String,
+}
+
+/// Read-only model boundary for one advisor watch.
+///
+/// Implementations may call a provider, but they receive only the selected
+/// model id and read-only event rows. They do not receive a task mutator,
+/// channel writer, or control-plane handle.
+#[async_trait]
+pub trait AdvisorEvaluator: Send + Sync {
+    async fn propose(
+        &self,
+        scope: AdvisorScope,
+        model_id: &str,
+        events: &[super::run_execution_events::RunExecutionEventRow],
+    ) -> Result<Option<AdvisorModelProposal>, String>;
+}
+
+/// Default provider-backed evaluator. The gateway scope is installed by the
+/// watcher before this boundary is crossed, so model choice and spend policy
+/// remain Company OS decisions rather than environment-only hints.
+#[derive(Clone)]
+pub struct LlmAdvisorEvaluator {
+    client: Arc<crate::llm::LlmClient>,
+    system_prompt: String,
+}
+
+impl LlmAdvisorEvaluator {
+    pub fn from_environment() -> anyhow::Result<Self> {
+        Ok(Self {
+            client: Arc::new(crate::llm::LlmClient::new()?),
+            system_prompt: "You are a read-only run advisor. Return JSON only. If there is no actionable concern, return {\"emit\":false}. Otherwise return {\"emit\":true,\"kind\":\"concern|blocker|drift\",\"body\":\"one bounded prose note\",\"concern_key\":\"stable short key\"}. Advice is prose only and must never contain commands, tool calls, or control instructions.".to_owned(),
+        })
+    }
+
+    #[must_use]
+    pub fn with_system_prompt(mut self, system_prompt: impl Into<String>) -> Self {
+        self.system_prompt = system_prompt.into();
+        self
+    }
+}
+
+#[async_trait]
+impl AdvisorEvaluator for LlmAdvisorEvaluator {
+    async fn propose(
+        &self,
+        scope: AdvisorScope,
+        model_id: &str,
+        events: &[super::run_execution_events::RunExecutionEventRow],
+    ) -> Result<Option<AdvisorModelProposal>, String> {
+        let event_context = events
+            .iter()
+            .map(|event| {
+                json!({
+                    "event_seq": event.event_seq,
+                    "event_type": event.event_type,
+                    "phase": event.phase,
+                    "lane": event.lane,
+                    "backend": event.backend,
+                    "model": event.model,
+                    "tool_name": event.tool_name,
+                    "duration_ms": event.duration_ms,
+                    "error_code": event.error_code,
+                    "fallback_reason": event.fallback_reason,
+                    "payload_present": !event.payload.0.is_null(),
+                })
+            })
+            .collect::<Vec<_>>();
+        let request = crate::llm::LlmRequest {
+            model: model_id.to_owned(),
+            messages: vec![
+                crate::llm::Message::system(self.system_prompt.clone()),
+                crate::llm::Message::user(
+                    json!({
+                        "scope": scope,
+                        "events": event_context,
+                    })
+                    .to_string(),
+                ),
+            ],
+            temperature: 0.0,
+            max_tokens: Some(400),
+            ..Default::default()
+        };
+        let started = std::time::Instant::now();
+        let response = self
+            .client
+            .chat(request)
+            .await
+            .map_err(|error| format!("advisor model call failed: {error}"))?;
+        super::model_gateway::log_from_active_response(
+            &response.model,
+            started.elapsed().as_millis() as u64,
+            &json!({
+                "prompt_tokens": response.usage.prompt_tokens,
+                "completion_tokens": response.usage.completion_tokens,
+                "total_tokens": response.usage.total_tokens,
+            }),
+            None,
+        );
+        parse_advisor_model_response(&response.content)
+    }
+}
+
+fn parse_advisor_model_response(raw: &str) -> Result<Option<AdvisorModelProposal>, String> {
+    let trimmed = raw.trim();
+    let json_text = match (trimmed.find('{'), trimmed.rfind('}')) {
+        (Some(start), Some(end)) if start <= end => &trimmed[start..=end],
+        _ if trimmed.eq_ignore_ascii_case("none") => return Ok(None),
+        _ => return Err("advisor model returned neither JSON nor none".to_owned()),
+    };
+    let value: Value = serde_json::from_str(json_text)
+        .map_err(|error| format!("advisor JSON was invalid: {error}"))?;
+    if value.get("emit").and_then(Value::as_bool) == Some(false) {
+        return Ok(None);
+    }
+    let kind = match value.get("kind").and_then(Value::as_str) {
+        Some("concern") => AdvisoryKind::Concern,
+        Some("blocker") => AdvisoryKind::Blocker,
+        Some("drift") => AdvisoryKind::Drift,
+        _ => return Err("advisor JSON kind must be concern, blocker, or drift".to_owned()),
+    };
+    let body = value
+        .get("body")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "advisor JSON body is required".to_owned())?
+        .trim()
+        .to_owned();
+    let concern_key = value
+        .get("concern_key")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "advisor JSON concern_key is required".to_owned())?
+        .trim()
+        .to_owned();
+    Ok(Some(AdvisorModelProposal {
+        kind,
+        body,
+        concern_key,
+    }))
+}
+
 /// Posts one bounded advisory note into `channel_id` for `run_id`.
 ///
 /// The advisor must already be a member of the channel (membership is granted
@@ -122,6 +312,31 @@ pub async fn post_advisor_note(
     note: &str,
     policy: AdvisorNotePolicy,
 ) -> Result<AdvisorNoteOutcome, String> {
+    post_advisor_advisory(
+        pool,
+        company_id,
+        channel_id,
+        run_id,
+        advisor_principal,
+        AdvisoryKind::Concern,
+        "legacy-note",
+        note,
+        policy,
+    )
+    .await
+}
+
+pub async fn post_advisor_advisory(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    run_id: Uuid,
+    advisor_principal: &str,
+    kind: AdvisoryKind,
+    concern_key: &str,
+    note: &str,
+    policy: AdvisorNotePolicy,
+) -> Result<AdvisorNoteOutcome, String> {
     if !advisor_principal.starts_with(ADVISOR_PRINCIPAL_PREFIX)
         || advisor_principal.len() <= ADVISOR_PRINCIPAL_PREFIX.len()
     {
@@ -139,6 +354,10 @@ pub async fn post_advisor_note(
             trimmed.len(),
             policy.max_note_bytes
         ));
+    }
+    let concern_key = concern_key.trim();
+    if concern_key.is_empty() {
+        return Err("an advisor concern key must not be empty".to_owned());
     }
 
     // The per-company switch is checked HERE, in the one function every
@@ -200,6 +419,8 @@ pub async fn post_advisor_note(
     // and ordinal travel in the reference URI.
     let attachment_refs = json!([{
         "kind": ADVISOR_NOTE_KIND,
+        "advisory_kind": kind.slug(),
+        "concern_key": concern_key,
         "ref": format!(
             "company-os://runs/{run_id}/advisor-notes/{}/{ordinal}",
             urlencoding::encode(advisor_principal)
@@ -222,6 +443,329 @@ pub async fn post_advisor_note(
         message_id: message.id,
         notes_used: u32::try_from(ordinal).unwrap_or(u32::MAX),
     })
+}
+
+/// The result of one read-only event drain and optional model observation.
+#[derive(Debug)]
+pub struct AdvisorTickOutcome {
+    pub last_seq: i64,
+    pub observed_events: u32,
+    pub decision: Option<AdvisorDecision>,
+}
+
+/// Resolve an adopted, currently evidenced model for the advisor.
+///
+/// The active-model ledger is the choice gate; current eval evidence is
+/// required before the advisor can spend provider capacity on it.
+pub async fn select_advisor_model(pool: &PgPool, company_id: Uuid) -> Result<String, String> {
+    let model = super::model_governance::resolve_runtime_model(pool, company_id)
+        .await
+        .map_err(|error| format!("advisor model lookup failed: {error}"))?
+        .ok_or_else(|| "no company active model is adopted for the advisor".to_owned())?;
+    let score = super::model_governance::latest_model_score(pool, company_id, &model)
+        .await
+        .map_err(|error| format!("advisor model evidence lookup failed: {error}"))?;
+    if !score.is_some_and(f64::is_finite) {
+        return Err(format!(
+            "active advisor model {model:?} has no current eval evidence"
+        ));
+    }
+    Ok(model)
+}
+
+async fn raised_concern_keys(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    run_id: Uuid,
+    advisor_principal: &str,
+) -> Result<Vec<String>, String> {
+    let refs: Vec<Value> = sqlx::query_scalar(
+        r#"SELECT attachment_refs FROM agent_channel_messages
+           WHERE company_id=$1 AND channel_id=$2 AND run_id=$3
+             AND sender=$4 AND attachment_refs @> $5"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(run_id)
+    .bind(advisor_principal)
+    .bind(json!([{ "kind": ADVISOR_NOTE_KIND }]))
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("advisor concern history lookup failed: {error}"))?;
+    Ok(refs
+        .iter()
+        .flat_map(Value::as_array)
+        .filter_map(|items| {
+            items.iter().find_map(|item| {
+                item.get("concern_key")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+        })
+        .collect())
+}
+
+/// Drain one bounded batch of run events and, when enabled, ask the read-only
+/// evaluator for at most one typed advisory proposal.
+pub async fn run_advisor_tick(
+    pool: &PgPool,
+    watch: &AdvisorWatch,
+    evaluator: &dyn AdvisorEvaluator,
+) -> Result<AdvisorTickOutcome, String> {
+    let run_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id=$1 AND company_id=$2)")
+            .bind(watch.run_id)
+            .bind(watch.company_id)
+            .fetch_one(pool)
+            .await
+            .map_err(|error| format!("advisor run scope lookup failed: {error}"))?;
+    if !run_exists {
+        return Err("advisor watch run is missing or belongs to another company".to_owned());
+    }
+
+    let events =
+        super::run_execution_events::list_after_seq(pool, watch.run_id, watch.after_seq, 200)
+            .await
+            .map_err(|error| format!("advisor event subscription failed: {error}"))?;
+    let last_seq = events
+        .last()
+        .map_or(watch.after_seq, |event| event.event_seq);
+    if events.is_empty() {
+        return Ok(AdvisorTickOutcome {
+            last_seq,
+            observed_events: 0,
+            decision: None,
+        });
+    }
+
+    let enabled = advisor_enabled(pool, watch.company_id)
+        .await
+        .map_err(|error| format!("advisor policy lookup failed: {error}"))?;
+    let used: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM agent_channel_messages
+           WHERE company_id=$1 AND channel_id=$2 AND sender=$3 AND run_id=$4
+             AND attachment_refs @> $5"#,
+    )
+    .bind(watch.company_id)
+    .bind(watch.channel_id)
+    .bind(&watch.advisor_principal)
+    .bind(watch.run_id)
+    .bind(json!([{ "kind": ADVISOR_NOTE_KIND }]))
+    .fetch_one(pool)
+    .await
+    .map_err(|error| format!("advisor budget lookup failed: {error}"))?;
+
+    let decision = if !enabled {
+        AdvisorDecision::Suppress(advisor_core::SuppressReason::Disabled)
+    } else {
+        let mut budget = AdvisorBudget::new(watch.policy.max_notes_per_run);
+        for _ in 0..used.clamp(0, i64::from(watch.policy.max_notes_per_run)) {
+            budget.spend();
+        }
+        if budget.is_exhausted() {
+            AdvisorDecision::Suppress(advisor_core::SuppressReason::BudgetExhausted)
+        } else {
+            let model_id = select_advisor_model(pool, watch.company_id).await?;
+            let task_id: Option<Uuid> =
+                sqlx::query_scalar("SELECT task_id FROM agent_runs WHERE id=$1 AND company_id=$2")
+                    .bind(watch.run_id)
+                    .bind(watch.company_id)
+                    .fetch_one(pool)
+                    .await
+                    .map_err(|error| format!("advisor task scope lookup failed: {error}"))?;
+            let gateway = super::model_gateway::enter_company_llm_scope(
+                pool,
+                Some(pool),
+                watch.company_id,
+                None,
+                task_id,
+                watch.run_id,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await?;
+            // The advisor is a supervised, unattended model call attached to
+            // an existing run.  It therefore cannot inherit the run's host
+            // picker or an ambient process default; bind it to the same
+            // parity-gated Company model that `select_advisor_model` just
+            // evidenced.  The binding is scoped only to this proposal call
+            // and is never written over the observed run's immutable host
+            // authority.
+            let advisor_binding =
+                super::host_model_binding::HostModelBinding::company_adopted_fallback(&model_id)
+                    .map_err(|error| format!("advisor host model binding failed: {error}"))?;
+            let proposal = super::model_gateway::with_company_llm_scope(
+                gateway,
+                super::model_gateway::with_host_model_binding(
+                    advisor_binding,
+                    evaluator.propose(
+                        AdvisorScope::new(watch.company_id, watch.run_id),
+                        &model_id,
+                        &events,
+                    ),
+                ),
+            )
+            .await?;
+            let raised = raised_concern_keys(
+                pool,
+                watch.company_id,
+                watch.channel_id,
+                watch.run_id,
+                &watch.advisor_principal,
+            )
+            .await?;
+            let context = AdvisorContext {
+                scope: AdvisorScope::new(watch.company_id, watch.run_id),
+                enabled,
+                budget,
+                raised: &raised,
+            };
+            proposal.map_or_else(
+                || {
+                    AdvisorDecision::Suppress(advisor_core::SuppressReason::Rejected(
+                        advisor_core::AdvisoryRejection::EmptyBody,
+                    ))
+                },
+                |proposal| {
+                    advisor_core::decide(
+                        &context,
+                        watch.company_id,
+                        watch.run_id,
+                        AdvisoryProposal {
+                            kind: proposal.kind,
+                            body: &proposal.body,
+                            concern_key: &proposal.concern_key,
+                        },
+                    )
+                },
+            )
+        }
+    };
+
+    if let AdvisorDecision::Emit(note) = &decision {
+        post_advisor_advisory(
+            pool,
+            watch.company_id,
+            watch.channel_id,
+            watch.run_id,
+            &watch.advisor_principal,
+            note.kind(),
+            note.concern_key(),
+            note.body(),
+            watch.policy,
+        )
+        .await?;
+    }
+
+    Ok(AdvisorTickOutcome {
+        last_seq,
+        observed_events: u32::try_from(events.len()).unwrap_or(u32::MAX),
+        decision: Some(decision),
+    })
+}
+
+const ADVISOR_ERROR_KIND: &str = "run_advisor_error";
+
+/// Best-effort durable error receipt. It is deliberately separate from note
+/// budget accounting: an advisor failure must remain visible even when notes
+/// are exhausted, while the run itself continues unaffected.
+pub async fn post_advisor_error_receipt(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    run_id: Uuid,
+    advisor_principal: &str,
+    error: &str,
+) -> Result<Uuid, String> {
+    let bounded = error.chars().take(512).collect::<String>();
+    let idempotency_key = format!(
+        "advisor-error-{run_id}-{:x}",
+        sha2::Sha256::digest(bounded.as_bytes())
+    );
+    let scope = EnvelopeScope {
+        task_id: None,
+        run_id: Some(run_id),
+        attempt: None,
+        bead_id: None,
+    };
+    let (message, _) = send_message(
+        pool,
+        company_id,
+        channel_id,
+        advisor_principal,
+        &idempotency_key,
+        &format!("run advisor error: {bounded}"),
+        json!([{ "kind": ADVISOR_ERROR_KIND, "ref": format!("company-os://runs/{run_id}/advisor-errors") }]),
+        &scope,
+    )
+    .await
+    .map_err(|error| format!("advisor error receipt refused by the channel: {error}"))?;
+    Ok(message.id)
+}
+
+/// Start one supervised, fire-and-forget watcher. A model/provider failure is
+/// recorded as an advisor error receipt and never returned to the run owner.
+pub fn start_advisor_watch(
+    pool: PgPool,
+    watch: AdvisorWatch,
+    evaluator: Arc<dyn AdvisorEvaluator>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if std::env::var("HSM_RUN_ADVISOR_WORKER")
+        .map(|value| value.trim() == "0")
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    const NAME: &str = "run-advisor";
+    let cursor = Arc::new(std::sync::Mutex::new(watch.after_seq));
+    let interval = watch.poll_interval.max(Duration::from_secs(1));
+    Some(super::worker_supervisor::spawn_supervised_loop(
+        NAME,
+        move || {
+            let pool = pool.clone();
+            let watch = watch.clone();
+            let evaluator = Arc::clone(&evaluator);
+            let cursor = Arc::clone(&cursor);
+            async move {
+                loop {
+                    let after_seq = cursor.lock().map(|value| *value).unwrap_or(watch.after_seq);
+                    let mut current = watch.clone();
+                    current.after_seq = after_seq;
+                    match run_advisor_tick(&pool, &current, evaluator.as_ref()).await {
+                        Ok(outcome) => {
+                            if let Ok(mut value) = cursor.lock() {
+                                *value = outcome.last_seq;
+                            }
+                            super::worker_supervisor::heartbeat(NAME);
+                        }
+                        Err(error) => {
+                            super::worker_supervisor::tick_failed(NAME, "run_advisor_tick_failed");
+                            if let Err(receipt_error) = post_advisor_error_receipt(
+                                &pool,
+                                current.company_id,
+                                current.channel_id,
+                                current.run_id,
+                                &current.advisor_principal,
+                                &error,
+                            )
+                            .await
+                            {
+                                tracing::warn!(
+                                    target: "hsm_run_advisor",
+                                    "advisor error receipt failed: {receipt_error}"
+                                );
+                            }
+                        }
+                    }
+                    tokio::time::sleep(interval).await;
+                }
+            }
+        },
+    ))
 }
 
 #[cfg(test)]

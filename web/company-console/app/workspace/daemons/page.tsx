@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Activity, CheckCircle2, FileText, GitBranch, Play, ShieldCheck } from "lucide-react";
 import { Button } from "@/app/components/ui/button";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
+import { isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 
 const DAEMON_FIELDS = [
   { label: "id", value: "company-os-docs-drift" },
@@ -49,14 +50,14 @@ export default function WorkspaceDaemonsPage() {
     kind: "idle" | "running" | "success" | "error";
     title: string;
     detail: string;
-    result?: unknown;
+    result?: JsonValue;
   }>({
     kind: "idle",
     title: "Ready",
     detail: "Install the sample daemon, wake it into work, or trigger the sample workflow.",
   });
 
-  async function postWorkPackage(path: string, body: Record<string, unknown>, title: string) {
+  async function postWorkPackage(path: string, body: JsonObject, title: string) {
     if (!companyId) {
       setActionState({
         kind: "error",
@@ -72,12 +73,13 @@ export default function WorkspaceDaemonsPage() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       });
-      const data = await res.json().catch(() => ({}));
+      const raw = await res.json().catch(() => ({}));
+      const data = isRecordValue(raw) ? raw : {};
       if (!res.ok) {
-        const message = typeof data?.error === "string" ? data.error : `Request failed with HTTP ${res.status}`;
+        const message = isStringValue(data.error) ? data.error : `Request failed with HTTP ${res.status}`;
         throw new Error(message);
       }
-      const persisted = data?.persisted && typeof data.persisted === "object" ? data.persisted : data;
+      const persisted = isRecordValue(data.persisted) ? data.persisted : data;
       setActionState({
         kind: "success",
         title,

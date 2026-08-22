@@ -23,7 +23,7 @@ export function openCodeEscalationEnabled(): boolean {
 const MAX_OPENCODE_OUTPUT_CHARS = 16_000;
 const MAX_OPENCODE_STDERR_CHARS = 8_000;
 
-function appendCapped(current: string, chunk: unknown, maxChars: number): string {
+function appendCapped(current: string, chunk: string | Uint8Array, maxChars: number): string {
   if (current.length >= maxChars) return current;
   return (current + String(chunk)).slice(0, maxChars);
 }

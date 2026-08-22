@@ -28,10 +28,10 @@ Power Mode alone does not change your LLM provider; set `HSM_AGENT_CHAT_PROVIDER
 
 | Profile | Resolved lane (typical) | Mechanics |
 |---------|-------------------------|-----------|
-| **Auto** | `canonical_harness` / `rlm_repl` / `native_hermes` | Infra-aware; see `resolveAutoExecutionLane` in console code. |
-| Standard | `native_hermes` | `execute-worker` ReAct loop. |
+| **Auto** | `canonical_harness` / `rlm_repl` / `hsm_native_worker` | Infra-aware; see `resolveAutoExecutionLane` in console code. |
+| Standard | `hsm_native_worker` | `execute-worker` ReAct loop. |
 | Deep code | `rlm_repl` | RLM REPL — needs `HSM_EXECUTOR_URL`. |
-| Review loop | `native_hermes` + Ralph | Native worker + reviewer cycles (`ralph_iterations`). |
+| Review loop | `hsm_native_worker` + Ralph | Native worker + reviewer cycles (`ralph_iterations`). |
 | Harness lane | `canonical_harness` | Prefer company harness `/run`. |
 | Frontier | trace router | Power + trace router; defers to router heuristics. |
 

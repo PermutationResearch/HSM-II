@@ -255,12 +255,12 @@ fn detect_novel_cluster(confidence: f64, learned: bool, features: &Value) -> boo
 
 pub fn backend_from_router_decision(dec: &TraceRouterDecision) -> &'static str {
     if dec.escalate_to_frontier {
-        return "native_hermes";
+        return super::adapter_protocol::HSM_NATIVE_WORKER_ID;
     }
     match dec.decision.as_str() {
-        "thin_local" => "native_hermes",
+        "thin_local" => super::adapter_protocol::HSM_NATIVE_WORKER_ID,
         "substantive_rlm" => "rlm_repl",
-        _ => "native_hermes",
+        _ => super::adapter_protocol::HSM_NATIVE_WORKER_ID,
     }
 }
 
@@ -994,7 +994,7 @@ async fn activate_trace_router(
             Json(json!({ "error": "policy must be a JSON object" })),
         ));
     }
-    let actor = body.activated_by.as_deref().unwrap_or("trace_router_train");
+    let activated_by = body.activated_by.as_deref().unwrap_or("trace_router_train");
     let mut tx = pool.begin().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1008,7 +1008,7 @@ async fn activate_trace_router(
         super::work_package_governance::SCOPE_TRACE_PROMOTION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -1020,7 +1020,7 @@ async fn activate_trace_router(
         company_id,
         &body.policy,
         body.title.as_deref().unwrap_or("Trace router activation"),
-        actor,
+        activated_by,
         &body.evidence.clone().unwrap_or(json!({})),
         None,
     )
@@ -1031,6 +1031,17 @@ async fn activate_trace_router(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "trace_router_activated",
+        "trace_router_version",
+        &id.to_string(),
+        json!({ "activated_by": activated_by, "is_active": true }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1091,7 +1102,7 @@ async fn create_trace_router_delta(
         super::work_package_governance::SCOPE_TRACE_PROMOTION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -1123,6 +1134,17 @@ async fn create_trace_router_delta(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "trace_router_delta_created",
+        "trace_router_delta",
+        &id.to_string(),
+        json!({ "status": status, "source": body.source }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1183,7 +1205,7 @@ async fn activate_trace_router_delta_route(
         super::work_package_governance::SCOPE_TRACE_PROMOTION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -1193,6 +1215,17 @@ async fn activate_trace_router_delta_route(
     let id = activate_trace_router_delta_tx(&mut tx, company_id, delta_id, "operator")
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "trace_router_delta_activated",
+        "trace_router_version",
+        &id.to_string(),
+        json!({ "source_delta_id": delta_id, "is_active": true }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1271,7 +1304,7 @@ async fn post_export_traces(
         super::work_package_governance::SCOPE_TRACE_PROMOTION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -1281,6 +1314,17 @@ async fn post_export_traces(
     record_trace_export_tx(&mut tx, company_id, &path, count, days)
         .await
         .map_err(err500)?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "trace_router_exported",
+        "trace_router_export",
+        &path.to_string_lossy(),
+        json!({ "row_count": count, "window_days": days }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(err500)?;
     Ok(Json(json!({
         "ok": true,

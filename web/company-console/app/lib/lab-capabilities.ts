@@ -120,12 +120,14 @@ export const LAB_CAPABILITY_LANES: LabCapabilityLane[] = [
   },
 ];
 
+// SAFETY: LAB_CAPABILITY_LANES contains one entry for every PowerFeatureKey before this index is consumed.
 export const LAB_CAPABILITY_BY_FEATURE: Record<PowerFeatureKey, LabCapabilityLane> =
   LAB_CAPABILITY_LANES.reduce(
     (acc, lane) => {
       acc[lane.feature] = lane;
       return acc;
     },
+    // SAFETY: every PowerFeatureKey is represented by a lane, so this accumulator is complete after reduce.
     {} as Record<PowerFeatureKey, LabCapabilityLane>,
   );
 

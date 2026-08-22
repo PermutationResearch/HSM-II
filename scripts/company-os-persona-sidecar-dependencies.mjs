@@ -226,6 +226,8 @@ function asupersyncStatus() {
   const dependencyDeclared = /asupersync\s*=\s*\{[^}]*optional\s*=\s*true/.test(cargoToml);
   const featureDeclared = /asupersync-runtime\s*=\s*\[[^\]]*"dep:asupersync"/.test(cargoToml);
   const compileVerified = compileProof?.schema === "company_os.asupersync_runtime_compile_check.v1" && compileProof?.ok === true;
+  const featureCompiled = process.env.CARGO_FEATURE_ASUPERSYNC_RUNTIME === "1";
+  const candidateRequested = process.env.HSM_ASUPERSYNC_RUNTIME === "1";
   return {
     source: "asupersync",
     mode: "default_owned_region_with_optional_upstream_crate",
@@ -233,15 +235,17 @@ function asupersyncStatus() {
     dependency_declared: dependencyDeclared,
     linked: dependencyDeclared,
     feature_declared: featureDeclared,
-    feature_enabled_in_current_process: process.env.CARGO_FEATURE_ASUPERSYNC_RUNTIME === "1",
+    feature_enabled_in_current_process: featureCompiled,
     feature: "asupersync-runtime",
     nightly_toolchain_required: true,
-    try_trait_v2_available_via: compileVerified ? compileProof.try_trait_v2_available_via : "nightly Rust toolchain",
-    try_trait_v2_feature_gate_note: "upstream asupersync 0.3.x still requires nightly try_trait_v2 feature gates for direct crate promotion",
+    rust_toolchain: compileVerified ? compileProof.rust_toolchain : "nightly-2026-07-28",
+    candidate_requested: candidateRequested,
+    candidate_active: featureCompiled && candidateRequested,
+    promotion_gate_note: "Feature compilation and candidate activation are not default-runtime promotion; held-out regression-free improvement and independent review remain mandatory.",
     compile_proof: compileProof,
-    default_executor: process.env.CARGO_FEATURE_ASUPERSYNC_RUNTIME === "1" ? "asupersync" : "company_os_owned_regions",
+    default_executor: "company_os_owned_regions",
     stable_owned_region_default: true,
-    upstream_promoted_to_default_executor: process.env.CARGO_FEATURE_ASUPERSYNC_RUNTIME === "1",
+    upstream_promoted_to_default_executor: false,
     cancellation_replay_tests: [
       "owned_region_replay_is_deterministic",
       "cancellation_refuses_new_steps_and_reports_lossless_state",

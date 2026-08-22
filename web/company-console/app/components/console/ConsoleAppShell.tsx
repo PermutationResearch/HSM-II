@@ -14,9 +14,9 @@ import {
 import {
   ClipboardCheck,
   ChevronDown,
-  Command as CommandIcon,
   FolderKanban,
   GitBranch,
+  Hexagon,
   MessagesSquare,
   Settings,
   Sparkles,
@@ -26,9 +26,11 @@ import {
   PanelLeftOpen,
   PanelRight,
   PanelRightClose,
+  Search,
   Zap,
   type LucideIcon,
 } from "lucide-react";
+import { readKnownValue } from "@/app/lib/known-value";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -38,15 +40,13 @@ import {
   BreadcrumbSeparator,
 } from "@/app/components/ui/breadcrumb";
 import { Button } from "@/app/components/ui/button";
-import { Separator } from "@/app/components/ui/separator";
 import { OPERATOR_ETHOS } from "@/app/lib/operator-ethos-copy";
 import { cn } from "@/app/lib/utils";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { CompanySearchCommand } from "@/app/components/console/CompanySearchCommand";
 import { WorkspaceRightRail } from "@/app/components/console/WorkspaceRightRail";
 import { WorkspaceProjectsNav } from "@/app/components/console/WorkspaceProjectsNav";
-import { ExecutionProfileControl } from "@/app/components/console/ExecutionProfileControl";
-import { PowerModeBanner, PowerModeControl } from "@/app/components/console/PowerModeControl";
+import { RuntimeControl } from "@/app/components/console/RuntimeControl";
 import { usePowerMode } from "@/app/context/PowerModeContext";
 import { POWER_MODE_NAV } from "@/app/lib/power-mode";
 import { workspaceNavActive } from "@/app/lib/workspace-nav";
@@ -145,18 +145,19 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
       { href: "/workspace/browser-lab", label: "Browser agent", title: "Browser-local agent workspace, checkpoints, and receipts" },
       { href: "/workspace/dead-star", label: "Dead Star", title: "Preserved contributors and royalty ledger" },
       { href: "/workspace/architecture", label: "Blueprint", title: "Advanced architecture and configuration" },
+      { href: "/workspace/~architecture", label: "Architecture map", title: "Isometric map of the Company OS spine, measured from the tree" },
       { href: "/workspace/settings", label: "Settings", title: "Console preferences" },
     ],
   },
 ];
 
-const POWER_NAV_ICONS: Record<string, LucideIcon> = {
+const POWER_NAV_ICONS = {
   "/workspace/snapshots": Camera,
   "/workspace/promotion": TrendingUp,
   "/workspace/gepa": Sparkles,
   "/workspace/dynamic-plans": GitBranch,
   "/workspace/settings": Settings,
-};
+} satisfies Record<string, LucideIcon>;
 
 /** Sibling views of one primary destination, shown as a tab strip under the header. */
 type FamilyTab = { href: string; label: string };
@@ -221,7 +222,7 @@ const NO_COMPANY_SELECT_VALUE = "__none__";
 const RIGHT_RAIL_MIN = 320;
 const RIGHT_RAIL_MAX = 720;
 
-const AGENT_TAB_LABELS: Record<string, string> = {
+const AGENT_TAB_LABELS = {
   workspace: "Workspace",
   memory: "Memory",
   instructions: "Skills",
@@ -229,7 +230,7 @@ const AGENT_TAB_LABELS: Record<string, string> = {
   chat: "Chat",
   configuration: "Overview",
   runs: "Runs",
-};
+} satisfies Record<string, string>;
 
 function humanizePackName(name: string): string {
   return name
@@ -244,6 +245,15 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   const root: Crumb = { label: "Workspace", href: "/workspace/dashboard" };
   if (pathname.startsWith("/workspace/start")) return [root, { label: "Start", href: null }];
   if (pathname.startsWith("/workspace/dashboard")) return [root, { label: "Dashboard", href: null }];
+  if (/^\/workspace\/companies\/[^/]+\/runs\/[^/]+(?:\/|$)/.test(pathname)) {
+    return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Run receipt", href: null }];
+  }
+  if (/^\/workspace\/companies\/[^/]+\/agents\/[^/]+(?:\/|$)/.test(pathname)) {
+    return [root, { label: "Agents", href: "/workspace/agents" }, { label: "Agent", href: null }];
+  }
+  if (/^\/workspace\/companies\/[^/]+\/workflows\/[^/]+(?:\/|$)/.test(pathname)) {
+    return [root, { label: "Daemon flows", href: "/workspace/workflows" }, { label: "Workflow", href: null }];
+  }
   if (/^\/workspace\/agents\/[0-9a-fA-F-]{36}\/?$/.test(pathname)) {
     return [
       root,
@@ -327,7 +337,7 @@ function AgentTabLabelSync({ setTabLabel }: { setTabLabel: Dispatch<SetStateActi
   const searchParams = useSearchParams();
   useEffect(() => {
     const tab = searchParams.get("tab") ?? "workspace";
-    setTabLabel(AGENT_TAB_LABELS[tab] ?? AGENT_TAB_LABELS.workspace);
+    setTabLabel(readKnownValue(AGENT_TAB_LABELS, tab) ?? AGENT_TAB_LABELS.workspace);
   }, [searchParams, setTabLabel]);
   return null;
 }
@@ -340,7 +350,8 @@ function AgentDetailBreadcrumbs() {
 
   const crumbs = useMemo((): Crumb[] => {
     const root: Crumb = { label: "Workspace", href: "/workspace/dashboard" };
-    const agentMatch = pathname.match(/^\/workspace\/agents\/([0-9a-fA-F-]{36})\/?$/i);
+    const agentMatch = pathname.match(/^\/workspace\/companies\/[^/]+\/agents\/([0-9a-fA-F-]{36})\/?$/i)
+      ?? pathname.match(/^\/workspace\/agents\/([0-9a-fA-F-]{36})\/?$/i);
     if (!agentMatch) {
       return breadcrumbsForPath(pathname);
     }
@@ -373,13 +384,11 @@ function AgentDetailBreadcrumbs() {
 export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const {
-    apiBase,
     companyId,
     setCompanyId,
     companies,
     companiesLoading,
     healthLabel,
-    healthDetail,
     healthRecoveryCommand,
     propertiesSelection,
   } = useWorkspace();
@@ -391,7 +400,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
       POWER_MODE_NAV.filter((item) => isFeatureVisible(item.feature)).map((item) => ({
         href: item.href,
         label: item.label,
-        icon: POWER_NAV_ICONS[item.href] ?? Zap,
+        icon: readKnownValue(POWER_NAV_ICONS, item.href) ?? Zap,
         title: item.title,
       })),
     [isFeatureVisible],
@@ -411,10 +420,9 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
   const [rightRailResizing, setRightRailResizing] = useState(false);
   const [moreNavOpen, setMoreNavOpen] = useState(false);
   const rightRailResizingRef = useRef(false);
-  const onDashboard = pathname === "/workspace/dashboard";
-  const showWorkspaceGuides = mounted && !onDashboard;
-  const canToggleRightRail = mounted && (!onDashboard || Boolean(propertiesSelection));
-  const showRightRail = propsOpen && (!onDashboard || Boolean(propertiesSelection));
+  const hasRailContext = Boolean(propertiesSelection);
+  const canToggleRightRail = mounted && hasRailContext;
+  const showRightRail = propsOpen && hasRailContext;
 
   useEffect(() => {
     try {
@@ -492,10 +500,6 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
     if (propertiesSelection) setPropsOpen(true);
   }, [propertiesSelection]);
 
-  useEffect(() => {
-    if (onDashboard && !propertiesSelection) setPropsOpen(false);
-  }, [onDashboard, propertiesSelection]);
-
   const defaultCrumbs = breadcrumbsForPath(pathname ?? "");
   const onAgentDetail = /^\/workspace\/agents\/[0-9a-fA-F-]{36}\/?$/i.test(pathname ?? "");
 
@@ -508,24 +512,42 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div
-      className="flex h-[100dvh] max-h-[100dvh] min-h-0 w-full flex-row overflow-hidden bg-background text-foreground"
+      className="cf-os-shell flex h-[100dvh] max-h-[100dvh] min-h-0 w-full flex-row overflow-hidden bg-background text-foreground"
+      data-cf-os-shell=""
       suppressHydrationWarning
     >
       {sidebarOpen ? (
-        <aside className="fixed inset-y-0 left-0 z-40 flex h-[100dvh] min-h-0 w-[min(20rem,calc(100vw-3rem))] shrink-0 flex-col overflow-hidden border-r border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] shadow-2xl md:relative md:inset-auto md:z-auto md:h-full md:w-[14.5rem] md:shadow-none">
-          <div className="shrink-0 border-b border-[color:var(--apple-sidebar-border)] px-3 py-3">
-            <div className="flex items-start gap-1">
+        <aside
+          className="fixed inset-y-0 left-0 z-40 flex h-[100dvh] min-h-0 w-[min(20rem,calc(100vw-3rem))] shrink-0 flex-col overflow-hidden border-r border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] shadow-2xl md:relative md:inset-auto md:z-auto md:h-full md:w-[16.25rem] md:shadow-none"
+          data-cf-os-sidebar=""
+        >
+          <div className="flex h-14 shrink-0 items-center border-b border-[color:var(--apple-sidebar-border)] px-3">
+            <div className="flex min-w-0 flex-1 items-center gap-1">
               <Link
                 href="/workspace/dashboard"
-                className="min-w-0 flex-1 outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25"
+                className="flex min-w-0 flex-1 items-center gap-2 outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25"
               >
-                <span className="pc-sidebar-brand">{OPERATOR_ETHOS.sidebarBrand}</span>
-                <span className="pc-sidebar-eyebrow">{OPERATOR_ETHOS.sidebarEyebrow}</span>
+                <Hexagon className="size-5 shrink-0 text-primary" strokeWidth={2} aria-hidden />
+                <span className="min-w-0">
+                  <span className="pc-sidebar-brand block truncate">HSM Company OS</span>
+                  <span className="pc-sidebar-eyebrow">{OPERATOR_ETHOS.sidebarEyebrow}</span>
+                </span>
               </Link>
               <Button
                 type="button"
                 variant="ghost"
-                size="icon-sm"
+                size="icon-xs"
+                className="shrink-0 border border-transparent text-[color:var(--apple-tertiary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)]"
+                title="Search workspace (⌘K)"
+                aria-label="Search workspace"
+                onClick={() => setCmdOpen(true)}
+              >
+                <Search className="size-3.5" strokeWidth={1.5} aria-hidden />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
                 className="shrink-0 border border-transparent text-[color:var(--apple-tertiary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)]"
                 title="Collapse workspace navigation"
                 onClick={() => setSidebarOpen(false)}
@@ -545,7 +567,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                   title={title}
                   className={cn("nd-ws-nav-link", active ? "nd-ws-nav-link--active" : "nd-ws-nav-link--idle")}
                 >
-                  <Icon className={cn("size-4 shrink-0", active ? "opacity-100" : "opacity-60")} strokeWidth={1.5} aria-hidden />
+                  <Icon className={cn("nd-ws-nav-icon size-4 shrink-0", active ? "opacity-100" : "opacity-60")} strokeWidth={1.5} aria-hidden />
                   {label}
                 </Link>
               );
@@ -553,7 +575,10 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             {WORKSPACE_NAV_MORE.length > 0 || hydratedPowerNav.length > 0 ? (
             <details
               className="mt-0.5 rounded-xl overflow-hidden"
-              onToggle={(e) => setMoreNavOpen((e.target as HTMLDetailsElement).open)}
+              onToggle={(e) => {
+                const details = e.currentTarget;
+                setMoreNavOpen(details instanceof HTMLDetailsElement && details.open);
+              }}
             >
               <summary
                 aria-controls="workspace-tools-nav"
@@ -628,42 +653,42 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             <div className="mt-1 border-t border-[color:var(--apple-sidebar-border)] pt-2">
               <WorkspaceProjectsNav />
             </div>
-            <Separator className="my-2 bg-[color:var(--apple-sidebar-border)]" />
-            {/* `/` now redirects here, so the escape hatch points at the
-                classic console's own path instead of looping. */}
-            <Link
-              href="/classic"
-              className="mt-0.5 rounded-lg px-2.5 py-2 font-sans text-[12.5px] text-[color:var(--apple-tertiary-label)] transition-colors duration-[130ms] hover:bg-[color:var(--apple-fill-hover)] hover:text-[color:var(--apple-secondary-label)]"
-            >
-              Classic console
-            </Link>
           </nav>
           <div
-            className="shrink-0 border-t border-[color:var(--apple-sidebar-border)] px-3 py-2.5"
+            className="shrink-0 border-t border-[color:var(--apple-sidebar-border)] p-2"
             title={OPERATOR_ETHOS.stackSectionHint}
           >
-            <p className="text-[11px] font-medium text-[color:var(--apple-tertiary-label)]">System health</p>
-            <p className="mt-0.5 break-all font-mono text-[9.5px] text-[color:var(--apple-secondary-label)]">{apiBase || "same origin /api/*"}</p>
-            {mounted && healthLabel ? (
-              <div className="mt-1 space-y-1">
-                <span className="block text-[11px] text-[color:var(--nd-warning)]" title={healthDetail ?? healthLabel}>
-                  {healthLabel}
-                </span>
-                {healthRecoveryCommand ? (
-                  <code
-                    className="block whitespace-pre-wrap break-words rounded-md border border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-fill-secondary)] px-1.5 py-1 font-mono text-[9.5px] leading-snug text-[color:var(--apple-secondary-label)]"
-                    title="Recovery command"
-                  >
-                    {healthRecoveryCommand}
-                  </code>
-                ) : null}
-              </div>
+            <Link
+              href="/workspace/runtime"
+              className="flex items-center gap-2 rounded-lg px-2 py-1.5 font-sans text-[12px] text-[color:var(--apple-secondary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)]"
+              title={healthLabel ?? "System health"}
+            >
+              <span className={`size-1.5 rounded-full ${mounted && healthLabel ? "bg-amber-500" : "bg-emerald-500"}`} aria-hidden />
+              <span>System</span>
+            </Link>
+            <Link
+              href="/classic"
+              className="flex items-center gap-2 rounded-lg px-2 py-1.5 font-sans text-[12px] text-[color:var(--apple-tertiary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)]"
+            >
+              <span className="size-1.5 rounded-full bg-[color:var(--apple-separator)]" aria-hidden />
+              <span>Legacy console</span>
+            </Link>
+            {healthRecoveryCommand ? (
+              <details className="group mt-1 border-t border-[color:var(--apple-sidebar-border)] pt-1">
+                <summary className="cursor-pointer list-none rounded-md px-2 py-1 font-sans text-[10px] text-[color:var(--apple-tertiary-label)] hover:bg-[color:var(--apple-fill-secondary)] [&::-webkit-details-marker]:hidden">
+                  Recovery command
+                </summary>
+                <code className="mt-1 block break-words px-2 pb-1 font-mono text-[9px] leading-snug text-[color:var(--apple-secondary-label)]">
+                  {healthRecoveryCommand}
+                </code>
+              </details>
             ) : null}
           </div>
         </aside>
       ) : (
         <aside
-          className="flex h-full min-h-0 w-12 shrink-0 flex-col items-center overflow-hidden border-r border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] py-2"
+          className="flex h-full min-h-0 w-14 shrink-0 flex-col items-center overflow-hidden border-r border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] py-2"
+          data-cf-os-sidebar=""
           aria-label="Workspace navigation collapsed"
         >
           <Button
@@ -691,7 +716,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                   active ? "nd-ws-nav-link--active" : "nd-ws-nav-link--idle",
                 )}
               >
-                <Icon className={cn("size-5 shrink-0", active ? "opacity-100" : "opacity-60")} strokeWidth={1.5} aria-hidden />
+                <Icon className={cn("nd-ws-nav-icon size-5 shrink-0", active ? "opacity-100" : "opacity-60")} strokeWidth={1.5} aria-hidden />
                 <span className="sr-only">{label}</span>
               </Link>
             );
@@ -700,7 +725,10 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="flex h-12 min-w-0 shrink-0 items-center gap-1.5 overflow-hidden border-b border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] px-2 sm:gap-2.5 sm:px-4">
+        <header
+          className="flex h-14 min-w-0 shrink-0 items-center gap-1.5 overflow-hidden border-b border-[color:var(--apple-sidebar-border)] bg-background px-2 sm:gap-2.5 sm:px-4"
+          data-cf-os-topbar=""
+        >
           {!sidebarOpen ? (
             <Button
               type="button"
@@ -722,8 +750,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             </Breadcrumb>
           )}
 
-          <PowerModeControl />
-          <ExecutionProfileControl />
+          <RuntimeControl />
 
           <div className="flex min-w-0 max-w-[11rem] flex-1 items-center gap-2 sm:w-[min(100%,200px)] sm:flex-none">
             <label htmlFor="workspace-company-select" className="sr-only">
@@ -750,17 +777,6 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
               ))}
             </select>
           </div>
-
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="hidden h-8 rounded-lg border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-3)] px-3 font-sans text-[12px] font-medium text-[color:var(--apple-secondary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)] sm:inline-flex"
-            onClick={() => setCmdOpen(true)}
-          >
-            <CommandIcon className="size-3.5 opacity-70" strokeWidth={1.5} aria-hidden />
-            <span className="ml-1">⌘K</span>
-          </Button>
 
             {canToggleRightRail ? (
               <Button
@@ -809,38 +825,11 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
 
         <FamilyTabStrip pathname={pathname} />
 
-        <PowerModeBanner />
-
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          <main className="pc-workspace-canvas nd-ws-main min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 md:p-6 md:pl-8 md:pr-8">
-          {showWorkspaceGuides ? (
-            <>
-              <section className="pc-orientation-strip" aria-label="Workspace operating loop">
-                <p className="pc-orientation-step">
-                  <span aria-hidden>1</span>
-                  Start with the smallest clear next step
-                </p>
-                <p className="pc-orientation-step">
-                  <span aria-hidden>2</span>
-                  Document the proof
-                </p>
-                <p className="pc-orientation-step">
-                  <span aria-hidden>3</span>
-                  Ask for approval before mutation
-                </p>
-              </section>
-              {/*
-                The always-on 13-link hub grid used to render here. It restated
-                the four-step loop as a flat menu on every page: "All tasks",
-                "Approvals" and "Your tasks" appeared twice on the same screen,
-                ~100px apart, once in the contextual family strip above and again
-                in the grid. Every link it carried is in
-                WORKSPACE_SURFACE_DIRECTORY and reachable from Operate, which is
-                what CONSOLE_IA_LOOP.md means by "new surfaces go into the
-                directory, not into the primary nav".
-              */}
-            </>
-          ) : null}
+          <main
+            className="pc-workspace-canvas nd-ws-main min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 md:p-6 md:pl-8 md:pr-8"
+            data-cf-os-canvas=""
+          >
           {children}
         </main>
 
@@ -862,6 +851,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                 }}
               />
               <aside
+                data-cf-os-right-rail=""
                 className={
                   mounted
                     ? "hidden h-full min-h-0 shrink-0 flex-col overflow-hidden border-l border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] lg:flex"

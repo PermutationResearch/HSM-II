@@ -17,6 +17,10 @@ import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+// Isolated proof runtimes may bind a tenant workspace outside this checkout.
+// Keep Beads/git commands rooted at the repository while making the expected
+// Company OS workspace explicit and tenant-scoped.
+const workspaceRoot = resolve(process.env.HSM_COMPANY_OS_WORKSPACE_ROOT || root)
 const bindingPath = resolve(process.env.HSM_BR_BV_BINDING_FILE || resolve(root, '.env.br-bv.local'))
 const base = (process.env.HSM_CONSOLE_URL || 'http://127.0.0.1:3847').replace(/\/$/, '')
 const brBase = ['--no-auto-flush', '--no-auto-import']
@@ -95,6 +99,7 @@ export async function readStableBeadsEpoch({
   readReadyIssues,
   readPriorities,
   readGates,
+  projectionScopeLabel = null,
   maxAttempts = 3,
 }) {
   for (const reader of [readFullSnapshot, readReadyIssues, readPriorities, readGates]) {
@@ -103,17 +108,30 @@ export async function readStableBeadsEpoch({
   if (!Number.isSafeInteger(maxAttempts) || maxAttempts <= 0) {
     throw new Error('stable Beads epoch maxAttempts must be a positive integer')
   }
+  if (projectionScopeLabel !== null && (
+    typeof projectionScopeLabel !== 'string'
+    || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(projectionScopeLabel)
+  )) {
+    throw new Error('projectionScopeLabel must be a bounded exact Beads label')
+  }
 
   const observe = async () => {
-    const issues = rows(await readFullSnapshot())
+    const allIssues = rows(await readFullSnapshot())
+    const issues = projectionScopeLabel === null
+      ? allIssues
+      : allIssues.filter((issue) => Array.isArray(issue?.labels) && issue.labels.includes(projectionScopeLabel))
+    const scopedIssueIds = new Set(issues.map((issue) => issue.id))
     const readyIssues = rows(await readReadyIssues())
+      .filter((issue) => projectionScopeLabel === null || scopedIssueIds.has(issue.id))
     // `bv --robot-priority` performs parallel floating-point graph analytics.
     // Its semantically identical runs can differ in the eighth decimal place,
     // and embeds a fresh `computed_at` timestamp in every recommendation.
     // Neither may make a stable Beads epoch impossible. Preserve five
     // decimal places for projection evidence while still detecting material
     // score, confidence, weight, ordering, and structural changes.
-    const priorities = rows(await readPriorities()).map(normalizeBeadsPriorityAnalytics)
+    const priorities = rows(await readPriorities())
+      .filter((entry) => projectionScopeLabel === null || scopedIssueIds.has(entry.issue_id))
+      .map(normalizeBeadsPriorityAnalytics)
     const gatesByIssue = {}
     for (const issue of sortCanonicalRows(issues)) {
       if (!issue?.id) throw new Error('canonical Beads issue is missing id')
@@ -197,6 +215,11 @@ async function request(path, { method = 'GET', body, evidence = false } = {}) {
   const headers = { accept: 'application/json' }
   if (body !== undefined) headers['content-type'] = 'application/json'
   if (principalToken) headers['x-hsm-principal-token'] = principalToken
+  // Principal-token authentication is company-bound.  Mutating projection
+  // routes require the explicit company binding alongside the bearer so a
+  // stale token cannot be replayed against another tenant.  The read-only
+  // paths remain valid without this header when no company has been selected.
+  if (companyId) headers['x-hsm-principal-company-id'] = companyId
   if (transportBearer) headers.authorization = `Bearer ${transportBearer}`
   if (evidence) headers['x-hsm-beads-outbox-executor'] = executorToken
   const response = await fetch(`${base}${path}`, {
@@ -279,12 +302,35 @@ export function projectionCapabilityRefs(issue) {
   ]
 }
 
-function taskState(issue, readyIds, currentState) {
+export function canonicalGateSummary(gates) {
+  const rows = Array.isArray(gates) ? gates : []
+  const passed = rows.filter((gate) => gate?.passed === true).length
+  const failed = rows.filter((gate) => gate?.passed === false).length
+  return {
+    status: failed > 0 ? 'failing' : rows.length > 0 ? 'passing' : 'not_recorded',
+    // Claim eligibility consumes these two canonical fields. An issue with no
+    // required gates is vacuously eligible; any recorded failing gate blocks.
+    all_required_passed: failed === 0,
+    critical: failed,
+    passed,
+    failed,
+    total: rows.length,
+  }
+}
+
+function taskState(issue, readyIds, currentState, linkedTaskCount) {
   // These rows are advisory selector projections, not execution receipts.
   // Retire a projection when its authoritative Bead closes; only the governed
   // run -> completion -> external-close saga may mark a Company OS task done.
   if (issue?.status === 'closed' || issue?.status === 'tombstone') {
     return ['done', 'closed'].includes(currentState) ? currentState : 'cancelled'
+  }
+  // A single linked projection remains runnable after the governed claim
+  // moves its Bead from ready/open to in_progress. Execution admission still
+  // requires the exact applied outbox claim; this only prevents the projection
+  // watcher from racing that handoff by rewriting the task to blocked.
+  if (issue?.status === 'in_progress' && linkedTaskCount === 1) {
+    return ['in_progress', 'close_pending'].includes(currentState) ? currentState : 'open'
   }
   return readyIds.has(issue.id) ? 'open' : 'blocked'
 }
@@ -311,6 +357,14 @@ export function planFullSnapshotProjection({
 
   const issueById = new Map(snapshot.issues.map((issue) => [issue.id, issue]))
   const taskById = new Map(tasks.map((task) => [task.id, task]))
+  const linkedTaskCountByBead = new Map()
+  for (const correlation of correlations) {
+    if (correlation.phase !== 'linked' || correlation.provenance !== 'canonical_br_bv_opener') continue
+    linkedTaskCountByBead.set(
+      correlation.bead_id,
+      (linkedTaskCountByBead.get(correlation.bead_id) ?? 0) + 1,
+    )
+  }
   const activeRunByTask = new Map(
     runs
       .filter((run) => (
@@ -332,7 +386,7 @@ export function planFullSnapshotProjection({
     if (!issue) {
       throw new Error(`canonical full Beads snapshot is missing linked issue ${beadId}`)
     }
-    const desired = taskState(issue, readyIds, task.state)
+    const desired = taskState(issue, readyIds, task.state, linkedTaskCountByBead.get(beadId) ?? 0)
     const revision = `${sourceRevision};bead:${issue?.updated_at ?? 'absent'}`
     observations.push({
       beadId,
@@ -480,7 +534,7 @@ async function syncOnce() {
       body: {
         slug: 'hsm-ii-control-plane',
         display_name: 'HSM-II Control Plane',
-        hsmii_home: root,
+        hsmii_home: workspaceRoot,
       },
     })
     companyId = created.company.id
@@ -496,8 +550,8 @@ async function syncOnce() {
 
   const companyEnvelope = await request(`/api/company/companies/${encodeURIComponent(companyId)}`)
   const company = companyEnvelope.company ?? companyEnvelope
-  if (company.hsmii_home && resolve(company.hsmii_home) !== root) {
-    throw new Error(`bound company workspace is ${company.hsmii_home}, expected ${root}`)
+  if (company.hsmii_home && resolve(company.hsmii_home) !== workspaceRoot) {
+    throw new Error(`bound company workspace is ${company.hsmii_home}, expected ${workspaceRoot}`)
   }
 
   const agents = (await request(`/api/company/companies/${companyId}/agents?limit=500`)).agents ?? []
@@ -516,6 +570,7 @@ async function syncOnce() {
   }
 
   const beadEpoch = await readStableBeadsEpoch({
+    projectionScopeLabel: process.env.HSM_BR_BV_PROJECTION_SCOPE_LABEL || null,
     readFullSnapshot: () => runJson('br', [...brBase, 'list', '--all', '--json']),
     readReadyIssues: () => runJson('br', [...brBase, 'ready', '--json']),
     readPriorities: () => runJson('bv', ['--robot-priority', '--format', 'json']).recommendations ?? [],
@@ -646,12 +701,7 @@ async function syncOnce() {
           canonical_status: issue.status,
           captured_at: capturedAt.toISOString(),
           expires_at: expiresAt.toISOString(),
-          gate_summary: {
-            status: gates.some((gate) => gate.passed === false) ? 'failing' : gates.length ? 'passing' : 'not_recorded',
-            passed: gates.filter((gate) => gate.passed === true).length,
-            failed: gates.filter((gate) => gate.passed === false).length,
-            total: gates.length,
-          },
+          gate_summary: canonicalGateSummary(gates),
           capacity_summary: {
             source: 'bv_priority',
             impact_score: graph?.impact_score ?? graph?.score ?? null,

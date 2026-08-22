@@ -90,7 +90,10 @@ export default function WorkspacePlaybooksPage() {
             </div>
           </div>
 
-          <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as "library" | "create")} className="w-full">
+          <Tabs value={activeTab} onValueChange={(value) => {
+            /* SAFETY: Tabs only emits the two values rendered by this component. */
+            if (value === "library" || value === "create") setActiveTab(value);
+          }} className="w-full">
             <TabsList variant="line" className="mb-4 w-full max-w-md justify-start">
               <TabsTrigger value="library">Library</TabsTrigger>
               <TabsTrigger value="create">Create</TabsTrigger>

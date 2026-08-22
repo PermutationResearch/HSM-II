@@ -6,7 +6,8 @@ import { resolve } from "node:path";
 const repoRoot = resolve(import.meta.dirname, "..");
 const outPath = resolve(repoRoot, "runs", "asupersync-runtime-check.json");
 const startedAt = new Date().toISOString();
-const command = ["cargo", "+nightly", "check", "-q", "--lib", "--features", "asupersync-runtime"];
+const toolchain = process.env.HSM_ASUPERSYNC_RUST_TOOLCHAIN ?? "nightly-2026-07-28";
+const command = ["cargo", `+${toolchain}`, "check", "-q", "--lib", "--features", "asupersync-runtime"];
 
 const result = spawnSync(command[0], command.slice(1), {
   cwd: repoRoot,
@@ -23,9 +24,10 @@ const report = {
   ok: result.status === 0,
   status: result.status,
   signal: result.signal,
-  try_trait_v2_available_via: "nightly Rust toolchain",
+  rust_toolchain: toolchain,
+  nightly_required_by: "asupersync 0.3.9 dependency graph",
   feature: "asupersync-runtime",
-  dependency: "asupersync 0.3.4",
+  dependency: "asupersync 0.3.9",
   stdout_tail: (result.stdout ?? "").slice(-4000),
   stderr_tail: (result.stderr ?? "").slice(-4000),
 };

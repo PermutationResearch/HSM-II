@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
@@ -38,6 +39,9 @@ test("five-loop proof is MCP-driven, isolated, crash-capable, and evidence-compl
   assert.match(source, /worker_supervision\?\.healthy !== true/);
   assert.match(source, /authenticated_runtime_preflight/);
   assert.match(source, /verified_worker_authority/);
+  assert.match(source, /Five-loop proof owner/);
+  assert.match(source, /reports_to: owner\.id/);
+  assert.match(source, /worker\.reports_to !== owner\.id/);
   assert.match(source, /work-packages\/principal-tokens/);
   assert.match(source, /work-packages\/delegations/);
   assert.match(source, /company_os:tasks/);
@@ -49,6 +53,94 @@ test("five-loop proof is MCP-driven, isolated, crash-capable, and evidence-compl
   assert.match(source, /principal_token_persisted: false/);
   assert.match(source, /external_instance_id !== stableExecutor/);
   assert.match(source, /disagrees with the canonical Beads binding/);
+  assert.match(source, /HSM_FIVE_LOOP_SCOPE_LABEL/);
+  assert.match(source, /HSM_BR_BV_PROJECTION_SCOPE_LABEL/);
+  assert.match(source, /ensureCleanProofTenant/);
+  assert.match(source, /proof tenant must start with zero tasks, correlations, and runs/);
+  assert.match(source, /HSM_HARNESS_CHECKPOINT_DIR/);
+  assert.match(source, /validateFiveLoopArtifact/);
+  assert.match(source, /evidence\.acceptance/);
+  assert.match(source, /safeFailureMessage/);
+  assert.match(source, /mcp_five_loop_preflight.v1/);
+  assert.match(source, /--preflight/);
+  assert.match(source, /company-os-beads-outbox-worker\.mjs/);
+  assert.match(source, /shell-supervised Beads outbox restart/);
+  assert.match(source, /external_instance_id !== stableExecutor\.external_instance_id/);
+  assert.match(source, /restart_count > stableExecutor\.restart_count/);
+  assert.match(source, /evidence\.sidecar_restart/);
+});
+
+test("five-loop preflight reports readiness without entering the proof", () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-five-loop-preflight-"));
+  const checkpointDir = resolve(fixture, "checkpoints");
+  const bindingFile = resolve(fixture, "binding.env");
+  mkdirSync(checkpointDir);
+  writeFileSync(
+    bindingFile,
+    [
+      "HSM_COMPANY_ID=00000000-0000-4000-8000-000000000001",
+      "HSM_PRINCIPAL_TOKEN=principal-fixture",
+      "HSM_BEADS_OUTBOX_EXECUTOR_TOKEN=executor-fixture",
+      "HSM_BR_BV_PROJECTION_SCOPE_LABEL=mcp-five-loop-proof-scope-preflight",
+      "",
+    ].join("\n"),
+    { mode: 0o600 },
+  );
+  writeFileSync(resolve(fixture, "beads-projection-sync.pid"), `${process.pid}\n`, { mode: 0o600 });
+  writeFileSync(resolve(fixture, "beads-outbox-worker.pid"), `${process.pid}\n`, { mode: 0o600 });
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) =>
+      !key.startsWith("HSM_") && key !== "DATABASE_URL",
+    ),
+  );
+  Object.assign(env, {
+    HSM_BR_BV_BINDING_FILE: bindingFile,
+    HSM_COMPANY_OS_AUTH_HOME: fixture,
+    HSM_FIVE_LOOP_ISOLATED_RUNTIME: "1",
+    HSM_FIVE_LOOP_ALLOW_MUTATION: "1",
+    HSM_FIVE_LOOP_ALLOW_PROCESS_KILL: "1",
+    HSM_HARNESS_CHECKPOINT_DIR: checkpointDir,
+    HSM_COMPANY_API_BEARER_TOKEN: "transport-fixture",
+    HSM_COMPANY_API_BASE: "http://127.0.0.1:3847",
+  });
+  try {
+    const result = spawnSync(process.execPath, [harness, "--preflight"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.schema, "company_os.mcp_five_loop_preflight.v1");
+    assert.equal(report.ready, true);
+    assert.ok(report.checks.every((check) => check.ok));
+    assert.doesNotMatch(result.stdout, /transport-fixture|principal-fixture|executor-fixture/);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+test("five-loop scope labels remain valid Beads labels", () => {
+  assert.match(source, /\^mcp-five-loop-proof-scope-\[a-z0-9-\]\{8,24\}\$/);
+  assert.ok("mcp-five-loop-proof-scope-12345678".length <= 50);
+});
+
+test("five-loop preflight fails closed without readiness bindings", () => {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) =>
+      !key.startsWith("HSM_") && key !== "DATABASE_URL",
+    ),
+  );
+  const result = spawnSync(process.execPath, [harness, "--preflight"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(result.status, 1);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.schema, "company_os.mcp_five_loop_preflight.v1");
+  assert.equal(report.ready, false);
+  assert.ok(report.checks.some((check) => check.name === "isolated_runtime" && !check.ok));
 });
 
 test("five-loop proof refuses execution unless isolation, mutations, and process kills are explicitly authorized", () => {

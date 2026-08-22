@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
+use webauthn_rs::prelude::PublicKeyCredential;
 
 use crate::console::ConsoleState;
 
@@ -51,6 +52,11 @@ pub struct PreferenceRow {
     pub company_id: Uuid,
     pub user_ref: String,
     pub action_kind: String,
+    pub decision_shape_hash: String,
+    pub decision_shape: sqlx::types::Json<Value>,
+    pub risk_band: String,
+    pub policy_version: String,
+    pub shape_bound: bool,
     pub mode: String,
     pub risk_threshold: f64,
     pub override_count: i32,
@@ -66,11 +72,22 @@ pub struct OverrideEventRow {
     pub company_id: Uuid,
     pub user_ref: String,
     pub action_kind: String,
+    pub risk_score: f64,
+    pub risk_band: String,
+    pub decision_shape_hash: String,
+    pub decision_shape: sqlx::types::Json<Value>,
+    pub shape_bound: bool,
     pub os_decision: String,
     pub human_override: String,
     pub direction: String,
     pub context: sqlx::types::Json<Value>,
     pub workflow_id: Option<Uuid>,
+    pub webauthn_key_id: Option<String>,
+    pub webauthn_credential_id: Option<String>,
+    pub webauthn_counter: Option<i64>,
+    pub webauthn_ceremony_id: Option<Uuid>,
+    pub webauthn_payload_digest: Option<String>,
+    pub webauthn_response: Option<sqlx::types::Json<Value>>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -101,6 +118,10 @@ pub struct ShouldPauseResponse {
     pub risk_threshold: f64,
     pub risk_score: f64,
     pub confidence: f64,
+    pub decision_shape_hash: String,
+    pub decision_shape: Value,
+    pub risk_band: String,
+    pub shape_bound: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -109,6 +130,10 @@ pub struct RecordOverrideBody {
     #[serde(rename = "user_ref")]
     pub _user_ref: String,
     pub action_kind: String,
+    /// Risk score used for the original decision. The server converts this to
+    /// a stable risk band; callers cannot choose the band directly.
+    #[serde(default)]
+    pub risk_score: f64,
     /// What the OS decided: "proceed" | "pause"
     pub os_decision: String,
     /// What the human did: "confirmed" | "blocked" | "modified"
@@ -122,6 +147,12 @@ pub struct RecordOverrideBody {
     /// Detached Ed25519 signature over [`hitl_override_signing_payload`].
     #[serde(default)]
     pub signature_base64: Option<String>,
+    /// A server-issued, payload-bound WebAuthn ceremony used instead of a
+    /// detached signing-key signature.
+    #[serde(default)]
+    pub webauthn_ceremony_id: Option<Uuid>,
+    #[serde(default)]
+    pub webauthn_response: Option<PublicKeyCredential>,
 }
 
 /// The exact facts a signer covers when authorising an override.
@@ -140,12 +171,17 @@ pub fn hitl_override_signing_payload(
     human_override: &str,
     context: &Value,
     workflow_id: Option<Uuid>,
+    risk_score: f64,
 ) -> Value {
+    let shape = decision_shape(action_kind, risk_score, context);
     json!({
         "action_kind": action_kind,
         "context": context,
+        "decision_shape": shape.value,
+        "decision_shape_hash": shape.digest,
         "human_override": human_override,
         "os_decision": os_decision,
+        "risk_score": risk_score.clamp(0.0, 1.0),
         "workflow_id": workflow_id,
     })
 }
@@ -158,6 +194,18 @@ pub struct RecordOverrideResponse {
     pub new_mode: Option<String>,
     pub new_override_count: i32,
     pub new_confidence: f64,
+    pub decision_shape_hash: String,
+    pub decision_shape: Value,
+    pub shape_bound: bool,
+}
+
+#[derive(Debug, Clone)]
+struct DecisionShape {
+    digest: String,
+    value: Value,
+    risk_band: String,
+    policy_version: String,
+    bound: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -183,6 +231,56 @@ fn default_risk_threshold() -> f64 {
     0.5
 }
 
+const DECISION_SHAPE_VERSION: &str = "hsm.hitl-decision-shape.v1";
+
+fn safe_shape_field(context: &Value, field: &str) -> Option<String> {
+    context
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 256)
+        .filter(|value| !value.chars().any(char::is_control))
+        .map(str::to_string)
+}
+
+fn decision_shape(action_kind: &str, risk_score: f64, context: &Value) -> DecisionShape {
+    let risk_score = risk_score.clamp(0.0, 1.0);
+    let risk_band = if risk_score < 0.35 {
+        "low"
+    } else if risk_score < 0.70 {
+        "medium"
+    } else if risk_score < 0.90 {
+        "high"
+    } else {
+        "critical"
+    }
+    .to_string();
+    let resource = safe_shape_field(context, "resource");
+    let scope = safe_shape_field(context, "scope");
+    let value_band = safe_shape_field(context, "value_band")
+        .map(|value| value.to_ascii_lowercase())
+        .filter(|value| matches!(value.as_str(), "low" | "medium" | "high" | "critical"));
+    let policy_version = safe_shape_field(context, "policy_version");
+    let bound =
+        resource.is_some() && scope.is_some() && value_band.is_some() && policy_version.is_some();
+    let value = json!({
+        "version": DECISION_SHAPE_VERSION,
+        "action_kind": action_kind,
+        "risk_band": risk_band,
+        "resource": resource,
+        "scope": scope,
+        "value_band": value_band,
+        "policy_version": policy_version,
+    });
+    DecisionShape {
+        digest: super::event_signatures::payload_digest(&value),
+        value,
+        risk_band,
+        policy_version: policy_version.unwrap_or_else(|| "unbound".into()),
+        bound,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Router
 // ---------------------------------------------------------------------------
@@ -191,6 +289,10 @@ pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route("/api/company/hitl/should-pause", post(should_pause))
         .route("/api/company/hitl/record-override", post(record_override))
+        .route(
+            "/api/company/companies/:company_id/hitl/record-override",
+            post(record_override_scoped),
+        )
         .route(
             "/api/company/hitl/preferences",
             get(list_preferences).post(set_preference),
@@ -217,9 +319,16 @@ async fn should_pause(
 
     validate_action_kind(&body.action_kind)?;
     let risk_score = body.risk_score.clamp(0.0, 1.0);
+    let shape = decision_shape(&body.action_kind, risk_score, &body.context);
 
-    let pref =
-        get_or_default_preference(pool, body.company_id, &body.user_ref, &body.action_kind).await?;
+    let pref = get_or_default_preference(
+        pool,
+        body.company_id,
+        &body.user_ref,
+        &body.action_kind,
+        &shape,
+    )
+    .await?;
 
     let (should_pause, reason) = decide(&pref, risk_score);
 
@@ -230,6 +339,10 @@ async fn should_pause(
         risk_threshold: pref.risk_threshold,
         risk_score,
         confidence: pref.confidence,
+        decision_shape_hash: shape.digest,
+        decision_shape: shape.value,
+        risk_band: shape.risk_band,
+        shape_bound: shape.bound,
     })))
 }
 
@@ -239,6 +352,29 @@ async fn record_override(
     headers: HeaderMap,
     Json(body): Json<RecordOverrideBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    record_override_inner(st, headers, body).await
+}
+
+async fn record_override_scoped(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<RecordOverrideBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if body.company_id != company_id {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "company_id does not match the scoped route" })),
+        ));
+    }
+    record_override_inner(st, headers, body).await
+}
+
+async fn record_override_inner(
+    st: ConsoleState,
+    headers: HeaderMap,
+    body: RecordOverrideBody,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = require_pool(&st)?;
 
     validate_action_kind(&body.action_kind)?;
@@ -246,6 +382,8 @@ async fn record_override(
     validate_human_override(&body.human_override)?;
 
     let direction = compute_direction(&body.os_decision, &body.human_override);
+    let risk_score = body.risk_score.clamp(0.0, 1.0);
+    let shape = decision_shape(&body.action_kind, risk_score, &body.context);
     let mut tx = pool.begin().await.map_err(db_err)?;
     super::http_api::lock_mutation_authority_tx(
         &mut tx,
@@ -272,8 +410,67 @@ async fn record_override(
                 Json(json!({
                     "error": "signing_key_id and signature_base64 must be supplied together"
                 })),
-            ))
+            ));
         }
+    };
+
+    let webauthn = match (body.webauthn_ceremony_id, body.webauthn_response.as_ref()) {
+        (Some(ceremony_id), Some(response)) => Some((ceremony_id, response)),
+        (None, None) => None,
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "webauthn_ceremony_id and webauthn_response must be supplied together"
+                })),
+            ));
+        }
+    };
+    if signed.is_some() && webauthn.is_some() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "a HITL override must use either a detached signature or WebAuthn, not both"
+            })),
+        ));
+    }
+
+    let payload = hitl_override_signing_payload(
+        &body.action_kind,
+        &body.os_decision,
+        &body.human_override,
+        &body.context,
+        body.workflow_id,
+        risk_score,
+    );
+    let webauthn_assertion = if let Some((ceremony_id, response)) = webauthn {
+        let assertion = super::webauthn_api::verify_and_consume_authentication_tx(
+            &mut tx,
+            body.company_id,
+            ceremony_id,
+            response,
+            &super::event_signatures::payload_digest(&payload),
+        )
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": format!("WebAuthn assertion rejected: {error}") })),
+            )
+        })?;
+        if assertion.principal != actor {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "WebAuthn assertion belongs to a different principal",
+                    "signed_by": assertion.principal,
+                    "recorded_as": actor,
+                })),
+            ));
+        }
+        Some(assertion)
+    } else {
+        None
     };
 
     // KNOWN GAP, deliberately: unsigned overrides are accepted by default, so
@@ -291,7 +488,7 @@ async fn record_override(
     )
     .await
     .map_err(db_err)?;
-    if require_signature.effective && signed.is_none() {
+    if require_signature.effective && signed.is_none() && webauthn_assertion.is_none() {
         return Err((
             StatusCode::FORBIDDEN,
             Json(json!({
@@ -305,15 +502,23 @@ async fn record_override(
     let (event_id, recorded_at): (Uuid, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
         r#"
         INSERT INTO hitl_override_events
-            (company_id, user_ref, action_kind, os_decision, human_override, direction, context, workflow_id,
-             signing_key_id, signature_base64)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+            (company_id, user_ref, action_kind, risk_score, risk_band,
+             decision_shape_hash, decision_shape, shape_bound,
+             os_decision, human_override, direction, context, workflow_id,
+             signing_key_id, signature_base64, webauthn_key_id, webauthn_credential_id, webauthn_counter,
+             webauthn_ceremony_id, webauthn_payload_digest, webauthn_response)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
         RETURNING id, created_at
         "#,
     )
     .bind(body.company_id)
     .bind(&actor)
     .bind(&body.action_kind)
+    .bind(risk_score)
+    .bind(&shape.risk_band)
+    .bind(&shape.digest)
+    .bind(&shape.value)
+    .bind(shape.bound)
     .bind(&body.os_decision)
     .bind(&body.human_override)
     .bind(&direction)
@@ -321,6 +526,16 @@ async fn record_override(
     .bind(body.workflow_id)
     .bind(signed.as_ref().map(|(key_id, _)| key_id.as_str()))
     .bind(signed.as_ref().map(|(_, signature)| signature.as_str()))
+    .bind(webauthn_assertion.as_ref().map(|assertion| assertion.key_id.as_str()))
+    .bind(webauthn_assertion.as_ref().map(|assertion| assertion.credential_id.as_str()))
+    .bind(webauthn_assertion.as_ref().map(|assertion| i64::from(assertion.counter)))
+    .bind(webauthn_assertion.as_ref().map(|assertion| assertion.ceremony_id))
+    .bind(webauthn_assertion.as_ref().map(|assertion| assertion.payload_digest.as_str()))
+    .bind(
+        webauthn_assertion
+            .as_ref()
+            .map(|assertion| sqlx::types::Json(assertion.response.clone())),
+    )
     .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
@@ -330,13 +545,6 @@ async fn record_override(
     // after revocation while claiming an instant from before it, and verifying
     // outside the transaction would let the record commit without its proof.
     if let Some((key_id, signature)) = signed.as_ref() {
-        let payload = hitl_override_signing_payload(
-            &body.action_kind,
-            &body.os_decision,
-            &body.human_override,
-            &body.context,
-            body.workflow_id,
-        );
         let signer = super::event_signatures::verify_signed_event(
             &mut *tx,
             body.company_id,
@@ -374,9 +582,10 @@ async fn record_override(
 
     // Load or create the preference, then apply learning
     let pref =
-        get_or_default_preference_tx(&mut tx, body.company_id, &actor, &body.action_kind).await?;
+        get_or_default_preference_tx(&mut tx, body.company_id, &actor, &body.action_kind, &shape)
+            .await?;
     let (new_count, new_mode, new_confidence, preference_updated) =
-        apply_learning_tx(&mut tx, &pref, &direction, body.company_id).await?;
+        apply_learning_tx(&mut tx, &pref, &shape, &direction, body.company_id).await?;
 
     super::tool_catalog::record_governed_receipt_tx(
         &mut tx,
@@ -388,7 +597,14 @@ async fn record_override(
         json!({
             "action_kind": body.action_kind,
             "direction": direction,
+            "decision_shape_hash": shape.digest,
+            "decision_shape": shape.value,
+            "shape_bound": shape.bound,
             "workflow_id": body.workflow_id,
+            "webauthn_key_id": webauthn_assertion.as_ref().map(|assertion| assertion.key_id.as_str()),
+            "webauthn_credential_id": webauthn_assertion.as_ref().map(|assertion| assertion.credential_id.as_str()),
+            "webauthn_ceremony_id": webauthn_assertion.as_ref().map(|assertion| assertion.ceremony_id),
+            "webauthn_payload_digest": webauthn_assertion.as_ref().map(|assertion| assertion.payload_digest.as_str()),
         }),
         &governance,
     )
@@ -402,6 +618,9 @@ async fn record_override(
         new_mode,
         new_override_count: new_count,
         new_confidence,
+        decision_shape_hash: shape.digest,
+        decision_shape: shape.value,
+        shape_bound: shape.bound,
     })))
 }
 
@@ -413,7 +632,8 @@ async fn list_preferences(
 
     let rows = sqlx::query_as::<_, PreferenceRow>(
         r#"
-        SELECT id, company_id, user_ref, action_kind, mode, risk_threshold,
+        SELECT id, company_id, user_ref, action_kind, decision_shape_hash,
+               decision_shape, risk_band, policy_version, shape_bound, mode, risk_threshold,
                override_count, last_override_direction, confidence, created_at, updated_at
         FROM hitl_preferences
         WHERE company_id = $1 AND user_ref = $2
@@ -437,7 +657,8 @@ async fn get_preference(
 
     let row = sqlx::query_as::<_, PreferenceRow>(
         r#"
-        SELECT id, company_id, user_ref, action_kind, mode, risk_threshold,
+        SELECT id, company_id, user_ref, action_kind, decision_shape_hash,
+               decision_shape, risk_band, policy_version, shape_bound, mode, risk_threshold,
                override_count, last_override_direction, confidence, created_at, updated_at
         FROM hitl_preferences WHERE id = $1
         "#,
@@ -481,10 +702,13 @@ async fn set_preference(
     let row = sqlx::query_as::<_, PreferenceRow>(
         r#"
         INSERT INTO hitl_preferences
-            (company_id, user_ref, action_kind, mode, risk_threshold,
+            (company_id, user_ref, action_kind, decision_shape_hash,
+             decision_shape, risk_band, policy_version, shape_bound, mode, risk_threshold,
              override_count, last_override_direction, confidence)
-        VALUES ($1,$2,$3,$4,$5,0,NULL,0.5)
-        ON CONFLICT (company_id, user_ref, action_kind)
+        VALUES ($1,$2,$3,'legacy-unbound',
+                '{"version":"legacy-unbound.v0"}'::jsonb,'unbound','unbound',false,
+                $4,$5,0,NULL,0.5)
+        ON CONFLICT (company_id, user_ref, action_kind, decision_shape_hash)
         DO UPDATE SET
             mode           = EXCLUDED.mode,
             risk_threshold = EXCLUDED.risk_threshold,
@@ -493,7 +717,8 @@ async fn set_preference(
             confidence     = CASE WHEN $6 THEN 0.5 ELSE hitl_preferences.confidence END,
             updated_at     = NOW()
         RETURNING
-            id, company_id, user_ref, action_kind, mode, risk_threshold,
+            id, company_id, user_ref, action_kind, decision_shape_hash,
+            decision_shape, risk_band, policy_version, shape_bound, mode, risk_threshold,
             override_count, last_override_direction, confidence, created_at, updated_at
         "#,
     )
@@ -583,7 +808,8 @@ async fn update_preference(
             updated_at     = NOW()
         WHERE id = $1
         RETURNING
-            id, company_id, user_ref, action_kind, mode, risk_threshold,
+            id, company_id, user_ref, action_kind, decision_shape_hash,
+            decision_shape, risk_band, policy_version, shape_bound, mode, risk_threshold,
             override_count, last_override_direction, confidence, created_at, updated_at
         "#,
     )
@@ -632,9 +858,12 @@ async fn override_history(
 
     let rows = sqlx::query_as::<_, OverrideEventRow>(
         r#"
-        SELECT id, company_id, user_ref, action_kind, os_decision, human_override,
+        SELECT id, company_id, user_ref, action_kind, risk_score, risk_band,
+               decision_shape_hash, decision_shape, shape_bound, os_decision, human_override,
                direction, context,
-               workflow_id, created_at
+               workflow_id, webauthn_key_id, webauthn_credential_id,
+               webauthn_counter, webauthn_ceremony_id, webauthn_payload_digest,
+               webauthn_response, created_at
         FROM hitl_override_events
         WHERE company_id = $1
           AND user_ref   = $2
@@ -659,6 +888,12 @@ async fn override_history(
 // ---------------------------------------------------------------------------
 
 fn decide(pref: &PreferenceRow, risk_score: f64) -> (bool, String) {
+    if !pref.shape_bound {
+        return (
+            true,
+            "decision shape is unseen or unbound: surface to human".into(),
+        );
+    }
     match pref.mode.as_str() {
         "auto" => (false, "mode=auto: always proceed".into()),
         "always_ask" => (true, "mode=always_ask: always surface to human".into()),
@@ -707,9 +942,13 @@ fn compute_direction(os_decision: &str, human_override: &str) -> String {
 async fn apply_learning_tx(
     tx: &mut Transaction<'_, Postgres>,
     pref: &PreferenceRow,
+    shape: &DecisionShape,
     direction: &str,
     company_id: Uuid,
 ) -> Result<(i32, Option<String>, f64, bool), (StatusCode, Json<Value>)> {
+    if !shape.bound {
+        return Ok((pref.override_count, None, pref.confidence, false));
+    }
     let same_direction = pref
         .last_override_direction
         .as_deref()
@@ -764,20 +1003,25 @@ async fn apply_learning_tx(
     sqlx::query(
         r#"
         INSERT INTO hitl_preferences
-            (company_id, user_ref, action_kind, mode, risk_threshold,
+            (company_id, user_ref, action_kind, decision_shape_hash, decision_shape,
+             risk_band, policy_version, shape_bound, mode, risk_threshold,
              override_count, last_override_direction, confidence)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-        ON CONFLICT (company_id, user_ref, action_kind) DO UPDATE SET
-            mode                    = $4,
-            override_count          = $6,
-            last_override_direction = $7,
-            confidence              = $8,
+        VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8,$9,$10,$11,$12)
+        ON CONFLICT (company_id, user_ref, action_kind, decision_shape_hash) DO UPDATE SET
+            mode                    = $8,
+            override_count          = $10,
+            last_override_direction = $11,
+            confidence              = $12,
             updated_at              = NOW()
         "#,
     )
     .bind(company_id)
     .bind(&pref.user_ref)
     .bind(&pref.action_kind)
+    .bind(&shape.digest)
+    .bind(&shape.value)
+    .bind(&shape.risk_band)
+    .bind(&shape.policy_version)
     .bind(mode_to_write)
     .bind(pref.risk_threshold)
     .bind(new_count)
@@ -800,18 +1044,22 @@ async fn get_or_default_preference(
     company_id: Uuid,
     user_ref: &str,
     action_kind: &str,
+    shape: &DecisionShape,
 ) -> Result<PreferenceRow, (StatusCode, Json<Value>)> {
     let row = sqlx::query_as::<_, PreferenceRow>(
         r#"
-        SELECT id, company_id, user_ref, action_kind, mode, risk_threshold,
+        SELECT id, company_id, user_ref, action_kind, decision_shape_hash,
+               decision_shape, risk_band, policy_version, shape_bound, mode, risk_threshold,
                override_count, last_override_direction, confidence, created_at, updated_at
         FROM hitl_preferences
         WHERE company_id = $1 AND user_ref = $2 AND action_kind = $3
+          AND decision_shape_hash = $4 AND shape_bound = true
         "#,
     )
     .bind(company_id)
     .bind(user_ref)
     .bind(action_kind)
+    .bind(&shape.digest)
     .fetch_optional(pool)
     .await
     .map_err(db_err)?;
@@ -821,6 +1069,11 @@ async fn get_or_default_preference(
         company_id,
         user_ref: user_ref.to_string(),
         action_kind: action_kind.to_string(),
+        decision_shape_hash: shape.digest.clone(),
+        decision_shape: sqlx::types::Json(shape.value.clone()),
+        risk_band: shape.risk_band.clone(),
+        policy_version: shape.policy_version.clone(),
+        shape_bound: false,
         mode: "ask".to_string(),
         risk_threshold: 0.5,
         override_count: 0,
@@ -836,19 +1089,23 @@ async fn get_or_default_preference_tx(
     company_id: Uuid,
     user_ref: &str,
     action_kind: &str,
+    shape: &DecisionShape,
 ) -> Result<PreferenceRow, (StatusCode, Json<Value>)> {
     let row = sqlx::query_as::<_, PreferenceRow>(
         r#"
-        SELECT id, company_id, user_ref, action_kind, mode, risk_threshold,
+        SELECT id, company_id, user_ref, action_kind, decision_shape_hash,
+               decision_shape, risk_band, policy_version, shape_bound, mode, risk_threshold,
                override_count, last_override_direction, confidence, created_at, updated_at
         FROM hitl_preferences
         WHERE company_id = $1 AND user_ref = $2 AND action_kind = $3
+          AND decision_shape_hash = $4 AND shape_bound = true
         FOR UPDATE
         "#,
     )
     .bind(company_id)
     .bind(user_ref)
     .bind(action_kind)
+    .bind(&shape.digest)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?;
@@ -858,6 +1115,11 @@ async fn get_or_default_preference_tx(
         company_id,
         user_ref: user_ref.to_string(),
         action_kind: action_kind.to_string(),
+        decision_shape_hash: shape.digest.clone(),
+        decision_shape: sqlx::types::Json(shape.value.clone()),
+        risk_band: shape.risk_band.clone(),
+        policy_version: shape.policy_version.clone(),
+        shape_bound: false,
         mode: "ask".to_string(),
         risk_threshold: 0.5,
         override_count: 0,
@@ -941,6 +1203,121 @@ fn db_err(e: sqlx::Error) -> (StatusCode, Json<Value>) {
 
 fn not_found(msg: &str) -> (StatusCode, Json<Value>) {
     (StatusCode::NOT_FOUND, Json(json!({ "error": msg })))
+}
+
+#[cfg(test)]
+mod decision_shape_invariant_tests {
+    use super::*;
+
+    #[test]
+    fn learned_auto_does_not_authorize_a_materially_higher_risk_shape() {
+        let preference = PreferenceRow {
+            id: Uuid::new_v4(),
+            company_id: Uuid::new_v4(),
+            user_ref: "operator".into(),
+            action_kind: "external_api_call".into(),
+            decision_shape_hash: "shape-a".into(),
+            decision_shape: sqlx::types::Json(json!({"version": DECISION_SHAPE_VERSION})),
+            risk_band: "medium".into(),
+            policy_version: "policy-v1".into(),
+            shape_bound: false,
+            mode: "auto".into(),
+            risk_threshold: 0.5,
+            override_count: CONSECUTIVE_FLIP_THRESHOLD,
+            last_override_direction: Some("toward_auto".into()),
+            confidence: 0.8,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+
+        let (should_pause, _) = decide(&preference, 0.91);
+        assert!(
+            should_pause,
+            "learned autonomy for one decision shape must not authorize a higher-risk shape"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn learned_autonomy_is_scoped_to_the_exact_decision_shape(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('hitl-shape-scope','HITL shape scope') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let context_a = json!({
+            "resource": "vendor:alpha",
+            "scope": "invoice:approve",
+            "value_band": "high",
+            "policy_version": "ap-policy-v3"
+        });
+        let shape_a = decision_shape("external_api_call", 0.75, &context_a);
+
+        for _ in 0..CONSECUTIVE_FLIP_THRESHOLD {
+            let mut tx = pool.begin().await.unwrap();
+            let preference = get_or_default_preference_tx(
+                &mut tx,
+                company_id,
+                "operator",
+                "external_api_call",
+                &shape_a,
+            )
+            .await
+            .unwrap();
+            apply_learning_tx(&mut tx, &preference, &shape_a, "toward_auto", company_id)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-hitl-decision-shape"),
+            Some(pool),
+        );
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "operator".into(),
+            platform_authority: false,
+        };
+        let decision = |risk_score: f64, context: Value| ShouldPauseBody {
+            company_id,
+            user_ref: "operator".into(),
+            action_kind: "external_api_call".into(),
+            risk_score,
+            context,
+        };
+
+        let Json(matched) = should_pause(
+            State(state.clone()),
+            Extension(admission.clone()),
+            Json(decision(0.75, context_a.clone())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(matched["should_pause"], json!(false));
+        assert_eq!(matched["decision_shape_hash"], json!(shape_a.digest));
+
+        let mut context_b = context_a.clone();
+        context_b["resource"] = json!("vendor:beta");
+        let Json(unseen_resource) = should_pause(
+            State(state.clone()),
+            Extension(admission.clone()),
+            Json(decision(0.75, context_b)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(unseen_resource["should_pause"], json!(true));
+
+        let Json(higher_risk) = should_pause(
+            State(state),
+            Extension(admission),
+            Json(decision(0.95, context_a)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(higher_risk["should_pause"], json!(true));
+        assert_eq!(higher_risk["risk_band"], json!("critical"));
+    }
 }
 
 #[cfg(test)]
@@ -1188,11 +1565,10 @@ mod override_signature_tests {
         .await
         .unwrap();
 
-        let bootstrap = super::super::work_package_api::bootstrap_owner_principal(
-            pool, company_id, true,
-        )
-        .await
-        .unwrap();
+        let bootstrap =
+            super::super::work_package_api::bootstrap_owner_principal(pool, company_id, true)
+                .await
+                .unwrap();
         let owner_token = bootstrap["principal_token"].as_str().unwrap().to_string();
 
         let signing = SigningKey::from_bytes(&[42u8; 32]);
@@ -1217,6 +1593,7 @@ mod override_signature_tests {
             body["human_override"].as_str().unwrap(),
             &body["context"],
             None,
+            body["risk_score"].as_f64().unwrap_or_default(),
         );
         BASE64.encode(
             fx.signing
@@ -1259,9 +1636,16 @@ mod override_signature_tests {
             "company_id": fx.company_id,
             "user_ref": "ignored-server-derives-actor",
             "action_kind": "tool_execution",
+            "risk_score": 0.75,
             "os_decision": "pause",
             "human_override": "confirmed",
-            "context": {"note": "operator approved the deploy"},
+            "context": {
+                "note": "operator approved the deploy",
+                "resource": "deployment:production",
+                "scope": "release",
+                "value_band": "high",
+                "policy_version": "deploy-policy-v1"
+            },
         })
     }
 
@@ -1279,7 +1663,14 @@ mod override_signature_tests {
     async fn a_signed_override_is_stored_and_independently_verifiable(pool: PgPool) {
         let fx = fixture(&pool, "hitl-sig-happy", false).await;
         register_signing_key(
-            &pool, fx.company_id, "owner", "company_agent", None, &fx.public_key, "test", None,
+            &pool,
+            fx.company_id,
+            "owner",
+            "company_agent",
+            None,
+            &fx.public_key,
+            "test",
+            None,
             None,
         )
         .await
@@ -1301,23 +1692,25 @@ mod override_signature_tests {
 
         // The property that matters: an auditor with only the database can
         // re-establish who authorised this, without trusting the writer.
-        let (recorded_at, action_kind, os_decision, human_override, context) = sqlx::query_as::<
-            _,
-            (
-                chrono::DateTime<chrono::Utc>,
-                String,
-                String,
-                String,
-                Value,
-            ),
-        >(
-            "SELECT created_at, action_kind, os_decision, human_override, context
+        let (recorded_at, action_kind, os_decision, human_override, context, risk_score) =
+            sqlx::query_as::<
+                _,
+                (
+                    chrono::DateTime<chrono::Utc>,
+                    String,
+                    String,
+                    String,
+                    Value,
+                    f64,
+                ),
+            >(
+                "SELECT created_at, action_kind, os_decision, human_override, context, risk_score
                FROM hitl_override_events WHERE company_id=$1",
-        )
-        .bind(fx.company_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+            )
+            .bind(fx.company_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
 
         let signer = verify_signed_event(
             &pool,
@@ -1329,6 +1722,7 @@ mod override_signature_tests {
                 &human_override,
                 &context,
                 None,
+                risk_score,
             ),
             SignedEnvelope {
                 key_id: &key_id,
@@ -1377,7 +1771,14 @@ mod override_signature_tests {
     async fn a_tampered_override_is_refused_and_leaves_no_record(pool: PgPool) {
         let fx = fixture(&pool, "hitl-sig-tamper", false).await;
         register_signing_key(
-            &pool, fx.company_id, "owner", "company_agent", None, &fx.public_key, "test", None,
+            &pool,
+            fx.company_id,
+            "owner",
+            "company_agent",
+            None,
+            &fx.public_key,
+            "test",
+            None,
             None,
         )
         .await

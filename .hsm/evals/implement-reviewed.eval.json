@@ -1,0 +1,14 @@
+{
+  "schema": "hsm.company_os.workflow_recipe_eval.v1",
+  "recipe": "implement-reviewed",
+  "workflowSource": ".hsm/workflows/implement-reviewed.workflow.md",
+  "cases": [
+    {
+      "name": "review approves after one repair",
+      "inputs": { "objective": "implement a bounded change", "acceptanceCriteria": "focused checks pass" },
+      "expectedNodeIds": ["delivery", "implement", "review-loop", "validate", "review", "repair", "ship-gate"],
+      "expectedReceipts": ["implementation", "validation", "independent_review", "terminal_settlement"],
+      "refusals": ["same_agent_independent_review", "iteration_4", "success_without_validation"]
+    }
+  ]
+}

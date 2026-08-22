@@ -77,7 +77,7 @@ fn decode_mcp_tool_result(body: &str) -> Result<DecodedMcpToolResult, String> {
             return Ok(DecodedMcpToolResult {
                 text: body.to_string(),
                 data: None,
-            })
+            });
         }
     };
 
@@ -312,6 +312,130 @@ fn filter_discover_params() -> Value {
     json!({})
 }
 
+fn personal_mcp_discovery_enabled() -> bool {
+    std::env::var("HSM_PERSONAL_MCP_DISCOVER")
+        .map(|v| {
+            let s = v.trim();
+            s == "1" || s.eq_ignore_ascii_case("true") || s.eq_ignore_ascii_case("yes")
+        })
+        .unwrap_or(false)
+}
+
+fn enabled_mcp_manifests_with_security(
+    scan_security: bool,
+) -> Result<Vec<crate::coder_assistant::plugin_lifecycle::PluginManifest>, String> {
+    let manager = PluginManager::from_env();
+    let manifests = if scan_security {
+        manager.list_manifests()
+    } else {
+        manager.list_manifests_for_diagnostics()
+    };
+    manifests
+        .map(|manifests| {
+            manifests
+                .into_iter()
+                .filter(|manifest| {
+                    manifest.enabled && manifest.provider.kind == ToolProviderKind::Mcp
+                })
+                .collect()
+        })
+        .map_err(|error| format!("plugin manifests: {error}"))
+}
+
+fn enabled_mcp_manifests(
+) -> Result<Vec<crate::coder_assistant::plugin_lifecycle::PluginManifest>, String> {
+    enabled_mcp_manifests_with_security(true)
+}
+
+fn enabled_mcp_manifests_for_projection(
+) -> Result<Vec<crate::coder_assistant::plugin_lifecycle::PluginManifest>, String> {
+    enabled_mcp_manifests_with_security(false)
+}
+
+/// Return source-backed MCP metadata without calling a remote `tools/list`
+/// endpoint.  The runtime may discover additional tools asynchronously during
+/// agent startup; the projection marks that portion as deferred instead of
+/// pretending a synchronous composition dump is network-complete.
+pub fn personal_mcp_manifest_projection() -> Result<Vec<Value>, String> {
+    let discover = personal_mcp_discovery_enabled();
+    Ok(enabled_mcp_manifests_for_projection()?
+        .into_iter()
+        .map(|manifest| {
+            let endpoint_configured = mcp_endpoint(&manifest).is_some();
+            json!({
+                "plugin_id": manifest.id,
+                "provider_id": manifest.provider.id,
+                "kind": "mcp",
+                "endpoint_configured": endpoint_configured,
+                "declared_tools": manifest.tools.iter().map(|tool| tool.name.clone()).collect::<Vec<_>>(),
+                "discovery_enabled": discover,
+                "discovery_completeness": if discover {
+                    "deferred_network_tools_list"
+                } else {
+                    "manifest_only"
+                },
+                "source": "src/tools/mcp_bridge.rs::register_personal_mcp_tools",
+            })
+        })
+        .collect())
+}
+
+/// Register the non-network portion of the personal MCP tool surface.  This
+/// is shared by the real async bootstrap and the synchronous composition
+/// projector so manifest-declared tools cannot silently disappear from the
+/// diagnostic catalog.
+fn register_mcp_manifest_tools_from_manifests(
+    registry: &mut ToolRegistry,
+    manifests: &[crate::coder_assistant::plugin_lifecycle::PluginManifest],
+    warn_collisions: bool,
+) -> usize {
+    let mut registered = 0usize;
+    for manifest in manifests {
+        let Some(endpoint) = mcp_endpoint(manifest) else {
+            continue;
+        };
+        for tool in &manifest.tools {
+            if registry.has(&tool.name) {
+                if warn_collisions {
+                    warn!(
+                        target: "hsm_personal_mcp",
+                        plugin = %manifest.id,
+                        tool = %tool.name,
+                        "skipping MCP tool: name collides with native tool"
+                    );
+                }
+                continue;
+            }
+            registry.register(Arc::new(
+                McpHttpTool::new(&endpoint, tool)
+                    .with_connector_ref(Some(manifest.provider.id.clone())),
+            ));
+            registered += 1;
+        }
+    }
+    registered
+}
+
+pub fn register_personal_mcp_manifest_tools(registry: &mut ToolRegistry) -> Result<usize, String> {
+    let manifests = enabled_mcp_manifests()?;
+    Ok(register_mcp_manifest_tools_from_manifests(
+        registry, &manifests, true,
+    ))
+}
+
+/// Register manifest-declared MCP tools for the read-only composition
+/// projection. This path validates checksums but deliberately skips the
+/// runtime vulnerability-report writer; no diagnostic dump should mutate
+/// plugin state.
+pub fn register_personal_mcp_manifest_tools_for_projection(
+    registry: &mut ToolRegistry,
+) -> Result<usize, String> {
+    let manifests = enabled_mcp_manifests_for_projection()?;
+    Ok(register_mcp_manifest_tools_from_manifests(
+        registry, &manifests, false,
+    ))
+}
+
 fn discovered_tool_to_mcp_tool(endpoint: &str, tool: &Value) -> Option<Arc<dyn Tool>> {
     let name = tool.get("name")?.as_str()?.to_string();
     let description = tool
@@ -357,15 +481,8 @@ fn minimal_schema(name: &str, description: &str) -> ToolSchema {
 
 /// Register MCP tools from enabled plugin manifests; optionally merge `tools/list` discovery.
 pub async fn register_personal_mcp_tools(registry: &mut ToolRegistry) {
-    let discover = std::env::var("HSM_PERSONAL_MCP_DISCOVER")
-        .map(|v| {
-            let s = v.trim();
-            s == "1" || s.eq_ignore_ascii_case("true") || s.eq_ignore_ascii_case("yes")
-        })
-        .unwrap_or(false);
-
-    let pm = PluginManager::from_env();
-    let manifests = match pm.list_manifests() {
+    let discover = personal_mcp_discovery_enabled();
+    let manifests = match enabled_mcp_manifests() {
         Ok(m) => m,
         Err(e) => {
             warn!(target: "hsm_personal_mcp", "plugin manifests: {}", e);
@@ -373,7 +490,8 @@ pub async fn register_personal_mcp_tools(registry: &mut ToolRegistry) {
         }
     };
 
-    let mut registered_from_manifest = 0u32;
+    let registered_from_manifest =
+        register_mcp_manifest_tools_from_manifests(registry, &manifests, true) as u32;
     let mut registered_from_discover = 0u32;
 
     for manifest in manifests {
@@ -383,23 +501,6 @@ pub async fn register_personal_mcp_tools(registry: &mut ToolRegistry) {
         let Some(endpoint) = mcp_endpoint(&manifest) else {
             continue;
         };
-
-        for tool in &manifest.tools {
-            if registry.has(&tool.name) {
-                warn!(
-                    target: "hsm_personal_mcp",
-                    plugin = %manifest.id,
-                    tool = %tool.name,
-                    "skipping MCP tool: name collides with native tool"
-                );
-                continue;
-            }
-            registry.register(Arc::new(
-                McpHttpTool::new(&endpoint, tool)
-                    .with_connector_ref(Some(manifest.provider.id.clone())),
-            ));
-            registered_from_manifest += 1;
-        }
 
         if discover {
             if let Some(listed) = discover_tools_list(&endpoint).await {

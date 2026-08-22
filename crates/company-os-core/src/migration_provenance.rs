@@ -30,10 +30,10 @@
 //! | build                          | source dir at runtime | verdict          |
 //! |--------------------------------|-----------------------|------------------|
 //! | dev tree (the hazard)          | present, in a repo    | **enforced**     |
-//! | released image (Dockerfile     | absent — `COPY` takes | skipped          |
-//! | copies source without `.git`)  | no `.git`             |                  |
-//! | vendored tarball, no repo      | present, not a repo   | skipped          |
-//! | repo with no `origin` remote   | present, local-only   | skipped          |
+//! | released image (Dockerfile     | absent — `COPY` takes | **refused**       |
+//! | copies source without `.git`)  | no `.git`             | unless allowlisted|
+//! | vendored tarball, no repo      | present, not a repo   | **refused**       |
+//! | repo with no `origin` remote   | present, local-only   | **refused**       |
 //! | repo with `origin`, unfetched  | present, no ref       | **enforced**     |
 //!
 //! The check is done at runtime rather than stamped in at build time on purpose:
@@ -66,6 +66,14 @@ pub enum UnpublishedReason {
     ModifiedLocally,
     /// The repository has an `origin` remote whose `main` is not known here.
     OriginMainUnknown,
+    /// The compile-time source directory is unavailable at runtime.
+    SourceDirectoryUnavailable,
+    /// A pending embedded migration no longer has a readable source file.
+    SourceMigrationUnavailable,
+    /// The source directory is present but is not inside a Git repository.
+    SourceNotInRepository,
+    /// The repository has no `origin` remote to prove publication against.
+    OriginRemoteMissing,
 }
 
 impl UnpublishedReason {
@@ -75,6 +83,18 @@ impl UnpublishedReason {
             Self::ModifiedLocally => "differs from the copy on origin/main",
             Self::OriginMainUnknown => {
                 "cannot be checked because origin/main is unknown here (run `git fetch origin`)"
+            }
+            Self::SourceDirectoryUnavailable => {
+                "cannot be checked because the compile-time migrations directory is unavailable"
+            }
+            Self::SourceMigrationUnavailable => {
+                "cannot be checked because its compile-time source file is unavailable"
+            }
+            Self::SourceNotInRepository => {
+                "cannot be checked because the migrations directory is not in a Git repository"
+            }
+            Self::OriginRemoteMissing => {
+                "cannot be checked because the source repository has no origin remote"
             }
         }
     }
@@ -91,8 +111,8 @@ pub struct UnpublishedMigration {
 /// Classify pending migrations against the compile-time source tree.
 ///
 /// Returns the pending versions that must not be applied. An empty vector means
-/// either everything pending is published or provenance is not checkable here
-/// (see the table in the module docs).
+/// everything pending is published or every pending version was explicitly
+/// allowlisted. Uncheckable provenance is a refusal, not a success.
 pub fn unpublished_pending(pending: &BTreeSet<i64>) -> Vec<UnpublishedMigration> {
     let allowed = allowlist_from_env(std::env::var(ALLOWLIST_ENV).ok().as_deref());
     classify_in(Path::new(SOURCE_MIGRATIONS_DIR), pending, &allowed)
@@ -139,22 +159,17 @@ fn classify_in(
     allowed: &BTreeSet<i64>,
 ) -> Vec<UnpublishedMigration> {
     let to_check: BTreeSet<i64> = pending.difference(allowed).copied().collect();
-    if to_check.is_empty() || !migrations_dir.is_dir() {
+    if to_check.is_empty() {
         return Vec::new();
     }
-    let Some(root) = repo_root(migrations_dir) else {
-        // Source present but not a working repository: nothing to be
-        // unpublished relative to.
-        return Vec::new();
-    };
-    if !has_origin_remote(&root) {
-        return Vec::new();
+    if !migrations_dir.is_dir() {
+        return unavailable_versions(&to_check, UnpublishedReason::SourceDirectoryUnavailable);
     }
 
     // Files on disk for the versions we care about.
     let mut local: Vec<(i64, PathBuf)> = Vec::new();
     let Ok(entries) = std::fs::read_dir(migrations_dir) else {
-        return Vec::new();
+        return unavailable_versions(&to_check, UnpublishedReason::SourceDirectoryUnavailable);
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
@@ -169,23 +184,38 @@ fn classify_in(
     }
     local.sort();
 
+    let found: BTreeSet<i64> = local.iter().map(|(version, _)| *version).collect();
+    let missing: BTreeSet<i64> = to_check.difference(&found).copied().collect();
+    let mut blocked = unavailable_versions(&missing, UnpublishedReason::SourceMigrationUnavailable);
+
+    let Some(root) = repo_root(migrations_dir) else {
+        blocked.extend(unavailable_local(
+            local,
+            UnpublishedReason::SourceNotInRepository,
+        ));
+        return blocked;
+    };
+    if !has_origin_remote(&root) {
+        blocked.extend(unavailable_local(
+            local,
+            UnpublishedReason::OriginRemoteMissing,
+        ));
+        return blocked;
+    }
+
     let published = match published_blobs(&root, migrations_dir) {
         Some(blobs) => blobs,
         None => {
             // origin exists but origin/main is unknown: refuse rather than
             // silently treat an unfetched tree as fully published.
-            return local
-                .into_iter()
-                .map(|(version, path)| UnpublishedMigration {
-                    version,
-                    file: file_name_of(&path),
-                    reason: UnpublishedReason::OriginMainUnknown,
-                })
-                .collect();
+            blocked.extend(unavailable_local(
+                local,
+                UnpublishedReason::OriginMainUnknown,
+            ));
+            return blocked;
         }
     };
 
-    let mut blocked = Vec::new();
     for (version, path) in local {
         let name = file_name_of(&path);
         match published.iter().find(|(n, _)| n == &name) {
@@ -208,8 +238,39 @@ fn classify_in(
     blocked
 }
 
+fn unavailable_versions(
+    versions: &BTreeSet<i64>,
+    reason: UnpublishedReason,
+) -> Vec<UnpublishedMigration> {
+    versions
+        .iter()
+        .map(|version| UnpublishedMigration {
+            version: *version,
+            file: format!("migration version {version}"),
+            reason,
+        })
+        .collect()
+}
+
+fn unavailable_local(
+    local: Vec<(i64, PathBuf)>,
+    reason: UnpublishedReason,
+) -> Vec<UnpublishedMigration> {
+    local
+        .into_iter()
+        .map(|(version, path)| UnpublishedMigration {
+            version,
+            file: file_name_of(&path),
+            reason,
+        })
+        .collect()
+}
+
 fn file_name_of(path: &Path) -> String {
-    path.file_name().unwrap_or_default().to_string_lossy().into()
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into()
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {
@@ -336,8 +397,15 @@ mod tests {
         repo.write("20260101000000__a.sql", "select 1;");
         repo.publish();
 
-        let blocked = classify_in(&repo.migrations(), &versions(&[20260101000000]), &versions(&[]));
-        assert!(blocked.is_empty(), "published migration must apply: {blocked:?}");
+        let blocked = classify_in(
+            &repo.migrations(),
+            &versions(&[20260101000000]),
+            &versions(&[]),
+        );
+        assert!(
+            blocked.is_empty(),
+            "published migration must apply: {blocked:?}"
+        );
     }
 
     #[test]
@@ -354,7 +422,11 @@ mod tests {
             &versions(&[20260101000000, 20260806150000]),
             &versions(&[]),
         );
-        assert_eq!(blocked.len(), 1, "only the untracked one is blocked: {blocked:?}");
+        assert_eq!(
+            blocked.len(),
+            1,
+            "only the untracked one is blocked: {blocked:?}"
+        );
         assert_eq!(blocked[0].version, 20260806150000);
         assert_eq!(blocked[0].reason, UnpublishedReason::NotCommitted);
     }
@@ -368,7 +440,11 @@ mod tests {
         repo.write("20260806160000__agent_channel.sql", "select 2;");
         repo.commit_only();
 
-        let blocked = classify_in(&repo.migrations(), &versions(&[20260806160000]), &versions(&[]));
+        let blocked = classify_in(
+            &repo.migrations(),
+            &versions(&[20260806160000]),
+            &versions(&[]),
+        );
         assert_eq!(blocked.len(), 1);
         assert_eq!(blocked[0].reason, UnpublishedReason::NotCommitted);
     }
@@ -380,7 +456,11 @@ mod tests {
         repo.publish();
         repo.write("20260101000000__a.sql", "select 1; -- local edit");
 
-        let blocked = classify_in(&repo.migrations(), &versions(&[20260101000000]), &versions(&[]));
+        let blocked = classify_in(
+            &repo.migrations(),
+            &versions(&[20260101000000]),
+            &versions(&[]),
+        );
         assert_eq!(blocked.len(), 1);
         assert_eq!(blocked[0].reason, UnpublishedReason::ModifiedLocally);
     }
@@ -396,7 +476,10 @@ mod tests {
         repo.write("20260806150000__untracked.sql", "select 2;");
 
         let blocked = classify_in(&repo.migrations(), &versions(&[]), &versions(&[]));
-        assert!(blocked.is_empty(), "nothing pending means nothing to refuse");
+        assert!(
+            blocked.is_empty(),
+            "nothing pending means nothing to refuse"
+        );
     }
 
     #[test]
@@ -412,7 +495,11 @@ mod tests {
             &versions(&[20260806150000, 20260806160000]),
             &versions(&[20260806150000]),
         );
-        assert_eq!(blocked.len(), 1, "only the un-allowlisted one is blocked: {blocked:?}");
+        assert_eq!(
+            blocked.len(),
+            1,
+            "only the un-allowlisted one is blocked: {blocked:?}"
+        );
         assert_eq!(blocked[0].version, 20260806160000);
     }
 
@@ -422,31 +509,73 @@ mod tests {
         repo.write("20260101000000__a.sql", "select 1;");
         repo.commit_only(); // origin remote exists, origin/main never created
 
-        let blocked = classify_in(&repo.migrations(), &versions(&[20260101000000]), &versions(&[]));
+        let blocked = classify_in(
+            &repo.migrations(),
+            &versions(&[20260101000000]),
+            &versions(&[]),
+        );
         assert_eq!(blocked.len(), 1);
         assert_eq!(blocked[0].reason, UnpublishedReason::OriginMainUnknown);
     }
 
     #[test]
-    fn repository_without_an_origin_remote_is_not_checked() {
-        // A local-only clone has nothing to be unpublished relative to.
+    fn repository_without_an_origin_remote_is_refused() {
         let repo = Repo::new("no-origin");
         repo.git(&["remote", "remove", "origin"]);
         repo.write("20260806150000__local.sql", "select 1;");
 
-        let blocked = classify_in(&repo.migrations(), &versions(&[20260806150000]), &versions(&[]));
-        assert!(blocked.is_empty(), "local-only repo must not be blocked: {blocked:?}");
+        let blocked = classify_in(
+            &repo.migrations(),
+            &versions(&[20260806150000]),
+            &versions(&[]),
+        );
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].reason, UnpublishedReason::OriginRemoteMissing);
     }
 
     #[test]
-    fn released_artifact_without_source_is_not_checked() {
-        // The Dockerfile COPYs source without .git, so the directory is absent
-        // at runtime; a released image must still be able to migrate.
+    fn released_artifact_without_source_is_refused() {
         let missing = std::env::temp_dir().join("hsm-vmuz-does-not-exist");
         let _ = std::fs::remove_dir_all(&missing);
 
         let blocked = classify_in(&missing, &versions(&[20260806150000]), &versions(&[]));
-        assert!(blocked.is_empty());
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(
+            blocked[0].reason,
+            UnpublishedReason::SourceDirectoryUnavailable
+        );
+    }
+
+    #[test]
+    fn vendored_source_without_git_repository_is_refused() {
+        let dir =
+            std::env::temp_dir().join(format!("hsm-vmuz-vendored-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("20260806150000__vendored.sql"), "select 1;").unwrap();
+
+        let blocked = classify_in(&dir, &versions(&[20260806150000]), &versions(&[]));
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].reason, UnpublishedReason::SourceNotInRepository);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exact_allowlist_permits_source_less_private_artifact() {
+        let missing = std::env::temp_dir().join("hsm-vmuz-private-source-less");
+        let _ = std::fs::remove_dir_all(&missing);
+
+        let blocked = classify_in(
+            &missing,
+            &versions(&[20260806150000, 20260806160000]),
+            &versions(&[20260806150000]),
+        );
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].version, 20260806160000);
+        assert_eq!(
+            blocked[0].reason,
+            UnpublishedReason::SourceDirectoryUnavailable
+        );
     }
 
     #[test]

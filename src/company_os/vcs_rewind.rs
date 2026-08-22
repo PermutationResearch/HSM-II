@@ -4,8 +4,8 @@
 //! Filesystem paths are resolved exclusively by the dedicated VCS broker.
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Extension, Path, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -148,6 +148,28 @@ fn broker_response_error(response: &VcsBrokerResponse) -> (StatusCode, Json<Valu
     (status, Json(json!({ "error": error_class })))
 }
 
+async fn revalidate_vcs_mutation_admission(
+    pool: &sqlx::PgPool,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("vcs_rewind.admission_begin", error))?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        headers,
+        admission,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("vcs_rewind.admission_commit", error))?;
+    Ok(())
+}
+
 async fn load_workspace_context(
     pool: &sqlx::PgPool,
     company_id: Uuid,
@@ -282,11 +304,15 @@ async fn get_run_rewind_points(
 async fn post_run_rewind_point(
     State(state): State<ConsoleState>,
     Path((company_id, run_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<CreateRewindBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    admission.require_company(company_id)?;
     let Some(ref pool) = state.company_db else {
         return Err(no_db());
     };
+    revalidate_vcs_mutation_admission(pool, &headers, &admission).await?;
     let capability = VcsWorkspaceMutationCapability::from_bearer_hash(&body.capability_hash)
         .map_err(|error| (StatusCode::UNAUTHORIZED, Json(json!({ "error": error }))))?;
     let context = load_workspace_context(pool, company_id, run_id, &body.workspace_slug).await?;
@@ -321,11 +347,15 @@ async fn post_run_rewind_point(
 async fn post_restore_rewind_point(
     State(state): State<ConsoleState>,
     Path((company_id, run_id, snapshot_id)): Path<(Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<RestoreRewindBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    admission.require_company(company_id)?;
     let Some(ref pool) = state.company_db else {
         return Err(no_db());
     };
+    revalidate_vcs_mutation_admission(pool, &headers, &admission).await?;
     let capability = VcsWorkspaceMutationCapability::from_bearer_hash(&body.capability_hash)
         .map_err(|error| (StatusCode::UNAUTHORIZED, Json(json!({ "error": error }))))?;
     let context = load_snapshot_context(pool, company_id, run_id, snapshot_id).await?;

@@ -1,19 +1,23 @@
 //! Fil One blob index — Postgres pointers to S3-compatible cold storage.
 
 use axum::{
+    body::Body,
     extract::{Extension, Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
+    response::Response,
     routing::{get, post},
     Json, Router,
 };
+use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
-use super::no_db;
+use super::{db_err, no_db};
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -21,6 +25,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/blob-artifacts",
             get(list_blob_artifacts),
+        )
+        .route(
+            "/api/company/companies/:company_id/blob-artifacts/:artifact_id/content",
+            get(read_blob_artifact),
         )
 }
 
@@ -36,6 +44,10 @@ pub struct BlobStoreRequest {
     #[serde(default)]
     pub label: Option<String>,
     pub body: String,
+    /// Binary payloads are sent as base64 so browser screenshots and other
+    /// non-UTF8 artifacts retain their exact bytes at the object-store edge.
+    #[serde(default)]
+    pub body_base64: Option<String>,
     #[serde(default)]
     pub content_type: Option<String>,
     #[serde(default)]
@@ -50,6 +62,7 @@ pub struct BlobStoreRequest {
 
 pub async fn post_blob_store(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<BlobStoreRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -70,10 +83,41 @@ pub async fn post_blob_store(
         .as_deref()
         .filter(|s| !s.is_empty())
         .unwrap_or(label);
-    let bytes = body.body.as_bytes();
+    let decoded_body = match body.body_base64.as_deref() {
+        Some(encoded) => base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|error| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": format!("body_base64 is invalid: {error}") })),
+                )
+            })?,
+        None => body.body.as_bytes().to_vec(),
+    };
+    const MAX_BLOB_BYTES: usize = 16 * 1024 * 1024;
+    if decoded_body.len() > MAX_BLOB_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": format!("blob exceeds {MAX_BLOB_BYTES} bytes") })),
+        ));
+    }
+    // The digest is server-owned integrity evidence. Caller metadata may be
+    // retained for provenance, but it can never choose the digest used by the
+    // authenticated readback path.
+    let content_digest = format!("sha256:{:x}", Sha256::digest(&decoded_body));
+    let mut indexed_metadata = body.metadata.clone().unwrap_or_else(|| json!({}));
+    if let Value::Object(metadata) = &mut indexed_metadata {
+        metadata.insert(
+            "content_digest".into(),
+            Value::String(content_digest.clone()),
+        );
+    } else {
+        indexed_metadata = json!({ "content_digest": content_digest });
+    }
     let put = match body.task_id {
         Some(task_id) => {
-            crate::object_storage::put_json_blob(body.company_id, task_id, label, bytes).await
+            crate::object_storage::put_json_blob(body.company_id, task_id, label, &decoded_body)
+                .await
         }
         None => {
             crate::object_storage::put_company_blob(
@@ -81,7 +125,7 @@ pub async fn post_blob_store(
                 artifact_type,
                 body.host_id.as_deref(),
                 body.run_label.as_deref(),
-                bytes,
+                &decoded_body,
             )
             .await
         }
@@ -89,8 +133,26 @@ pub async fn post_blob_store(
     match put {
         Ok(res) => {
             let artifact_id = if let Some(ref pool) = st.company_db {
-                record_blob_index(
-                    pool,
+                let mut tx = pool
+                    .begin()
+                    .await
+                    .map_err(|error| db_err("blob artifact admission", error))?;
+                super::http_api::lock_mutation_authority_tx(
+                    &mut tx,
+                    admission.company_id,
+                    super::work_package_governance::SCOPE_MEMORY,
+                )
+                .await?;
+                let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+                    &mut tx,
+                    &headers,
+                    &admission,
+                    super::work_package_governance::SCOPE_MEMORY,
+                )
+                .await?;
+                admission.require_company(body.company_id)?;
+                let artifact_id = record_blob_index_tx(
+                    &mut tx,
                     body.company_id,
                     artifact_type,
                     &res.bucket,
@@ -102,10 +164,34 @@ pub async fn post_blob_store(
                     body.trace_id,
                     body.host_id.as_deref(),
                     body.run_label.as_deref(),
-                    body.metadata.as_ref(),
+                    Some(&indexed_metadata),
                 )
                 .await
-                .ok()
+                .map_err(|error| db_err("record blob artifact", error))?;
+                super::tool_catalog::record_governed_receipt_tx(
+                    &mut tx,
+                    body.company_id,
+                    &actor,
+                    "blob_artifact_indexed",
+                    "blob_artifact",
+                    &artifact_id.to_string(),
+                    json!({
+                        "artifact_type": artifact_type,
+                        "bucket": &res.bucket,
+                        "key": &res.key,
+                        "bytes": res.bytes,
+                        "content_digest": &content_digest,
+                        "task_id": body.task_id,
+                        "run_id": body.run_id,
+                        "trace_id": body.trace_id,
+                    }),
+                    &governance,
+                )
+                .await?;
+                tx.commit()
+                    .await
+                    .map_err(|error| db_err("commit blob artifact", error))?;
+                Some(artifact_id)
             } else {
                 None
             };
@@ -114,6 +200,7 @@ pub async fn post_blob_store(
                 "key": res.key,
                 "bucket": res.bucket,
                 "bytes": res.bytes,
+                "content_digest": content_digest,
                 "content_type": body.content_type,
                 "artifact_type": artifact_type,
                 "artifact_id": artifact_id,
@@ -126,8 +213,8 @@ pub async fn post_blob_store(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn record_blob_index(
-    pool: &sqlx::PgPool,
+pub(crate) async fn record_blob_index_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
     artifact_type: &str,
     bucket: &str,
@@ -164,7 +251,7 @@ pub async fn record_blob_index(
     .bind(host_id)
     .bind(run_label)
     .bind(SqlxJson(&meta))
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await
 }
 
@@ -199,16 +286,27 @@ async fn list_blob_artifacts(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     Query(q): Query<ListBlobQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let Some(ref pool) = st.company_db else {
+    let Some(ref pool) = st.company_db_read_only else {
         return Err(no_db());
     };
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("list blob artifacts transaction", error))?;
+    super::tool_catalog::require_governed_principal_read_only_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        super::work_package_governance::SCOPE_MEMORY,
+    )
+    .await?;
     let rows = sqlx::query_scalar::<_, SqlxJson<Value>>(LIST_BLOB_ARTIFACTS_SQL)
         .bind(company_id)
         .bind(q.artifact_type.as_deref().unwrap_or(""))
         .bind(limit)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| {
             (
@@ -216,11 +314,116 @@ async fn list_blob_artifacts(
                 Json(json!({ "error": e.to_string() })),
             )
         })?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("commit list blob artifacts transaction", error))?;
     let artifacts: Vec<Value> = rows.into_iter().map(|r| r.0).collect();
     Ok(Json(json!({
         "artifacts": artifacts,
         "count": artifacts.len(),
     })))
+}
+
+const MAX_ARTIFACT_READ_BYTES: usize = 16 * 1024 * 1024;
+
+/// Read one indexed artifact through the tenant-authorized, read-only lane.
+///
+/// The object key is never accepted from the request. PostgreSQL resolves the
+/// `(company_id, artifact_id)` pointer under RLS and retention policy; only
+/// then is the object fetched. The indexed byte size and server-owned digest
+/// are checked before any bytes leave the endpoint.
+async fn read_blob_artifact(
+    State(st): State<ConsoleState>,
+    Path((company_id, artifact_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db_read_only else {
+        return Err(no_db());
+    };
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("artifact read transaction", error))?;
+    super::tool_catalog::require_governed_principal_read_only_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        super::work_package_governance::SCOPE_MEMORY,
+    )
+    .await?;
+    let row: Option<(String, String, i32, Option<String>, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT fil_one_bucket, fil_one_key, byte_size, content_type, metadata
+             FROM company_blob_artifacts
+            WHERE id=$1
+              AND company_id=$2
+              AND COALESCE(
+                    created_at > company_retention_cutoff($2, 'artifacts'),
+                    TRUE)"#,
+    )
+    .bind(artifact_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| db_err("read blob artifact index", error))?;
+    let Some((bucket, key, indexed_size, content_type, metadata)) = row else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "artifact not found for this company or retention policy" })),
+        ));
+    };
+    if indexed_size < 0 || indexed_size as usize > MAX_ARTIFACT_READ_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": "indexed artifact exceeds the read limit" })),
+        ));
+    }
+    let expected_digest = metadata
+        .0
+        .get("content_digest")
+        .and_then(Value::as_str)
+        .filter(|digest| digest.starts_with("sha256:") && digest.len() == 71)
+        .ok_or_else(|| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "artifact is missing server-owned content integrity metadata"
+                })),
+            )
+        })?;
+    let bytes = crate::object_storage::get_object(&bucket, &key, indexed_size as usize)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": format!("artifact object read failed: {error}") })),
+            )
+        })?;
+    let actual_digest = format!("sha256:{:x}", Sha256::digest(&bytes));
+    if bytes.len() != indexed_size as usize || actual_digest != expected_digest {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "artifact failed indexed size or digest verification",
+                "indexed_bytes": indexed_size,
+                "actual_bytes": bytes.len(),
+            })),
+        ));
+    }
+    tx.commit()
+        .await
+        .map_err(|error| db_err("commit artifact read transaction", error))?;
+
+    let content_type = content_type
+        .as_deref()
+        .and_then(|value| axum::http::HeaderValue::from_str(value).ok())
+        .unwrap_or_else(|| axum::http::HeaderValue::from_static("application/octet-stream"));
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, content_type)
+        .header("x-hsm-artifact-id", artifact_id.to_string())
+        .header("x-hsm-artifact-bytes", indexed_size.to_string())
+        .header("x-hsm-artifact-digest", actual_digest)
+        .body(Body::from(bytes))
+        .map_err(|error| db_err("build artifact response", error))
 }
 
 #[cfg(test)]

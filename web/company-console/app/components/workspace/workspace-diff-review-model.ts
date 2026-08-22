@@ -366,6 +366,7 @@ function artifactUrl(scope: ArtifactScope): string {
 }
 
 async function responseJson<T>(response: Response): Promise<T> {
+  // SAFETY: this helper is the single review-artifact JSON boundary; each caller supplies the endpoint-owned T and errors expose only its optional message.
   const payload = (await response.json().catch(() => null)) as (T & { error?: string }) | null;
   if (!response.ok) {
     throw new ReviewArtifactRequestError(
@@ -563,7 +564,7 @@ export function getLocalPatchStats(patch: string): LocalPatchStats {
   };
 }
 
-const RISK_ORDER: Record<ReviewRisk, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+const RISK_ORDER = { critical: 0, high: 1, medium: 2, low: 3 } satisfies Record<ReviewRisk, number>;
 
 export function riskOrderedFocuses(focuses: ReviewFocus[]): ReviewFocus[] {
   return [...focuses].sort(

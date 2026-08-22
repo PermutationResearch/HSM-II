@@ -9,6 +9,14 @@
 
 **Optional:** `HSM_HARNESS_DRIVER=claude` → Claude Code CLI (`claude -p`).
 
+Model routing is host-authoritative. A model-aware request carries an immutable
+`host_model_binding` (`hsm.company_os.host_model_binding.v1`) with the selected
+provider/model, source (`codex_host`, `claude_host`, `zeron_selected`, or
+`company_adopted_fallback`), non-secret attestation, and fallback policy. The
+harness records that binding on every emitted event and forwards it unchanged to
+`execute-worker`; it never invents an Ollama/OpenRouter fallback for an attended
+Codex or Claude turn.
+
 # Claude harness (legacy title)
 
 Runs **Claude Code** (`claude -p --output-format stream-json`) and maps lines to **`CompletionEvent`** (same JSON shape as `src/runtime_control.rs`) so the Company Console and Rust runtime gates stay consistent.
@@ -27,6 +35,12 @@ Runs **Claude Code** (`claude -p --output-format stream-json`) and maps lines to
 - `HSM_EXECUTOR_URL` — optional; when set, MCP config wires **execute/resume** (see `executor/src/mcp-server.ts`).
 - `HSM_CLAUDE_HARNESS_SESSION_DIR` — persisted session JSON for resume/debug (default `.hsmii/claude-harness-sessions`).
 
+The compatibility `POST /v1/chat/completions` endpoint is also fail-closed:
+its body must include the same `host_model_binding` used by the attended
+Claude host. A bare OpenAI-style `model` field is only a consistency check; it
+cannot select or authorize a model. The response echoes provider, requested /
+effective model, source, fallback reason, usage, and any provider-reported cost.
+
 ## Related
 
 - **[Ax (@ax-llm/ax)](https://github.com/ax-llm/ax)** — typed signatures, AxGEPA; see also [`docs/company-os/ax-harness-evolution-stack.md`](../../docs/company-os/ax-harness-evolution-stack.md) (FlashEvolve + Continual Harness map).
@@ -42,12 +56,17 @@ deterministically: `{ answer, confidence, ship: "approve" | "block" }`.
 
 | Endpoint | Body | Purpose |
 |---|---|---|
-| `POST /run-ax` | `{ task_id, task, provider?, api_key?, model? }` | One typed agent turn. Streams `ax_turn_start` → `ax_turn_assistant` → `ax_turn_complete` as NDJSON `CompletionEvent`s — same shape as `/run`. |
-| `POST /optimize-ax` | `{ task_id, trainset: [{ task, expected_ship }], num_trials?, provider?, ... }` | Runs **AxGEPA** over the demo-turn signature against a labeled trainset; emits `ax_optimize_start` → `ax_optimize_complete` with Pareto front summary. |
+| `POST /run-ax` | `{ task_id, task, host_model_binding, api_key?, provider?, model? }` | One typed agent turn. `host_model_binding` is required and authoritative; `provider?` and `model?` may only repeat the bound values. Streams `ax_turn_start` → `ax_turn_assistant` → `ax_turn_complete` as NDJSON `CompletionEvent`s — same shape as `/run`. |
+| `POST /optimize-ax` | `{ task_id, trainset: [{ task, expected_ship }], host_model_binding, num_trials?, api_key?, provider?, ... }` | Runs **AxGEPA** over the demo-turn signature against a labeled trainset; both student and teacher use the immutable binding. Emits `ax_optimize_start` → `ax_optimize_complete` with Pareto front summary. |
 
-Provider resolution: request-body fields override env (`HSM_AX_PROVIDER`,
-`HSM_AX_API_KEY` or `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`, `HSM_AX_MODEL`).
-Provider defaults to `anthropic`.
+Provider/model resolution comes from the authenticated `host_model_binding`;
+the harness rejects missing or contradictory bindings instead of selecting a
+process-global model. The Claude Code subprocess lane additionally requires a
+`claude_host` binding; `company_adopted_fallback` is reserved for the
+unattended Company worker lane and is refused by the attended CLI adapter.
+`api_key` may be supplied explicitly or through the
+provider credential environment (`HSM_AX_API_KEY`, `ANTHROPIC_API_KEY`, or
+`OPENAI_API_KEY`), and is never included in receipts.
 
 Additive: `/run` (Claude Code subprocess path) is unchanged and remains the
 default. Both paths emit the same `CompletionEvent` contract — the Rust gate

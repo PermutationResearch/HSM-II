@@ -8,6 +8,7 @@
  * Auth: `Authorization: Bearer <HSM_SKILL_RUN_SECRET>` or JSON body `{ "secret": "..." }`.
  */
 import { NextRequest, NextResponse } from "next/server";
+import { isBooleanValue, isNumberValue, isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
 
 import {
   buildStrictToolFlowTrace,
@@ -35,6 +36,21 @@ interface Body {
   wait_ms?: number;
 }
 
+function parseBody(value: JsonValue): Body | null {
+  if (!isRecordValue(value)) return null;
+  return {
+    companyId: isStringValue(value.companyId) ? value.companyId : undefined,
+    taskId: isStringValue(value.taskId) ? value.taskId : undefined,
+    persona: isStringValue(value.persona) ? value.persona : undefined,
+    skill: isStringValue(value.skill) ? value.skill : undefined,
+    external_run_id: isStringValue(value.external_run_id) ? value.external_run_id : undefined,
+    instruction: isStringValue(value.instruction) ? value.instruction : undefined,
+    secret: isStringValue(value.secret) ? value.secret : undefined,
+    persist_note: isBooleanValue(value.persist_note) ? value.persist_note : undefined,
+    wait_ms: isNumberValue(value.wait_ms) ? value.wait_ms : undefined,
+  };
+}
+
 function authorized(req: NextRequest, bodySecret?: string): boolean {
   const expected = process.env.HSM_SKILL_RUN_SECRET?.trim();
   if (!expected) return false;
@@ -52,7 +68,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const body = (await req.json().catch(() => null)) as Body | null;
+  const body = parseBody(await req.json().catch(() => null));
   if (!body || !authorized(req, body.secret)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }

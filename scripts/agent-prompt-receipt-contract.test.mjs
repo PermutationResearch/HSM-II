@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+
+const agentChatSource = () => {
+  const extracted = new URL("../src/company_os/http_companies.rs", import.meta.url);
+  return existsSync(extracted) ? read("src/company_os/http_companies.rs") : read("src/company_os/http_api.rs");
+};
 
 test("native worker retains its versioned exact-prompt envelope and redacted projection", () => {
   const worker = read("src/company_os/http_worker.rs");
@@ -17,7 +22,7 @@ test("native worker retains its versioned exact-prompt envelope and redacted pro
 });
 
 test("Agent Chat persists its start receipt before execution and settles both outcomes", () => {
-  const source = read("src/company_os/http_api.rs");
+  const source = agentChatSource();
   const start = source.indexOf("prompt_receipts::start_agent_chat_run");
   const execute = source.indexOf("agent.handle_message(msg)", start);
   const success = source.indexOf('prompt_receipts::settle_agent_chat_run', execute);

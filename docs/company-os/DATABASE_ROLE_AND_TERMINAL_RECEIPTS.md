@@ -29,7 +29,8 @@ capability with `SET ROLE`, rejects LOGIN principals with `INHERIT`, superuser,
 create-role, create-database, replication, or bypass-RLS authority, rejects
 unexpected recursive memberships, rejects LOGIN-owned public objects, and
 rejects duplicate LOGIN principals across lanes. The migration LOGIN has only
-the migration capability plus the three explicitly expected VCS roles. Every
+the migration capability plus the four explicitly expected ledger-owner roles
+(three VCS, one review). Every
 membership edge is checked with its PostgreSQL 16 `admin_option`,
 `inherit_option`, and `set_option`: live LOGIN edges are non-delegable,
 non-inheriting, and set-role-only; the migration-owner role's three VCS edges
@@ -59,16 +60,23 @@ GRANT hsm_company_reconciler TO company_reconciler_login WITH INHERIT FALSE, SET
 GRANT hsm_company_readonly TO company_readonly_login WITH INHERIT FALSE, SET TRUE;
 GRANT USAGE, CREATE ON SCHEMA public TO hsm_company_migration_owner;
 
--- Existing VCS migrations require these cluster-global roles. Provision them
--- before the NOSUPERUSER migration LOGIN runs any repository migration.
+-- Existing VCS and review-ledger migrations require these cluster-global roles.
+-- Provision them before the NOSUPERUSER migration LOGIN runs any repository
+-- migration: `20260803200000__review_delivery_batches.sql` creates
+-- `hsm_review_ledger_owner` itself, which a NOCREATEROLE migration owner cannot
+-- do. A cluster that predates role separation already has the role and never
+-- surfaces this; a fresh one fails ~200 migrations in with "permission denied
+-- to create role".
 CREATE ROLE hsm_admin NOLOGIN BYPASSRLS;
 CREATE ROLE hsm_vcs_ledger_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
 CREATE ROLE hsm_vcs_ledger_client NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
 CREATE ROLE hsm_vcs_broker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+CREATE ROLE hsm_review_ledger_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
 CREATE ROLE hsm_vcs_broker_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD '<separate-secret>';
-GRANT hsm_vcs_ledger_owner,hsm_vcs_ledger_client,hsm_vcs_broker
+GRANT hsm_vcs_ledger_owner,hsm_vcs_ledger_client,hsm_vcs_broker,hsm_review_ledger_owner
   TO hsm_company_migration_owner WITH ADMIN OPTION;
 GRANT USAGE, CREATE ON SCHEMA public TO hsm_vcs_ledger_owner;
+GRANT USAGE, CREATE ON SCHEMA public TO hsm_review_ledger_owner;
 GRANT hsm_vcs_broker TO hsm_vcs_broker_login WITH INHERIT FALSE, SET TRUE;
 
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -160,6 +168,97 @@ when the latest `(company_id, last_sequence, last_receipt_hash)` is anchored in
 an independently controlled append-only store. Until that export is deployed,
 this owner-rewrite limitation is explicitly accepted and must remain visible
 in security reviews.
+
+## Immutable event streams and replay caches
+
+Business history is append-only. The task state/metadata, goal/project, agent/org, memory entry/
+edge, company configuration, run lifecycle, task-run snapshot, wait-condition, workflow-frame,
+run-fork, run-fork-branch, run-fork-branch-execution-intent, active-model, connector-session,
+routine, routine-run, and learned-HITL-preference ledgers append a complete baseline or transition snapshot in the same
+transaction as the hot projection write.
+Aggregate IDs and
+tenant ownership are immutable. A current read is a replay of the ordered ledger; the
+corresponding projection is only a cache and may be rebuilt by the admin-only repair procedure
+after drift evidence is recorded.
+
+Replay checkpoints are append-only and are usable only when their source event is still the
+aggregate head. Schema evolution is explicit in `company_event_schema_registry`: a new version
+declares its predecessor family, compatibility mode, decoder, and migration/upcaster evidence.
+Registering metadata does not loosen an event-table `CHECK` constraint or install decoder code.
+
+Workflow frames use `company_replay_workflow_frame`,
+`company_workflow_frame_projection_drift`, `company_record_workflow_frame_replay_checkpoint`, and
+`company_rebuild_workflow_frame`. A frame-targeted rewind can be recorded only through
+`company_workflow_frame_bind_successor`, which binds a terminal checkpointed source frame to an
+exact distinct successor run/frame and stores a digest plus governance receipt. This is lineage
+evidence, not workspace restoration or scheduling; those remain responsibilities of the VCS broker
+and canonical worker runtime.
+
+Run-fork projections use `company_replay_run_fork` and
+`company_replay_run_fork_branch`; `company_run_fork_projection_drift` reports cache drift and
+`company_rebuild_run_fork` / `company_rebuild_run_fork_branch` repair only from the immutable
+head. Dispatch intents use `company_replay_run_fork_branch_execution_intent`,
+`company_run_fork_execution_intent_projection_drift`, and
+`company_rebuild_run_fork_branch_execution_intent`. The shared checkpoint routine
+`company_record_run_fork_replay_checkpoint` accepts all three fork aggregate kinds. The
+`company_os_run_fork_branch_execution_intents` row remains a recoverable state-machine cache;
+its complete transitions live in `company_run_fork_branch_execution_intent_events`.
+The active model uses `company_replay_active_model`, `company_active_model_projection_drift`, and
+`company_rebuild_active_model`; each adoption is a complete snapshot in
+`company_active_model_events`, while `company_active_model` remains only the current cache.
+Routine definitions and routine runs use `company_replay_routine`/
+`company_replay_routine_run`, drift and checkpoint helpers, and the shared repair/export routers.
+Routine `secrets` never enter the ledger: snapshots retain only a deterministic SHA-256 digest,
+and routine repair preserves the live secret projection or fails closed when it is missing. Run
+environment and receipt JSON is recursively redacted with idempotent digest markers before replay.
+
+This contract does not silently classify every operational table as an aggregate. The current
+immutable boundary includes the DRI/squad organization graph and the provider/tool, scheduler,
+trigger-subscription, review-annotation, connector-session, routine, routine-run, principal-token,
+and delegation streams; tool-cycle sequence heads
+remain backed by the private encrypted journal plus structural replay/repair rather than a second
+public ciphertext ledger. Authority history stores token fingerprints/presence rather than bearer
+hashes and recursively redacts delegation metadata. Active lifecycle transitions append a new
+snapshot; revoked/expired rows are terminal and cannot be rewritten outside admin replay repair.
+Display names remain refreshable from their immutable registry IDs so a legitimate registry rename
+does not strand a credential. The token `rotated_from` foreign-key cascade may clear the live
+pointer when a physically deleted parent is removed, but the preceding event's `from_snapshot`
+retains the lineage evidence and drift reports this as `in_sync_lineage_parent_deleted`.
+Connector-account/OAuth rows now have credential-safe immutable lifecycle streams: secret bytes
+remain in encrypted escrow, while history stores only safe fields and digest/presence evidence.
+Shared-thread session
+participants/state, channel membership, context-
+policy rows, task queue/SLA/human-gate/context-note state, and the remaining non-secret task
+relationship/lineage/provenance/step-policy context now have complete replayable history, while
+their existing authorization/admission/resolution paths remain the decision authority.
+Connector sessions are included because they contain routing/context state but
+not credential-bearing account or OAuth fields. `run_execution_events` remains an append-only trace,
+not a substitute for the run lifecycle stream. Independent retention and production VCS/worker
+scheduling remain outside PostgreSQL.
+
+For independent tamper evidence, export the deterministic v1 stream-head payload:
+
+```sql
+SELECT company_export_event_stream_head('<company-uuid>', 'run', '<run-uuid>');
+```
+
+An admin can record an externally retained attestation with
+`company_record_event_stream_anchor`, and readers can compare it with
+`company_verify_event_stream_anchor`. The external namespace, reference, receipt, and proof are
+stored explicitly and anchor rows are append-only. PostgreSQL cannot provide the independent
+retention boundary itself: the export must be copied to a separately controlled append-only
+service or offline store. Tenant erasure cascades local history and local anchor metadata, so an
+external retention policy must define whether and how erased-tenant attestations remain available.
+
+The previously verified focused PostgreSQL regression bundle executed 112 scenarios across 31
+immutable-lane binaries, including task metadata/operational state, goals/projects, agents/org,
+memory, company configuration, run lifecycle, snapshots, wait conditions, workflow frames,
+forks/intents, active models, tool-cycle heads, tool executions, scheduler liveness, review
+annotations, connector sessions, routines/routine-runs, and projection repair/checkpoints. The
+task-context target adds 2 passed scenarios; selected earlier lanes were rerun after its shared
+router extension. The repository library check passes; the broader mutable operational domains
+above are intentionally not represented as complete event sourcing, and this is not a full
+repository test-suite claim.
 
 ## Rollout
 

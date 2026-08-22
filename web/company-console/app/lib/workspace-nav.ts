@@ -8,13 +8,15 @@ export function workspaceNavActive(pathname: string | null, href: string): boole
   }
   if (href === "/workspace/quality") {
     return ["/workspace/quality", "/workspace/runs", "/workspace/trace"]
-      .some((route) => pathname === route || pathname.startsWith(`${route}/`));
+      .some((route) => pathname === route || pathname.startsWith(`${route}/`)) ||
+      /^\/workspace\/companies\/[^/]+\/runs(?:\/|$)/i.test(pathname);
   }
   if (href === "/workspace/operate") {
     if (!pathname.startsWith("/workspace/")) return false;
-    return !["/workspace/start", "/workspace/dashboard", "/workspace/issues", "/workspace/my-work", "/workspace/approvals", "/workspace/beads", "/workspace/quality", "/workspace/runs", "/workspace/trace"]
+    const excluded = ["/workspace/start", "/workspace/dashboard", "/workspace/issues", "/workspace/my-work", "/workspace/approvals", "/workspace/beads", "/workspace/quality", "/workspace/runs", "/workspace/trace"]
       .some((route) => pathname === route || pathname.startsWith(`${route}/`));
+    return !excluded && !/^\/workspace\/companies\/[^/]+\/(?:runs|agents|workflows)(?:\/|$)/i.test(pathname);
   }
-  if (href === "/workspace/agents" && /^\/workspace\/agents(\/|$)/i.test(pathname)) return true;
+  if (href === "/workspace/agents" && (/^\/workspace\/agents(\/|$)/i.test(pathname) || /^\/workspace\/companies\/[^/]+\/agents(?:\/|$)/i.test(pathname))) return true;
   return pathname.startsWith(href + "/");
 }

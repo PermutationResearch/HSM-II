@@ -5,7 +5,7 @@
 | Turn type | Path |
 |-----------|------|
 | Substantive repo/doc/coding | `worker-dispatch` → `POST …/execute-worker` with `backend=rlm_repl` |
-| Thin chat | Conversational LLM or `native_hermes` execute-worker |
+| Thin chat | Conversational LLM or `hsm_native_worker` execute-worker |
 | Meta-harness eval | Optional `HSM_META_HARNESS_EXECUTE=smol_code` (Python `smol_code_turn.py` only) |
 
 Console **does not** spawn `smol_code_turn.py` on operator dispatch anymore.

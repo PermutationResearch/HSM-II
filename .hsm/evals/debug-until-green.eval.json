@@ -1,0 +1,14 @@
+{
+  "schema": "hsm.company_os.workflow_recipe_eval.v1",
+  "recipe": "debug-until-green",
+  "workflowSource": ".hsm/workflows/debug-until-green.workflow.md",
+  "cases": [
+    {
+      "name": "bounded repair reaches green",
+      "inputs": { "failureEvidence": "artifact://failure", "expectedBehavior": "focused regression passes" },
+      "expectedNodeIds": ["debug-delivery", "reproduce", "debug-loop", "diagnose", "repair", "validate", "regression-review"],
+      "expectedReceipts": ["reproduction", "diagnosis", "repair", "validation", "independent_review"],
+      "refusals": ["iteration_6", "success_on_failed_validation", "same_agent_independent_review"]
+    }
+  ]
+}

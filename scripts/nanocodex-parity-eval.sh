@@ -80,7 +80,7 @@ echo "[4/7] context-management parity"
 cargo test -p hsm-agent-context
 
 echo "[5/7] typed tool-calling and governed code-mode protocol parity"
-cargo test -p hsm-agent-tools
+cargo test -p hsm-agent-tools --all-features
 
 echo "[6/7] shared runtime and capability-gated transport regression"
 cargo test -p hsm-agent-runtime -p hsm-agent-transport

@@ -22,6 +22,7 @@
 
 pub mod control_plane;
 pub mod extension;
+pub mod extension_policy;
 pub mod extension_provider_resolution;
 pub mod gateway;
 pub mod tasks;

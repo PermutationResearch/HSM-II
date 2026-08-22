@@ -52,7 +52,7 @@ These work with zero extra env when Postgres + `hsm_console` are up:
 Keep these behind env / operator choice — cost, provider, or sacred-loop risk:
 
 - `OPENROUTER_API_KEY` / BaseLayer / Claude-Ax / Nemotron SGLang lanes
-- `HSM_ASUPERSYNC_RUNTIME=1` (full region executor)
+- `HSM_ASUPERSYNC_RUNTIME=1` (experimental coding-worker cancellation/drain adapter with Company OS-owned append-only lifecycle replay; requires an `asupersync-runtime` feature build and does not change the default runtime)
 - In-process PyO3 GEPA (HTTP service is the default boundary)
 - Any lane that can spend arbitrary tokens or money
 

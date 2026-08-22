@@ -22,7 +22,7 @@
 #   scripts/check-committed-tree-compiles.sh --index    # what you are about to commit
 #   scripts/check-committed-tree-compiles.sh <rev>
 #
-# Fast filter first: `rustc --emit=metadata` per changed .rs file catches the
+# Fast filter first: `rustc --emit=metadata` per committed .rs file catches the
 # syntactically-invalid case in seconds with no dependency graph. Then the real
 # `cargo check`, with debug info off so a dedicated target dir costs ~1 GB rather
 # than ~14 GB — isolation has to be cheap or people share a target dir and get
@@ -91,16 +91,16 @@ fi
 echo "    all committed sources parse"
 
 # ── The real check ───────────────────────────────────────────────────────────
-echo "==> cargo check on the extracted tree (this is the slow part)"
+echo "==> cargo check --workspace --all-targets on the extracted tree (this is the slow part)"
 if ( cd "$WORK" && CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR="$TARGET" \
-       cargo check --lib --quiet ); then
+       cargo check --workspace --all-targets --locked --quiet ); then
   echo
   echo "OK: $LABEL compiles from committed content alone."
   exit 0
 fi
 
 echo
-echo "FAIL: $LABEL does NOT compile from committed content."
+echo "FAIL: $LABEL does NOT compile as a Cargo workspace from committed content."
 echo "      Your working tree may build — that proves nothing, because it supplies"
 echo "      symbols that are not in git. Usual causes:"
 echo "        * a caller committed without its callee"

@@ -81,7 +81,7 @@ Status labels:
 | --- | --- | --- |
 | Workspace files | Live | Workspace file/catalog APIs, blob/artifact store, document/context artifacts, evidence artifacts, and snapshot artifacts. |
 | Trust trail | Live | Run execution events, agent run records, trace store, and trace router lab lane. |
-| Diff review | Gap | Workspace files, git tools, traces, ColGREP, and artifacts exist, but a polished split/unified diff viewer tied into task/run review is not implemented. |
+| Diff review | Live | Broker-authoritative task/run review artifacts render in a dedicated workspace surface with unified and split views, governed annotations, model/contract/browser coverage, and a bundle budget. |
 | Managed worktree reseed | Gap | Workspace roots and task context exist, but Paperclip-style managed worktree reseeding with conflict preview and recovery UX is not first-class. |
 
 ## Evaluation, Promotion, And Lab Lanes
@@ -107,9 +107,16 @@ Status labels:
 | Item | Status |
 | --- | --- |
 | Dedicated `company-os-mcp-server` | Live first slice; install/client polish may continue. |
-| Unified company search | Gap: no single product search across issues, documents, agents, projects, comments, activity, snippets, recent searches, and Command-K handoff. |
-| Diff viewer tied to task/run review | Gap. |
-| Routine engine v1 | Partial: triggers/schedules/automations exist, but routines are not yet portable first-class entities with routine runs, routine env, coalescing, UI history, and broad action types. |
+| Unified company search | Live: one company-scoped endpoint and shared Console model cover tasks, agents, projects, goals, memory, runs, indexed workspace files/documents, activity, governed/task comments, connectors, routes, and Command-K handoff. Recent queries remain client-local convenience state rather than ledger records. |
+| Diff viewer tied to task/run review | Live: broker-authoritative unified/split review with governed annotations. |
+| Routine engine v1 | Partial product surface: portable routine/routine-run rows, immutable replay history, redacted run history, coalescing, checkpoints, and repair exist; portable routine env, full UI history, and broad action types remain. |
+| HITL preference history | Live ledger slice: learned preference rows replay through complete immutable snapshots with drift, admin repair/checkpoints, provenance, and external stream heads. |
+| Context-policy history | Live ledger slice: policy rows replay through complete immutable snapshots with nullable-field preservation, drift, admin repair/checkpoints, provenance, and external stream heads; policy admission/resolution remains governed by the existing writer path. |
+| Shared-thread session history | Live ledger slice: session participants and state replay through complete immutable snapshots with immutable session identity, drift, admin repair/checkpoints, provenance, and external stream heads. |
+| Channel-membership history | Live ledger slice: agent/human/service membership sets replay through immutable channel-scoped snapshots with drift, admin repair/checkpoints, provenance, and external stream heads; message bodies and principal authority remain separate boundaries. |
+| Task operational history | Live ledger slice: priority, SLA/escalation, human-gate, status-reason, and context-note fields replay through immutable snapshots with drift, admin repair/checkpoints, provenance, and external stream heads; governed admission and human approval remain the decision authority. |
+| Task context/lineage history | Live ledger slice: goal/project links, goal ancestry, promotion provenance, fork/parent/spawn lineage, display numbers, and step policy replay through immutable snapshots with drift, admin repair/checkpoints, provenance, schema registration, and external stream heads. |
+| Connector account/OAuth history | Live ledger slice: safe account configuration and OAuth lifecycle fields replay through immutable snapshots with credential digests/presence evidence, escrow-preserving repair, checkpoints, provenance, schema registration, and external stream heads; secret bytes remain outside canonical history. |
 | Routine-scoped secrets | Gap: connector credentials/redaction exist, but routine-scoped inheritance/revision history and `agent < project < routine` precedence do not. |
 | Protected assignment permissions | Gap. |
 | Worktree reseed/recovery UX | Gap. |

@@ -21,7 +21,7 @@ Every agent-chat turn produces a **`TurnPlan`** before any model or worker call.
 ## Worker path (one engine)
 
 ```
-dispatch → execute-worker → RuntimeSession → native_hermes | rlm_repl | coding_worker
+dispatch → execute-worker → RuntimeSession → hsm_native_worker | rlm_repl | coding_worker
 ```
 
 `harness_mode: direct_execute_fallback` is a compatibility field name for the
@@ -61,7 +61,7 @@ Enforced in Rust: `worker_lane` on `execute-worker`, prompt policy, REPL lite gu
 ## Env
 
 - `HSM_CANONICAL_WORKER_RUN` — retired compatibility flag; Company execution always uses the direct runtime path
-- `HSM_WORKER_BACKEND_EXPERIMENTAL=native_hermes` — opt-in ReAct backend
+- `HSM_WORKER_BACKEND_EXPERIMENTAL=hsm_native_worker` — opt-in ReAct backend
 - `HSM_OPERATOR_CHAT_DEBUG_PLAN=1` — route debug (console pill: future)
 
 Code: `web/company-console/app/lib/turn-plan.ts`, `build-turn-plan.ts`, `canonical-worker-dispatch.ts`.

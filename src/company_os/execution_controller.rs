@@ -1,6 +1,6 @@
 //! Single-writer execution controller — routes task runs to registered backends.
 //!
-//! Supported backends: native Hermes worker (default), RLM REPL, and remote
+//! Supported backends: HSM native worker (default), RLM REPL, and remote
 //! daemon (checkout + poll; no direct RPC yet). The historical Claude/Ax HTTP
 //! harness protocol remains below for standalone compatibility tests and
 //! reconciliation of already-running records, but cannot admit new Company
@@ -13,8 +13,8 @@
 
 use axum::{
     body::Bytes,
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Extension, Path, State},
+    http::{HeaderMap, StatusCode},
     Json, Router,
 };
 use futures_util::{Stream, StreamExt};
@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+use super::adapter_protocol::{canonical_execution_backend, HSM_NATIVE_WORKER_ID};
 use super::execution_log;
 use super::no_db;
 
@@ -62,7 +63,9 @@ const HARNESS_START_INSERT_SQL: &str = r#"INSERT INTO agent_runs (company_id, ta
                   'harness_lease_expires_at_epoch_ms',
                   (extract(epoch FROM clock_timestamp()) * 1000)::bigint + $5::bigint,
                   'task_lifecycle_authority', 'none',
-                  'result_classification', 'observational_nonterminal'
+                  'result_classification', 'observational_nonterminal',
+                  'runtime_composition_schema', $6::text,
+                  'runtime_composition_digest', $7::text
               )
        FROM tasks
        WHERE id = $2 AND company_id = $1
@@ -984,12 +987,15 @@ fn harness_control_token() -> Option<String> {
 pub fn list_backends() -> Vec<ExecutionBackendInfo> {
     vec![
         ExecutionBackendInfo {
-            id: "native_hermes".to_string(),
-            label: "Native Hermes worker".to_string(),
+            id: HSM_NATIVE_WORKER_ID.to_string(),
+            label: "HSM native worker".to_string(),
             kind: "in_process".to_string(),
             available: true,
             endpoint: None,
-            notes: Some("POST /api/company/tasks/:id/execute-worker (default)".to_string()),
+            notes: Some(
+                "POST /api/company/tasks/:id/execute-worker (default; native_hermes is accepted only for historical compatibility)"
+                    .to_string(),
+            ),
         },
         ExecutionBackendInfo {
             id: "rlm_repl".to_string(),
@@ -1022,7 +1028,7 @@ pub fn list_backends() -> Vec<ExecutionBackendInfo> {
 
 #[derive(Debug, Deserialize)]
 pub struct ControlledExecuteBody {
-    /// `native_hermes` | `rlm_repl` | `remote_daemon`
+    /// `hsm_native_worker` | `rlm_repl` | `remote_daemon` (native_hermes is a legacy alias)
     #[serde(default)]
     pub backend: Option<String>,
     #[serde(default)]
@@ -1221,18 +1227,87 @@ async fn get_execution_registry(
 async fn post_controlled_execute(
     State(st): State<ConsoleState>,
     Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ControlledExecuteBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let mut admission_tx = pool.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("controlled execution admission failed: {error}") })),
+        )
+    })?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut admission_tx,
+        admission.company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let (admitted_actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut admission_tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let admitted_task: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE",
+    )
+    .bind(task_id)
+    .bind(admission.company_id)
+    .fetch_optional(&mut *admission_tx)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("controlled execution task lookup failed: {error}") })),
+        )
+    })?;
+    if admitted_task.is_none() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "task not found" })),
+        ));
+    }
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut admission_tx,
+        admission.company_id,
+        &admitted_actor,
+        "controlled_execution_requested",
+        "task",
+        &task_id.to_string(),
+        json!({"requested_backend": body.backend.as_deref()}),
+        &governance,
+    )
+    .await?;
+    admission_tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("controlled execution admission failed: {error}") })),
+        )
+    })?;
+
     let backend = body
         .backend
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("native_hermes")
-        .to_ascii_lowercase();
+        .map(|raw| {
+            if raw.eq_ignore_ascii_case("default") {
+                HSM_NATIVE_WORKER_ID.to_string()
+            } else {
+                canonical_execution_backend(raw)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| raw.to_ascii_lowercase())
+            }
+        })
+        .unwrap_or_else(|| HSM_NATIVE_WORKER_ID.to_string());
 
     match backend.as_str() {
-        "native_hermes" | "hermes" | "default" => {
+        value if value == HSM_NATIVE_WORKER_ID => {
             // Delegate to existing execute-worker handler via internal JSON shape.
             let worker_body = super::ExecuteTaskWorkerBody {
                 actor: body.actor,
@@ -1240,14 +1315,21 @@ async fn post_controlled_execute(
                 skill_slug: body.skill_slug,
                 ralph_iterations: body.ralph_iterations,
                 risk_level: body.risk_level,
-                backend: body.backend.clone(),
+                backend: Some(HSM_NATIVE_WORKER_ID.to_string()),
                 worker_lane: None,
                 resume_if_stale: false,
+                host_model_binding: None,
             };
-            let out = super::post_execute_task_worker(State(st), Path(task_id), Json(worker_body))
-                .await?;
+            let out = super::http_worker::post_execute_task_worker_with_admission(
+                &st,
+                task_id,
+                &headers,
+                &admission,
+                worker_body,
+            )
+            .await?;
             Ok(Json(json!({
-                "backend": "native_hermes",
+                "backend": HSM_NATIVE_WORKER_ID,
                 "controller": "company_os",
                 "result": out.0,
             })))
@@ -1262,9 +1344,16 @@ async fn post_controlled_execute(
                 backend: Some("rlm_repl".to_string()),
                 worker_lane: None,
                 resume_if_stale: false,
+                host_model_binding: None,
             };
-            let out = super::post_execute_task_worker(State(st), Path(task_id), Json(worker_body))
-                .await?;
+            let out = super::http_worker::post_execute_task_worker_with_admission(
+                &st,
+                task_id,
+                &headers,
+                &admission,
+                worker_body,
+            )
+            .await?;
             Ok(Json(json!({
                 "backend": "rlm_repl",
                 "controller": "company_os",
@@ -1276,32 +1365,36 @@ async fn post_controlled_execute(
             Json(json!({
                 "error": "legacy harness execution is isolated from Company task settlement",
                 "backend": backend,
-                "supported": ["native_hermes", "rlm_repl", "remote_daemon"],
+                "supported": [HSM_NATIVE_WORKER_ID, "rlm_repl", "remote_daemon"],
             })),
         )),
         "remote_daemon" => {
             let Some(ref pool) = st.company_db else {
                 return Err(no_db());
             };
-            let company_id: Option<Uuid> =
-                sqlx::query_scalar("SELECT company_id FROM tasks WHERE id = $1")
-                    .bind(task_id)
-                    .fetch_optional(pool)
-                    .await
-                    .map_err(|e| {
-                        (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(json!({ "error": e.to_string() })),
-                        )
-                    })?;
+            let company_id: Option<Uuid> = sqlx::query_scalar(
+                "SELECT company_id FROM tasks WHERE id = $1 AND company_id = $2",
+            )
+            .bind(task_id)
+            .bind(admission.company_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?;
             let Some(company_id) = company_id else {
                 return Err((
                     StatusCode::NOT_FOUND,
                     Json(json!({ "error": "task not found" })),
                 ));
             };
+            admission.require_company(company_id)?;
             let dispatch =
-                super::runtime_mesh::dispatch_task_to_executor(pool, company_id, task_id).await?;
+                super::runtime_mesh::dispatch_task_to_executor(pool, company_id, task_id, &headers)
+                    .await?;
             Ok(Json(json!({
                 "backend": "remote_daemon",
                 "started": true,
@@ -1315,7 +1408,7 @@ async fn post_controlled_execute(
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "error": format!("unknown backend: {other}"),
-                "allowed": ["native_hermes", "rlm_repl", "remote_daemon"],
+                "allowed": [HSM_NATIVE_WORKER_ID, "rlm_repl", "remote_daemon"],
             })),
         )),
     }
@@ -1517,6 +1610,10 @@ async fn start_harness_run(
     actor: &str,
 ) -> Result<Uuid, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    // Task events advance the task sequence and task-first writers can then
+    // inspect the run. Acquire the shared task authority before inserting the
+    // run so the harness start cannot introduce a run -> task edge.
+    execution_log::lock_dispatch_task_before_run_tx(&mut tx, task_id, company_id).await?;
     let owner_id = harness_process_owner_id();
     let (run_id, lease_expires_at_ms): (Uuid, i64) = sqlx::query_as(HARNESS_START_INSERT_SQL)
         .bind(company_id)
@@ -1524,6 +1621,8 @@ async fn start_harness_run(
         .bind(backend)
         .bind(owner_id)
         .bind(HARNESS_LEASE_DURATION_MS)
+        .bind(super::runtime_composition::SCHEMA)
+        .bind(super::runtime_composition::current().digest)
         .fetch_one(&mut *tx)
         .await?;
     execution_log::append_tx(
@@ -1673,6 +1772,9 @@ async fn fence_live_owned_harness_run_tx(
     backend: &str,
     owner_id: Uuid,
 ) -> Result<(), sqlx::Error> {
+    // Every harness lifecycle writer eventually appends a task event. Match
+    // the canonical task -> run order used by native workers and telemetry.
+    execution_log::lock_dispatch_task_before_run_tx(tx, task_id, company_id).await?;
     lock_owned_harness_run_identity_tx(tx, task_id, company_id, run_id, backend, owner_id).await?;
     ensure_owned_harness_run_lease_live_tx(tx, task_id, company_id, run_id, backend, owner_id).await
 }
@@ -1922,6 +2024,10 @@ async fn fail_expired_harness_run(
     run: &ExpiredHarnessRun,
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    // Reaping also appends an execution_error receipt after changing the run;
+    // take the task row first so it cannot deadlock a task-first telemetry
+    // writer that is waiting on this run row.
+    execution_log::lock_dispatch_task_before_run_tx(&mut tx, run.task_id, run.company_id).await?;
     let updated = sqlx::query(
         r#"UPDATE agent_runs
            SET status='error', finished_at=now()
@@ -2425,7 +2531,7 @@ mod tests {
             .into_iter()
             .map(|backend| backend.id)
             .collect();
-        assert!(ids.contains(&"native_hermes".to_string()));
+        assert!(ids.contains(&HSM_NATIVE_WORKER_ID.to_string()));
         assert!(ids.contains(&"rlm_repl".to_string()));
         assert!(ids.contains(&"remote_daemon".to_string()));
         assert!(!ids.contains(&"claude_harness".to_string()));
@@ -3096,6 +3202,62 @@ not-json
                 "operation must complete its post-lock fence before mutation: {operation}"
             );
         }
+    }
+
+    #[test]
+    fn harness_lifecycle_uses_task_before_run_lock_order() {
+        let source = include_str!("execution_controller.rs");
+        let fence = source
+            .split("async fn fence_live_owned_harness_run_tx(")
+            .nth(1)
+            .expect("shared harness fence exists")
+            .split("async fn append_owned_harness_event(")
+            .next()
+            .expect("shared harness fence has a boundary");
+        let task_lock = fence
+            .find("lock_dispatch_task_before_run_tx(")
+            .expect("harness fence acquires the task authority row");
+        let run_lock = fence
+            .find("lock_owned_harness_run_identity_tx(")
+            .expect("harness fence acquires the run identity row");
+        assert!(
+            task_lock < run_lock,
+            "harness lifecycle must acquire task authority before the run lock"
+        );
+
+        let start = source
+            .split("async fn start_harness_run(")
+            .nth(1)
+            .expect("harness start exists")
+            .split("fn harness_task_lookup_http_error(")
+            .next()
+            .expect("harness start has a boundary");
+        assert!(
+            start
+                .find("lock_dispatch_task_before_run_tx(")
+                .expect("start acquires task authority")
+                < start
+                    .find("HARNESS_START_INSERT_SQL")
+                    .expect("start inserts a run"),
+            "harness start must lock task authority before inserting the run"
+        );
+
+        let reaper = source
+            .split("async fn fail_expired_harness_run(")
+            .nth(1)
+            .expect("harness reaper exists")
+            .split("async fn reconcile_expired_harness_runs(")
+            .next()
+            .expect("harness reaper has a boundary");
+        assert!(
+            reaper
+                .find("lock_dispatch_task_before_run_tx(")
+                .expect("reaper acquires task authority")
+                < reaper
+                    .find("UPDATE agent_runs")
+                    .expect("reaper updates the run"),
+            "harness reaper must lock task authority before updating the run"
+        );
     }
 
     #[test]

@@ -18,6 +18,10 @@ const LIFECYCLE_SCHEMA = "hsm.extension.lifecycle.v1";
 const TOKEN_SCHEMA = "hsm.extension.capability_token.v1";
 const INVOCATION_SCHEMA = "hsm.extension.invocation.v1";
 const PROVIDER_RESOLUTION_SCHEMA = "hsm.extension.provider_resolution.v1";
+const TELEMETRY_SCHEMA = "hsm.extension.telemetry.v1";
+const POLICY_INPUT_SCHEMA = "hsm.extension.policy_input.v1";
+const POLICY_ADVICE_SCHEMA = "hsm.extension.policy_advice.v1";
+const POLICY_RESULT_SCHEMA = "hsm.extension.policy_result.v1";
 const LIFECYCLE_METHODS = new Set([
   "initialize",
   "negotiate",
@@ -108,9 +112,71 @@ const PROVIDER_REJECTION_CODES = new Set([
   "cost_ceiling_exceeded",
   "quality_floor_not_met",
 ]);
+const TELEMETRY_EVENT_TYPES = new Set([
+  "invocation_started",
+  "capability_requested",
+  "capability_admitted",
+  "capability_denied",
+  "external_call_started",
+  "external_call_completed",
+  "artifact_produced",
+  "invocation_suspended",
+  "invocation_resumed",
+  "invocation_cancelled",
+  "invocation_completed",
+  "invocation_failed",
+  "verification_completed",
+]);
+const TELEMETRY_ROUTING_MODES = new Set([
+  "model",
+  "tool",
+  "retrieval",
+  "fine_tune",
+  "test_time_compute",
+  "workflow",
+  "hybrid",
+]);
+const TELEMETRY_TERMINAL_STATUSES = new Set([
+  "non_terminal",
+  "succeeded",
+  "failed",
+  "cancelled",
+  "reconciliation_required",
+]);
+const TELEMETRY_VERIFIER_STATUSES = new Set([
+  "not_run",
+  "pending",
+  "passed",
+  "failed",
+  "inconclusive",
+]);
+const TELEMETRY_ALLOWED_FIELDS = new Set([
+  "schema", "eventId", "companyId", "taskId", "runId", "invocationId",
+  "extensionId", "extensionVersion", "sequence", "attempt", "eventType",
+  "capability", "effect", "routingMode", "occurredAt", "latencyMicros",
+  "costMicrounits", "retryCount", "humanInterventionCount", "terminalStatus",
+  "qualityMillis", "verifierStatus", "failureCode", "contextDigest",
+  "trajectoryDigest", "correctionDigest", "verifierEvidenceDigest",
+]);
+const POLICY_INPUT_ALLOWED_FIELDS = new Set([
+  "schema", "companyId", "taskId", "runId", "invocationId", "operationId", "extensionId",
+  "extensionVersion", "capability", "effect", "resource", "idempotencyKeyDigest",
+  "effectInputDigest", "preparedEffectDigest", "effectEnvelopeDigest", "coreDecision",
+  "tenantPolicyStateVersion", "tenantPolicyDigest", "taskAuthorityDigest",
+  "tenantDecision", "extensionRequirement", "taskDecision",
+]);
+const POLICY_ADVICE_ALLOWED_FIELDS = new Set([
+  "schema", "policyExtensionId", "policyExtensionVersion", "inputDigest",
+  "decision", "reasonCodes",
+]);
+const AUTHORITATIVE_POLICY_DECISIONS = new Set(["allow", "require_human_approval", "deny"]);
+const EXTENSION_POLICY_ADVICE_DECISIONS = new Set(["abstain", "require_human_approval", "deny"]);
+const HUMAN_POLICY_DECISIONS = new Set(["not_required", "pending", "approved", "denied"]);
+const SECRET_SHAPED_FIELD = /(authorization|credential|secret|token|password|cookie|api[-_]?key|raw)/i;
 const REMOTE_PROTOCOLS = new Set(["http", "https", "websocket", "ws", "wss", "mcp"]);
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
 const SHA256 = /^sha256:[A-Fa-f0-9]{64}$/;
+const RFC3339_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-](\d{2}):(\d{2}))$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
@@ -125,6 +191,10 @@ const canonicalJson = (value) => {
   return JSON.stringify(value);
 };
 const canonicalDigest = (value) => `sha256:${createHash("sha256").update(canonicalJson(value)).digest("hex")}`;
+
+export function extensionPolicyInputDigest(input) {
+  return canonicalDigest(input);
+}
 
 function validateResourceScope(resource, path = "resource") {
   const errors = [];
@@ -271,6 +341,20 @@ function checkSafeInteger(errors, path, value, maximum = Number.MAX_SAFE_INTEGER
   if (!Number.isSafeInteger(value) || value < 0 || value > maximum) {
     errors.push(pathIssue(path, `must be an integer in 0..=${maximum}`));
   }
+}
+
+function isRfc3339DateTime(value) {
+  if (typeof value !== "string") return false;
+  const match = RFC3339_DATE_TIME.exec(value);
+  if (match === null || Number.isNaN(Date.parse(value))) return false;
+  const [, year, month, day, hour, minute, second, , zone, offsetHour, offsetMinute] = match;
+  const [y, mon, d, h, min, sec] = [year, month, day, hour, minute, second].map(Number);
+  if (mon < 1 || mon > 12 || h > 23 || min > 59 || sec > 59) return false;
+  const calendar = new Date(Date.UTC(y, mon - 1, d, h, min, sec));
+  if (calendar.getUTCFullYear() !== y || calendar.getUTCMonth() !== mon - 1
+      || calendar.getUTCDate() !== d || calendar.getUTCHours() !== h
+      || calendar.getUTCMinutes() !== min || calendar.getUTCSeconds() !== sec) return false;
+  return zone === "Z" || (Number(offsetHour) <= 23 && Number(offsetMinute) <= 59);
 }
 
 function checkUniqueIdentifiers(errors, path, value) {
@@ -599,6 +683,254 @@ export function validateLifecycle(document) {
   return errors;
 }
 
+function validateExtensionPolicyInput(document) {
+  const errors = [];
+  if (!isObject(document)) return ["document: must be an object"];
+  for (const field of Object.keys(document)) {
+    if (!POLICY_INPUT_ALLOWED_FIELDS.has(field)) {
+      errors.push(pathIssue(field, "unknown policy input field is not permitted"));
+    }
+  }
+  if (document.schema !== POLICY_INPUT_SCHEMA) {
+    errors.push(pathIssue("schema", `must be ${POLICY_INPUT_SCHEMA}`));
+  }
+  for (const field of ["companyId", "invocationId", "operationId"]) {
+    if (!UUID.test(document[field] ?? "")) errors.push(pathIssue(field, "must be a UUID"));
+  }
+  for (const field of ["taskId", "runId"]) {
+    if (document[field] !== undefined && document[field] !== null && !UUID.test(document[field])) {
+      errors.push(pathIssue(field, "must be a UUID when present"));
+    }
+  }
+  for (const field of ["extensionId", "extensionVersion", "capability"]) {
+    checkBoundedIdentifier(errors, field, document[field]);
+  }
+  for (const field of [
+    "idempotencyKeyDigest", "effectInputDigest", "preparedEffectDigest", "effectEnvelopeDigest",
+    "tenantPolicyDigest",
+  ]) {
+    if (!SHA256.test(document[field] ?? "")) errors.push(pathIssue(field, "must be sha256:<64 hex characters>"));
+  }
+  if (!Number.isSafeInteger(document.tenantPolicyStateVersion)
+      || document.tenantPolicyStateVersion < 1) {
+    errors.push(pathIssue("tenantPolicyStateVersion", "must be a positive safe integer"));
+  }
+  if (document.taskAuthorityDigest !== undefined
+      && !SHA256.test(document.taskAuthorityDigest)) {
+    errors.push(pathIssue("taskAuthorityDigest", "must be sha256:<64 hex characters> when present"));
+  }
+  if (!EFFECTS.has(document.effect)) errors.push(pathIssue("effect", "is not a supported effect class"));
+  errors.push(...validateResourceScope(document.resource));
+  for (const field of ["coreDecision", "tenantDecision", "extensionRequirement", "taskDecision"]) {
+    if (!AUTHORITATIVE_POLICY_DECISIONS.has(document[field])) {
+      errors.push(pathIssue(field, "is not an authoritative policy decision"));
+    }
+  }
+  return errors;
+}
+
+export function validateExtensionPolicyAdvice(document, expectedInputDigest) {
+  const errors = [];
+  if (!isObject(document)) return ["document: must be an object"];
+  for (const field of Object.keys(document)) {
+    if (!POLICY_ADVICE_ALLOWED_FIELDS.has(field)) {
+      errors.push(pathIssue(field, "unknown policy advice field is not permitted"));
+    }
+  }
+  if (document.schema !== POLICY_ADVICE_SCHEMA) {
+    errors.push(pathIssue("schema", `must be ${POLICY_ADVICE_SCHEMA}`));
+  }
+  for (const field of ["policyExtensionId", "policyExtensionVersion"]) {
+    checkBoundedIdentifier(errors, field, document[field]);
+  }
+  if (!SHA256.test(document.inputDigest ?? "")) {
+    errors.push(pathIssue("inputDigest", "must be sha256:<64 hex characters>"));
+  } else if (expectedInputDigest !== undefined && document.inputDigest !== expectedInputDigest) {
+    errors.push(pathIssue("inputDigest", "must match the exact canonical policy input"));
+  }
+  if (!EXTENSION_POLICY_ADVICE_DECISIONS.has(document.decision)) {
+    errors.push(pathIssue("decision", "must abstain, require human approval, or deny"));
+  }
+  if (!Array.isArray(document.reasonCodes) || document.reasonCodes.length > 32) {
+    errors.push(pathIssue("reasonCodes", "must be an array with at most 32 entries"));
+  } else {
+    const reasons = new Set();
+    for (const [index, reason] of document.reasonCodes.entries()) {
+      checkBoundedIdentifier(errors, `reasonCodes[${index}]`, reason);
+      if (typeof reason === "string") {
+        const normalized = reason.toLowerCase();
+        if (reasons.has(normalized)) errors.push(pathIssue("reasonCodes", `duplicate value '${reason}'`));
+        reasons.add(normalized);
+      }
+    }
+    if (document.decision === "abstain" && document.reasonCodes.length !== 0) {
+      errors.push(pathIssue("reasonCodes", "must be empty when advice abstains"));
+    }
+    if ((document.decision === "require_human_approval" || document.decision === "deny")
+        && document.reasonCodes.length === 0) {
+      errors.push(pathIssue("reasonCodes", "must explain restrictive advice"));
+    }
+  }
+  return errors;
+}
+
+export function composeExtensionPolicy(input, humanDecision, advice) {
+  const errors = validateExtensionPolicyInput(input);
+  if (!HUMAN_POLICY_DECISIONS.has(humanDecision)) {
+    errors.push(pathIssue("humanDecision", "is not a human policy decision"));
+  }
+  if (!Array.isArray(advice) || advice.length > 64) {
+    errors.push(pathIssue("advice", "must be an array with at most 64 entries"));
+    return { errors, result: null };
+  }
+  const inputDigest = extensionPolicyInputDigest(input);
+  const sortedAdvice = advice.map((item) => ({
+    ...item,
+    reasonCodes: Array.isArray(item?.reasonCodes) ? [...item.reasonCodes].sort() : item?.reasonCodes,
+  })).sort((left, right) => {
+    const leftIdentity = `${left.policyExtensionId ?? ""}\u0000${left.policyExtensionVersion ?? ""}`;
+    const rightIdentity = `${right.policyExtensionId ?? ""}\u0000${right.policyExtensionVersion ?? ""}`;
+    return leftIdentity < rightIdentity ? -1 : leftIdentity > rightIdentity ? 1 : 0;
+  });
+  const identities = new Set();
+  for (const [index, item] of sortedAdvice.entries()) {
+    errors.push(...validateExtensionPolicyAdvice(item, inputDigest).map((error) => `advice[${index}].${error}`));
+    const identity = `${item.policyExtensionId ?? ""}\u0000${item.policyExtensionVersion ?? ""}`.toLowerCase();
+    if (identities.has(identity)) errors.push(pathIssue("advice", "contains a duplicate policy extension identity"));
+    identities.add(identity);
+  }
+  if (errors.length > 0) return { errors, result: null };
+
+  const authoritative = [
+    ["core", input.coreDecision],
+    ["tenant", input.tenantDecision],
+    ["extension", input.extensionRequirement],
+    ["task", input.taskDecision],
+  ];
+  const denied = authoritative.some(([, decision]) => decision === "deny")
+    || sortedAdvice.some((item) => item.decision === "deny")
+    || humanDecision === "denied";
+  const approvalRequired = authoritative.some(([, decision]) => decision === "require_human_approval")
+    || sortedAdvice.some((item) => item.decision === "require_human_approval");
+  const decision = denied ? "deny"
+    : approvalRequired && humanDecision !== "approved" ? "require_human_approval"
+      : "allow";
+  const contributors = authoritative
+    .filter(([, item]) => item !== "allow")
+    .map(([source]) => source);
+  contributors.push(...sortedAdvice.map((item) => `policy:${item.policyExtensionId}@${item.policyExtensionVersion}`));
+  if (humanDecision !== "not_required") contributors.push("human");
+  const reasonCodes = [...new Set(sortedAdvice.flatMap((item) => item.reasonCodes))].sort();
+  return {
+    errors: [],
+    result: {
+      schema: POLICY_RESULT_SCHEMA,
+      decision,
+      humanDecision,
+      inputDigest,
+      adviceDigest: canonicalDigest(sortedAdvice),
+      contributors,
+      reasonCodes,
+    },
+  };
+}
+
+export function validateTelemetry(document) {
+  const errors = [];
+  if (!isObject(document)) return ["document: must be an object"];
+  for (const field of Object.keys(document)) {
+    if (TELEMETRY_ALLOWED_FIELDS.has(field)) continue;
+    if (SECRET_SHAPED_FIELD.test(field)) {
+      errors.push(pathIssue(field, "secret-shaped and raw evidence fields are not permitted"));
+    } else {
+      errors.push(pathIssue(field, "unknown field is not permitted"));
+    }
+  }
+  if (document.schema !== TELEMETRY_SCHEMA) {
+    errors.push(pathIssue("schema", `must be ${TELEMETRY_SCHEMA}`));
+  }
+  for (const field of ["eventId", "companyId", "invocationId"]) {
+    if (!UUID.test(document[field] ?? "")) errors.push(pathIssue(field, "must be a UUID"));
+  }
+  if (document.taskId !== undefined && document.taskId !== null && !UUID.test(document.taskId)) {
+    errors.push(pathIssue("taskId", "must be a UUID when present"));
+  }
+  if (!UUID.test(document.runId ?? "")) {
+    errors.push(pathIssue("runId", "must be a UUID"));
+  }
+  checkBoundedIdentifier(errors, "extensionId", document.extensionId);
+  if (typeof document.extensionVersion !== "string" || !/^[!-~]{1,256}$/.test(document.extensionVersion)) {
+    errors.push(pathIssue("extensionVersion", "must contain 1..=256 printable non-whitespace ASCII bytes"));
+  }
+  checkBoundedIdentifier(errors, "capability", document.capability);
+  if (!EFFECTS.has(document.effect)) errors.push(pathIssue("effect", "is not a supported effect class"));
+  if (!TELEMETRY_EVENT_TYPES.has(document.eventType)) {
+    errors.push(pathIssue("eventType", "is not a supported extension telemetry event"));
+  }
+  if (!TELEMETRY_ROUTING_MODES.has(document.routingMode)) {
+    errors.push(pathIssue("routingMode", "is not a supported governed routing mode"));
+  }
+  if (!TELEMETRY_TERMINAL_STATUSES.has(document.terminalStatus)) {
+    errors.push(pathIssue("terminalStatus", "is not a supported terminal status"));
+  }
+  if (!TELEMETRY_VERIFIER_STATUSES.has(document.verifierStatus)) {
+    errors.push(pathIssue("verifierStatus", "is not a supported verifier status"));
+  }
+  for (const [field, minimum] of [["sequence", 1], ["attempt", 1], ["latencyMicros", 0],
+    ["costMicrounits", 0], ["retryCount", 0], ["humanInterventionCount", 0]]) {
+    checkSafeInteger(errors, field, document[field]);
+    if (Number.isSafeInteger(document[field]) && document[field] < minimum) {
+      errors.push(pathIssue(field, `must be at least ${minimum}`));
+    }
+  }
+  if (document.qualityMillis !== undefined && document.qualityMillis !== null) {
+    checkSafeInteger(errors, "qualityMillis", document.qualityMillis, 1000);
+  }
+  if (!isRfc3339DateTime(document.occurredAt)) {
+    errors.push(pathIssue("occurredAt", "must be an RFC 3339 date-time string"));
+  }
+  for (const field of ["contextDigest", "trajectoryDigest"]) {
+    if (!SHA256.test(document[field] ?? "")) {
+      errors.push(pathIssue(field, "must be sha256:<64 hex characters>"));
+    }
+  }
+  for (const field of ["correctionDigest", "verifierEvidenceDigest"]) {
+    if (document[field] !== undefined && document[field] !== null && !SHA256.test(document[field])) {
+      errors.push(pathIssue(field, "must be sha256:<64 hex characters> when present"));
+    }
+  }
+
+  const terminalByEvent = {
+    invocation_completed: new Set(["succeeded"]),
+    invocation_failed: new Set(["failed", "reconciliation_required"]),
+    invocation_cancelled: new Set(["cancelled"]),
+    verification_completed: new Set(["succeeded", "failed", "reconciliation_required"]),
+  };
+  const allowedTerminal = terminalByEvent[document.eventType] ?? new Set(["non_terminal"]);
+  if (!allowedTerminal.has(document.terminalStatus)) {
+    errors.push(pathIssue("terminalStatus", `is inconsistent with ${document.eventType ?? "the event type"}`));
+  }
+  if (document.terminalStatus === "failed" || document.terminalStatus === "cancelled"
+      || document.terminalStatus === "reconciliation_required" || document.eventType === "capability_denied") {
+    checkBoundedIdentifier(errors, "failureCode", document.failureCode);
+  } else if (document.failureCode !== undefined && document.failureCode !== null) {
+    errors.push(pathIssue("failureCode", "is permitted only for a denial or non-success terminal status"));
+  }
+  if (document.verifierStatus === "passed" || document.verifierStatus === "failed"
+      || document.verifierStatus === "inconclusive") {
+    if (!SHA256.test(document.verifierEvidenceDigest ?? "")) {
+      errors.push(pathIssue("verifierEvidenceDigest", "is required for a completed verifier result"));
+    }
+  } else if (document.verifierEvidenceDigest !== undefined && document.verifierEvidenceDigest !== null) {
+    errors.push(pathIssue("verifierEvidenceDigest", "requires a completed verifier result"));
+  }
+  if (document.eventType === "verification_completed"
+      && (document.verifierStatus === "not_run" || document.verifierStatus === "pending")) {
+    errors.push(pathIssue("verifierStatus", "must be completed for verification_completed"));
+  }
+  return errors;
+}
+
 
 function validateProviderFeatures(features, path) {
   const errors = [];
@@ -817,13 +1149,13 @@ export function validateProviderResolution(document) {
 }
 
 function usage() {
-  return "usage: node scripts/hsm-extension-conformance.mjs [--manifest|--token|--invocation|--event|--error|--effect|--negotiation|--lifecycle|--provider-resolution] <json-file>";
+  return "usage: node scripts/hsm-extension-conformance.mjs [--manifest|--token|--invocation|--event|--error|--effect|--negotiation|--lifecycle|--provider-resolution|--telemetry] <json-file>";
 }
 
 function main(argv) {
   let kind = "manifest";
   let file;
-  if (argv[0] === "--token" || argv[0] === "--invocation" || argv[0] === "--event" || argv[0] === "--error" || argv[0] === "--effect" || argv[0] === "--negotiation" || argv[0] === "--lifecycle" || argv[0] === "--provider-resolution" || argv[0] === "--manifest") {
+  if (argv[0] === "--token" || argv[0] === "--invocation" || argv[0] === "--event" || argv[0] === "--error" || argv[0] === "--effect" || argv[0] === "--negotiation" || argv[0] === "--lifecycle" || argv[0] === "--provider-resolution" || argv[0] === "--telemetry" || argv[0] === "--manifest") {
     kind = argv[0].slice(2);
     file = argv[1];
   } else {
@@ -840,7 +1172,7 @@ function main(argv) {
     console.log(JSON.stringify({ schema: "hsm.extension.conformance.v1", kind, ok: false, errors: [`document: ${error.message}`] }, null, 2));
     return 1;
   }
-  const validator = kind === "token" ? validateCapabilityToken : kind === "invocation" ? validateInvocation : kind === "event" ? validateEvent : kind === "error" ? validateError : kind === "effect" ? validateEffect : kind === "negotiation" ? validateNegotiation : kind === "lifecycle" ? validateLifecycle : kind === "provider-resolution" ? validateProviderResolution : validateManifest;
+  const validator = kind === "token" ? validateCapabilityToken : kind === "invocation" ? validateInvocation : kind === "event" ? validateEvent : kind === "error" ? validateError : kind === "effect" ? validateEffect : kind === "negotiation" ? validateNegotiation : kind === "lifecycle" ? validateLifecycle : kind === "provider-resolution" ? validateProviderResolution : kind === "telemetry" ? validateTelemetry : validateManifest;
   const errors = validator(document);
   console.log(JSON.stringify({ schema: "hsm.extension.conformance.v1", kind, file, ok: errors.length === 0, errors }, null, 2));
   return errors.length === 0 ? 0 : 1;

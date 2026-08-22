@@ -1068,12 +1068,10 @@ mod tests {
             SandboxLimits::default(),
         )
         .unwrap();
-        assert!(
-            runtime
-                .invoke(1, &health_request())
-                .unwrap_err()
-                .contains("does not correlate")
-        );
+        assert!(runtime
+            .invoke(1, &health_request())
+            .unwrap_err()
+            .contains("does not correlate"));
     }
 
     #[test]
@@ -1086,12 +1084,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(
-            runtime
-                .invoke(1, &health_request())
-                .unwrap_err()
-                .contains("trapped")
-        );
+        assert!(runtime
+            .invoke(1, &health_request())
+            .unwrap_err()
+            .contains("trapped"));
         assert!(
             !runtime.cancel(1, Uuid::new_v4()),
             "trap cleanup must clear active state"

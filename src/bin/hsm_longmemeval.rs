@@ -168,6 +168,7 @@ fn history_as_messages(date: &str, session: &[HistoryTurn]) -> Vec<Message> {
             other => out.push(Message {
                 role: other.to_string(),
                 content: turn.content.clone(),
+                external_source: None,
             }),
         }
     }

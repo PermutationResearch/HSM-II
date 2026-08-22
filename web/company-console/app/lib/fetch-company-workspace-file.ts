@@ -1,4 +1,5 @@
 import { companyOsUrl } from "@/app/lib/company-api-url";
+import { isJsonValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 export type FetchWorkspaceFileResult =
   | { ok: true; content: string }
@@ -15,9 +16,11 @@ export async function fetchCompanyWorkspaceFile(
     `/api/company/companies/${companyId}/workspace/file?path=${encodeURIComponent(relPath)}`,
   );
   const r = await fetch(url);
-  const j = (await r.json().catch(() => ({}))) as { error?: string; content?: string };
+  const raw = await r.json().catch(() => ({}));
+  const value = isJsonValue(raw) ? raw : {};
+  const j = isRecordValue(value) ? value : {};
   if (!r.ok) {
-    return { ok: false, status: r.status, error: typeof j.error === "string" ? j.error : r.statusText };
+    return { ok: false, status: r.status, error: isStringValue(j.error) ? j.error : r.statusText };
   }
-  return { ok: true, content: typeof j.content === "string" ? j.content : "" };
+  return { ok: true, content: isStringValue(j.content) ? j.content : "" };
 }

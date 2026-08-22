@@ -1,0 +1,13 @@
+#!/bin/bash
+set -u
+
+ATTUNE_ROOT="${HSM_ATTUNE_ROOT:-/Users/cno/hyper-stigmergic-morphogenesisII/services/company-os-attune}"
+LAUNCHER="$ATTUNE_ROOT/scripts/chatgpt-tasks-manager-launcher.sh"
+
+if [[ ! -x "$LAUNCHER" ]]; then
+  printf 'ChatGPT Tasks Manager launcher is unavailable at %s\n' "$LAUNCHER" \
+    >>"${HSM_ATTUNE_LOG_FILE:-/private/tmp/codex-attune.log}"
+  exit 1
+fi
+
+exec "$LAUNCHER"

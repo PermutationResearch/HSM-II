@@ -1,4 +1,6 @@
 import type { IntegrationDiscoveryDocument } from "@/app/lib/integration-discovery";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonObject, JsonValue } from "@/app/lib/json-value";
 
 export const INTEGRATION_IMPORT_SCHEMA = "hsm.company_os.integration_import.v1";
 export const INTEGRATION_IMPORT_RESPONSE_SCHEMA = "hsm.company_os.integration_import_response.v1";
@@ -103,7 +105,7 @@ const FORBIDDEN_CREDENTIAL_KEYS = new Set([
   "clientsecret",
 ]);
 
-export function findForbiddenSecretKey(value: unknown): string | undefined {
+export function findForbiddenSecretKey(value: JsonValue): string | undefined {
   if (Array.isArray(value)) {
     for (const item of value) {
       const found = findForbiddenSecretKey(item);
@@ -111,7 +113,7 @@ export function findForbiddenSecretKey(value: unknown): string | undefined {
     }
     return undefined;
   }
-  if (value && typeof value === "object") {
+  if (isRecordValue(value)) {
     for (const [key, child] of Object.entries(value)) {
       const canonicalKey = key.toLowerCase().replace(/[^a-z0-9]/g, "");
       if (FORBIDDEN_CREDENTIAL_KEYS.has(canonicalKey)) return key;
@@ -128,7 +130,7 @@ export type IntegrationImportReceipt = {
   type: "health_check_bead" | "connector_account_draft" | "tool_candidates";
   status: IntegrationImportReceiptStatus;
   summary: string;
-  payload?: Record<string, unknown>;
+  payload?: JsonObject;
 };
 
 export type ConnectorAccountDraft = {
@@ -179,7 +181,7 @@ export type IntegrationImportOptions = {
 };
 
 export type IntegrationImportIo = {
-  runBr: (args: string[]) => { ok: boolean; data?: unknown; error?: string; command: string };
+  runBr: (args: string[]) => { ok: boolean; data?: JsonValue | null; error?: string; command: string };
   putConnectorAccount: (
     companyId: string,
     draft: ConnectorAccountDraft,
@@ -375,15 +377,14 @@ export async function executeIntegrationImport(
   };
 }
 
-function extractBeadId(data: unknown): string | null {
+function extractBeadId(data: JsonValue | null | undefined): string | null {
   if (!data) return null;
   if (Array.isArray(data)) return extractBeadId(data[0]);
-  if (typeof data === "object") {
-    const record = data as Record<string, unknown>;
-    if (typeof record.id === "string" && record.id.trim()) return record.id.trim();
-    if (record.issue) return extractBeadId(record.issue);
+  if (isRecordValue(data)) {
+    if (isStringValue(data.id) && data.id.trim()) return data.id.trim();
+    if (data.issue) return extractBeadId(data.issue);
   }
-  if (typeof data === "string" && data.trim()) return data.trim();
+  if (isStringValue(data) && data.trim()) return data.trim();
   return null;
 }
 

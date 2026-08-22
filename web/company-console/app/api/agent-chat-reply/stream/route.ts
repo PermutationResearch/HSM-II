@@ -11,10 +11,13 @@ import { NextRequest } from "next/server";
 import { runAgentChatNdjsonStream, type AgentChatRequestBody } from "@/app/lib/agent-chat-stream-server";
 import { serverForceWorkerDispatch } from "@/app/lib/agent-chat-server";
 import { asObject } from "@/app/lib/runtime-contract";
+import { isStringValue } from "@/app/lib/json-value";
+import type { JsonObject } from "@/app/lib/json-value";
 import { rateLimitFromRequest, strictSecurityEnabled } from "@/app/lib/strict-security";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
 import { withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
+import { parseHostModelBinding } from "@/app/lib/host-model-binding";
 
 /** Allow worker turns (telemetry wait up to 300s + model stream). */
 export const maxDuration = 360;
@@ -34,26 +37,42 @@ function requestBodyTooLarge(req: NextRequest): boolean {
 }
 
 function notesWithinBounds(notes: AgentChatRequestBody["notes"]): boolean {
-  return notes.every((note) => typeof note?.text === "string" && note.text.length <= MAX_NOTE_TEXT_CHARS);
+  return notes.every((note) => note.text.length <= MAX_NOTE_TEXT_CHARS);
 }
 
-function parseBody(raw: unknown): AgentChatRequestBody | null {
-  const bodyObj = asObject(raw);
-  if (!bodyObj) return null;
-  const taskId = typeof bodyObj.taskId === "string" ? bodyObj.taskId : "";
-  const persona = typeof bodyObj.persona === "string" ? bodyObj.persona : "";
-  const companyId = typeof bodyObj.companyId === "string" ? bodyObj.companyId.trim() : "";
+function parseNotes(value: JsonObject["notes"]): AgentChatRequestBody["notes"] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const note = asObject(item);
+    const text = isStringValue(note?.text) ? note.text : "";
+    if (!text) return [];
+    return [{
+      at: isStringValue(note?.at) ? note.at : "",
+      actor: isStringValue(note?.actor) ? note.actor : "operator",
+      text,
+    }];
+  });
+}
+
+function parseBody(bodyObj: JsonObject): AgentChatRequestBody | null {
+  const taskId = isStringValue(bodyObj.taskId) ? bodyObj.taskId : "";
+  const persona = isStringValue(bodyObj.persona) ? bodyObj.persona : "";
+  const companyId = isStringValue(bodyObj.companyId) ? bodyObj.companyId.trim() : "";
   if (!taskId || !persona || !companyId) return null;
-  const notes = Array.isArray(bodyObj.notes) ? (bodyObj.notes as AgentChatRequestBody["notes"]) : [];
+  const notes = parseNotes(bodyObj.notes);
   if (notes.length > MAX_NOTES) return null;
   if (!notesWithinBounds(notes)) return null;
+  const rawBinding = bodyObj.host_model_binding ?? bodyObj.hostModelBinding;
+  const hostModelBinding = rawBinding === undefined ? undefined : parseHostModelBinding(rawBinding);
+  if (rawBinding !== undefined && !hostModelBinding) return null;
   return {
     taskId,
     persona,
     companyId,
-    title: typeof bodyObj.title === "string" ? bodyObj.title : undefined,
-    role: typeof bodyObj.role === "string" ? bodyObj.role : undefined,
+    title: isStringValue(bodyObj.title) ? bodyObj.title : undefined,
+    role: isStringValue(bodyObj.role) ? bodyObj.role : undefined,
     notes,
+    hostModelBinding: hostModelBinding ?? undefined,
     forceWorkerDispatch: serverForceWorkerDispatch(bodyObj.forceWorkerDispatch === true),
   };
 }
@@ -84,7 +103,8 @@ export async function POST(req: NextRequest) {
     );
   }
   const bodyRaw = await req.json().catch(() => null);
-  const body = parseBody(bodyRaw);
+  const bodyObject = asObject(bodyRaw);
+  const body = bodyObject ? parseBody(bodyObject) : null;
   if (!body) {
     return new Response(JSON.stringify({ type: "error", message: "companyId, taskId, and persona required" }) + "\n", {
       status: 400,
@@ -98,7 +118,7 @@ export async function POST(req: NextRequest) {
   let streamClosed = false;
   let terminalEmitted = false;
 
-  const writeLine = async (obj: Record<string, unknown>) => {
+  const writeLine: Parameters<typeof runAgentChatNdjsonStream>[1] = async (obj) => {
     if (streamClosed) return;
     if (obj.type === "done") terminalEmitted = true;
     await streamWriter.write(encoder.encode(`${JSON.stringify(obj)}\n`));

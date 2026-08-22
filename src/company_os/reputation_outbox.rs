@@ -1,0 +1,107 @@
+//! Dispatches verifier-backed terminal outcomes to reputation-api.
+
+use reqwest::{redirect::Policy as RedirectPolicy, Client};
+use serde_json::Value;
+use sqlx::{FromRow, PgPool};
+use std::time::Duration;
+use uuid::Uuid;
+
+#[derive(Debug, FromRow)]
+struct ReadyOutcome {
+    id: Uuid,
+    payload: Value,
+    idempotency_key: String,
+}
+
+fn enabled() -> bool {
+    super::reputation_v1::enabled()
+        && std::env::var("HSM_REPUTATION_API_KEY")
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false)
+}
+
+async fn dispatch_tick(pool: &PgPool) -> Result<(), sqlx::Error> {
+    if !enabled() {
+        return Ok(());
+    }
+    let rows = sqlx::query_as::<_, ReadyOutcome>(
+        r#"SELECT id,payload,idempotency_key FROM company_reputation_outbox
+           WHERE delivered_at IS NULL AND available_at<=NOW()
+           ORDER BY created_at LIMIT 20"#,
+    )
+    .fetch_all(pool)
+    .await?;
+    let base = std::env::var("HSM_REPUTATION_API_URL")
+        .or_else(|_| std::env::var("HSM_SENTINEL_REPUTATION_URL"))
+        .unwrap_or_else(|_| "http://127.0.0.1:8091".into())
+        .trim_end_matches('/')
+        .to_string();
+    let api_key = std::env::var("HSM_REPUTATION_API_KEY").unwrap_or_default();
+    let client = Client::builder()
+        .timeout(Duration::from_secs(5))
+        .redirect(RedirectPolicy::none())
+        .build()
+        .unwrap_or_default();
+    for row in rows {
+        let response = client
+            .post(format!("{base}/v1/verified-outcomes"))
+            .header("x-api-key", &api_key)
+            .header("idempotency-key", &row.idempotency_key)
+            .json(&row.payload)
+            .send()
+            .await;
+        match response {
+            Ok(response) if response.status().is_success() => {
+                let receipt_id = response.json::<Value>().await.ok().and_then(|body| {
+                    body.get("receiptId")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                });
+                sqlx::query(
+                    "UPDATE company_reputation_outbox SET delivered_at=NOW(),delivery_receipt_id=$2,last_error=NULL WHERE id=$1",
+                )
+                .bind(row.id)
+                .bind(receipt_id)
+                .execute(pool)
+                .await?;
+            }
+            result => {
+                let error = match result {
+                    Ok(response) => format!("HTTP {}", response.status()),
+                    Err(error) => error.to_string(),
+                };
+                sqlx::query(
+                    "UPDATE company_reputation_outbox SET attempts=attempts+1,available_at=NOW()+LEAST(interval '5 minutes',interval '5 seconds'*power(2,LEAST(attempts,6))),last_error=$2 WHERE id=$1",
+                )
+                .bind(row.id)
+                .bind(error)
+                .execute(pool)
+                .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn start(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
+    if !enabled() {
+        return None;
+    }
+    Some(super::worker_supervisor::spawn_supervised_loop(
+        "reputation-outbox",
+        move || {
+            let pool = pool.clone();
+            async move {
+                loop {
+                    match dispatch_tick(&pool).await {
+                        Ok(()) => super::worker_supervisor::heartbeat("reputation-outbox"),
+                        Err(error) => {
+                            tracing::warn!(target: "hsm_reputation", %error, "reputation outbox tick failed")
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                }
+            }
+        },
+    ))
+}

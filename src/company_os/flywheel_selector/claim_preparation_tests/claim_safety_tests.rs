@@ -356,7 +356,7 @@ async fn ready_claim_fence_fixture(
         std::path::PathBuf::from(format!("/tmp/{slug}")),
         Some(pool.clone()),
     );
-    let now = super::database_now(&pool).await;
+    let now = super::database_now(pool).await;
     let (status, body) = bead_evidence_request(
         state.clone(),
         company_id,

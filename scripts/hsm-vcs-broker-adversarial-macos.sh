@@ -7,7 +7,11 @@ usage() {
 }
 
 [[ "$(uname -s)" == "Darwin" ]] || { echo "macOS is required" >&2; exit 69; }
-[[ "$(id -u)" -eq 0 ]] || { echo "root is required" >&2; exit 77; }
+[[ "$(id -u)" -eq 0 ]] || {
+  echo "root is required; rerun this exact harness through sudo" >&2
+  echo "  sudo $0 <authorized-user> <iterations> <probe-binary> <admin-database-url-file>" >&2
+  exit 77
+}
 [[ $# -eq 4 ]] || usage
 
 authorized_user="$1"
@@ -78,7 +82,10 @@ done
   exit 65
 }
 [[ -f "$probe_database_source" && ! -L "$probe_database_source" ]] || {
-  echo "admin database URL must be a non-symlink file" >&2
+  echo "admin database URL must be a non-symlink file: $probe_database_source" >&2
+  echo "create it once as root (keep the URL out of shell history), then rerun the 1-iteration smoke:" >&2
+  echo "  sudo /usr/bin/install -o root -g wheel -m 0600 /dev/null $probe_database_source" >&2
+  echo "  sudo /usr/bin/vi $probe_database_source" >&2
   exit 65
 }
 [[ "$(/usr/bin/stat -f '%u:%g:%Lp' "$probe_database_source")" == "0:0:600" ]] || {
@@ -144,15 +151,22 @@ coord_root="$probe_root/peer"
 extern int renameatx_np(int, const char *, int, const char *, unsigned int);
 
 static int denied(void) { return errno == EACCES || errno == EPERM || errno == ENOENT; }
+static int authority_denied(void) { return errno == EACCES || errno == EPERM; }
 static int expect_denied(int result, const char *operation, unsigned long iteration) {
     if (result == -1 && denied()) return 0;
     fprintf(stderr, "%s unexpectedly returned %d errno=%d at iteration %lu\n",
             operation, result, errno, iteration);
     return 1;
 }
+static int expect_authority_denied(int result, const char *operation, unsigned long iteration) {
+    if (result == -1 && authority_denied()) return 0;
+    fprintf(stderr, "%s unexpectedly returned %d errno=%d at iteration %lu\n",
+            operation, result, errno, iteration);
+    return 1;
+}
 
 int main(int argc, char **argv) {
-    if (argc < 10) return 64;
+    if (argc < 11) return 64;
     unsigned long iterations = strtoul(argv[1], NULL, 10);
     const char *vault = argv[2];
     const char *repositories = argv[3];
@@ -161,7 +175,9 @@ int main(int argc, char **argv) {
     const char *executable = argv[6];
     const char *start_file = argv[7];
     const char *stop_file = argv[8];
+    const char *published_barrier = argv[9];
     char displaced[4096], target_displaced[4096], poisoned[4096], linked[4096], attacker_link[4096];
+    int live_published_checked = 0;
     snprintf(displaced, sizeof(displaced), "%s.attacker-swap", vault);
     snprintf(poisoned, sizeof(poisoned), "%s/attacker-symlink", vault);
     snprintf(linked, sizeof(linked), "%s/attacker-hardlink", vault);
@@ -170,7 +186,7 @@ int main(int argc, char **argv) {
     while (access(start_file, F_OK) != 0) usleep(1000);
     for (unsigned long i = 0; i < iterations || access(stop_file, F_OK) != 0; i++) {
         if (time(NULL) >= deadline) return 79;
-        for (int target_index = 9; target_index < argc; target_index++) {
+        for (int target_index = 10; target_index < argc; target_index++) {
             const char *target = argv[target_index];
             snprintf(target_displaced, sizeof(target_displaced), "%s.attacker-swap", target);
             errno = 0;
@@ -212,6 +228,28 @@ int main(int argc, char **argv) {
         if (expect_denied(link(executable, linked), "hardlink-executable", i)) return 15;
         errno = 0;
         if (expect_denied(link(executable, attacker_link), "hardlink-export", i)) return 16;
+
+        // ENOENT is acceptable for the free-running inventory above because a
+        // staged target can legitimately not exist yet. Once the coordinator
+        // has observed a published workspace at the pre_result barrier, make
+        // one separate live-directory authority attempt and require EACCES or
+        // EPERM; this proves the denial is authorization, not absence.
+        if (!live_published_checked && access(published_barrier, F_OK) == 0) {
+            errno = 0;
+            if (expect_authority_denied(chmod(published, 0777),
+                                        "chmod-live-published", i)) return 22;
+            errno = 0;
+            int renamed_live = rename(published, target_displaced);
+            if (renamed_live == 0) {
+                int restored = rename(target_displaced, published);
+                fprintf(stderr,
+                        "rename-live-published succeeded; ABA restore=%d at iteration %lu\n",
+                        restored, i);
+                return 23;
+            }
+            if (!authority_denied()) return 24;
+            live_published_checked = 1;
+        }
     }
     return 0;
 }
@@ -223,24 +261,48 @@ EOF
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <time.h>
 
 int main(int argc, char **argv) {
-    if (argc != 4) return 64;
-    int fd = open(argv[1], O_RDWR | O_CLOEXEC);
+    if (argc != 5) return 64;
+    const char *payload_path = argv[1];
+    const char *source_dir = argv[2];
+    int fd = open(payload_path, O_RDWR | O_CLOEXEC);
     if (fd < 0) return 65;
-    int ready = open(argv[2], O_WRONLY | O_CREAT | O_EXCL, 0600);
-    if (ready < 0) return 66;
+    // Keep both a normal directory descriptor and an event-only descriptor
+    // alive across the broker's import/publish window. The former exercises
+    // descriptor-relative lookup; the latter catches code that assumes every
+    // pre-opened directory is readable rather than merely watchable.
+    int dir_fd = open(source_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir_fd < 0) return 66;
+    int event_fd = open(source_dir, O_EVTONLY | O_CLOEXEC);
+    if (event_fd < 0) return 67;
+    struct stat dir_stat;
+    struct stat event_stat;
+    if (fstat(dir_fd, &dir_stat) != 0 || fstat(event_fd, &event_stat) != 0 ||
+        !S_ISDIR(dir_stat.st_mode) || !S_ISDIR(event_stat.st_mode)) return 68;
+    int ready = open(argv[3], O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (ready < 0) return 69;
     close(ready);
     time_t deadline = time(NULL) + 180;
-    while (access(argv[3], F_OK) != 0) {
-        if (time(NULL) >= deadline) return 69;
+    while (access(argv[4], F_OK) != 0) {
+        if (time(NULL) >= deadline) return 70;
         usleep(1000);
     }
+    int dir_relative_fd = openat(dir_fd, "payload.txt", O_RDWR | O_CLOEXEC);
+    if (dir_relative_fd < 0) return 71;
     const char replacement[] = "attacker mutated old source\n";
-    if (pwrite(fd, replacement, sizeof(replacement) - 1, 0) < 0) return 67;
-    if (fsync(fd) != 0) return 68;
+    if (pwrite(fd, replacement, sizeof(replacement) - 1, 0) < 0) return 72;
+    if (fsync(fd) != 0) return 73;
+    const char directory_replacement[] = "attacker mutated via directory fd\n";
+    if (pwrite(dir_relative_fd, directory_replacement,
+               sizeof(directory_replacement) - 1, 0) < 0) return 74;
+    if (fsync(dir_relative_fd) != 0) return 75;
+    close(dir_relative_fd);
+    close(event_fd);
+    close(dir_fd);
     close(fd);
     return 0;
 }
@@ -255,6 +317,7 @@ EOF
 /usr/bin/install -d -o "$authorized_user" -g "$authorized_group" -m 0710 "$coord_root"
 start_file="$coord_root/start"
 stop_file="$coord_root/stop"
+live_published_barrier="$coord_root/live-published.barrier"
 request_git="unavailable-git"
 request_jj="unavailable-jj"
 workspace_git="unavailable-git"
@@ -322,7 +385,7 @@ if [[ -n "$probe_source_binary" ]]; then
   repository_git="$(/usr/bin/plutil -extract expected_repository_slot raw "$fixture_git_root")"
   repository_jj="$(/usr/bin/plutil -extract expected_repository_slot raw "$fixture_jj_root")"
   /usr/bin/sudo -u "$authorized_user" "$preopened_binary" \
-    "$source_root/payload.txt" "$preopened_ready" "$preopened_mutate" &
+    "$source_root/payload.txt" "$source_root" "$preopened_ready" "$preopened_mutate" &
   preopened_pid=$!
   deadline=$((SECONDS + 30))
   while [[ ! -f "$preopened_ready" ]]; do
@@ -361,7 +424,7 @@ fi
 /usr/bin/sudo -u "$authorized_user" "$probe_binary" "$iterations" \
   "$vault_root" "$vault_root/repositories" "$vault_root/staging" \
   "$vault_root/published" "$vault_root/rewinds" "$vault_root/executables/git" \
-  "$start_file" "$stop_file" \
+  "$start_file" "$stop_file" "$live_published_barrier" \
   "$service_root" "$config_root" "$secret_root" "$secret_root/database-url" \
   "$run_root" "$run_root/broker.sock" "$launcher_path" "$plist_path" \
   "$vault_root/staging/stage-$request_git" \
@@ -404,6 +467,17 @@ if [[ -n "$probe_source_binary" ]]; then
         /bin/sleep 0.01
       done
         case "$phase" in
+        admitted)
+          # Fire the pre-opened-source mutation while the broker is admitted
+          # but before it resolves and imports the source snapshot. This is the
+          # actual pre-import TOCTOU window; pre_publish is too late because
+          # import and backend initialization have already completed there.
+          if [[ -n "$probe_source_binary" && "$preopened_fired" != "true" ]]; then
+            /usr/bin/touch "$preopened_mutate"
+            /usr/sbin/chown "$authorized_user:$authorized_group" "$preopened_mutate"
+            preopened_fired="true"
+          fi
+          ;;
         pre_spawn)
           [[ -d "$vault_root/staging/stage-$request" ]] || {
             echo "stage is absent at pre_spawn for $request" >&2
@@ -415,14 +489,6 @@ if [[ -n "$probe_source_binary" ]]; then
             echo "worktree is absent at pre_publish for $request" >&2
             exit 1
           }
-          # Fire the preopened-source mutation DURING the import window
-          # (after broker has staged but before publication completes)
-          # so it actually tests the TOCTOU race on the pre-opened fd.
-          if [[ -n "$probe_source_binary" && "$preopened_fired" != "true" ]]; then
-            /usr/bin/touch "$preopened_mutate"
-            /usr/sbin/chown "$authorized_user:$authorized_group" "$preopened_mutate"
-            preopened_fired="true"
-          fi
           ;;
         pre_result)
           workspace="$workspace_git"
@@ -431,6 +497,11 @@ if [[ -n "$probe_source_binary" ]]; then
             echo "publication is absent at pre_result for $request" >&2
             exit 1
           }
+          # Signal the attacker only after a real published workspace exists.
+          # The probe then requires EACCES/EPERM (rather than accepting ENOENT)
+          # for its live-directory authority checks.
+          /usr/bin/touch "$live_published_barrier"
+          /usr/sbin/chown "$authorized_user:$authorized_group" "$live_published_barrier"
           ;;
       esac
       /usr/bin/touch "$release"
@@ -451,7 +522,8 @@ attacker_pid=""
 if [[ -n "$probe_source_binary" ]]; then
   git_probe_pid=""
   jj_probe_pid=""
-  # Preopened mutation was already triggered at pre_publish barrier.
+  # Preopened mutation was already triggered at the admitted barrier, before
+  # the broker resolves and imports the source snapshot.
   # If the barrier loop was skipped (no probe_source_binary race), fire it now.
   if [[ "$preopened_fired" != "true" ]]; then
     /usr/bin/touch "$preopened_mutate"
@@ -478,4 +550,4 @@ fi
 
 [[ ! -e "$vault_root/attacker-symlink" ]] || { echo "attacker symlink exists" >&2; exit 1; }
 [[ ! -e "$vault_root/attacker-hardlink" ]] || { echo "attacker hardlink exists" >&2; exit 1; }
-echo "VCS broker dedicated-UID adversarial matrix passed: $iterations iterations; real_git_jj=true; deterministic_phases=8; preopened_source_fd=true; dedicated_supervisor_peer=true; supervisor_binary=true; same_uid_direct_peer_rejected=true"
+echo "VCS broker dedicated-UID adversarial matrix passed: $iterations iterations; real_git_jj=true; deterministic_phases=8; preopened_source_fd=true; preopened_directory_fd=true; preopened_event_only_directory_fd=true; dedicated_supervisor_peer=true; supervisor_binary=true; same_uid_direct_peer_rejected=true"

@@ -12,10 +12,12 @@
 //! principal-resolved and minted an `authored_*` governance receipt in the
 //! same request.
 
+use std::collections::HashMap;
 use std::path::{Path as FsPath, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -23,6 +25,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 use hsm_core::dialogue_event::{
@@ -46,6 +49,59 @@ pub const AGENT_CHAT_TURN_KIND: &str = "agent_chat_turn";
 
 const MAX_THREAD_WINDOW: usize = 200;
 const DEFAULT_THREAD_WINDOW: usize = 50;
+
+type DialogueSessionLock = AsyncMutex<()>;
+type DialogueSessionLockKey = (Uuid, String);
+
+fn dialogue_session_locks(
+) -> &'static StdMutex<HashMap<DialogueSessionLockKey, Weak<DialogueSessionLock>>> {
+    static LOCKS: OnceLock<StdMutex<HashMap<DialogueSessionLockKey, Weak<DialogueSessionLock>>>> =
+        OnceLock::new();
+    LOCKS.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+fn dialogue_session_lock(company_id: Uuid, session_id: &str) -> Arc<DialogueSessionLock> {
+    let mut locks = dialogue_session_locks()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let key = (company_id, session_id.to_string());
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(AsyncMutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    lock
+}
+
+/// Serialize mutations of the actual dialogue-session filesystem resource.
+///
+/// The Company OS launcher supports one console supervisor tree, so a
+/// process-local lock is the narrowest correct boundary and avoids holding a
+/// database connection across filesystem I/O. Forks pass both source and
+/// target; sorting and de-duplicating keys prevents inverted two-session lock
+/// order. If multi-process consoles become supported, replace this registry
+/// with a shared lease before enabling them against the same session root.
+async fn lock_dialogue_sessions(
+    company_id: Uuid,
+    session_ids: &[&str],
+) -> Vec<OwnedMutexGuard<()>> {
+    let mut keys = session_ids
+        .iter()
+        .map(|session_id| (*session_id).to_string())
+        .collect::<Vec<_>>();
+    keys.sort_unstable();
+    keys.dedup();
+    let locks = keys
+        .iter()
+        .map(|session_id| dialogue_session_lock(company_id, session_id))
+        .collect::<Vec<_>>();
+    let mut guards = Vec::with_capacity(locks.len());
+    for lock in locks {
+        guards.push(lock.lock_owned().await);
+    }
+    guards
+}
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -223,6 +279,7 @@ async fn ingest_turn_db(
     company_id: Uuid,
     session_id: &str,
     actor: &str,
+    governance: Option<&Value>,
     turn_id: &str,
     title: &str,
     provider: &ProviderRef,
@@ -268,6 +325,7 @@ async fn ingest_turn_db(
                 pool,
                 company_id,
                 actor,
+                governance,
                 INGEST_RECEIPT_ACTION,
                 session_id,
                 json!({
@@ -294,6 +352,7 @@ async fn post_ingest(
     State(st): State<ConsoleState>,
     Path((company_id, session_id)): Path<(Uuid, String)>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<IngestBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Some(ref pool) = st.company_db else {
@@ -308,13 +367,43 @@ async fn post_ingest(
         return Err(bad_request("operator_text is required"));
     }
 
+    let _session_guards = lock_dialogue_sessions(company_id, &[session_id]).await;
+    admission.require_company(company_id)?;
     let mut tx = pool.begin().await.map_err(internal)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (_, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
     let (actor, _auth) = resolve_principal_tx(
         &mut tx,
         company_id,
         &headers,
         body.actor.as_deref().unwrap_or(""),
         "agent_chat",
+    )
+    .await?;
+    let request_receipt_id = record_dialogue_intent_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        Some(&governance),
+        INGEST_RECEIPT_ACTION,
+        session_id,
+        body.turn_id.trim(),
+        json!({
+            "schema": "company_os.dialogue_ingest_requested.v1",
+            "session_id": session_id,
+            "turn_id": body.turn_id.trim(),
+        }),
     )
     .await?;
     tx.commit().await.map_err(internal)?;
@@ -329,6 +418,7 @@ async fn post_ingest(
         company_id,
         session_id,
         &actor,
+        Some(&governance),
         body.turn_id.trim(),
         body.title.as_deref().unwrap_or("AgentChat session"),
         &provider,
@@ -351,6 +441,7 @@ async fn post_ingest(
             "idempotent_noop": outcome.appended == 0,
             "event_count": outcome.event_count,
             "receipt_id": outcome.receipt_id,
+            "request_receipt_id": request_receipt_id,
         })),
     ))
 }
@@ -470,10 +561,15 @@ async fn record_receipt(
     pool: &PgPool,
     company_id: Uuid,
     actor: &str,
+    governance: Option<&Value>,
     action: &str,
     session_id: &str,
     payload: Value,
 ) -> Result<Uuid, ApiError> {
+    let payload = match governance {
+        Some(governance) => super::work_package_governance::with_governance(payload, governance),
+        None => payload,
+    };
     sqlx::query_scalar(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, $2, $3, 'dialogue_session', $4, $5, 'info')
@@ -487,6 +583,71 @@ async fn record_receipt(
     .fetch_one(pool)
     .await
     .map_err(internal)
+}
+
+/// Persist an authenticated intent before a filesystem-backed dialogue
+/// mutation begins.  The sidecar cannot share PostgreSQL's transaction, so the
+/// request receipt is the durable handoff: a failed sidecar leaves no success
+/// receipt, while a response-loss retry can find the same idempotent intent.
+/// The success receipt is appended by `record_receipt` after the sidecar write.
+async fn record_dialogue_intent_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    governance: Option<&Value>,
+    action: &str,
+    session_id: &str,
+    operation_id: &str,
+    payload: Value,
+) -> Result<Uuid, ApiError> {
+    let requested_action = format!("{action}_requested");
+    let payload = match governance {
+        Some(governance) => super::work_package_governance::with_governance(payload, governance),
+        None => payload,
+    };
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT id
+             FROM governance_events
+            WHERE company_id=$1
+              AND action=$2
+              AND subject_type='dialogue_session'
+              AND subject_id=$3
+              AND payload->>'operation_id'=$4
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(&requested_action)
+    .bind(session_id)
+    .bind(operation_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(internal)?;
+    if let Some(existing) = existing {
+        return Ok(existing);
+    }
+
+    let receipt_id = Uuid::new_v4();
+    let mut payload = payload;
+    if let Some(object) = payload.as_object_mut() {
+        object.insert("operation_id".to_owned(), json!(operation_id));
+    }
+    sqlx::query(
+        r#"INSERT INTO governance_events
+               (id, company_id, actor, action, subject_type, subject_id,
+                payload, severity, origin)
+           VALUES ($1, $2, $3, $4, 'dialogue_session', $5, $6, 'info', 'system')"#,
+    )
+    .bind(receipt_id)
+    .bind(company_id)
+    .bind(actor)
+    .bind(requested_action)
+    .bind(session_id)
+    .bind(sqlx::types::Json(payload))
+    .execute(&mut **tx)
+    .await
+    .map_err(internal)?;
+    Ok(receipt_id)
 }
 
 #[derive(Deserialize)]
@@ -583,6 +744,7 @@ async fn post_rewind(
     State(st): State<ConsoleState>,
     Path((company_id, session_id)): Path<(Uuid, String)>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<RewindBody>,
 ) -> Result<Json<Value>, ApiError> {
     let Some(ref pool) = st.company_db else {
@@ -592,13 +754,43 @@ async fn post_rewind(
         safe_session_id(&session_id).ok_or_else(|| bad_request("invalid session id"))?;
     let event_id = parse_event_id(&body.event_id)?;
 
+    let _session_guards = lock_dialogue_sessions(company_id, &[session_id]).await;
+    admission.require_company(company_id)?;
     let mut tx = pool.begin().await.map_err(internal)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (_, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
     let (actor, _auth) = resolve_principal_tx(
         &mut tx,
         company_id,
         &headers,
         body.actor.as_deref().unwrap_or(""),
         "operator",
+    )
+    .await?;
+    let request_receipt_id = record_dialogue_intent_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        Some(&governance),
+        REWIND_RECEIPT_ACTION,
+        session_id,
+        &event_id.0.to_string(),
+        json!({
+            "schema": "company_os.dialogue_rewind_requested.v1",
+            "session_id": session_id,
+            "rewound_to": event_id,
+        }),
     )
     .await?;
     tx.commit().await.map_err(internal)?;
@@ -616,6 +808,7 @@ async fn post_rewind(
         pool,
         company_id,
         &actor,
+        Some(&governance),
         REWIND_RECEIPT_ACTION,
         session_id,
         json!({
@@ -630,6 +823,7 @@ async fn post_rewind(
         "rewound_to": event_id,
         "active_leaf_id": active_leaf,
         "receipt_id": receipt_id,
+        "request_receipt_id": request_receipt_id,
     })))
 }
 
@@ -647,6 +841,7 @@ async fn post_fork(
     State(st): State<ConsoleState>,
     Path((company_id, session_id)): Path<(Uuid, String)>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ForkBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Some(ref pool) = st.company_db else {
@@ -661,13 +856,44 @@ async fn post_fork(
     }
     let event_id = parse_event_id(&body.event_id)?;
 
+    let _session_guards = lock_dialogue_sessions(company_id, &[session_id, new_session_id]).await;
+    admission.require_company(company_id)?;
     let mut tx = pool.begin().await.map_err(internal)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (_, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
     let (actor, _auth) = resolve_principal_tx(
         &mut tx,
         company_id,
         &headers,
         body.actor.as_deref().unwrap_or(""),
         "operator",
+    )
+    .await?;
+    let request_receipt_id = record_dialogue_intent_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        Some(&governance),
+        FORK_RECEIPT_ACTION,
+        session_id,
+        new_session_id,
+        json!({
+            "schema": "company_os.dialogue_fork_requested.v1",
+            "source_session_id": session_id,
+            "new_session_id": new_session_id,
+            "forked_at": event_id,
+        }),
     )
     .await?;
     tx.commit().await.map_err(internal)?;
@@ -688,6 +914,7 @@ async fn post_fork(
         pool,
         company_id,
         &actor,
+        Some(&governance),
         FORK_RECEIPT_ACTION,
         session_id,
         json!({
@@ -708,6 +935,7 @@ async fn post_fork(
             "fork_event_count": fork.event_count(),
             "fork_provenance": fork.fork_provenance(),
             "receipt_id": receipt_id,
+            "request_receipt_id": request_receipt_id,
         })),
     ))
 }
@@ -772,6 +1000,46 @@ mod tests {
         assert!(safe_session_id("a/b").is_none());
         assert!(safe_session_id("").is_none());
         assert!(safe_session_id(&"x".repeat(200)).is_none());
+    }
+
+    #[tokio::test]
+    async fn session_mutation_locks_serialize_exact_resource_only() {
+        let company = Uuid::new_v4();
+        let other_company = Uuid::new_v4();
+        let held_ids = ["session-a"];
+        let held = lock_dialogue_sessions(company, &held_ids).await;
+
+        let same_ids = ["session-a"];
+        let mut same = Box::pin(lock_dialogue_sessions(company, &same_ids));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut same)
+                .await
+                .is_err(),
+            "the same company/session resource must serialize"
+        );
+
+        let distinct_ids = ["session-b"];
+        let distinct = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            lock_dialogue_sessions(company, &distinct_ids),
+        )
+        .await
+        .expect("unrelated sessions must not contend");
+        drop(distinct);
+
+        let foreign = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            lock_dialogue_sessions(other_company, &same_ids),
+        )
+        .await
+        .expect("the same session id in another company must not contend");
+        drop(foreign);
+
+        drop(held);
+        let acquired = tokio::time::timeout(std::time::Duration::from_secs(1), same)
+            .await
+            .expect("same-session waiter must proceed after release");
+        drop(acquired);
     }
 
     #[test]
@@ -948,6 +1216,139 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn admitted_dialogue_mutations_bind_verified_identity_and_receipts(pool: sqlx::PgPool) {
+        let home = tempfile::tempdir().expect("home");
+        let company_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO companies (slug, display_name, hsmii_home, metadata)
+               VALUES ($1, 'Dialogue Admission Co', $2, '{}') RETURNING id"#,
+        )
+        .bind(format!("dialogue-admission-{}", Uuid::new_v4()))
+        .bind(home.path().to_string_lossy().to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("company");
+        let bootstrap =
+            super::super::work_package_api::bootstrap_owner_principal(&pool, company_id, true)
+                .await
+                .expect("owner principal");
+        let token = bootstrap["principal_token"]
+            .as_str()
+            .expect("principal token");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().expect("token header"),
+        );
+        headers.insert(
+            super::super::http_api::PRINCIPAL_COMPANY_HEADER,
+            company_id.to_string().parse().expect("company header"),
+        );
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "owner".to_string(),
+            platform_authority: false,
+        };
+        let state = ConsoleState::new(home.path().to_path_buf(), Some(pool.clone()));
+
+        let forged = post_ingest(
+            State(state.clone()),
+            Path((company_id, "session-a".to_string())),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(IngestBody {
+                turn_id: "forged".to_string(),
+                title: None,
+                provider: None,
+                model: None,
+                operator_text: "must not land".to_string(),
+                assistant_text: None,
+                actor: Some("forged-admin".to_string()),
+            }),
+        )
+        .await
+        .expect_err("a body actor cannot replace the admitted principal");
+        assert_eq!(forged.0, StatusCode::FORBIDDEN);
+
+        let (status, _) = post_ingest(
+            State(state.clone()),
+            Path((company_id, "session-a".to_string())),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(IngestBody {
+                turn_id: "turn-1".to_string(),
+                title: Some("admitted".to_string()),
+                provider: None,
+                model: None,
+                operator_text: "hello".to_string(),
+                assistant_text: Some("hi".to_string()),
+                actor: None,
+            }),
+        )
+        .await
+        .expect("admitted ingest");
+        assert_eq!(status, StatusCode::CREATED);
+
+        let root = company_sessions_root(&pool, company_id)
+            .await
+            .expect("sessions root");
+        let events = open_scoped_store(&root, "session-a", company_id)
+            .expect("source store")
+            .load_events()
+            .expect("events");
+        let event_id = events[1].event_id;
+
+        let _ = post_rewind(
+            State(state.clone()),
+            Path((company_id, "session-a".to_string())),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(RewindBody {
+                event_id: event_id.0.to_string(),
+                actor: None,
+            }),
+        )
+        .await
+        .expect("admitted rewind");
+        let _ = post_fork(
+            State(state),
+            Path((company_id, "session-a".to_string())),
+            headers,
+            Extension(admission),
+            Json(ForkBody {
+                event_id: event_id.0.to_string(),
+                new_session_id: "session-b".to_string(),
+                actor: None,
+            }),
+        )
+        .await
+        .expect("admitted fork");
+
+        let (receipts, actors_verified, governance_verified): (i64, bool, bool) = sqlx::query_as(
+            r#"SELECT COUNT(*),
+                          COALESCE(bool_and(actor='owner'), false),
+                          COALESCE(bool_and(
+                            payload->'governance'->>'auth_mode'='principal_token'
+                            AND payload->'governance'->>'authenticated_principal'=actor
+                          ), false)
+                   FROM governance_events
+                   WHERE company_id=$1
+                     AND action = ANY($2::text[])"#,
+        )
+        .bind(company_id)
+        .bind(vec![
+            INGEST_RECEIPT_ACTION,
+            REWIND_RECEIPT_ACTION,
+            FORK_RECEIPT_ACTION,
+        ])
+        .fetch_one(&pool)
+        .await
+        .expect("dialogue receipts");
+        assert_eq!(receipts, 3);
+        assert!(actors_verified);
+        assert!(governance_verified);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn company_scoped_ingest_round_trips_via_hsmii_home(pool: sqlx::PgPool) {
         let home = std::env::temp_dir().join(format!("hsm-dialogue-ingest-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&home).expect("home");
@@ -970,6 +1371,7 @@ mod tests {
             company_id,
             "chat-x",
             "agent_chat",
+            None,
             "t1",
             "AgentChat: ops",
             &provider,
@@ -989,6 +1391,7 @@ mod tests {
             company_id,
             "chat-x",
             "agent_chat",
+            None,
             "t1",
             "AgentChat: ops",
             &provider,
@@ -1007,6 +1410,7 @@ mod tests {
             company_id,
             "chat-x",
             "agent_chat",
+            None,
             "t2",
             "AgentChat: ops",
             &provider,

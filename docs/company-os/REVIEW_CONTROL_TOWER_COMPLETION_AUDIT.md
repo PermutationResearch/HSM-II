@@ -4,6 +4,30 @@ Audit target: `hsm-review-control-tower-my1p` and implementation Beads `.1`–`.
 
 This audit is deliberately narrower than an all-repository release claim. It records the exact Review Control Tower evidence and separately records unrelated or broader failures.
 
+## Current verification follow-up — 2026-08-08
+
+Fresh current-source execution now closes the PostgreSQL gap recorded below:
+
+- the complete `company_os::review_` filter passed 65/65 against local PostgreSQL, including the
+  expanded Map cases, runtime authority-forgery refusal, exact delivery scope, policy replay, and
+  append-only rollback;
+- the separate Reading filter passed 15/15 after a fresh five-minute Rust build;
+- the pinned rollout evaluation passed 3/3 in 0.14 seconds with zero provider tokens and zero
+  provider cost by contract;
+- the exact PostgreSQL delivery scenario passed in 1.68 seconds, and the versioned policy
+  promotion/rollback rehearsal passed in 2.23 seconds.
+
+This is deterministic local PostgreSQL/fixture evidence. It does not claim a real external
+connector acknowledgement or paid-provider invocation. The first fresh build attempt failed with
+`No space left on device`; another session's already-running Cargo cleanup recovered 21 GiB, and
+the corrected rerun compiled and passed. The build retained four warnings in unrelated dirty test
+code.
+
+One ledger discrepancy still blocks closure: this document records a later independent passing
+verdict, but Bead `hsm-review-control-tower-my1p.9` still contains only the earlier failing
+`independent_review` gate result. Until a governed replacement result with independent provenance
+is recorded, `.9` remains open; this audit text is not used to overwrite the ledger gate.
+
 ## Verification matrix
 
 | Requirement | Durable implementation | Current rollout evidence |

@@ -114,8 +114,8 @@ impl ToolCycleJournalCallScope {
 }
 
 #[cfg(test)]
-pub(crate) fn credential_env_lock_for_tests() -> std::sync::MutexGuard<'static, ()> {
-    super::workspace_catalog::credential_env_lock()
+pub(crate) async fn credential_env_lock_for_tests() -> tokio::sync::MutexGuard<'static, ()> {
+    super::workspace_catalog::credential_env_lock().await
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -320,30 +320,62 @@ pub async fn load(
     run_id: Uuid,
     key: &CycleKey,
 ) -> Result<Vec<StoredCheckpoint>> {
-    let rows: Vec<(i64, Value, String)> = sqlx::query_as(
-        r#"SELECT sequence, public_metadata, encrypted_record FROM company_tool_cycle_checkpoints
-           WHERE company_id=$1 AND run_id=$2 AND cycle_session_id=$3 AND cycle_turn=$4 ORDER BY sequence ASC"#,
+    let rows: Vec<(i64, String, String, Value, String)> = sqlx::query_as(
+        r#"SELECT sequence, record_kind, record_digest, public_metadata, encrypted_record
+           FROM company_tool_cycle_checkpoints
+           WHERE company_id=$1 AND run_id=$2 AND cycle_session_id=$3 AND cycle_turn=$4
+           ORDER BY sequence ASC"#,
     )
-    .bind(company_id).bind(run_id).bind(&key.session_id).bind(key.turn as i64)
-    .fetch_all(pool).await.context("load encrypted checkpoint journal")?;
+    .bind(company_id)
+    .bind(run_id)
+    .bind(&key.session_id)
+    .bind(key.turn as i64)
+    .fetch_all(pool)
+    .await
+    .context("load encrypted checkpoint journal")?;
     rows.into_iter()
-        .map(|(sequence, metadata, encrypted)| {
-            let plain = decrypt_company_secret_stored_for(
-                &context(company_id, run_id, key, sequence),
-                &encrypted,
-            )
-            .map_err(|error| anyhow!("decrypt checkpoint: {error}"))?;
-            let record: CheckpointRecord =
-                serde_json::from_str(&plain).context("decode checkpoint record")?;
-            if record.key() != key {
-                return Err(anyhow!("checkpoint cycle identity mismatch"));
-            }
-            Ok(StoredCheckpoint {
-                sequence,
-                record,
-                public_metadata: metadata,
-            })
-        })
+        .enumerate()
+        .map(
+            |(expected_sequence, (sequence, stored_kind, stored_digest, metadata, encrypted))| {
+                if sequence != i64::try_from(expected_sequence).unwrap_or(i64::MAX) {
+                    return Err(anyhow!(
+                        "checkpoint sequence is not contiguous at sequence {sequence}"
+                    ));
+                }
+                let plain = decrypt_company_secret_stored_for(
+                    &context(company_id, run_id, key, sequence),
+                    &encrypted,
+                )
+                .map_err(|error| anyhow!("decrypt checkpoint: {error}"))?;
+                let record: CheckpointRecord =
+                    serde_json::from_str(&plain).context("decode checkpoint record")?;
+                if record.key() != key {
+                    return Err(anyhow!("checkpoint cycle identity mismatch"));
+                }
+                let expected_kind = record_kind(&record);
+                if stored_kind != expected_kind {
+                    return Err(anyhow!(
+                        "checkpoint record kind does not match its encrypted record"
+                    ));
+                }
+                let expected_digest = digest(&record)?;
+                if stored_digest.trim() != expected_digest {
+                    return Err(anyhow!(
+                        "checkpoint record digest does not match its encrypted record"
+                    ));
+                }
+                if metadata != public_metadata(&record) {
+                    return Err(anyhow!(
+                        "checkpoint public metadata does not match its encrypted record"
+                    ));
+                }
+                Ok(StoredCheckpoint {
+                    sequence,
+                    record,
+                    public_metadata: metadata,
+                })
+            },
+        )
         .collect()
 }
 
@@ -367,7 +399,7 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn leased_checkpoint_uses_task_before_run_lock_order(pool: PgPool) {
-        let _env = credential_env_lock();
+        let _env = credential_env_lock().await;
         std::env::set_var(
             "HSM_COMPANY_CREDENTIALS_KEY",
             "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -464,7 +496,7 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn encrypted_journal_is_idempotent_ordered_and_never_exposes_arguments(pool: PgPool) {
-        let _env = credential_env_lock();
+        let _env = credential_env_lock().await;
         std::env::set_var(
             "HSM_COMPANY_CREDENTIALS_KEY",
             "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -518,8 +550,63 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn encrypted_journal_rejects_tampered_digest_and_metadata(pool: PgPool) {
+        let _env = credential_env_lock().await;
+        std::env::set_var(
+            "HSM_COMPANY_CREDENTIALS_KEY",
+            "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        std::env::set_var("HSM_COMPANY_CREDENTIALS_KEY_ID", "tool-cycle-integrity");
+        let (company_id, task_id, run_id) = seed_run(&pool).await;
+        let key = CycleKey {
+            session_id: "integrity-session".into(),
+            turn: 9,
+        };
+        let record = CheckpointRecord::ProviderFinish { key: key.clone() };
+        append(&pool, company_id, run_id, Some(task_id), &record)
+            .await
+            .expect("append integrity fixture");
+
+        sqlx::query(
+            "ALTER TABLE company_tool_cycle_checkpoints
+              DISABLE TRIGGER company_tool_cycle_checkpoints_no_update",
+        )
+        .execute(&pool)
+        .await
+        .expect("disable append-only guard for tamper fixture");
+        sqlx::query(
+            "UPDATE company_tool_cycle_checkpoints
+                SET record_digest=repeat('f',64), public_metadata='{}'::jsonb
+              WHERE company_id=$1 AND run_id=$2 AND cycle_session_id=$3 AND cycle_turn=$4",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .bind(&key.session_id)
+        .bind(key.turn as i64)
+        .execute(&pool)
+        .await
+        .expect("tamper fixture");
+        sqlx::query(
+            "ALTER TABLE company_tool_cycle_checkpoints
+              ENABLE TRIGGER company_tool_cycle_checkpoints_no_update",
+        )
+        .execute(&pool)
+        .await
+        .expect("restore append-only guard");
+
+        let error = load(&pool, company_id, run_id, &key)
+            .await
+            .expect_err("tampered checkpoint metadata must fail closed");
+        let rendered = error.to_string();
+        assert!(rendered.contains("digest") || rendered.contains("metadata"));
+        assert!(!rendered.contains("tool-cycle-integrity"));
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn provider_recovery_records_keep_operation_key_and_response_private(pool: PgPool) {
-        let _env = credential_env_lock();
+        let _env = credential_env_lock().await;
         std::env::set_var(
             "HSM_COMPANY_CREDENTIALS_KEY",
             "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Anti Rust Slop"
+  short_description: "Install evidence-backed Rust quality gates"
+  default_prompt: "Use $install-anti-rust-slop to add a conservative Rust evidence policy to this repository."

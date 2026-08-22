@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{types::Json as SqlxJson, FromRow, Postgres, Row, Transaction};
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -62,6 +63,8 @@ struct ApprovedQueryDefinition {
     result_schema: SqlxJson<Value>,
     units: SqlxJson<Value>,
     ontology_version: String,
+    ontology_entities: SqlxJson<Value>,
+    ontology_relationships: SqlxJson<Value>,
     definition_versions: SqlxJson<Value>,
     validation_policy: SqlxJson<Value>,
 }
@@ -106,6 +109,8 @@ async fn load_approved_query(
                   v.result_schema,
                   v.units,
                   v.ontology_version,
+                  v.ontology_entities,
+                  v.ontology_relationships,
                   v.definition_versions,
                   v.validation_policy
              FROM company_analytics_query_definitions d
@@ -134,6 +139,50 @@ async fn load_approved_query(
     })
 }
 
+fn ontology_contract(
+    definition: &ApprovedQueryDefinition,
+) -> Result<company_os_core::governed_intelligence::OntologyContract, String> {
+    let strings = |value: &Value, field: &str| -> Result<Vec<String>, String> {
+        value
+            .as_array()
+            .ok_or_else(|| format!("{field} must be a JSON array"))?
+            .iter()
+            .map(|entry| {
+                entry
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|entry| !entry.is_empty())
+                    .map(ToOwned::to_owned)
+                    .ok_or_else(|| format!("{field} entries must be non-empty strings"))
+            })
+            .collect()
+    };
+    let definitions = definition
+        .definition_versions
+        .0
+        .as_object()
+        .ok_or_else(|| "definition_versions must be an object".to_string())?
+        .iter()
+        .map(|(key, value)| {
+            value
+                .as_str()
+                .map(|version| (key.clone(), version.to_string()))
+                .ok_or_else(|| "definition_versions values must be strings".to_string())
+        })
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    let ontology = company_os_core::governed_intelligence::OntologyContract::new(
+        &definition.ontology_version,
+        strings(&definition.ontology_entities.0, "ontology_entities")?,
+        strings(
+            &definition.ontology_relationships.0,
+            "ontology_relationships",
+        )?,
+        definitions,
+    );
+    ontology.validate().map_err(|error| error.to_string())?;
+    Ok(ontology)
+}
+
 fn validate_definition_integrity(
     definition: &ApprovedQueryDefinition,
 ) -> Result<(), (StatusCode, Json<Value>)> {
@@ -158,18 +207,7 @@ fn validate_definition_integrity(
             "approved analytics SQL digest does not match immutable SQL",
         ));
     }
-    if definition.ontology_version.trim().is_empty()
-        || definition
-            .definition_versions
-            .0
-            .as_object()
-            .is_none_or(Map::is_empty)
-    {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "approved query lacks ontology or definition-version authority",
-        ));
-    }
+    ontology_contract(definition).map_err(|error| api_error(StatusCode::CONFLICT, error))?;
     Ok(())
 }
 
@@ -251,6 +289,21 @@ fn required_result_columns(definition: &ApprovedQueryDefinition) -> Result<Vec<&
         .collect()
 }
 
+fn allowed_result_columns(
+    definition: &ApprovedQueryDefinition,
+) -> Result<BTreeSet<String>, String> {
+    let properties = definition
+        .result_schema
+        .0
+        .get("properties")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "result_schema.properties must allowlist every result column".to_string())?;
+    if properties.is_empty() {
+        return Err("result_schema.properties must not be empty".to_string());
+    }
+    Ok(properties.keys().cloned().collect())
+}
+
 async fn validate_result(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -260,6 +313,13 @@ async fn validate_result(
     let mut failures = Vec::new();
     let mut warnings = Vec::new();
     let policy = &definition.validation_policy.0;
+    let allowed_columns = match allowed_result_columns(definition) {
+        Ok(columns) => Some(columns),
+        Err(error) => {
+            failures.push(error);
+            None
+        }
+    };
 
     let min_rows = policy
         .pointer("/completeness/min_rows")
@@ -291,6 +351,13 @@ async fn validate_result(
                     failures.push(format!("result row {index} is not an object"));
                     continue;
                 };
+                if let Some(allowed) = &allowed_columns {
+                    if let Some(column) = object.keys().find(|column| !allowed.contains(*column)) {
+                        failures.push(format!(
+                            "result row {index} contains a column outside the approved result allowlist: {column:?}"
+                        ));
+                    }
+                }
                 for column in &required {
                     if !object.contains_key(*column) || object[*column].is_null() {
                         failures.push(format!(
@@ -462,6 +529,8 @@ async fn validate_result(
             "status": if accepted { "validated" } else { "refused" },
             "row_count": rows.len(),
             "ontology_version": definition.ontology_version,
+            "ontology_entities": definition.ontology_entities.0,
+            "ontology_relationships": definition.ontology_relationships.0,
             "definition_versions": definition.definition_versions.0,
             "units": definition.units.0,
             "failures": failures,
@@ -677,6 +746,8 @@ async fn execute_approved_query(
             },
             "semantic_context": {
                 "ontology_version": definition.ontology_version,
+                "ontology_entities": definition.ontology_entities.0,
+                "ontology_relationships": definition.ontology_relationships.0,
                 "definition_versions": definition.definition_versions.0,
                 "units": definition.units.0,
             },
@@ -688,6 +759,8 @@ async fn execute_approved_query(
             "warnings": validation.warnings,
             "safeguards": {
                 "approved_query_only": true,
+                "ontology_bound": true,
+                "model_role": "explanation_only",
                 "read_only": "database_enforced_repeatable_read_transaction",
                 "database_lane": "company_db_read_only",
                 "max_rows": limit,

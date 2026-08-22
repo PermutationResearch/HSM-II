@@ -88,6 +88,11 @@ pub fn start_retention_collector(pool: PgPool) -> Option<tokio::task::JoinHandle
         );
         return None;
     }
+    let interval = tick_interval();
+    super::worker_supervisor::configure_supervision(
+        "retention_collector",
+        super::worker_supervisor::SupervisionPolicy::periodic(interval),
+    );
     Some(super::worker_supervisor::spawn_supervised_loop(
         "retention_collector",
         move || {
@@ -107,7 +112,7 @@ pub fn start_retention_collector(pool: PgPool) -> Option<tokio::task::JoinHandle
                             );
                         }
                     }
-                    tokio::time::sleep(tick_interval()).await;
+                    tokio::time::sleep(interval).await;
                 }
             }
         },

@@ -340,6 +340,59 @@ async fn unattended_scheduler_starts_canonical_leased_native_run_not_hsm_auto(po
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn unresolved_agent_assignments_do_not_starve_dispatchable_work(pool: PgPool) {
+    let (company_id, dispatchable_task_id) =
+        seed_scheduler_task(&pool, "dispatch-skips-unresolved-agent-assignments").await;
+    let mut unresolved_task_ids = Vec::new();
+    for index in 0..3 {
+        let task_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO tasks(
+                   company_id,title,state,owner_persona,display_number,priority,updated_at)
+               VALUES($1,$2,'open',$3,$4,100,now()-interval '2 hours')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(format!("Unresolved assignment {index}"))
+        .bind(format!("missing-agent-{index}"))
+        .bind(index + 2)
+        .fetch_one(&pool)
+        .await
+        .expect("seed unresolved assignment");
+        unresolved_task_ids.push(task_id);
+    }
+
+    let runtime_pool = runtime_role_pool(&pool).await;
+    let home = tempfile::tempdir().expect("isolated worker home");
+    let state =
+        crate::console::ConsoleState::new(home.path().to_path_buf(), Some(runtime_pool.clone()));
+
+    super::super::canonical_auto_dispatch_eligible_tasks(&runtime_pool, &state).await;
+
+    let dispatchable_runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND external_system='hsm'",
+    )
+    .bind(company_id)
+    .bind(dispatchable_task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count dispatchable runs");
+    assert_eq!(
+        dispatchable_runs, 1,
+        "invalid assignments consumed the dispatch cap"
+    );
+
+    let unresolved_runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=ANY($2)",
+    )
+    .bind(company_id)
+    .bind(&unresolved_task_ids)
+    .fetch_one(&pool)
+    .await
+    .expect("count unresolved-assignment runs");
+    assert_eq!(unresolved_runs, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn unsettled_frontier_rows_cannot_starve_a_claimed_unattended_task(pool: PgPool) {
     let mut unsettled = Vec::new();
     for index in 0..3 {

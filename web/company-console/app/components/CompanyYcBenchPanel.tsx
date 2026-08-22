@@ -2,6 +2,7 @@
 
 import { ChevronRight } from "lucide-react";
 import { useEffect, useState } from "react";
+import type { JsonObject } from "@/app/lib/json-value";
 
 type YcBenchDomainScore = {
   domain: string;
@@ -35,7 +36,7 @@ type CompanyYcBenchProfile = {
   strategy_summary: string;
   controller_prompt: string;
   benchmark_spec: {
-    labels: Record<string, unknown>;
+    labels: JsonObject;
     setup_commands: string[][];
     command: string[];
     cwd_hint: string;
@@ -60,6 +61,7 @@ export function CompanyYcBenchPanel({ api, companyId, setCoErr }: Props) {
       setLoading(true);
       try {
         const r = await fetch(`${api}/api/company/companies/${companyId}/yc-bench-profile`);
+        // SAFETY: the YC-Bench profile route owns this optional profile/error envelope for the selected company.
         const j = (await r.json()) as { profile?: CompanyYcBenchProfile; error?: string };
         if (!r.ok) {
           throw new Error(j.error ?? r.statusText);

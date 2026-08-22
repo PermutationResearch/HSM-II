@@ -13,7 +13,7 @@ export const FALLBACK_REASONS = [
 export type FallbackReason = (typeof FALLBACK_REASONS)[number];
 
 export function isFallbackReason(v: string): v is FallbackReason {
-  return (FALLBACK_REASONS as readonly string[]).includes(v);
+  return FALLBACK_REASONS.some((reason) => reason === v);
 }
 
 export function normalizeFallbackReason(raw: string): FallbackReason {

@@ -23,6 +23,7 @@ use tokio::sync::{Mutex, RwLock};
 #[cfg(feature = "ollama-provider")]
 use tokio::time::Instant;
 use tokio::time::{timeout, Duration};
+use uuid::Uuid;
 
 const CLOUD_CHAT_MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const CLOUD_CHAT_TIMEOUT_SECS: u64 = 120;
@@ -375,9 +376,24 @@ fn get_cloud_config(model: &str) -> Option<CloudConfig> {
     if !is_cloud_model(model) {
         return None;
     }
+    // An admitted host binding owns the exact model identity for this call.
+    // Do not let the process-wide CLOUD_MODEL_ID override (or an accidental
+    // caller model) redirect a bound turn to a different OpenRouter model.
+    let active_binding = crate::company_os::model_gateway::active_host_model_binding();
+    if let Some(binding) = active_binding.as_ref() {
+        binding.validate_for_event().ok()?;
+        if binding.effective_model != model {
+            return None;
+        }
+    }
     // If the model name itself is a provider-namespaced ID (e.g. "openrouter/elephant-alpha"),
-    // use it directly as the model_id. CLOUD_MODEL_ID can still override this.
-    let default_model_id = std::env::var("CLOUD_MODEL_ID").unwrap_or_else(|_| model.to_string());
+    // use it directly as the model_id. CLOUD_MODEL_ID is a legacy ambient
+    // override and is intentionally disabled while a host binding is active.
+    let default_model_id = if active_binding.is_some() {
+        model.to_string()
+    } else {
+        std::env::var("CLOUD_MODEL_ID").unwrap_or_else(|_| model.to_string())
+    };
 
     // Company OS model gateway: scoped OpenRouter (platform key vs BYO vault key).
     if let Some(g) = crate::company_os::model_gateway::peek_active() {
@@ -483,6 +499,27 @@ async fn call_cloud_chat(
 
     let body = read_response_capped(response, CLOUD_CHAT_MAX_RESPONSE_BYTES).await?;
     let json: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    if let Some(binding) = crate::company_os::model_gateway::active_host_model_binding() {
+        binding
+            .validate_for_event()
+            .map_err(|error| format!("host model binding refused after cloud response: {error}"))?;
+        let reported = json["model"].as_str().unwrap_or("").trim();
+        if reported.is_empty() || reported.eq_ignore_ascii_case("unknown") {
+            return Err("host-bound cloud provider did not report a usable model identity".into());
+        }
+        let exact = reported == binding.effective_model;
+        let openrouter_wrapper_equivalent = binding.provider.eq_ignore_ascii_case("openrouter")
+            && binding
+                .effective_model
+                .strip_prefix("openrouter/")
+                .is_some_and(|model| model == reported);
+        if !exact && !openrouter_wrapper_equivalent {
+            return Err(format!(
+                "host-bound cloud provider reported a contradictory model (reported={reported:?}, effective={:?})",
+                binding.effective_model
+            ));
+        }
+    }
     let content = json["choices"][0]["message"]["content"]
         .as_str()
         .unwrap_or("")
@@ -490,7 +527,18 @@ async fn call_cloud_chat(
     let provider_finished = json["choices"][0]["finish_reason"]
         .as_str()
         .is_some_and(|reason| !reason.trim().is_empty());
-    let eval_count = json["usage"]["completion_tokens"].as_u64().unwrap_or(0) as usize;
+    let prompt_tokens = json["usage"]["prompt_tokens"]
+        .as_u64()
+        .or_else(|| json["usage"]["input_tokens"].as_u64())
+        .map(|value| value as usize);
+    let completion_tokens = json["usage"]["completion_tokens"]
+        .as_u64()
+        .or_else(|| json["usage"]["output_tokens"].as_u64())
+        .map(|value| value as usize);
+    let total_tokens = json["usage"]["total_tokens"]
+        .as_u64()
+        .map(|value| value as usize);
+    let eval_count = completion_tokens.unwrap_or(0);
     let latency = start.elapsed().as_millis() as u64;
 
     let usage = json["usage"].clone();
@@ -509,6 +557,10 @@ async fn call_cloud_chat(
         text: content,
         latency_ms: latency,
         tokens_generated: eval_count,
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+        cost_usd: cost_top,
         cached: false,
         timed_out: false,
         provider_finished,
@@ -606,16 +658,14 @@ pub async fn try_cloud_chat_env(
     if result.text.trim().is_empty() {
         return None;
     }
-    crate::company_os::spawn_record_llm_spend(
-        &cfg.model_id,
-        &result.text,
-        result.tokens_generated,
-        result.latency_ms,
-        result.timed_out,
-        result.cached,
-        crate::company_os::model_gateway::active_company_id(),
-    );
-    Some(result)
+    Some(
+        persist_provider_spend(
+            &cfg.model_id,
+            result,
+            crate::company_os::model_gateway::active_company_id(),
+        )
+        .await,
+    )
 }
 
 /// Result of an LLM call with metadata
@@ -624,12 +674,93 @@ pub struct LlmResult {
     pub text: String,
     pub latency_ms: u64,
     pub tokens_generated: usize,
+    /// Provider-reported usage. Local Ollama may only expose completion
+    /// counts, so the fields remain optional and are preserved as null in the
+    /// run receipt when unavailable.
+    pub prompt_tokens: Option<usize>,
+    pub completion_tokens: Option<usize>,
+    pub total_tokens: Option<usize>,
+    /// Provider-reported cost when available (for example OpenRouter). Local
+    /// providers intentionally leave this unset rather than fabricating a
+    /// price from an ambient model name.
+    pub cost_usd: Option<f64>,
     pub cached: bool,
     pub timed_out: bool,
     /// True only when the provider returned its explicit terminal marker. A
     /// nonempty body without this marker is incomplete and must not advance a
     /// resumable Company OS cycle.
     pub provider_finished: bool,
+}
+
+async fn persist_provider_spend(
+    model: &str,
+    result: LlmResult,
+    company_id_override: Option<Uuid>,
+) -> LlmResult {
+    if result.timed_out || result.text.trim_start().starts_with("[FALLBACK:") {
+        publish_model_call_receipt(&result);
+        return result;
+    }
+    if let Err(error) = crate::company_os::record_llm_spend(
+        model,
+        &result.text,
+        result.tokens_generated,
+        result.latency_ms,
+        result.timed_out,
+        result.cached,
+        company_id_override,
+    )
+    .await
+    {
+        tracing::error!(
+            target: "hsm_company_spend",
+            %error,
+            model,
+            "provider result withheld because spend persistence failed"
+        );
+        let failed = LlmResult {
+            text: format!("[FALLBACK: spend persistence failed: {error}]"),
+            latency_ms: result.latency_ms,
+            tokens_generated: 0,
+            prompt_tokens: result.prompt_tokens,
+            completion_tokens: result.completion_tokens,
+            total_tokens: result.total_tokens,
+            cost_usd: result.cost_usd,
+            cached: false,
+            timed_out: true,
+            provider_finished: false,
+        };
+        publish_model_call_receipt(&failed);
+        return failed;
+    }
+    publish_model_call_receipt(&result);
+    result
+}
+
+/// Publish a bounded model-call receipt only inside an authenticated host
+/// binding scope. The native worker's live receipt monitor persists this event
+/// next to tool receipts; callers outside a Company OS run get no ambient
+/// model event and therefore cannot manufacture a run receipt.
+fn publish_model_call_receipt(result: &LlmResult) {
+    if crate::company_os::model_gateway::active_host_model_binding().is_none() {
+        return;
+    }
+    let success = !result.timed_out && result.provider_finished && !result.text.is_empty();
+    let mut event = crate::runtime_control::CompletionEvent::model_call(
+        success,
+        if success {
+            "provider model call completed".into()
+        } else {
+            "provider model call failed".into()
+        },
+    );
+    event.usage = Some(crate::company_os::runtime_event::RuntimeUsage {
+        prompt_tokens: result.prompt_tokens.map(|value| value as i64),
+        completion_tokens: result.completion_tokens.map(|value| value as i64),
+        total_tokens: result.total_tokens.map(|value| value as i64),
+    });
+    event.cost_usd = result.cost_usd;
+    crate::runtime_control::publish_completion(event);
 }
 
 /// Ollama client with latency budgeting
@@ -686,9 +817,125 @@ impl OllamaClient {
         self.config.model = model.into();
     }
 
+    /// Validate that this concrete native adapter can honor an immutable
+    /// Company OS host binding.  The personal agent is an Ollama/OpenRouter
+    /// adapter; it must not accept a binding for a vendor CLI or silently
+    /// route a namespaced cloud model through local Ollama (or vice versa).
+    pub fn validate_host_model_binding(
+        &self,
+        binding: &crate::company_os::host_model_binding::HostModelBinding,
+    ) -> Result<(), String> {
+        binding.validate_for_event()?;
+        let provider = binding.provider.trim().to_ascii_lowercase();
+        let model = binding.effective_model.trim();
+        let foreign_namespace = [
+            "openrouter/",
+            "openai/",
+            "anthropic/",
+            "google/",
+            "meta-llama/",
+            "mistralai/",
+            "nvidia/",
+            "deepseek/",
+            "x-ai/",
+        ]
+        .iter()
+        .any(|prefix| model.to_ascii_lowercase().starts_with(prefix));
+        let lower_model = model.to_ascii_lowercase();
+        let bare_cloud_like = lower_model.starts_with("gpt-")
+            || lower_model.starts_with("o1")
+            || lower_model.starts_with("o3")
+            || lower_model.starts_with("claude-")
+            || lower_model.starts_with("gemini-");
+
+        match provider.as_str() {
+            "ollama" | "local" => {
+                if foreign_namespace || bare_cloud_like {
+                    return Err(format!(
+                        "provider {provider:?} cannot execute cloud-like model {model:?}"
+                    ));
+                }
+            }
+            "openrouter" => {
+                // OpenRouter model ids are either explicitly namespaced or
+                // carry a cloud/free marker.  A plain local tag here would
+                // otherwise fall through to an ambient Ollama server.
+                let cloud_named = model.to_ascii_lowercase().ends_with(":free")
+                    || model.to_ascii_lowercase().contains(":cloud")
+                    || model.to_ascii_lowercase().contains("-cloud");
+                if !foreign_namespace && !cloud_named {
+                    return Err(format!(
+                        "provider openrouter requires a cloud/namespaced model, got {model:?}"
+                    ));
+                }
+            }
+            other => {
+                return Err(format!(
+                    "native Ollama adapter cannot execute provider {other:?}; use its admitted host/vendor lane"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn active_host_model_error(&self) -> Option<String> {
+        let binding = crate::company_os::model_gateway::active_host_model_binding()?;
+        if let Err(error) = binding.validate_for_event() {
+            return Some(format!("host model binding refused: {error}"));
+        }
+        if self.model() != binding.effective_model {
+            return Some(format!(
+                "host-bound model changed before inference (actual={:?}, bound={:?})",
+                self.model(),
+                binding.effective_model
+            ));
+        }
+        self.validate_host_model_binding(&binding).err()
+    }
+
+    /// Ollama's Rust client types expose the provider response as serde values
+    /// but their concrete structs have changed shape across minor releases.
+    /// Read the wire-level `model` field without depending on a version-specific
+    /// struct member, and fence a bound call when the daemon omits or changes
+    /// that identity.
+    #[cfg(feature = "ollama-provider")]
+    fn validate_bound_ollama_observation<T: serde::Serialize>(response: &T) -> Result<(), String> {
+        let Some(binding) = crate::company_os::model_gateway::active_host_model_binding() else {
+            return Ok(());
+        };
+        let value = serde_json::to_value(response)
+            .map_err(|error| format!("Ollama response could not be inspected: {error}"))?;
+        Self::validate_ollama_observed_model(&binding, value.get("model").and_then(Value::as_str))
+    }
+
+    /// Validate a provider-owned Ollama model observation against the immutable
+    /// admission binding. Missing observations are refusals: treating the
+    /// requested model as proof of execution would allow an Ollama daemon to
+    /// substitute another installed tag without a durable contradiction.
+    fn validate_ollama_observed_model(
+        binding: &crate::company_os::host_model_binding::HostModelBinding,
+        observed_model: Option<&str>,
+    ) -> Result<(), String> {
+        binding.validate_for_event()?;
+        if binding.provider != "ollama" && binding.provider != "local" {
+            return Err(format!(
+                "native Ollama response contradicts bound provider {:?}",
+                binding.provider
+            ));
+        }
+        let observed = observed_model
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .ok_or_else(|| "bound Ollama response did not report a model identity".to_string())?;
+        binding.validate_observed_model(observed)
+    }
+
     /// Generate text with latency budget enforcement
     /// Tries local Ollama first (model may be installed locally). Falls back to cloud API only if Ollama fails.
     pub async fn generate(&self, prompt: &str) -> LlmResult {
+        if let Some(error) = self.active_host_model_error() {
+            return self.fallback_result(&error);
+        }
         #[cfg(feature = "ollama-provider")]
         let start = Instant::now();
 
@@ -706,7 +953,12 @@ impl OllamaClient {
             {
                 Ok(r) => {
                     self.record_call(r.latency_ms, r.tokens_generated).await;
-                    return r;
+                    return persist_provider_spend(
+                        &cloud.model_id,
+                        r,
+                        crate::company_os::model_gateway::active_company_id(),
+                    )
+                    .await;
                 }
                 Err(e) => return self.fallback_result(&format!("Cloud generation failed: {e}")),
             }
@@ -731,6 +983,9 @@ impl OllamaClient {
             .await
             {
                 Ok(response) => {
+                    if let Err(error) = Self::validate_bound_ollama_observation(&response) {
+                        return self.fallback_result(&error);
+                    }
                     let latency = start.elapsed().as_millis() as u64;
                     self.record_call(latency, response.eval_count.unwrap_or(0) as usize)
                         .await;
@@ -738,20 +993,20 @@ impl OllamaClient {
                         text: response.response,
                         latency_ms: latency,
                         tokens_generated: response.eval_count.unwrap_or(0) as usize,
+                        prompt_tokens: None,
+                        completion_tokens: response.eval_count.map(|value| value as usize),
+                        total_tokens: response.eval_count.map(|value| value as usize),
+                        cost_usd: None,
                         cached: false,
                         timed_out: false,
                         provider_finished: true,
                     };
-                    crate::company_os::spawn_record_llm_spend(
+                    persist_provider_spend(
                         &self.config.model,
-                        &result.text,
-                        result.tokens_generated,
-                        result.latency_ms,
-                        result.timed_out,
-                        result.cached,
+                        result,
                         crate::company_os::model_gateway::active_company_id(),
-                    );
-                    result
+                    )
+                    .await
                 }
                 Err(e) => {
                     let err_msg = e.to_string();
@@ -768,16 +1023,12 @@ impl OllamaClient {
                         .await
                         {
                             self.record_call(r.latency_ms, r.tokens_generated).await;
-                            crate::company_os::spawn_record_llm_spend(
-                                &self.config.model,
-                                &r.text,
-                                r.tokens_generated,
-                                r.latency_ms,
-                                r.timed_out,
-                                r.cached,
+                            return persist_provider_spend(
+                                &cloud.model_id,
+                                r,
                                 crate::company_os::model_gateway::active_company_id(),
-                            );
-                            return r;
+                            )
+                            .await;
                         }
                     }
                     self.fallback_result(&err_msg)
@@ -797,6 +1048,9 @@ impl OllamaClient {
         user_message: &str,
         history: &[(String, String)],
     ) -> LlmResult {
+        if let Some(error) = self.active_host_model_error() {
+            return self.fallback_result(&error);
+        }
         tracing::info!(
             target: "hsm.harness.llm.chat",
             llm_model_hint = %self.config.model,
@@ -824,7 +1078,12 @@ impl OllamaClient {
             {
                 Ok(r) => {
                     self.record_call(r.latency_ms, r.tokens_generated).await;
-                    return r;
+                    return persist_provider_spend(
+                        &cloud.model_id,
+                        r,
+                        crate::company_os::model_gateway::active_company_id(),
+                    )
+                    .await;
                 }
                 Err(e) => return self.fallback_result(&format!("Cloud chat failed: {e}")),
             }
@@ -872,6 +1131,9 @@ impl OllamaClient {
             .await
             {
                 Ok(Ok(response)) => {
+                    if let Err(error) = Self::validate_bound_ollama_observation(&response) {
+                        return self.fallback_result(&error);
+                    }
                     let latency = start.elapsed().as_millis() as u64;
                     let provider_finished = response.final_data.is_some();
                     self.record_call(
@@ -892,20 +1154,23 @@ impl OllamaClient {
                             .as_ref()
                             .map(|d| d.eval_count as usize)
                             .unwrap_or(0),
+                        prompt_tokens: None,
+                        completion_tokens: response
+                            .final_data
+                            .as_ref()
+                            .map(|d| d.eval_count as usize),
+                        total_tokens: response.final_data.as_ref().map(|d| d.eval_count as usize),
+                        cost_usd: None,
                         cached: false,
                         timed_out: false,
                         provider_finished,
                     };
-                    crate::company_os::spawn_record_llm_spend(
+                    persist_provider_spend(
                         &self.config.model,
-                        &result.text,
-                        result.tokens_generated,
-                        result.latency_ms,
-                        result.timed_out,
-                        result.cached,
+                        result,
                         crate::company_os::model_gateway::active_company_id(),
-                    );
-                    result
+                    )
+                    .await
                 }
                 Ok(Err(e)) => {
                     let err_msg = e.to_string();
@@ -929,16 +1194,12 @@ impl OllamaClient {
                         .await
                         {
                             self.record_call(r.latency_ms, r.tokens_generated).await;
-                            crate::company_os::spawn_record_llm_spend(
-                                &self.config.model,
-                                &r.text,
-                                r.tokens_generated,
-                                r.latency_ms,
-                                r.timed_out,
-                                r.cached,
+                            return persist_provider_spend(
+                                &cloud.model_id,
+                                r,
                                 crate::company_os::model_gateway::active_company_id(),
-                            );
-                            return r;
+                            )
+                            .await;
                         }
                     }
                     self.fallback_result(&err_msg)
@@ -975,6 +1236,10 @@ impl OllamaClient {
                 text: fallback_fn(),
                 latency_ms: result.latency_ms,
                 tokens_generated: 0,
+                prompt_tokens: result.prompt_tokens,
+                completion_tokens: result.completion_tokens,
+                total_tokens: result.total_tokens,
+                cost_usd: result.cost_usd,
                 cached: false,
                 timed_out: true,
                 provider_finished: false,
@@ -991,6 +1256,9 @@ impl OllamaClient {
 
     /// Check if Ollama server or cloud API is available
     pub async fn is_available(&self) -> bool {
+        if self.active_host_model_error().is_some() {
+            return false;
+        }
         // Cloud model with config: assume available (no local Ollama needed)
         if is_cloud_model(&self.config.model) && get_cloud_config(&self.config.model).is_some() {
             return true;
@@ -1063,10 +1331,25 @@ impl OllamaClient {
     }
 
     fn fallback_result(&self, message: &str) -> LlmResult {
+        // A bound Company OS run must fail closed. Returning a synthetic
+        // `[FALLBACK: …]` assistant message would look like a provider answer
+        // to a harness that only checks `text`; the immutable receipt would
+        // then claim work that no provider completed. Keep the diagnostic in
+        // logs/telemetry and expose an empty, timed-out result to the caller.
+        let text = if crate::company_os::model_gateway::active_host_model_binding().is_some() {
+            tracing::warn!(target: "hsm.harness.llm", %message, "bound Ollama call failed closed");
+            String::new()
+        } else {
+            format!("[FALLBACK: {}]", message)
+        };
         LlmResult {
-            text: format!("[FALLBACK: {}]", message),
+            text,
             latency_ms: 0,
             tokens_generated: 0,
+            prompt_tokens: None,
+            completion_tokens: None,
+            total_tokens: None,
+            cost_usd: None,
             cached: false,
             timed_out: true,
             provider_finished: false,
@@ -1256,6 +1539,106 @@ mod tests {
         ] {
             assert!(!is_cloud_model(local), "{local} must stay local");
         }
+    }
+
+    #[test]
+    fn native_host_binding_rejects_provider_model_contradictions() {
+        let client = OllamaClient::new(OllamaConfig {
+            model: "qwen2.5:1.5b".into(),
+            ..OllamaConfig::default()
+        });
+        let local =
+            crate::company_os::host_model_binding::HostModelBinding::company_adopted_fallback(
+                "qwen2.5:1.5b",
+            )
+            .unwrap();
+        client
+            .validate_host_model_binding(&local)
+            .expect("ollama fallback should use the local adapter");
+
+        let cloud =
+            crate::company_os::host_model_binding::HostModelBinding::company_adopted_fallback(
+                "openrouter/qwen3-coder",
+            )
+            .unwrap();
+        client
+            .validate_host_model_binding(&cloud)
+            .expect("namespaced fallback should use the OpenRouter adapter");
+
+        let mut cloud_as_local = cloud.clone();
+        cloud_as_local.provider = "ollama".into();
+        assert!(client
+            .validate_host_model_binding(&cloud_as_local)
+            .expect_err("a cloud namespace must not fall through to Ollama")
+            .contains("cannot execute cloud-like model"));
+
+        let mut local_as_cloud = local.clone();
+        local_as_cloud.provider = "openrouter".into();
+        assert!(client
+            .validate_host_model_binding(&local_as_cloud)
+            .expect_err("a local tag must not be sent to OpenRouter")
+            .contains("requires a cloud/namespaced model"));
+
+        let bare_cloud =
+            crate::company_os::host_model_binding::HostModelBinding::company_adopted_fallback(
+                "gpt-4o-mini",
+            )
+            .unwrap();
+        assert!(client
+            .validate_host_model_binding(&bare_cloud)
+            .expect_err("bare cloud ids must not fall through to local Ollama")
+            .contains("cannot execute provider"));
+
+        let vendor = crate::company_os::host_model_binding::HostModelBinding::host_selected(
+            crate::company_os::host_model_binding::SOURCE_ZERON_SELECTED,
+            "claude",
+            "claude-opus-5",
+            "zeron-run:test",
+        )
+        .unwrap();
+        assert!(client
+            .validate_host_model_binding(&vendor)
+            .expect_err("vendor host lanes must not be routed through Ollama")
+            .contains("cannot execute provider"));
+    }
+
+    #[test]
+    fn bound_ollama_observation_requires_exact_provider_model_identity() {
+        let binding =
+            crate::company_os::host_model_binding::HostModelBinding::company_adopted_fallback(
+                "qwen2.5:1.5b",
+            )
+            .unwrap();
+        assert!(
+            OllamaClient::validate_ollama_observed_model(&binding, Some("qwen2.5:1.5b")).is_ok()
+        );
+        assert!(OllamaClient::validate_ollama_observed_model(&binding, None)
+            .expect_err("missing provider identity must fail closed")
+            .contains("did not report a model identity"));
+        assert!(
+            OllamaClient::validate_ollama_observed_model(&binding, Some("qwen3:8b"))
+                .expect_err("contradictory provider identity must fail closed")
+                .contains("contradicting bound effective_model")
+        );
+    }
+
+    #[tokio::test]
+    async fn active_host_binding_blocks_direct_client_bypass() {
+        let client = OllamaClient::new(OllamaConfig {
+            model: "qwen2.5:1.5b".into(),
+            ..OllamaConfig::default()
+        });
+        let binding =
+            crate::company_os::host_model_binding::HostModelBinding::company_adopted_fallback(
+                "openrouter/qwen3-coder",
+            )
+            .unwrap();
+        let result = crate::company_os::model_gateway::with_host_model_binding(binding, async {
+            client.generate("must not reach a provider").await
+        })
+        .await;
+        assert!(result.timed_out);
+        assert!(result.text.contains("host-bound model changed"));
     }
 
     #[test]

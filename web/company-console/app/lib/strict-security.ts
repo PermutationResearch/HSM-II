@@ -1,7 +1,10 @@
 import type { NextRequest } from "next/server";
+import { isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 type RateRecord = { count: number; resetAt: number };
 type RateLimitResult = { ok: boolean; retryAfterMs?: number };
+type UpstashCommandArgument = string | number;
+type UpstashCommandResult = string | number | null;
 
 // NOTE: Rate buckets are in-process memory. In multi-replica deployments each
 // instance has its own bucket — effective rate limiting requires a shared store
@@ -85,7 +88,7 @@ export function assertUrlAllowed(rawUrl: string): string | null {
  *  - Always-on: block obvious prompt-injection phrases regardless of strict mode.
  *  - Strict mode only: block dangerous shell commands without an explicit approval token.
  */
-export function evaluateStrictActionPolicy(text: string): { blocked: boolean; reason?: string } {
+export function evaluateStrictActionPolicy(text: string) {
   const t = text.toLowerCase();
 
   // Always block prompt-injection attempts, regardless of HSM_STRICT_SECURITY_MODE.
@@ -123,7 +126,7 @@ export function checkRateLimit(key: string, limit: number, windowMs: number): Ra
   return { ok: true };
 }
 
-async function upstashCommand(command: unknown[]): Promise<unknown> {
+async function upstashCommand(command: UpstashCommandArgument[]): Promise<UpstashCommandResult> {
   const base = (process.env.UPSTASH_REDIS_REST_URL ?? "").trim().replace(/\/+$/, "");
   const token = (process.env.UPSTASH_REDIS_REST_TOKEN ?? "").trim();
   if (!base || !token) throw new Error("Upstash Redis REST is not configured");
@@ -139,11 +142,14 @@ async function upstashCommand(command: unknown[]): Promise<unknown> {
       body: JSON.stringify(command),
       signal: ctrl.signal,
     });
-    const body = (await res.json().catch(() => null)) as { result?: unknown; error?: string } | null;
-    if (!res.ok || body?.error) {
-      throw new Error(body?.error ?? `Upstash rate-limit command failed (${res.status})`);
+    const rawBody: unknown = await res.json().catch(() => null);
+    const body = isRecordValue(rawBody) ? rawBody : null;
+    const error = isStringValue(body?.error) ? body.error : null;
+    if (!res.ok || error) {
+      throw new Error(error ?? `Upstash rate-limit command failed (${res.status})`);
     }
-    return body?.result;
+    const result = body?.result;
+    return isStringValue(result) || isNumberValue(result) ? result : null;
   } finally {
     clearTimeout(timer);
   }
@@ -151,14 +157,14 @@ async function upstashCommand(command: unknown[]): Promise<unknown> {
 
 async function checkSharedRateLimit(key: string, limit: number, windowMs: number): Promise<RateLimitResult> {
   const countRaw = await upstashCommand(["INCR", key]);
-  const count = typeof countRaw === "number" ? countRaw : Number.parseInt(String(countRaw ?? "0"), 10);
+  const count = Number.isFinite(Number(countRaw)) ? Number(countRaw) : Number.parseInt(String(countRaw ?? "0"), 10);
   if (count === 1) {
     await upstashCommand(["PEXPIRE", key, windowMs]);
   }
   if (count > limit) {
     const ttlRaw = await upstashCommand(["PTTL", key]).catch(() => windowMs);
-    const retryAfterMs =
-      typeof ttlRaw === "number" && ttlRaw > 0 ? ttlRaw : windowMs;
+    const numericTtl = Number(ttlRaw);
+    const retryAfterMs = Number.isFinite(numericTtl) && numericTtl > 0 ? numericTtl : windowMs;
     return { ok: false, retryAfterMs };
   }
   return { ok: true };

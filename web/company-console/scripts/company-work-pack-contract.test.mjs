@@ -13,7 +13,7 @@ function read(path) {
 test("Company OS authored work package tools are registered and documented", () => {
   const toolsMod = read("src/tools/mod.rs");
   const batch = read("src/tools/company_os_tools.rs");
-  const registry = read("src/tools/registry.rs");
+  const _registry = read("src/tools/registry.rs");
   const api = read("src/company_os/work_package_api.rs");
   const router = read("src/company_os/http_api.rs");
   const docs = read("docs/company-os/AUTHORED_WORK_PACKAGES.md");

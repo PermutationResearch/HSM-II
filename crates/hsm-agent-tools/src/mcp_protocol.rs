@@ -100,6 +100,10 @@ enum Outstanding {
     Initialize,
     ToolsList,
     ToolCall,
+    ResourcesList,
+    ResourcesRead,
+    PromptsList,
+    PromptsGet,
 }
 
 /// One discovered remote tool, as returned by `tools/list`.
@@ -130,6 +134,35 @@ pub struct McpToolCallResult {
     pub is_error: bool,
     /// All `type: "text"` content joined with newlines.
     pub text: String,
+}
+
+/// One cursor-paginated `resources/list` page. Resource metadata is kept as
+/// opaque JSON because MCP servers may advertise provider-specific fields;
+/// the transport still bounds and validates the page envelope.
+#[derive(Clone, Debug)]
+pub struct McpResourcesPage {
+    pub resources: Vec<Value>,
+    pub next_cursor: Option<String>,
+}
+
+/// One cursor-paginated `prompts/list` page.
+#[derive(Clone, Debug)]
+pub struct McpPromptsPage {
+    pub prompts: Vec<Value>,
+    pub next_cursor: Option<String>,
+}
+
+/// Accepted `resources/read` result.
+#[derive(Clone, Debug)]
+pub struct McpResourceReadResult {
+    pub contents: Vec<Value>,
+}
+
+/// Accepted `prompts/get` result.
+#[derive(Clone, Debug)]
+pub struct McpPromptGetResult {
+    pub description: Option<String>,
+    pub messages: Vec<Value>,
 }
 
 /// Sans-IO MCP client session: a strict JSON-RPC 2.0 state machine over the
@@ -302,6 +335,189 @@ impl McpClientSession {
             tools: discovered,
             next_cursor,
         })
+    }
+
+    /// A cursor-paginated `resources/list` request.
+    pub fn resources_list_request(
+        &mut self,
+        cursor: Option<&str>,
+    ) -> Result<Value, McpProtocolError> {
+        if self.state != SessionState::Ready {
+            return Err(self.out_of_order("resources/list"));
+        }
+        let id = self.begin(Outstanding::ResourcesList)?;
+        Ok(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "resources/list",
+            "params": cursor.map(|value| json!({"cursor": value})).unwrap_or_else(|| json!({})),
+        }))
+    }
+
+    /// Accepts one `resources/list` page.
+    pub fn accept_resources_list(
+        &mut self,
+        response: &Value,
+    ) -> Result<McpResourcesPage, McpProtocolError> {
+        let result = self.accept(response, Outstanding::ResourcesList)?;
+        let resources = result
+            .get("resources")
+            .and_then(Value::as_array)
+            .ok_or(McpProtocolError::MalformedResult(
+                "resources/list result has no resources array",
+            ))?
+            .clone();
+        let next_cursor = result
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .filter(|cursor| !cursor.is_empty())
+            .map(str::to_owned);
+        Ok(McpResourcesPage {
+            resources,
+            next_cursor,
+        })
+    }
+
+    /// Reads one MCP resource URI.
+    pub fn resources_read_request(&mut self, uri: &str) -> Result<Value, McpProtocolError> {
+        if self.state != SessionState::Ready {
+            return Err(self.out_of_order("resources/read"));
+        }
+        if uri.trim().is_empty() {
+            return Err(McpProtocolError::MalformedResult(
+                "resources/read requires a non-empty uri",
+            ));
+        }
+        let id = self.begin(Outstanding::ResourcesRead)?;
+        Ok(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "resources/read",
+            "params": {"uri": uri},
+        }))
+    }
+
+    /// Accepts one `resources/read` result.
+    pub fn accept_resources_read(
+        &mut self,
+        response: &Value,
+    ) -> Result<McpResourceReadResult, McpProtocolError> {
+        let result = self.accept(response, Outstanding::ResourcesRead)?;
+        let contents = result
+            .get("contents")
+            .and_then(Value::as_array)
+            .ok_or(McpProtocolError::MalformedResult(
+                "resources/read result has no contents array",
+            ))?
+            .clone();
+        Ok(McpResourceReadResult { contents })
+    }
+
+    /// A cursor-paginated `prompts/list` request.
+    pub fn prompts_list_request(
+        &mut self,
+        cursor: Option<&str>,
+    ) -> Result<Value, McpProtocolError> {
+        if self.state != SessionState::Ready {
+            return Err(self.out_of_order("prompts/list"));
+        }
+        let id = self.begin(Outstanding::PromptsList)?;
+        Ok(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "prompts/list",
+            "params": cursor.map(|value| json!({"cursor": value})).unwrap_or_else(|| json!({})),
+        }))
+    }
+
+    /// Accepts one `prompts/list` page.
+    pub fn accept_prompts_list(
+        &mut self,
+        response: &Value,
+    ) -> Result<McpPromptsPage, McpProtocolError> {
+        let result = self.accept(response, Outstanding::PromptsList)?;
+        let prompts = result
+            .get("prompts")
+            .and_then(Value::as_array)
+            .ok_or(McpProtocolError::MalformedResult(
+                "prompts/list result has no prompts array",
+            ))?
+            .clone();
+        let next_cursor = result
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .filter(|cursor| !cursor.is_empty())
+            .map(str::to_owned);
+        Ok(McpPromptsPage {
+            prompts,
+            next_cursor,
+        })
+    }
+
+    /// Gets one named MCP prompt with optional arguments.
+    pub fn prompts_get_request(
+        &mut self,
+        name: &str,
+        arguments: Map<String, Value>,
+    ) -> Result<Value, McpProtocolError> {
+        if self.state != SessionState::Ready {
+            return Err(self.out_of_order("prompts/get"));
+        }
+        if name.trim().is_empty() {
+            return Err(McpProtocolError::MalformedResult(
+                "prompts/get requires a non-empty name",
+            ));
+        }
+        let id = self.begin(Outstanding::PromptsGet)?;
+        Ok(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "prompts/get",
+            "params": {"name": name, "arguments": arguments},
+        }))
+    }
+
+    /// Accepts one `prompts/get` result.
+    pub fn accept_prompts_get(
+        &mut self,
+        response: &Value,
+    ) -> Result<McpPromptGetResult, McpProtocolError> {
+        let result = self.accept(response, Outstanding::PromptsGet)?;
+        let messages = result
+            .get("messages")
+            .and_then(Value::as_array)
+            .ok_or(McpProtocolError::MalformedResult(
+                "prompts/get result has no messages array",
+            ))?
+            .clone();
+        Ok(McpPromptGetResult {
+            description: result
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            messages,
+        })
+    }
+
+    /// Builds a JSON-RPC response to a server-originated elicitation request.
+    /// Server requests are not accepted as ordinary client responses: the
+    /// caller must supply the exact request id it observed, which keeps a late
+    /// response from being paired with another request.
+    pub fn elicitation_response(
+        request_id: u64,
+        action: &str,
+        content: Value,
+    ) -> Result<Value, McpProtocolError> {
+        if request_id == 0 || action.trim().is_empty() {
+            return Err(McpProtocolError::MalformedResult(
+                "elicitation response requires a request id and action",
+            ));
+        }
+        Ok(json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": {"action": action, "content": content},
+        }))
     }
 
     /// A `tools/call` request for one remote tool.
@@ -567,6 +783,55 @@ mod tests {
             result.structured_content,
             Some(json!({ "echoed": "hello" }))
         );
+    }
+
+    #[test]
+    fn resources_prompts_and_elicitation_are_typed_without_tool_fallbacks() {
+        let mut session = ready_session();
+
+        let request = session.resources_list_request(None).unwrap();
+        assert_eq!(request["method"], "resources/list");
+        let page = session
+            .accept_resources_list(&reply(
+                request["id"].as_u64().unwrap(),
+                json!({"resources":[{"uri":"company://status"}],"nextCursor":"next"}),
+            ))
+            .unwrap();
+        assert_eq!(page.resources.len(), 1);
+        assert_eq!(page.next_cursor.as_deref(), Some("next"));
+
+        let request = session.resources_read_request("company://status").unwrap();
+        let read = session
+            .accept_resources_read(&reply(
+                request["id"].as_u64().unwrap(),
+                json!({"contents":[{"uri":"company://status","text":"ok"}]}),
+            ))
+            .unwrap();
+        assert_eq!(read.contents.len(), 1);
+
+        let request = session.prompts_list_request(None).unwrap();
+        let page = session
+            .accept_prompts_list(&reply(
+                request["id"].as_u64().unwrap(),
+                json!({"prompts":[{"name":"status"}]}),
+            ))
+            .unwrap();
+        assert_eq!(page.prompts.len(), 1);
+
+        let request = session.prompts_get_request("status", Map::new()).unwrap();
+        let prompt = session
+            .accept_prompts_get(&reply(
+                request["id"].as_u64().unwrap(),
+                json!({"description":"status prompt","messages":[{"role":"user"}]}),
+            ))
+            .unwrap();
+        assert_eq!(prompt.description.as_deref(), Some("status prompt"));
+        assert_eq!(prompt.messages.len(), 1);
+
+        let response =
+            McpClientSession::elicitation_response(7, "accept", json!({"answer":"yes"})).unwrap();
+        assert_eq!(response["id"], 7);
+        assert_eq!(response["result"]["action"], "accept");
     }
 
     #[test]

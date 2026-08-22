@@ -10,14 +10,17 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
-use crate::llm::client::{LlmClient, LlmRequest, Message};
+use crate::llm::client::{LlmClient, LlmRequest, LlmResponse, Message};
 use hsm_agent_core::{
     AgentError, AgentEvent, AgentEventKind, EventSink, Prompt, TurnCancellation, TurnExecutor,
 };
 use hsm_agent_runtime::{RuntimeSession, RuntimeSurface, RuntimeTerminal};
 
+use super::adapter_protocol::{canonical_execution_backend, HSM_NATIVE_WORKER_ID};
 use super::execution_log;
+use super::host_model_binding::HostModelBinding;
 use super::run_status::RunStatus;
+use super::runtime_event::{RuntimeEventV2, RuntimeUsage, RUNTIME_EVENT_SCHEMA_V2};
 use super::{post_task_run_telemetry, PostRunTelemetryBody};
 use axum::extract::{Path, State};
 use axum::Json;
@@ -154,7 +157,10 @@ pub async fn executor_reachable() -> bool {
         .unwrap_or(false)
 }
 
-/// Resolve backend for execute-worker: `rlm_repl` | `native_hermes` (HSM-II native ReAct loop).
+/// Resolve the canonical adapter ID for execute-worker.
+///
+/// Historical aliases are accepted at the request boundary, but new execution
+/// records use `hsm_native_worker`.
 pub fn resolve_execute_worker_backend(
     body_backend: Option<&str>,
     base_task: &str,
@@ -163,50 +169,35 @@ pub fn resolve_execute_worker_backend(
     ralph_max: u8,
 ) -> &'static str {
     if operator_meta || operator_planning {
-        return "thin_react";
+        return HSM_NATIVE_WORKER_ID;
     }
     if ralph_max > 0 {
-        return "native_hermes";
+        return HSM_NATIVE_WORKER_ID;
     }
     if crate::worker_intent::is_thin_execute_worker_task(base_task) {
-        return "native_hermes";
+        return HSM_NATIVE_WORKER_ID;
     }
-    if let Some(b) = body_backend
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_ascii_lowercase())
-    {
-        return match b.as_str() {
-            "rlm_repl" | "rlm" | "repl" => "rlm_repl",
-            "react" | "hermes" | "native_hermes" | "native" => "native_hermes",
-            // External sandboxed coding worker (typed NDJSON protocol, bead 5dq).
-            "coding_worker" | "coding" | "external_coder" => "coding_worker",
-            // Vendor coding CLI. The provider rides the suffix
-            // (`vendor_cli:codex`) and is parsed by the dispatch layer; the
-            // backend label itself stays static. A bare `vendor_cli` has no
-            // provider and is refused downstream rather than defaulted.
-            other if other == "vendor_cli" || other.starts_with("vendor_cli:") => "vendor_cli",
-            // smol_code runs in Company Console (Python → rlm-tools), not in this handler.
-            "smol_code" | "smol" | "code_agent" => "native_hermes",
+    if let Some(backend) = body_backend.and_then(canonical_execution_backend) {
+        return match backend {
+            "rlm_repl" => "rlm_repl",
+            "coding_worker" => "coding_worker",
+            "vendor_cli" => "vendor_cli",
+            value if value == HSM_NATIVE_WORKER_ID => HSM_NATIVE_WORKER_ID,
             _ => "rlm_repl",
         };
     }
     if let Ok(env) = std::env::var("HSM_EXECUTE_WORKER_BACKEND") {
-        let t = env.trim().to_ascii_lowercase();
-        if t == "react" || t == "hermes" || t == "native_hermes" {
-            return "native_hermes";
-        }
-        if t == "smol_code" || t == "smol" || t == "code_agent" {
-            return "native_hermes";
-        }
-        if t == "rlm_repl" || t == "rlm" {
-            return "rlm_repl";
-        }
-        if t == "coding_worker" || t == "coding" {
-            return "coding_worker";
+        if let Some(backend) = canonical_execution_backend(&env) {
+            return match backend {
+                "rlm_repl" => "rlm_repl",
+                "coding_worker" => "coding_worker",
+                "vendor_cli" => "vendor_cli",
+                value if value == HSM_NATIVE_WORKER_ID => HSM_NATIVE_WORKER_ID,
+                _ => "rlm_repl",
+            };
         }
     }
-    "native_hermes"
+    HSM_NATIVE_WORKER_ID
 }
 
 pub struct RlmWorkerRun {
@@ -512,6 +503,7 @@ async fn rlm_terminal_replay_matches_tx(
 
 struct RlmTurnExecutor {
     client: LlmClient,
+    host_model_binding: HostModelBinding,
     pool: PgPool,
     task_id: Uuid,
     company_id: Uuid,
@@ -536,6 +528,7 @@ impl TurnExecutor for RlmTurnExecutor {
     ) -> Result<String, AgentError> {
         let outcome = execute_rlm_step_loop(
             &self.client,
+            &self.host_model_binding,
             &self.pool,
             self.task_id,
             self.company_id,
@@ -676,12 +669,47 @@ pub async fn run_execute_worker_rlm(
     company_agent_id: Uuid,
     company_agent_name: &str,
     channel_principal: Option<&crate::tools::agent_channel_tool::AttestedAgentPrincipal>,
+    host_model_binding: Option<Value>,
     prompt_for_actor: &str,
     workspace_root: Option<String>,
     worker_lane: super::worker_lane::WorkerLane,
+    run_fork_branch_id: Option<Uuid>,
+    budget_scope: Option<&str>,
 ) -> RlmWorkerRun {
     let max_steps = super::worker_lane::rlm_max_steps(worker_lane);
     let execution_id = format!("rlm-{task_id}-{run_id}");
+
+    let binding = match host_model_binding {
+        Some(value) => match serde_json::from_value::<HostModelBinding>(value) {
+            Ok(binding) => {
+                if let Err(error) = binding.validate_for_event() {
+                    return RlmWorkerRun {
+                        run_status: "error".to_string(),
+                        tool_calls: 0,
+                        log_append: format!("rlm_host_model_binding_refused: {error}\n"),
+                        agent_reply: None,
+                    };
+                }
+                binding
+            }
+            Err(error) => {
+                return RlmWorkerRun {
+                    run_status: "error".to_string(),
+                    tool_calls: 0,
+                    log_append: format!("rlm_host_model_binding_malformed: {error}\n"),
+                    agent_reply: None,
+                };
+            }
+        },
+        None => {
+            return RlmWorkerRun {
+                run_status: "error".to_string(),
+                tool_calls: 0,
+                log_append: "rlm_host_model_binding_missing\n".to_string(),
+                agent_reply: None,
+            };
+        }
+    };
 
     if !executor_reachable().await {
         return RlmWorkerRun {
@@ -692,7 +720,7 @@ pub async fn run_execute_worker_rlm(
         };
     }
 
-    let (_gw_guard, _) = match super::model_gateway::enter_company_llm_scope(
+    let gateway = match super::model_gateway::enter_company_llm_scope(
         pool,
         st.company_db_executor.as_ref(),
         company_id,
@@ -700,6 +728,8 @@ pub async fn run_execute_worker_rlm(
         Some(task_id),
         run_id,
         None,
+        run_fork_branch_id,
+        budget_scope,
         Some(company_agent_id),
         Some(company_agent_name),
     )
@@ -808,6 +838,7 @@ pub async fn run_execute_worker_rlm(
     };
     let executor = RlmTurnExecutor {
         client,
+        host_model_binding: binding.clone(),
         pool: pool.clone(),
         task_id,
         company_id,
@@ -823,15 +854,21 @@ pub async fn run_execute_worker_rlm(
         suppress_assistant_message,
     };
     let session_id = format!("rlm-repl:{run_id}:{dispatch_generation}");
-    let outcome = run_rlm_runtime_with_cancel(
-        executor,
-        session_id,
-        prompt_for_actor,
-        outcome,
-        completed_tool_calls,
-        external_effect_in_flight,
-        |_| Ok(()),
-        std::future::pending(),
+    let outcome = super::model_gateway::with_company_llm_scope(
+        gateway,
+        super::model_gateway::with_host_model_binding(
+            binding,
+            run_rlm_runtime_with_cancel(
+                executor,
+                session_id,
+                prompt_for_actor,
+                outcome,
+                completed_tool_calls,
+                external_effect_in_flight,
+                |_| Ok(()),
+                std::future::pending(),
+            ),
+        ),
     )
     .await;
 
@@ -851,6 +888,7 @@ pub async fn run_execute_worker_rlm(
 #[allow(clippy::too_many_arguments)]
 async fn execute_rlm_step_loop(
     client: &LlmClient,
+    host_model_binding: &HostModelBinding,
     pool: &PgPool,
     task_id: Uuid,
     company_id: Uuid,
@@ -892,15 +930,28 @@ async fn execute_rlm_step_loop(
             )
         };
 
-        let model = resolve_worker_llm_model(client.default_model());
+        let model = host_model_binding.effective_model.clone();
         if let Err(error) = events.emit(
             AgentEventKind::ModelCallStarted,
-            json!({ "backend": "rlm_repl", "step": step, "model": model }),
+            json!({
+                "backend": "rlm_repl",
+                "step": step,
+                "model": model,
+                "provider": host_model_binding.provider,
+                "host_model_binding": host_model_binding,
+                "input": {
+                    "messages": [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user_prompt}
+                    ],
+                    "tools": []
+                }
+            }),
         ) {
             log_append.push_str(&format!("rlm_runtime_event_failed: {error}\n"));
             break;
         }
-        let llm_out = match complete_worker_turn(client, system, &user_prompt).await {
+        let llm_out = match complete_worker_turn(client, &model, system, &user_prompt).await {
             Ok(t) => t,
             Err(e) => {
                 drop(events.emit(
@@ -909,6 +960,8 @@ async fn execute_rlm_step_loop(
                         "backend": "rlm_repl",
                         "step": step,
                         "model": model,
+                        "provider": host_model_binding.provider,
+                        "host_model_binding": host_model_binding,
                         "error": e.to_string(),
                     }),
                 ));
@@ -923,15 +976,145 @@ async fn execute_rlm_step_loop(
                 break;
             }
         };
+        if let Err(error) = host_model_binding.validate_observed_model(&llm_out.model) {
+            drop(events.emit(
+                AgentEventKind::ModelCallFailed,
+                json!({
+                    "backend": "rlm_repl",
+                    "step": step,
+                    "model": llm_out.model,
+                    "provider": host_model_binding.provider,
+                    "host_model_binding": host_model_binding,
+                    "error": error,
+                    "stage": "provider_model_attestation",
+                }),
+            ));
+            run_status = "error".to_string();
+            log_append.push_str("rlm_provider_model_contradiction\n");
+            break;
+        }
+        if let Err(error) = super::spend::record_llm_spend(
+            &llm_out.model,
+            &llm_out.content,
+            llm_out.usage.completion_tokens,
+            llm_out.latency_ms,
+            false,
+            false,
+            Some(company_id),
+        )
+        .await
+        {
+            drop(events.emit(
+                AgentEventKind::ModelCallFailed,
+                json!({
+                    "backend": "rlm_repl",
+                    "step": step,
+                    "model": llm_out.model.clone(),
+                    "error": error,
+                    "stage": "spend_persistence",
+                }),
+            ));
+            tracing::error!(
+                target: "hsm_worker_receipts",
+                step,
+                %error,
+                "RLM spend evidence could not be persisted"
+            );
+            run_status = "error".to_string();
+            log_append.push_str("rlm_spend_persistence_failed\n");
+            break;
+        }
+        let cost_usd = super::spend::estimate_cost_usd(llm_out.usage.completion_tokens);
+        let runtime_event = RuntimeEventV2 {
+            schema: RUNTIME_EVENT_SCHEMA_V2.into(),
+            event_id: Uuid::new_v4(),
+            run_id,
+            task_id: Some(task_id),
+            attempt_id: Some(dispatch_generation),
+            sequence: step as i64,
+            parent_event_id: None,
+            ts_ms: chrono::Utc::now().timestamp_millis(),
+            provider: Some(host_model_binding.provider.clone()),
+            model: Some(host_model_binding.effective_model.clone()),
+            requested_model: host_model_binding.requested_model.clone(),
+            effective_model: Some(host_model_binding.effective_model.clone()),
+            model_source: Some(host_model_binding.source.clone()),
+            fallback_reason: host_model_binding.fallback_reason.clone(),
+            model_binding: Some(host_model_binding.clone()),
+            event_kind: "model_call_completed".into(),
+            status: "ok".into(),
+            usage: Some(RuntimeUsage {
+                prompt_tokens: Some(llm_out.usage.prompt_tokens as i64),
+                completion_tokens: Some(llm_out.usage.completion_tokens as i64),
+                total_tokens: Some(llm_out.usage.total_tokens as i64),
+            }),
+            cost_usd: Some(cost_usd),
+            retry: None,
+            compaction: None,
+            requires_action: None,
+            hooks: None,
+            task_progress: None,
+            context: None,
+            permission: None,
+            mcp: None,
+            payload: json!({
+                "backend": "rlm_repl",
+                "step": step,
+                "reported_model": llm_out.model,
+                "latency_ms": llm_out.latency_ms,
+            }),
+        };
+        if let Err(error) = super::run_execution_events::append_runtime_event(
+            pool,
+            run_id,
+            company_id,
+            Some(task_id),
+            &runtime_event,
+        )
+        .await
+        {
+            drop(events.emit(
+                AgentEventKind::ModelCallFailed,
+                json!({
+                    "backend": "rlm_repl",
+                    "step": step,
+                    "model": model,
+                    "provider": host_model_binding.provider,
+                    "host_model_binding": host_model_binding,
+                    "error": error.to_string(),
+                    "stage": "runtime_receipt_persistence",
+                }),
+            ));
+            tracing::error!(
+                target: "hsm_worker_receipts",
+                step,
+                %error,
+                "RLM runtime model receipt could not be persisted"
+            );
+            run_status = "error".to_string();
+            log_append.push_str("rlm_runtime_receipt_persistence_failed\n");
+            break;
+        }
         if let Err(error) = events.emit(
             AgentEventKind::ModelCallCompleted,
-            json!({ "backend": "rlm_repl", "step": step, "model": model }),
+            json!({
+                "backend": "rlm_repl",
+                "step": step,
+                "model": llm_out.model.clone(),
+                "provider": host_model_binding.provider,
+                "host_model_binding": host_model_binding,
+                "prompt_tokens": llm_out.usage.prompt_tokens,
+                "completion_tokens": llm_out.usage.completion_tokens,
+                "total_tokens": llm_out.usage.total_tokens,
+                "cost_usd": cost_usd,
+                "latency_ms": llm_out.latency_ms,
+            }),
         ) {
             log_append.push_str(&format!("rlm_runtime_event_failed: {error}\n"));
             break;
         }
 
-        let Some(code) = extract_typescript_block(&llm_out) else {
+        let Some(code) = extract_typescript_block(&llm_out.content) else {
             log_append.push_str(&format!(
                 "rlm_repl step={step}: expected exactly one fenced TypeScript block\n"
             ));
@@ -1122,73 +1305,18 @@ fn rlm_actor_system_prompt() -> &'static str {
 
 async fn complete_worker_turn(
     client: &LlmClient,
+    model: &str,
     system: &str,
     user_prompt: &str,
-) -> anyhow::Result<String> {
-    let model = resolve_worker_llm_model(client.default_model());
+) -> anyhow::Result<LlmResponse> {
     let response = client
         .chat(LlmRequest {
-            model,
+            model: model.to_string(),
             messages: vec![Message::system(system), Message::user(user_prompt)],
             ..Default::default()
         })
         .await?;
-    Ok(response.content)
-}
-
-fn env_truthy(key: &str) -> bool {
-    std::env::var(key)
-        .ok()
-        .map(|v| {
-            let v = v.trim();
-            v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes")
-        })
-        .unwrap_or(false)
-}
-
-/// Resolve the worker LLM for the RLM REPL loop.
-///
-/// Precedence:
-/// 1. `HSM_WORKER_LLM_MODEL` — explicit override (any provider/tag).
-/// 2. `HSM_WORKER_PREFER_OLLAMA` — local Ollama tag (`OLLAMA_MODEL` / fallback).
-/// 3. Default model is OpenRouter `:free` →
-///    - `HSM_WORKER_ALLOW_FREE` keeps the free model (testable with no credits),
-///      preferring `HSM_WORKER_FREE_OPENROUTER_MODEL` when set for code quality.
-///    - otherwise upgrade to `HSM_WORKER_STRONG_OPENROUTER_MODEL` or `openai/gpt-4o-mini`.
-/// 4. Otherwise use the default model verbatim.
-fn resolve_worker_llm_model(default_model: &str) -> String {
-    if let Ok(m) = std::env::var("HSM_WORKER_LLM_MODEL") {
-        let t = m.trim();
-        if !t.is_empty() {
-            return t.to_string();
-        }
-    }
-    if env_truthy("HSM_WORKER_PREFER_OLLAMA") {
-        return crate::model_config::resolve_model_from_env("qwen3.5:4b");
-    }
-    let t = default_model.trim();
-    if t.contains(":free") {
-        // Free-model testing path: keep a free OpenRouter model so the worker
-        // runs end-to-end with zero credits. A dedicated coding-capable free
-        // model can be pinned via HSM_WORKER_FREE_OPENROUTER_MODEL.
-        if env_truthy("HSM_WORKER_ALLOW_FREE") {
-            if let Ok(m) = std::env::var("HSM_WORKER_FREE_OPENROUTER_MODEL") {
-                let free = m.trim();
-                if !free.is_empty() {
-                    return free.to_string();
-                }
-            }
-            return t.to_string();
-        }
-        if let Ok(m) = std::env::var("HSM_WORKER_STRONG_OPENROUTER_MODEL") {
-            let strong = m.trim();
-            if !strong.is_empty() {
-                return strong.to_string();
-            }
-        }
-        return "openai/gpt-4o-mini".to_string();
-    }
-    t.to_string()
+    Ok(response)
 }
 
 fn extract_typescript_block(text: &str) -> Option<String> {
@@ -1634,6 +1762,30 @@ mod answer_extraction_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn hsm_native_worker_aliases_resolve_to_canonical_id() {
+        for alias in [
+            "hsm_native_worker",
+            "company_react_worker",
+            "native",
+            "react",
+            "hermes",
+            "native_hermes",
+        ] {
+            assert_eq!(
+                resolve_execute_worker_backend(
+                    Some(alias),
+                    "compile the repository and run the focused verification",
+                    false,
+                    false,
+                    0,
+                ),
+                HSM_NATIVE_WORKER_ID,
+                "alias {alias} should resolve to the canonical native worker ID",
+            );
+        }
+    }
 
     fn structured_executor_result(
         status: &str,

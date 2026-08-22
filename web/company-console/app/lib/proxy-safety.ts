@@ -1,4 +1,6 @@
 /** Shared proxy boundary. Implementations are exercised by security regression tests. */
+import { isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
+
 export function sanitizeProxyRequestHeaders(input: Headers): Headers {
   const headers = new Headers(input);
   headers.delete("authorization");
@@ -49,14 +51,12 @@ export async function resolveProxyPrincipalCompany(
 }
 
 export function parseWorkspaceDeleteBody(
-  value: unknown,
+  value: JsonValue | null | undefined,
 ): { companyId: string; path: string } | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  const companyId = normalizeCompanyId(
-    typeof record.companyId === "string" ? record.companyId : null,
-  );
-  const path = typeof record.path === "string" ? record.path.trim() : "";
+  const object = isRecordValue(value) ? value : null;
+  if (!object) return null;
+  const companyId = normalizeCompanyId(isStringValue(object.companyId) ? object.companyId : null);
+  const path = isStringValue(object.path) ? object.path.trim() : "";
   return companyId && path ? { companyId, path } : null;
 }
 
@@ -75,7 +75,10 @@ export function buildScopedUpstreamUrl(
       if (
         decoded === "." ||
         decoded === ".." ||
-        /[\\/\u0000-\u001f\u007f]/.test(decoded)
+        [...decoded].some((character) => {
+          const code = character.charCodeAt(0);
+          return character === "\\" || character === "/" || code <= 0x1f || code === 0x7f;
+        })
       ) {
         throw new Error("unsafe proxy path segment");
       }

@@ -1,0 +1,14 @@
+{
+  "schema": "hsm.company_os.workflow_recipe_eval.v1",
+  "recipe": "council-debate-and-gate",
+  "workflowSource": ".hsm/workflows/council-debate-and-gate.workflow.md",
+  "cases": [
+    {
+      "name": "three positions retain disagreement before approval",
+      "inputs": { "decisionQuestion": "choose an approach", "decisionCriteria": "risk, cost, reversibility" },
+      "expectedNodeIds": ["council", "positions", "advocate", "skeptic", "operator", "synthesize", "decision-review", "decision-gate"],
+      "expectedReceipts": ["parallel_join", "decision_record", "independent_review", "dri_approval"],
+      "refusals": ["position_as_authority", "success_without_dri_approval"]
+    }
+  ]
+}

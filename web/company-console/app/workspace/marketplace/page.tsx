@@ -4,10 +4,42 @@ import { useCallback, useEffect, useState } from "react";
 import { Sparkles, Store, Wand2 } from "lucide-react";
 import { Button } from "@/app/components/ui/button";
 import { PackMarketplacePanel } from "@/app/components/PackMarketplacePanel";
+import { DshAdaptationCatalog } from "@/app/components/workspace/DshAdaptationCatalog";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { companyOsUrl } from "@/app/lib/company-api-url";
 import { createFromCatalogItem } from "@/app/lib/create-from-catalog";
 import { useCompaniesShCatalog, type CompaniesShItem } from "@/ui/src/hooks/useCompaniesShCatalog";
+import { isNumberValue, isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
+
+type SkillStoreRow = {
+  slug: string;
+  name?: string;
+  description?: string;
+  source?: string;
+  install_count?: number;
+  install_status?: string | null;
+};
+
+type MarketplaceResponse = {
+  error?: string;
+  imported?: number;
+  attempted?: number;
+  install_count?: number;
+};
+
+function isSkillStoreRow(value: JsonValue): value is SkillStoreRow {
+  return isRecordValue(value) && isStringValue(value.slug);
+}
+
+function parseMarketplaceResponse(value: JsonValue): MarketplaceResponse {
+  if (!isRecordValue(value)) return {};
+  return {
+    error: isStringValue(value.error) ? value.error : undefined,
+    imported: isNumberValue(value.imported) ? value.imported : undefined,
+    attempted: isNumberValue(value.attempted) ? value.attempted : undefined,
+    install_count: isNumberValue(value.install_count) ? value.install_count : undefined,
+  };
+}
 
 export default function WorkspaceMarketplacePage() {
   const companiesSh = useCompaniesShCatalog();
@@ -16,14 +48,7 @@ export default function WorkspaceMarketplacePage() {
   const [packOk, setPackOk] = useState<string | null>(null);
   const [bootstrapSecret, setBootstrapSecret] = useState<{ principal: string; principalToken: string } | null>(null);
   const [importingHermes, setImportingHermes] = useState(false);
-  const [skillsStore, setSkillsStore] = useState<Array<{
-    slug: string;
-    name?: string;
-    description?: string;
-    source?: string;
-    install_count?: number;
-    install_status?: string | null;
-  }>>([]);
+  const [skillsStore, setSkillsStore] = useState<SkillStoreRow[]>([]);
   const [skillsLoading, setSkillsLoading] = useState(false);
 
   const refreshSkillsStore = useCallback(async () => {
@@ -36,7 +61,13 @@ export default function WorkspaceMarketplacePage() {
       const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/skills-store`), {
         cache: "no-store",
       });
-      const j = (await r.json().catch(() => ({}))) as { skills?: typeof skillsStore; error?: string };
+      const payload = await r.json().catch(() => ({}));
+      const j = isRecordValue(payload)
+        ? {
+            skills: Array.isArray(payload.skills) ? payload.skills.filter(isSkillStoreRow) : [],
+            error: isStringValue(payload.error) ? payload.error : undefined,
+          }
+        : { skills: [], error: undefined };
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       setSkillsStore(Array.isArray(j.skills) ? j.skills : []);
     } catch (e) {
@@ -86,7 +117,7 @@ export default function WorkspaceMarketplacePage() {
           body: JSON.stringify({ include_optional: true, dry_run: false }),
         },
       );
-      const j = (await r.json().catch(() => ({}))) as { error?: string; imported?: number; attempted?: number };
+      const j = parseMarketplaceResponse(await r.json().catch(() => ({})));
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       setPackOk(`Imported Hermes skills: ${j.imported ?? 0}/${j.attempted ?? 0} into company skill bank.`);
       await refreshSkillsStore();
@@ -110,7 +141,7 @@ export default function WorkspaceMarketplacePage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ skillSlug, source: "company_skills", installedBy: "operator" }),
         });
-        const j = (await r.json().catch(() => ({}))) as { error?: string; install_count?: number };
+        const j = parseMarketplaceResponse(await r.json().catch(() => ({})));
         if (!r.ok) throw new Error(j.error ?? `${r.status}`);
         setPackOk(`Installed ${skillSlug}. Install count: ${j.install_count ?? 1}.`);
         await refreshSkillsStore();
@@ -210,6 +241,7 @@ export default function WorkspaceMarketplacePage() {
           {packOk}
         </div>
       ) : null}
+      <DshAdaptationCatalog apiBase={apiBase} companyId={companyId} />
       <PackMarketplacePanel
         items={companiesSh.items}
         loading={companiesSh.loading}

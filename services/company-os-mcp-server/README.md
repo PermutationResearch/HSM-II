@@ -57,6 +57,20 @@ npm run build
 HSM_COMPANY_API_BASE=http://127.0.0.1:3847 HSM_COMPANY_ID=<company-uuid> npm run mcp
 ```
 
+The same transport and handler contract is available as a thin operator CLI.
+It prints canonical API JSON without building a second run-story projection:
+
+```bash
+npm run build
+HSM_COMPANY_API_BASE=http://127.0.0.1:3847 HSM_COMPANY_ID=<company-uuid> \
+  npx company-os what <run-uuid>
+```
+
+The CLI exposes `vocabulary`, `ps`, `inspect`, `what`, `why`, `timeline`,
+`diff`, `preview`, `prepare-fork`, and `select-winner`. Fork preparation and
+Gate selection still require `--confirm`; API authentication, principal
+scoping, idempotency, spend, settlement, and receipts remain server-owned.
+
 ## Environment
 
 - `HSM_COMPANY_API_BASE` or `HSM_COMPANY_API_URL`: Company OS API base. Defaults to `http://127.0.0.1:3847`.
@@ -77,8 +91,9 @@ bound to the first page's `snapshot_as_of`, and `zero_drift=true` requires
 complete current evidence with matching source revisions and counts.
 
 `npm run proof:five-loop` is a destructive local acceptance harness: it creates
-uniquely labelled governed proof Beads, kills the verified `hsm_console`
-process once, and waits for automatic completion, recovery execution,
+uniquely labelled governed proof Beads, kills both the verified `hsm_console`
+process and its verified Beads outbox sidecar once, and waits for supervised
+PID/instance rotation, automatic completion, recovery execution,
 projection convergence, and an unattended supervision soak. Run it only
 against a loopback, shell-supervised runtime backed by an isolated proof
 database/company, and set all three explicit gates:
@@ -87,16 +102,72 @@ database/company, and set all three explicit gates:
 HSM_FIVE_LOOP_ISOLATED_RUNTIME=1 \
 HSM_FIVE_LOOP_ALLOW_MUTATION=1 \
 HSM_FIVE_LOOP_ALLOW_PROCESS_KILL=1 \
+HSM_FIVE_LOOP_SCOPE_LABEL=mcp-five-loop-proof-scope-<unique> \
+HSM_HARNESS_CHECKPOINT_DIR=/private/tmp/<unique>/checkpoints \
+HSM_COMPANY_OS_AUTH_HOME=/private/tmp/<unique>/auth \
+HSM_BR_BV_BINDING_FILE=/private/tmp/<unique>/binding.env \
 npm run proof:five-loop
 ```
 
+The launcher writes `hsm-console.pid`, `beads-projection-sync.pid`, and
+`beads-outbox-worker.pid` beneath the private auth home (or to their explicit
+`HSM_*_PID_FILE` overrides). The proof refuses to kill a PID unless its live
+command matches the expected owned process. Use an empty, unique company tenant;
+the harness refuses a tenant that already contains tasks, correlations, or runs.
+
 The harness writes its durable readback artifact under
 `artifacts/company-os-five-loop/`; it never treats process logs as acceptance
-evidence.
+evidence. Each artifact also carries an independent `acceptance` envelope. It
+reports `ok=true` only when every durable phase is present, crash recovery
+rotated the lease generation while preserving run/session identity, the
+supervision soak stayed healthy, and the complete projection scan proved
+snapshot-bound zero drift. Partial-run failure metadata is sanitized before it
+is persisted.
+
+The principal header is stripped from caller-provided headers and added back
+only for the exact `HSM_COMPANY_API_BASE` origin when the request company scope
+matches the configured principal company. Unscoped health/company-list calls,
+cross-company calls, and redirects never receive the principal token.
+
+The MCP façade includes the short run-story/frame aliases `ps`, `inspect`,
+`what`, `why`, `timeline`, `diff`, `preview`, `rewind`, and `replay`. The
+`steer` alias is the governed live-run control: it requires strict confirmation
+and a principal token, and a refused delivery is never reported as successful.
+`pause`, `signal`, and `attach` remain explicit unsupported vocabulary entries.
+
+## Beads projection proof scan
+
+Use `company_os_list_beads_projection_proofs` to independently verify the
+Company OS projection of the Beads ledger. Each row identifies one immutable
+Bead-to-task link and its latest evidence at the scan boundary, including the
+exact `canonical_status`, evidence digest, source revision, canonical snapshot
+and epoch digests, and whether the evidence was `current`, `expired`, or
+`missing` at `snapshot_as_of`. Every page repeats snapshot-wide integrity
+counters for missing/expired evidence, unknown status, malformed or mismatched
+digests/revisions, mixed source epochs, and expected-vs-observed link totals.
+`zero_drift=true` is computed by Company OS only when all of those checks pass.
+
+The endpoint uses opaque keyset cursors rather than offsets. Start without a
+cursor, retain `snapshot_as_of` and `total_links` as scan evidence, then pass
+each `next_cursor` unchanged until `complete=true`. Every continuation remains
+bound to the first page's timestamp, so links or evidence appended during the
+scan cannot shift or duplicate pages.
+
+Company OS terminal intent flows back to Beads through the supervised
+`scripts/company-os-beads-outbox-worker.mjs` sidecar. It requires the
+server-only executor bearer plus an active principal token bound to the same
+configured company, executes only `scripts/br-governed.mjs`, and settles only
+after two matching canonical Beads readbacks. A recovered `executing` attempt
+is read back and moved to reconciliation; it is never blindly re-executed.
 
 ## Approval Model
 
 The server does not invent a new approval ledger. It wraps existing Company OS endpoints:
+
+`company_os_operator_vocabulary` is the read-only Phase 7 discovery call. It returns the
+server-authored `hsm.company_os.operator_vocabulary.v1` contract, including whether each verb is
+read-only, governed, preview-only, or currently unsupported. MCP does not reinterpret those
+dispositions or turn an unsupported verb into a provider-specific command.
 
 - `company_os_record_task_decision`
 - `company_os_set_task_requires_human`

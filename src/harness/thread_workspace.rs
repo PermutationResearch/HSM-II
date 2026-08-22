@@ -253,6 +253,7 @@ impl Drop for HarnessTurnCleanup {
         // SAFETY: see struct note — same as `new`, valid until end of `handle_message`.
         unsafe {
             (*tr).set_harness_context(None);
+            (*tr).set_principal_scope_enforcement(false);
         }
         deactivate_thread_workspace();
     }

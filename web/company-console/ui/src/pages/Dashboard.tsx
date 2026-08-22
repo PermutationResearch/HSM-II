@@ -48,6 +48,8 @@ import { StatusIcon } from "../components/StatusIcon";
 import { useHsmCompanyDashboard, type HsmGovEvent, type HsmTask } from "../hooks/useHsmCompanyDashboard";
 import { timeAgo } from "../lib/timeAgo";
 import { formatCents } from "../lib/utils";
+import { isNumberValue, isRecordValue } from "@/app/lib/json-value";
+import type { JsonObject } from "@/app/lib/json-value";
 
 
 export type HsmCompanyOption = { id: string; display_name: string; issue_key_prefix?: string };
@@ -102,7 +104,7 @@ function getRecentIssues(issues: IssueLike[]): IssueLike[] {
 }
 
 function taskIdentifier(t: HsmTask, issueKeyPrefix: string | null | undefined): string {
-  if (typeof t.display_number === "number") {
+  if (isNumberValue(t.display_number)) {
     const p = (issueKeyPrefix ?? "HSM").toUpperCase();
     return `${p}-${t.display_number}`;
   }
@@ -121,10 +123,7 @@ function taskToIssue(t: HsmTask, issueKeyPrefix: string | null | undefined): Iss
 }
 
 function govToActivity(e: HsmGovEvent): ActivityEvent {
-  let details: Record<string, unknown> | null = null;
-  if (e.payload && typeof e.payload === "object" && !Array.isArray(e.payload)) {
-    details = e.payload as Record<string, unknown>;
-  }
+  const details: JsonObject | null = isRecordValue(e.payload) ? e.payload : null;
   return {
     id: e.id,
     action: `governance.${e.action}`,
@@ -181,20 +180,28 @@ const DEFAULT_LAYOUTS: Layouts = {
 };
 
 function loadSavedLayouts(): Layouts | null {
-  if (typeof window === "undefined") return null;
+  const browserWindow = globalThis.window;
+  if (!browserWindow) return null;
   try {
-    const raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
-    if (raw) return JSON.parse(raw) as Layouts;
-    const legacy = localStorage.getItem("hsm-dashboard-grid-layout");
-    if (legacy) return JSON.parse(legacy) as Layouts;
+    const raw = browserWindow.localStorage.getItem(LAYOUT_STORAGE_KEY);
+    if (raw) {
+      // SAFETY: localStorage is written only by saveLayouts with the ResponsiveLayouts contract.
+      return JSON.parse(raw) as Layouts;
+    }
+    const legacy = browserWindow.localStorage.getItem("hsm-dashboard-grid-layout");
+    if (legacy) {
+      // SAFETY: the legacy key was produced by the same grid-layout serializer.
+      return JSON.parse(legacy) as Layouts;
+    }
   } catch { /* ignore */ }
   return null;
 }
 
 function saveLayouts(layouts: Layouts) {
-  if (typeof window === "undefined") return;
+  const browserWindow = globalThis.window;
+  if (!browserWindow) return;
   try {
-    localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(layouts));
+    browserWindow.localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(layouts));
   } catch { /* ignore */ }
 }
 
@@ -250,7 +257,6 @@ export function Dashboard({
   layout = "nothing",
   onDrillDown,
 }: DashboardProps) {
-  const isAdmin = layout === "admin";
   const { data, loading, error } = useHsmCompanyDashboard(apiBase, companyId);
 
   const [gridLocked, setGridLocked] = useState(false);
@@ -268,11 +274,13 @@ export function Dashboard({
   const DRAG_HANDLE_CLASS = "dashboard-drag-handle";
   /** Avoid initialWidth 1280 (hook default) stretching the grid wider than the canvas before measure. */
   const { containerRef: gridContainerRef, width: gridWidth } = useContainerWidth({ initialWidth: 0 });
+  // SAFETY: react-grid-layout's container ref is a div ref by its hook contract.
+  const dashboardGridRef = gridContainerRef as React.Ref<HTMLDivElement>;
   const [viewportFallbackWidth, setViewportFallbackWidth] = useState(0);
 
   useEffect(() => {
     const update = () => {
-      const vw = typeof window !== "undefined" ? window.innerWidth : 0;
+      const vw = globalThis.window?.innerWidth ?? 0;
       // Keep a conservative fallback for sidebars/rails so columns don't overspill.
       setViewportFallbackWidth(Math.max(320, vw - 420));
     };
@@ -439,7 +447,7 @@ export function Dashboard({
     const pendingApprovals = tasks.filter((t) => t.decision_mode === "admin_required").length;
     const monthSpendCents = Math.round((data?.spend?.total_usd ?? 0) * 100);
     const monthBudgetCents = (data?.companyAgents ?? [])
-      .filter((a) => a.status !== "terminated" && typeof a.budget_monthly_cents === "number")
+      .filter((a) => a.status !== "terminated" && isNumberValue(a.budget_monthly_cents))
       .reduce((s, a) => s + Math.max(0, a.budget_monthly_cents ?? 0), 0);
     const monthUtilizationPercent =
       monthBudgetCents > 0 ? Math.min(100, Math.round((monthSpendCents / monthBudgetCents) * 100)) : 0;
@@ -581,7 +589,7 @@ export function Dashboard({
       ) : null}
 
       {data && (
-        <div ref={gridContainerRef as React.Ref<HTMLDivElement>} className="min-w-0 max-w-full">
+        <div ref={dashboardGridRef} className="min-w-0 max-w-full">
         {effectiveGridWidth > 0 ? (
         <ResponsiveGridLayout
           className="layout"

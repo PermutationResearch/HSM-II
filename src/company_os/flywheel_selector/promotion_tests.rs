@@ -342,8 +342,8 @@ async fn record_empty_assessment(
     let row: (Uuid, bool, Vec<String>, i64, i64) = sqlx::query_as(
         r#"SELECT id,eligible,failure_codes,observed_decisions,power_required_sample
              FROM public.company_record_flywheel_promotion_assessment(
-               $1,$2,$3,$4,$5,clock_timestamp()-interval '2 hours',
-               clock_timestamp()-interval '1 hour'
+               $1,$2,$3,$4,$5,current_timestamp-interval '7 days',
+               current_timestamp
              )"#,
     )
     .bind(company_id)
@@ -389,8 +389,8 @@ async fn insert_control_fixture_assessment(
                evidence_digest,proposed_by,proposed_by_principal_id,proposed_by_token_id,receipt_id
            ) VALUES(
                $1,$2,$3,encode(sha256(convert_to($3::jsonb::text,'UTF8')),'hex'),
-               'control-only-test-fixture',clock_timestamp()-interval '2 hours',
-               clock_timestamp()-interval '1 hour',300,300,0.95,300,0.80,300,75,100,
+               'control-only-test-fixture',current_timestamp-interval '7 days',
+               current_timestamp,300,300,0.95,300,0.80,300,75,100,
                0.001,0.10,0.05,0,0,true,0,true,true,
                '[{"key":"low-risk-v1","decisions":300,"reopenRateDelta":0.01,
                   "reconciliationRateDelta":0.01,"refusalRateDelta":0.01,

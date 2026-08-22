@@ -16,7 +16,16 @@ import {
   type SessionValidation,
 } from "@/app/lib/beads-governance";
 import { companyOsServerFetch, withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
+import { readKnownValue } from "@/app/lib/known-value";
 import { normalizeCompanyId } from "@/app/lib/proxy-safety";
+import {
+  isBooleanValue,
+  isNumberValue,
+  isRecordValue,
+  isStringValue,
+  type JsonObject,
+  type JsonValue,
+} from "@/app/lib/json-value";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -153,7 +162,7 @@ const COMMAND_SPECS: CommandSpec[] = [
 
 const CORE_COMMAND_KEYS = ["ready", "next", "triage", "metrics"] as const;
 const GRAPH_COMMAND_KEYS = ["ready", "next", "triage", "graph", "insights"] as const;
-const MODE_COMMAND_KEYS: Record<string, readonly string[]> = {
+const MODE_COMMAND_KEYS = {
   fast: CORE_COMMAND_KEYS,
   graph: GRAPH_COMMAND_KEYS,
   planning: ["ready", "next", "triage", "scheduler", "coordination", "plan", "priority", "suggest", "triageByTrack", "alerts"],
@@ -162,7 +171,7 @@ const MODE_COMMAND_KEYS: Record<string, readonly string[]> = {
   forecast: ["forecast", "capacity", "sprints"],
   system: ["brCapabilities", "brRobotDocs", "docs", "schema", "metrics"],
   full: COMMAND_SPECS.map((spec) => spec.key),
-};
+} satisfies Record<string, readonly string[]>;
 
 // Contract anchors for older surface tests:
 // br", ["ready", "--json"] / bv", ["-robot-next"] / bv", ["-robot-triage"] / bv", ["-robot-graph"]
@@ -334,38 +343,38 @@ function detectBeadsRuntime(cwd: string): BeadsRuntimeCompatibility {
   };
 }
 
-function actionString(payload: Record<string, unknown>, key: string, max = 1000): string | null {
+function actionString(payload: JsonObject, key: string, max = 1000): string | null {
   const value = payload[key];
-  if (typeof value !== "string") return null;
+  if (!isStringValue(value)) return null;
   const trimmed = value.trim();
   return trimmed ? trimmed.slice(0, max) : null;
 }
 
-function actionBool(payload: Record<string, unknown>, key: string): boolean {
+function actionBool(payload: JsonObject, key: string): boolean {
   return payload[key] === true;
 }
 
-function actionId(payload: Record<string, unknown>, key = "id"): string | null {
+function actionId(payload: JsonObject, key = "id"): string | null {
   const value = actionString(payload, key, 128);
   return value && BEAD_ID_RE.test(value) ? value : null;
 }
 
-function actionTaskId(payload: Record<string, unknown>): string | null {
+function actionTaskId(payload: JsonObject): string | null {
   const value = actionString(payload, "task_id", 36);
   return value && UUID_RE.test(value) ? value : null;
 }
 
-function actionPriority(payload: Record<string, unknown>): string | null {
+function actionPriority(payload: JsonObject): string | null {
   const value = payload.priority;
-  if (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 4) return String(value);
-  if (typeof value !== "string") return null;
+  if (isNumberValue(value) && Number.isInteger(value) && value >= 0 && value <= 4) return String(value);
+  if (!isStringValue(value)) return null;
   const trimmed = value.trim().toUpperCase();
   if (/^P?[0-4]$/.test(trimmed)) return trimmed.replace(/^P/, "");
   return null;
 }
 
 function buildBeadsAction(
-  payload: Record<string, unknown>,
+  payload: JsonObject,
   actor: string,
 ): { action: string; command: string; args: string[] } | { error: string } {
   const action = actionString(payload, "action", 64);
@@ -493,16 +502,16 @@ async function validatePrincipalSession(session: PrincipalSessionRef): Promise<S
     () => companyOsServerFetch(url, { method: "GET", cache: "no-store", signal: AbortSignal.timeout(10_000) }),
     session.companyId,
   );
-  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  const body = await responseJsonObject(response);
   if (!response.ok) {
     return {
       ok: false,
       status: response.status === 401 || response.status === 403 ? response.status : 502,
-      error: typeof body.error === "string" ? body.error : "principal session rejected",
+      error: isStringValue(body.error) ? body.error : "principal session rejected",
     };
   }
-  const upstreamCompanyId = normalizeCompanyId(typeof body.company_id === "string" ? body.company_id : null);
-  if (upstreamCompanyId !== session.companyId || typeof body.principal !== "string") {
+  const upstreamCompanyId = normalizeCompanyId(isStringValue(body.company_id) ? body.company_id : null);
+  if (upstreamCompanyId !== session.companyId || !isStringValue(body.principal)) {
     return { ok: false, status: 502, error: "Company OS returned an invalid principal-session binding" };
   }
   return { ok: true, principal: body.principal };
@@ -532,10 +541,10 @@ async function persistMutationReceipt(
       session.companyId,
     );
     if (!response.ok) {
-      const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      const body = await responseJsonObject(response);
       return {
         ok: false,
-        error: typeof body.error === "string" ? body.error : `governance receipt rejected (${response.status})`,
+        error: isStringValue(body.error) ? body.error : `governance receipt rejected (${response.status})`,
       };
     }
     return { ok: true };
@@ -558,9 +567,10 @@ async function prepareOutbox(
       method: "POST", cache: "no-store", headers: { "content-type": "application/json" },
       body: JSON.stringify({ bead_id: beadId, task_id: taskId, run_id: runId, operation: action, idempotency_key: idempotencyKey }), signal: AbortSignal.timeout(10_000),
     }), session.companyId);
-    const body = (await response.json().catch(() => ({}))) as { operation?: { id?: unknown }; error?: unknown };
-    const operationId = typeof body.operation?.id === "string" ? body.operation.id : "";
-    return response.ok && UUID_RE.test(operationId) ? { ok: true, operationId } : { ok: false, error: typeof body.error === "string" ? body.error : `HTTP ${response.status}` };
+    const body = await responseJsonObject(response);
+    const operation = asRecord(body.operation);
+    const operationId = isStringValue(operation?.id) ? operation.id : "";
+    return response.ok && UUID_RE.test(operationId) ? { ok: true, operationId } : { ok: false, error: isStringValue(body.error) ? body.error : `HTTP ${response.status}` };
   } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
 }
 
@@ -584,12 +594,13 @@ async function beginOutbox(
       body: JSON.stringify({ execution_key: executionKey, executor_version: "v1" }),
       signal: AbortSignal.timeout(10_000),
     });
-    const body = (await response.json().catch(() => ({}))) as { created?: unknown; operation_status?: unknown; attempt?: { id?: unknown }; error?: unknown };
-    const attemptId = typeof body.attempt?.id === "string" ? body.attempt.id : "";
-    const operationStatus = typeof body.operation_status === "string" ? body.operation_status : "";
+    const body = await responseJsonObject(response);
+    const attempt = asRecord(body.attempt);
+    const attemptId = isStringValue(attempt?.id) ? attempt.id : "";
+    const operationStatus = isStringValue(body.operation_status) ? body.operation_status : "";
     return response.ok && UUID_RE.test(attemptId)
       ? { ok: true, created: body.created === true, attemptId, operationStatus }
-      : { ok: false, error: typeof body.error === "string" ? body.error : `HTTP ${response.status}` };
+      : { ok: false, error: isStringValue(body.error) ? body.error : `HTTP ${response.status}` };
   } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
 }
 
@@ -615,20 +626,25 @@ async function observeOutbox(session: { token: string; companyId: string }, oper
       },
       body: JSON.stringify(observation), signal: AbortSignal.timeout(10_000),
     });
-    const body = (await response.json().catch(() => ({}))) as { error?: unknown };
-    return response.ok ? { ok: true } : { ok: false, error: typeof body.error === "string" ? body.error : `HTTP ${response.status}` };
+    const body = await responseJsonObject(response);
+    return response.ok ? { ok: true } : { ok: false, error: isStringValue(body.error) ? body.error : `HTTP ${response.status}` };
   } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
 }
 
-function evidenceDigest(value: unknown): string {
+async function responseJsonObject(response: Response): Promise<JsonObject> {
+  const raw = await response.json().catch(() => ({}));
+  return isRecordValue(raw) ? raw : {};
+}
+
+function evidenceDigest<T>(value: T): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
 function commandSpecsForMode(mode: string, format: string): CommandSpec[] {
   if (format !== "json") {
-    return COMMAND_SPECS.filter((spec) => GRAPH_COMMAND_KEYS.includes(spec.key as (typeof GRAPH_COMMAND_KEYS)[number]));
+    return COMMAND_SPECS.filter((spec) => GRAPH_COMMAND_KEYS.some((key) => key === spec.key));
   }
-  const keys = new Set(MODE_COMMAND_KEYS[mode] ?? MODE_COMMAND_KEYS.fast);
+  const keys = new Set(readKnownValue(MODE_COMMAND_KEYS, mode) ?? MODE_COMMAND_KEYS.fast);
   return COMMAND_SPECS.filter((spec) => keys.has(spec.key));
 }
 
@@ -642,18 +658,18 @@ function reputationBaseUrl(): string {
   return (process.env.HSM_REPUTATION_API_URL ?? process.env.HSM_SENTINEL_REPUTATION_URL ?? "http://127.0.0.1:8091").replace(/\/+$/, "");
 }
 
-function scoreFromPayload(payload: unknown): number | null {
-  if (!payload || typeof payload !== "object") return null;
-  const obj = payload as Record<string, unknown>;
+function scoreFromPayload<T>(payload: T): number | null {
+  if (!isRecordValue(payload)) return null;
+  const obj = payload;
   for (const key of ["score", "reputation", "confidence", "trust_score"]) {
     const value = obj[key];
-    if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
+    if (isNumberValue(value) && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
   }
   for (const key of ["reputation", "trust"]) {
     const nested = obj[key];
-    if (nested && typeof nested === "object") {
-      const value = (nested as Record<string, unknown>).score;
-      if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
+    if (isRecordValue(nested)) {
+      const value = nested.score;
+      if (isNumberValue(value) && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
     }
   }
   return null;
@@ -667,58 +683,58 @@ function routeForReputation(score: number | null, verdict: string): ReputationSn
   return "ready";
 }
 
-function collectBeadCandidates(value: unknown, out = new Map<string, BeadCandidate>()): Map<string, BeadCandidate> {
+function collectBeadCandidates<T>(value: T, out = new Map<string, BeadCandidate>()): Map<string, BeadCandidate> {
   if (!value || out.size >= MAX_REPUTATION_CANDIDATES) return out;
   if (Array.isArray(value)) {
     for (const item of value) collectBeadCandidates(item, out);
     return out;
   }
-  if (typeof value !== "object") return out;
-  const obj = value as Record<string, unknown>;
-  const id = typeof obj.id === "string" ? obj.id : typeof obj.bead === "string" ? obj.bead : undefined;
+  if (!isRecordValue(value)) return out;
+  const obj = value;
+  const id = isStringValue(obj.id) ? obj.id : isStringValue(obj.bead) ? obj.bead : undefined;
   if (id && !out.has(id)) {
     out.set(id, {
       id,
-      title: typeof obj.title === "string" ? obj.title : typeof obj.summary === "string" ? obj.summary : undefined,
+      title: isStringValue(obj.title) ? obj.title : isStringValue(obj.summary) ? obj.summary : undefined,
     });
   }
   for (const nested of Object.values(obj)) collectBeadCandidates(nested, out);
   return out;
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+function asRecord<T>(value: T): JsonObject | null {
+  return isRecordValue(value) ? value : null;
 }
 
-function asArray(value: unknown): unknown[] {
+function asArray<T>(value: T): JsonValue[] {
   return Array.isArray(value) ? value : [];
 }
 
-function asNumber(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim()) {
+function asNumber<T>(value: T): number | null {
+  if (isNumberValue(value) && Number.isFinite(value)) return value;
+  if (isStringValue(value) && value.trim()) {
     const parsed = Number(value);
     if (Number.isFinite(parsed)) return parsed;
   }
   return null;
 }
 
-function stringArray(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.trim().length > 0) : [];
+function stringArray<T>(value: T): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => isStringValue(item) && item.trim().length > 0) : [];
 }
 
-function idArray(value: unknown): string[] {
+function idArray<T>(value: T): string[] {
   if (!Array.isArray(value)) return [];
   return value
     .map((item) => {
-      if (typeof item === "string" && item.trim()) return item.trim();
+      if (isStringValue(item) && item.trim()) return item.trim();
       const record = asRecord(item);
       return record ? firstString(record.ID, record.id, record.bead, record.bead_id, record.task_id, record.key, record.ref) : null;
     })
     .filter((item): item is string => Boolean(item));
 }
 
-function metricMap(...values: unknown[]): Record<string, number> {
+function metricMap<T>(...values: T[]) {
   const out: Record<string, number> = {};
   for (const value of values) {
     const record = asRecord(value);
@@ -760,16 +776,16 @@ function maxMetricValue(map: Record<string, number>): number | undefined {
   return values.length > 0 ? Math.max(...values) : undefined;
 }
 
-function metricComputed(status: Record<string, unknown> | null, key: string): boolean {
+function metricComputed(status: JsonObject | null, key: string): boolean {
   const entry = asRecord(status?.[key]);
   const state = firstString(entry?.state, entry?.State);
   return state === "computed" || state === "available";
 }
 
-function cycleMembers(value: unknown): Set<string> {
+function cycleMembers<T>(value: T): Set<string> {
   const members = new Set<string>();
-  const visit = (item: unknown) => {
-    if (typeof item === "string" && item.trim()) {
+  const visit = (item: T | JsonValue) => {
+    if (isStringValue(item) && item.trim()) {
       members.add(item.trim());
       return;
     }
@@ -787,26 +803,26 @@ function cycleMembers(value: unknown): Set<string> {
   return members;
 }
 
-function firstString(...values: unknown[]): string | null {
+function firstString<T>(...values: T[]): string | null {
   for (const value of values) {
-    if (typeof value === "string" && value.trim()) return value.trim();
-    if (typeof value === "number" && Number.isFinite(value)) return String(value);
+    if (isStringValue(value) && value.trim()) return value.trim();
+    if (isNumberValue(value) && Number.isFinite(value)) return String(value);
   }
   return null;
 }
 
-function scalarAttributes(record: Record<string, unknown>, keys: string[]): Record<string, string> {
+function scalarAttributes(record: JsonObject, keys: string[]) {
   const attrs: Record<string, string> = {};
   for (const key of keys) {
     const value = record[key];
-    if (typeof value === "string" && value.trim()) attrs[key] = value.trim();
-    if (typeof value === "number" && Number.isFinite(value)) attrs[key] = String(value);
-    if (typeof value === "boolean") attrs[key] = String(value);
+    if (isStringValue(value) && value.trim()) attrs[key] = value.trim();
+    if (isNumberValue(value) && Number.isFinite(value)) attrs[key] = String(value);
+    if (isBooleanValue(value)) attrs[key] = String(value);
   }
   return attrs;
 }
 
-function itemId(value: unknown): string | null {
+function itemId<T>(value: T): string | null {
   const record = asRecord(value);
   if (!record) return firstString(value);
   return firstString(record.id, record.bead, record.bead_id, record.task_id, record.key, record.ref);
@@ -846,12 +862,12 @@ function addArrayEdges(
   edges: GraphEdge[],
   from: string,
   relation: string,
-  values: unknown,
+  values: JsonValue,
 ) {
   for (const value of asArray(values)) addEdge(nodes, edges, from, relation, itemId(value));
 }
 
-function collectGraphValue(value: unknown, nodes: Map<string, GraphNode>, edges: GraphEdge[]) {
+function collectGraphValue<T>(value: T, nodes: Map<string, GraphNode>, edges: GraphEdge[]) {
   if (!value || nodes.size >= MAX_GRAPH_EXPORT_ITEMS || edges.length >= MAX_GRAPH_EXPORT_ITEMS) return;
   if (Array.isArray(value)) {
     for (const item of value) collectGraphValue(item, nodes, edges);
@@ -1132,7 +1148,7 @@ function statusColor(status: string | undefined): string {
   return "#34d399";
 }
 
-function renderStandaloneGraphHtml(
+function _renderStandaloneGraphHtml(
   projection: GraphProjection,
   stats: ReturnType<typeof buildGraphStats>,
   preset: string,
@@ -1171,7 +1187,7 @@ function renderStandaloneGraphHtml(
   );
 
   const edgeMarkup = edges
-    .map((edge, index) => {
+    .map((edge) => {
       const from = positions.get(edge.from);
       const to = positions.get(edge.to);
       if (!from || !to) return "";
@@ -1186,7 +1202,7 @@ function renderStandaloneGraphHtml(
     .map((node) => {
       const position = positions.get(node.id);
       if (!position) return "";
-      const status = typeof node.attributes.status === "string" ? node.attributes.status : "open";
+      const status = isStringValue(node.attributes.status) ? node.attributes.status : "open";
       const radius = Math.max(compactGraph ? 28 : 16, Math.min(compactGraph ? 40 : 30, (compactGraph ? 30 : 18) + Number(node.attributes.pagerank ?? 0) * 90));
       const color = statusColor(status);
       return `<g class="graph-node" transform="translate(${position.x.toFixed(1)} ${position.y.toFixed(1)})">
@@ -1703,10 +1719,10 @@ async function queryReputation(candidate: BeadCandidate): Promise<ReputationSnap
     const url = new URL(`${reputationBaseUrl()}/reputation`);
     url.searchParams.set("query", query);
     const res = await fetch(url, { cache: "no-store", signal: ctrl.signal });
-    const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const payload = await responseJsonObject(res);
     const score = scoreFromPayload(payload);
-    const verdict = typeof payload.verdict === "string" ? payload.verdict : res.ok ? "unknown" : `http_${res.status}`;
-    const reasons = Array.isArray(payload.reasons) ? payload.reasons.filter((r): r is string => typeof r === "string") : [];
+    const verdict = isStringValue(payload.verdict) ? payload.verdict : res.ok ? "unknown" : `http_${res.status}`;
+    const reasons = Array.isArray(payload.reasons) ? payload.reasons.filter((r): r is string => isStringValue(r)) : [];
     return {
       query,
       available: res.ok,
@@ -1743,13 +1759,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "request body too large" }, { status: 413, headers: { "Cache-Control": "no-store" } });
   }
 
-  let payload: Record<string, unknown>;
+  let payload: JsonObject;
   try {
     const text = await request.text();
     if (text.length > MAX_ACTION_BODY_BYTES) throw new Error("request body too large");
     const parsed = JSON.parse(text || "{}");
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("body must be a JSON object");
-    payload = parsed as Record<string, unknown>;
+    if (!isRecordValue(parsed)) throw new Error("body must be a JSON object");
+    payload = parsed;
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "invalid JSON body" },
@@ -1785,7 +1801,7 @@ export async function POST(request: Request) {
     if (!gates.ok) {
       closeGate = { failed: true, message: "close refused: gate ledger unreadable", failing: [], digest };
     } else {
-      const failing = failingGateNames((gates.data as { results?: unknown } | undefined)?.results);
+      const failing = failingGateNames(asRecord(gates.data)?.results);
       closeGate = {
         failed: failing.length > 0,
         message: failing.length > 0 ? `close blocked by failing gates: ${failing.join(", ")}` : "gates passed",
@@ -1879,13 +1895,14 @@ export async function POST(request: Request) {
   const result = runBeadsAction(repoRootFromCwd(), spec);
   if (outboxOperationId) {
     const classification = result.ok ? "applied" : result.status == null ? "ambiguous" : "command_failed";
-    const observed = await observeOutbox(resolved, outboxOperationId, {
+    const observation: OutboxObservation = {
       classification,
       external_status: result.ok ? (outboxAction === "claim" ? "in_progress" : "closed") : "unknown",
       exit_code: result.status ?? null,
       result_digest: evidenceDigest({ ok: result.ok, status: result.status ?? null, error_present: Boolean(result.error) }),
-      ...(outboxAction === "close" && closeGate ? { gate_evidence_digest: closeGate.digest } : {}),
-    });
+    };
+    if (outboxAction === "close" && closeGate) observation.gate_evidence_digest = closeGate.digest;
+    const observed = await observeOutbox(resolved, outboxOperationId, observation);
     if (!observed.ok) {
       return NextResponse.json(
         { error: `Beads command outcome requires reconciliation (${observed.error})`, operation_id: outboxOperationId, result },

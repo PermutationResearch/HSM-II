@@ -7936,17 +7936,7 @@ export const ATTENTION_OCR_OUTPUT = {
   ],
 } satisfies ParsedOcrOutput
 
-const BLOCK_STYLES: Record<
-  OcrBlockType,
-  {
-    label: string
-    icon: React.ComponentProps<typeof HugeiconsIcon>["icon"]
-    overlay: string
-    mutedOverlay: string
-    ring: string
-    badge: string
-  }
-> = {
+const BLOCK_STYLES = {
   heading: {
     label: "Heading",
     icon: Heading01Icon,
@@ -8015,7 +8005,17 @@ const BLOCK_STYLES: Record<
     ring: "border-zinc-500/60 bg-zinc-500/5 text-zinc-700",
     badge: "bg-zinc-50 text-zinc-600 dark:bg-zinc-300/10 dark:text-zinc-300",
   },
-}
+} satisfies Record<
+  OcrBlockType,
+  {
+    label: string
+    icon: React.ComponentProps<typeof HugeiconsIcon>["icon"]
+    overlay: string
+    mutedOverlay: string
+    ring: string
+    badge: string
+  }
+>
 
 function getBlockType(block: ParsedOcrBlock): OcrBlockType | undefined {
   if (block.type === "heading" || block.type === "section_heading") {

@@ -1,0 +1,338 @@
+{
+  "$note": "Which files each building on the map is made of. Every file matched by architecture.config.json's `sources` must be claimed exactly once. `$`-keys are notes. Scope: the Company OS spine \u2014 the crates, the monolith's company_os module, the sidecar services, the console, and the schema. The rest of the repo (research code, experiments, the paper) is deliberately outside `sources`.",
+  "console-ui": {
+    "owns": [
+      "web/company-console/app/components/**",
+      "web/company-console/app/workspace/**",
+      "web/company-console/app/context/**",
+      "web/company-console/app/classic/**",
+      "web/company-console/app/eval-setup/**",
+      "web/company-console/ui/src/**",
+      "web/company-console/app/*.ts",
+      "web/company-console/app/*.tsx",
+      "web/company-console/app/operator-login/**"
+    ]
+  },
+  "console-server": {
+    "owns": [
+      "web/company-console/app/lib/**",
+      "web/company-console/app/api/**",
+      "web/company-console/app/api-adapter/**"
+    ]
+  },
+  "arch-map": {
+    "owns": [
+      "web/company-console/architecture/**",
+      "web/company-console/app/workspace/~architecture/**"
+    ]
+  },
+  "attune": {
+    "owns": [
+      "services/company-os-attune/**"
+    ]
+  },
+  "http-surface": {
+    "owns": [
+      "src/company_os/http_*.rs",
+      "src/company_os/http_api/**",
+      "src/company_os/http_tasks/**",
+      "src/company_os/http_worker/**",
+      "src/company_os/control_plane.rs",
+      "src/company_os/control_plane/**",
+      "src/company_os/gateway.rs",
+      "src/company_os/native_api.rs",
+      "src/company_os/models_api.rs",
+      "src/company_os/web_run_*.rs",
+      "src/company_os/dialogue_api.rs",
+      "src/company_os/webauthn_api.rs",
+      "src/company_os/mod.rs",
+      "src/api/**"
+    ]
+  },
+  "api-layer": {
+    "owns": [
+      "crates/company-os-api/**",
+      "crates/hsm-api-contract/**"
+    ]
+  },
+  "integrations": {
+    "owns": [
+      "services/company-os-gateway-transports/**",
+      "services/company-os-mcp-server/**",
+      "src/company_os/connectors.rs",
+      "src/company_os/openapi_connector.rs",
+      "src/company_os/mcp_*.rs",
+      "src/company_os/external_adapter.rs",
+      "src/company_os/external_adapter/**",
+      "src/company_os/adapter_protocol.rs",
+      "src/company_os/model_gateway.rs",
+      "src/company_os/provider_recovery.rs",
+      "src/company_os/paperclip_*.rs",
+      "src/company_os/paperclip_parity/**",
+      "src/company_os/native_runtime_adapter.rs",
+      "src/company_os/python_ffi.rs",
+      "src/company_os/colgrep_bridge.rs",
+      "src/company_os/searxng.rs",
+      "src/company_os/executor_bridge.rs",
+      "src/company_os/trigger_delivery.rs",
+      "src/company_os/customer_intake.rs",
+      "src/company_os/flat_intake.rs",
+      "src/company_os/business_data.rs",
+      "src/company_os/document_parse.rs",
+      "src/company_os/pdf_text.rs",
+      "src/company_os/markdown_toc.rs",
+      "src/company_os/onboarding_contracts.rs"
+    ]
+  },
+  "identity": {
+    "owns": [
+      "src/company_os/identity.rs",
+      "src/company_os/tenant.rs",
+      "src/company_os/webauthn.rs",
+      "src/company_os/daemon_auth.rs",
+      "src/company_os/credential_service.rs",
+      "src/company_os/signing_broker.rs",
+      "src/company_os/event_signatures.rs",
+      "src/company_os/event_provenance.rs",
+      "src/company_os/capability_integrity.rs",
+      "src/company_os/spend_identity.rs",
+      "crates/company-os-core/src/identity.rs",
+      "crates/company-os-core/src/tenant.rs",
+      "crates/company-os-core/src/acp_session.rs"
+    ]
+  },
+  "admission": {
+    "owns": [
+      "src/company_os/admission_control.rs",
+      "src/company_os/task_admission.rs",
+      "src/company_os/memory_admission.rs",
+      "src/company_os/worker_kill_switch.rs",
+      "src/company_os/worker_lane.rs",
+      "src/company_os/promotion_gates.rs",
+      "src/company_os/region_promotion_gate.rs",
+      "src/company_os/production_readiness.rs",
+      "crates/company-os-core/src/task_admission.rs",
+      "crates/company-os-core/src/task_admission/**"
+    ]
+  },
+  "policy": {
+    "owns": [
+      "src/company_os/runtime_policy*.rs",
+      "src/company_os/context_policy.rs",
+      "src/company_os/config_contract.rs",
+      "src/company_os/env_flags.rs",
+      "src/company_os/model_governance.rs",
+      "src/company_os/quality_ratchet.rs",
+      "src/company_os/separate_verifier.rs",
+      "src/company_os/governed_analytics.rs",
+      "src/company_os/governed_intelligence.rs",
+      "src/company_os/schema_catalog.rs",
+      "crates/company-os-core/src/**"
+    ]
+  },
+  "review": {
+    "owns": [
+      "src/company_os/review_*.rs",
+      "src/company_os/review_*/**",
+      "src/company_os/governed_diff_review.rs",
+      "src/company_os/validation_broker.rs",
+      "src/company_os/hitl_scheduler.rs",
+      "src/company_os/reading_*.rs",
+      "src/company_os/reading_*/**",
+      "src/company_os/claim_preparation.rs",
+      "src/company_os/claim_preparation/**"
+    ]
+  },
+  "run-lifecycle": {
+    "owns": [
+      "src/company_os/execution_controller.rs",
+      "src/company_os/execution_log.rs",
+      "src/company_os/work_package*.rs",
+      "src/company_os/work_packages.rs",
+      "src/company_os/worker_supervisor.rs",
+      "src/company_os/run_*.rs",
+      "src/company_os/run_fork/**",
+      "src/company_os/agent_runs.rs",
+      "src/company_os/agent_runs/**",
+      "src/company_os/step_*.rs",
+      "src/company_os/step_events/**",
+      "src/company_os/task_terminal_settlement.rs",
+      "src/company_os/task_terminal_settlement/**",
+      "src/company_os/wait_poller.rs",
+      "src/company_os/wait_poller/**",
+      "src/company_os/work_wake.rs",
+      "src/company_os/operator_turn_routing.rs"
+    ]
+  },
+  "planning": {
+    "owns": [
+      "src/company_os/workflow_*.rs",
+      "src/company_os/workflow_*/**",
+      "src/company_os/dynamic_workflow.rs",
+      "src/company_os/research_workflow.rs",
+      "src/company_os/research_workflow/**",
+      "src/company_os/goal_graph.rs",
+      "src/company_os/replanner.rs"
+    ]
+  },
+  "runtime-substrate": {
+    "owns": [
+      "src/company_os/daemon_scheduler.rs",
+      "src/company_os/runtime_daemons.rs",
+      "src/company_os/runtime_composition.rs",
+      "src/company_os/runtime_console.rs",
+      "src/company_os/runtime_mesh.rs",
+      "src/company_os/region_runtime.rs",
+      "src/company_os/asupersync_region.rs",
+      "src/company_os/structured_runtime.rs",
+      "src/company_os/typed_combinator_controller.rs"
+    ]
+  },
+  "coding-worker": {
+    "owns": [
+      "src/company_os/coding_*.rs",
+      "src/company_os/code_mode_*.rs",
+      "src/company_os/rlm_*.rs",
+      "src/company_os/vendor_cli_lane.rs",
+      "src/company_os/attended_session.rs",
+      "src/company_os/agent_channel.rs",
+      "src/company_os/agent_runtime.rs",
+      "src/company_os/agent_transport_adapter.rs",
+      "src/company_os/agent_hooks.rs",
+      "src/company_os/tool_cycle_*.rs",
+      "src/company_os/tool_catalog.rs"
+    ]
+  },
+  "vcs-broker": {
+    "owns": [
+      "src/company_os/vcs_*.rs",
+      "src/company_os/vcs_broker/**",
+      "src/company_os/workspace_catalog.rs",
+      "src/company_os/workspace_files.rs",
+      "src/company_os/cow_workspace.rs",
+      "src/company_os/agent_file_leases.rs",
+      "src/company_os/blob_artifacts.rs",
+      "src/company_os/patch_registry.rs",
+      "src/company_os/snapshot_service.rs",
+      "src/company_os/bundle.rs"
+    ]
+  },
+  "executor": {
+    "owns": [
+      "services/executor/**"
+    ]
+  },
+  "sidecars": {
+    "owns": [
+      "services/vendor-cli-shim/**",
+      "services/claude-harness/**",
+      "services/agent-chat-harness/**"
+    ]
+  },
+  "agent-core": {
+    "owns": [
+      "crates/hsm-agent-core/**",
+      "crates/hsm-agent-runtime/**",
+      "crates/hsm-agent-adapters/**",
+      "crates/hsm-agent-bindings/**",
+      "crates/hsm-agent-cli/**",
+      "crates/hsm-agent-context/**",
+      "crates/hsm-core/**",
+      "crates/hsm-session-mux/**"
+    ]
+  },
+  "agent-tools": {
+    "owns": [
+      "crates/hsm-agent-tools/**",
+      "crates/hsm-agent-tools-macros/**"
+    ]
+  },
+  "agent-transport": {
+    "owns": [
+      "crates/hsm-agent-transport/**",
+      "crates/hsm-asupersync-runtime-adapter/**"
+    ]
+  },
+  "extensions": {
+    "owns": [
+      "crates/hsm-extension-sdk/**",
+      "crates/hsm-extension-wasi-runtime/**",
+      "src/company_os/extension_*.rs"
+    ]
+  },
+  "hashline": {
+    "owns": [
+      "crates/hsm-hashline/**",
+      "src/company_os/workspace_hashline.rs"
+    ]
+  },
+  "memory": {
+    "owns": [
+      "src/company_os/memory_*.rs",
+      "src/company_os/memory_communities/**",
+      "src/company_os/company_memory*.rs",
+      "src/company_os/company_memory_hybrid/**",
+      "src/company_os/context_map_*.rs",
+      "src/company_os/context_map_promotion/**",
+      "src/company_os/context_repo.rs",
+      "src/company_os/adaptive_retrieval.rs",
+      "src/company_os/compaction_guidelines.rs",
+      "src/company_os/grounded_answer.rs",
+      "src/company_os/company_search.rs",
+      "src/company_os/company_search/**",
+      "src/company_os/db_intelligence.rs",
+      "src/company_os/dialogue_store.rs",
+      "src/company_os/dialogue_migration.rs"
+    ]
+  },
+  "flywheel": {
+    "owns": [
+      "src/company_os/flywheel_*.rs",
+      "src/company_os/flywheel_*/**",
+      "src/company_os/self_improvement.rs",
+      "src/company_os/self_improvement/**",
+      "src/company_os/trace*.rs",
+      "src/company_os/trace_skill_promotion/**",
+      "src/company_os/observed_si_cycle.rs",
+      "src/company_os/weakness_selection.rs",
+      "src/company_os/eval_*.rs",
+      "src/company_os/scenario_lab.rs",
+      "src/company_os/scenario_lab/**",
+      "src/company_os/gepa_service.rs",
+      "src/company_os/canonical_promotion.rs",
+      "src/company_os/promotion_registry.rs",
+      "src/company_os/store_promotion.rs",
+      "src/company_os/dsh_adaptation_catalog.rs",
+      "src/company_os/prompt_receipts.rs",
+      "src/company_os/company_skills.rs"
+    ]
+  },
+  "beads": {
+    "owns": [
+      "src/company_os/bead_*.rs",
+      "src/company_os/bead_outbox/**",
+      "src/company_os/board.rs"
+    ]
+  },
+  "company-roster": {
+    "owns": [
+      "src/company_os/agents.rs",
+      "src/company_os/agent_definitions.rs",
+      "src/company_os/company_capacity.rs",
+      "src/company_os/company_ralph.rs",
+      "src/company_os/reputation*.rs",
+      "src/company_os/spend.rs",
+      "src/company_os/cxo_insights.rs",
+      "src/company_os/intelligence_*.rs",
+      "src/company_os/dead_star.rs",
+      "src/company_os/sentinel.rs"
+    ]
+  },
+  "durable-state": {
+    "owns": [
+      "migrations/**",
+      "src/company_os/ledger_checkpoints.rs",
+      "src/company_os/retention_collector.rs"
+    ]
+  }
+}

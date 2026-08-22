@@ -21,7 +21,7 @@ function pythonBin(): string {
 const MAX_INTEL_CONTEXT_OUTPUT_CHARS = 24_000;
 const MAX_INTEL_CONTEXT_STDERR_CHARS = 4_000;
 
-function appendCapped(current: string, chunk: unknown, maxChars: number): string {
+function appendCapped(current: string, chunk: string | Uint8Array, maxChars: number): string {
   if (current.length >= maxChars) return current;
   return (current + String(chunk)).slice(0, maxChars);
 }

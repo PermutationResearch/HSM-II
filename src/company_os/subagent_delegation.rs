@@ -182,7 +182,10 @@ pub fn subagent_spawn_key(
 
 pub fn valid_subagent_spawn_key(key: &str) -> bool {
     key.strip_prefix("sha256:").is_some_and(|hex| {
-        hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     })
 }
 
@@ -1288,14 +1291,14 @@ mod tests {
             .expect_err("bind before claim must refuse");
         assert!(error.contains("claimed before run binding"), "{error}");
 
-        let claim =
+        let claim = claim_subagent_dispatch(&pool, company_id, prepared.spawn_id, generation, "rt")
+            .await
+            .expect("claim");
+        assert!(claim.claimed);
+        let replay =
             claim_subagent_dispatch(&pool, company_id, prepared.spawn_id, generation, "rt")
                 .await
-                .expect("claim");
-        assert!(claim.claimed);
-        let replay = claim_subagent_dispatch(&pool, company_id, prepared.spawn_id, generation, "rt")
-            .await
-            .expect("claim replay");
+                .expect("claim replay");
         assert!(!replay.claimed);
         let error =
             claim_subagent_dispatch(&pool, company_id, prepared.spawn_id, Uuid::new_v4(), "rt")
@@ -1325,10 +1328,15 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("wrong generation run");
-        let error =
-            bind_subagent_run(&pool, company_id, prepared.spawn_id, wrong_generation_run, "rt")
-                .await
-                .expect_err("wrong generation must refuse");
+        let error = bind_subagent_run(
+            &pool,
+            company_id,
+            prepared.spawn_id,
+            wrong_generation_run,
+            "rt",
+        )
+        .await
+        .expect_err("wrong generation must refuse");
         assert!(error.contains("dispatch generation"), "{error}");
 
         let bound = bind_subagent_run(&pool, company_id, prepared.spawn_id, unclaimed_child, "rt")
@@ -1481,9 +1489,10 @@ mod tests {
         bind_subagent_run(&pool, company_id, prepared.spawn_id, child_run, "rt")
             .await
             .expect("bind");
-        let resumed = claim_subagent_execution_for_worker(&pool, company_id, prepared.spawn_id, "rt")
-            .await
-            .expect("bound claim");
+        let resumed =
+            claim_subagent_execution_for_worker(&pool, company_id, prepared.spawn_id, "rt")
+                .await
+                .expect("bound claim");
         assert_eq!(resumed.run_id, child_run);
         assert_eq!(resumed.dispatch_generation, first.dispatch_generation);
 
@@ -1503,9 +1512,15 @@ mod tests {
         claim_subagent_execution_for_worker(&pool, company_id, second.spawn_id, "rt")
             .await
             .expect("claim second");
-        fail_subagent_dispatch(&pool, company_id, second.spawn_id, "worker_never_started", "rt")
-            .await
-            .expect("fail second");
+        fail_subagent_dispatch(
+            &pool,
+            company_id,
+            second.spawn_id,
+            "worker_never_started",
+            "rt",
+        )
+        .await
+        .expect("fail second");
         let error = claim_subagent_execution_for_worker(&pool, company_id, second.spawn_id, "rt")
             .await
             .expect_err("failed spawn cannot re-dispatch");
@@ -1540,8 +1555,7 @@ mod tests {
         claim_subagent_dispatch(&pool, company_id, first.spawn_id, generation, "rt")
             .await
             .expect("claim first");
-        let child_run =
-            child_worker_run(&pool, company_id, first.child_task_id, generation).await;
+        let child_run = child_worker_run(&pool, company_id, first.child_task_id, generation).await;
         bind_subagent_run(&pool, company_id, first.spawn_id, child_run, "rt")
             .await
             .expect("bind first");
@@ -1644,8 +1658,8 @@ mod tests {
         assert!(refill.newly_prepared);
 
         // The failed spawn cannot bind afterwards.
-        let stray = child_worker_run(&pool, company_id, third.child_task_id, third_generation)
-            .await;
+        let stray =
+            child_worker_run(&pool, company_id, third.child_task_id, third_generation).await;
         let error = bind_subagent_run(&pool, company_id, third.spawn_id, stray, "rt")
             .await
             .expect_err("failed spawn cannot bind");

@@ -2,12 +2,16 @@ import fs from "fs";
 import path from "path";
 import { NextRequest, NextResponse } from "next/server";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonValue } from "@/app/lib/json-value";
 
 export const runtime = "nodejs";
 
 type GitHubTreeResponse = {
-  tree?: Array<{ path?: string; type?: string }>;
+  tree: Array<{ path?: string; type?: string }>;
 };
+
+type RepoParts = { owner: string; repoName: string };
 
 const GITHUB_API_BASE = "https://api.github.com";
 const RAW_GITHUB_BASE = "https://raw.githubusercontent.com";
@@ -35,7 +39,7 @@ function validateRepo(repo: string): boolean {
   return /^(?:[a-z0-9][a-z0-9_.-]*\/)+[a-z0-9][a-z0-9_.-]*$/i.test(t);
 }
 
-function splitRepo(repo: string): { owner: string; repoName: string } {
+function splitRepo(repo: string): RepoParts {
   const parts = repo.trim().split("/").filter(Boolean);
   if (parts.length < 2) {
     throw new Error("Repo must be owner/name");
@@ -62,7 +66,7 @@ function safeJoin(root: string, ...parts: string[]): string {
   return resolved;
 }
 
-async function fetchGitHubJson<T>(url: string): Promise<T> {
+async function fetchGitHubTree(url: string): Promise<GitHubTreeResponse> {
   const response = await fetch(url, {
     headers: {
       accept: "application/vnd.github+json",
@@ -72,7 +76,14 @@ async function fetchGitHubJson<T>(url: string): Promise<T> {
   if (!response.ok) {
     throw new Error(`GitHub API ${response.status}: ${url}`);
   }
-  return response.json() as Promise<T>;
+  const payload: JsonValue = await response.json().catch(() => null);
+  if (!isRecordValue(payload) || !Array.isArray(payload.tree)) return { tree: [] };
+  return {
+    tree: payload.tree.filter(isRecordValue).map((entry) => ({
+      path: isStringValue(entry.path) ? entry.path : undefined,
+      type: isStringValue(entry.type) ? entry.type : undefined,
+    })),
+  };
 }
 
 async function fetchOptionalRaw(url: string): Promise<Buffer | null> {
@@ -115,13 +126,13 @@ async function materializeGitHubPack(input: {
   const subpath = normalizeSubpath(input.expectedSubpath, input.slug);
   const { ref, companyBytes } = await resolveGitHubRef(owner, repoName, subpath);
 
-  const tree = await fetchGitHubJson<GitHubTreeResponse>(
+  const tree = await fetchGitHubTree(
     `${GITHUB_API_BASE}/repos/${owner}/${repoName}/git/trees/${encodeURIComponent(ref)}?recursive=1`
   );
   const prefix = `${subpath}/`;
   const blobPaths = (tree.tree ?? [])
-    .filter((entry) => entry.type === "blob" && typeof entry.path === "string")
-    .map((entry) => entry.path as string)
+    .filter((entry) => entry.type === "blob" && isStringValue(entry.path))
+    .map((entry) => entry.path ?? "")
     .filter((entry) => entry === `${subpath}/COMPANY.md` || entry.startsWith(prefix))
     .sort((a, b) => a.localeCompare(b));
 
@@ -169,13 +180,10 @@ async function materializeGitHubPack(input: {
 export async function POST(req: NextRequest) {
   if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
   try {
-    const body = (await req.json()) as {
-      repo?: string;
-      slug?: string;
-      expected_subpath?: string;
-    };
-    const repo = typeof body.repo === "string" ? body.repo : "";
-    const slug = typeof body.slug === "string" ? body.slug : "";
+    const payload: JsonValue = await req.json().catch(() => null);
+    const body = isRecordValue(payload) ? payload : {};
+    const repo = isStringValue(body.repo) ? body.repo : "";
+    const slug = isStringValue(body.slug) ? body.slug : "";
     if (!validateRepo(repo)) {
       return NextResponse.json({ error: "Invalid repo format." }, { status: 400 });
     }
@@ -196,7 +204,7 @@ export async function POST(req: NextRequest) {
     if (!root) {
       return NextResponse.json({
         skipped: true,
-        hsmii_home: null as string | null,
+        hsmii_home: null,
         warning:
           "Pack install skipped: HSM_COMPANY_PACK_INSTALL_ROOT is not set on this Next.js server. Set it to an absolute directory where pack files should be materialized for hsm_console to import (agents/skills).",
       });
@@ -214,7 +222,7 @@ export async function POST(req: NextRequest) {
       rootResolved: resolvedRoot,
       repo,
       slug,
-      expectedSubpath: typeof body.expected_subpath === "string" ? body.expected_subpath : undefined,
+      expectedSubpath: isStringValue(body.expected_subpath) ? body.expected_subpath : undefined,
     });
 
     return NextResponse.json({

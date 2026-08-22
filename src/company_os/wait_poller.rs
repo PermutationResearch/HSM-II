@@ -34,7 +34,9 @@ use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::run_execution_events::{append_tx, AppendRunEventBody};
+use super::run_execution_events::{
+    append_guarded_tx, append_workflow_tx, AppendRunEventBody, WorkflowEventIdentity,
+};
 
 /// `event_type` for every sensor lifecycle row.
 const SENSOR_EVENT_TYPE: &str = "sensor";
@@ -43,6 +45,14 @@ pub const PHASE_PARKED: &str = "sensor_parked";
 pub const PHASE_RESUMED: &str = "sensor_resumed";
 pub const PHASE_EXPIRED: &str = "sensor_deadline_expired";
 pub const PHASE_ABANDONED: &str = "sensor_abandoned";
+
+// This lookup deliberately stays SELECT-only. The governed SECURITY DEFINER
+// transition function below takes the frame row lock and checks the expected
+// status atomically; locking here would require an unnecessary table-wide
+// UPDATE grant for the runtime role.
+const EXPIRED_WAIT_FRAME_LOOKUP_SQL: &str = r#"SELECT id,status FROM company_workflow_frames
+   WHERE company_id=$1 AND workflow_run_id=$2 AND wait_condition_id=$3
+     AND status IN ('running','waiting')"#;
 
 #[derive(Debug)]
 pub enum ParkError {
@@ -91,25 +101,48 @@ async fn append_sensor_event_tx(
     error_code: Option<&str>,
     payload: Value,
 ) -> Result<(), sqlx::Error> {
-    append_tx(
-        tx,
-        run_id,
-        company_id,
-        task_id,
-        &AppendRunEventBody {
-            event_type: SENSOR_EVENT_TYPE.to_string(),
-            phase: Some(phase.to_string()),
-            lane: None,
-            backend: None,
-            model: None,
-            tool_name: None,
-            duration_ms: None,
-            error_code: error_code.map(str::to_string),
-            fallback_reason: None,
-            payload: Some(payload),
-        },
+    let body = AppendRunEventBody {
+        event_type: SENSOR_EVENT_TYPE.to_string(),
+        phase: Some(phase.to_string()),
+        lane: None,
+        backend: None,
+        model: None,
+        tool_name: None,
+        duration_ms: None,
+        error_code: error_code.map(str::to_string),
+        fallback_reason: None,
+        payload: Some(payload),
+    };
+    let workflow = sqlx::query_as::<_, (Uuid, Uuid, String, i32)>(
+        r#"SELECT id,workflow_definition_version_id,node_id,attempt
+           FROM company_workflow_frames
+           WHERE company_id=$1 AND workflow_run_id=$2
+             AND status IN ('queued','running','waiting','settlement_pending')
+           ORDER BY node_order DESC,attempt DESC
+           LIMIT 1"#,
     )
+    .bind(company_id)
+    .bind(run_id)
+    .fetch_optional(&mut **tx)
     .await?;
+    if let Some((frame_id, definition_version_id, node_id, attempt)) = workflow {
+        append_workflow_tx(
+            tx,
+            run_id,
+            company_id,
+            task_id,
+            &body,
+            &WorkflowEventIdentity {
+                frame_id,
+                definition_version_id,
+                node_id,
+                attempt,
+            },
+        )
+        .await?;
+    } else {
+        append_guarded_tx(tx, run_id, company_id, task_id, &body).await?;
+    }
     Ok(())
 }
 
@@ -127,6 +160,35 @@ pub async fn park_run_tx(
     schedule: WaitSchedule,
     deadline: DateTime<Utc>,
 ) -> Result<WaitCondition, ParkError> {
+    let (_, condition) = park_run_with_id_tx(
+        tx,
+        company_id,
+        run_id,
+        Uuid::new_v4(),
+        task_id,
+        predicate,
+        args,
+        schedule,
+        deadline,
+    )
+    .await?;
+    Ok(condition)
+}
+
+/// Identified form used when a governed caller must bind the durable wait row
+/// into another checkpoint before the park event snapshots its generation.
+/// No event may be appended after this function returns and before commit.
+pub(crate) async fn park_run_with_id_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    condition_id: Uuid,
+    task_id: Option<Uuid>,
+    predicate: WaitPredicateKind,
+    args: Value,
+    schedule: WaitSchedule,
+    deadline: DateTime<Utc>,
+) -> Result<(Uuid, WaitCondition), ParkError> {
     let moved = sqlx::query(
         r#"UPDATE agent_runs SET status=$3
            WHERE company_id=$1 AND id=$2 AND status='running'"#,
@@ -171,10 +233,11 @@ pub async fn park_run_tx(
 
     sqlx::query(
         r#"INSERT INTO run_wait_conditions
-             (company_id, run_id, run_generation, predicate, args, schedule,
+             (id, company_id, run_id, run_generation, predicate, args, schedule,
               next_evaluation_at, deadline_at)
-           VALUES ($1,$2,$3,$4,$5,$6,now(),$7)"#,
+           VALUES ($1,$2,$3,$4,$5,$6,$7,now(),$8)"#,
     )
+    .bind(condition_id)
     .bind(company_id)
     .bind(run_id)
     .bind(generation)
@@ -201,7 +264,7 @@ pub async fn park_run_tx(
         );
     }
 
-    Ok(condition)
+    Ok((condition_id, condition))
 }
 
 /// Park a run on behalf of the agent that owns it.
@@ -376,14 +439,6 @@ pub async fn apply_verdict_tx(
             .await?;
         }
         WaitDecision::ExpireDeadline { error_code } => {
-            delete_condition_tx(tx, due.id).await?;
-            sqlx::query(
-                "UPDATE agent_runs SET status='error', finished_at=now() WHERE company_id=$1 AND id=$2",
-            )
-            .bind(due.company_id)
-            .bind(due.run_id)
-            .execute(&mut **tx)
-            .await?;
             append_sensor_event_tx(
                 tx,
                 due.company_id,
@@ -393,6 +448,15 @@ pub async fn apply_verdict_tx(
                 Some(error_code),
                 json!({"predicate": due.condition.predicate.as_str()}),
             )
+            .await?;
+            fail_workflow_frame_for_expired_wait_tx(tx, due, error_code).await?;
+            delete_condition_tx(tx, due.id).await?;
+            sqlx::query(
+                "UPDATE agent_runs SET status='error', finished_at=now() WHERE company_id=$1 AND id=$2",
+            )
+            .bind(due.company_id)
+            .bind(due.run_id)
+            .execute(&mut **tx)
             .await?;
         }
         WaitDecision::Abandon { error_code } => {
@@ -413,6 +477,46 @@ pub async fn apply_verdict_tx(
     }
 
     Ok(decision)
+}
+
+async fn fail_workflow_frame_for_expired_wait_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    due: &DueCondition,
+    error_code: &str,
+) -> Result<(), sqlx::Error> {
+    let frame: Option<(Uuid, String)> = sqlx::query_as(EXPIRED_WAIT_FRAME_LOOKUP_SQL)
+        .bind(due.company_id)
+        .bind(due.run_id)
+        .bind(due.id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    let Some((frame_id, status)) = frame else {
+        return Ok(());
+    };
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(due.company_id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query_scalar::<_, sqlx::types::Json<Value>>(
+        r#"SELECT company_workflow_frame_transition(
+               $1,$2,$3,'failed',$4,NULL,NULL,NULL,NULL,$5,NULL,$6
+           )"#,
+    )
+    .bind(due.company_id)
+    .bind(frame_id)
+    .bind(&status)
+    .bind(sqlx::types::Json(json!({
+        "reason": "wait_deadline_expired",
+        "error_code": error_code,
+    })))
+    .bind(due.id)
+    .bind(sqlx::types::Json(json!({
+        "wait_condition_id": due.id,
+        "terminal_reconciliation": "sensor_deadline",
+    })))
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Evaluate one condition against the ledger.
@@ -688,10 +792,7 @@ pub fn start_wait_poller(pool: sqlx::PgPool) -> Option<tokio::task::JoinHandle<(
                             true
                         }
                         Err(error) => {
-                            super::worker_supervisor::tick_failed(
-                                NAME,
-                                "wait_poller_tick_failed",
-                            );
+                            super::worker_supervisor::tick_failed(NAME, "wait_poller_tick_failed");
                             tracing::warn!(target: "hsm_wait_poller", "sensor poller tick failed: {error}");
                             false
                         }
@@ -751,6 +852,7 @@ async fn post_park_run(
     axum::extract::State(st): axum::extract::State<crate::console::ConsoleState>,
     axum::extract::Path((company_id, run_id)): axum::extract::Path<(Uuid, Uuid)>,
     headers: axum::http::HeaderMap,
+    axum::Extension(admission): axum::Extension<super::http_api::VerifiedMutationAdmission>,
     axum::Json(body): axum::Json<ParkRunBody>,
 ) -> Result<axum::Json<Value>, (axum::http::StatusCode, axum::Json<Value>)> {
     use axum::http::StatusCode;
@@ -795,6 +897,13 @@ async fn post_park_run(
         .begin()
         .await
         .map_err(|e| super::db_err("park run", e))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     let principal = super::work_package_governance::require_company_agent_principal_tx(
         &mut tx, company_id, &headers,
     )

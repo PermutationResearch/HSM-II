@@ -2,21 +2,21 @@
 
 Small HTTP service — **same layout as `services/claude-harness`** (`POST /run`, `GET /sessions/:id/history`, `GET /health`) — but upstream is **Company Console** **`POST /api/agent-chat-reply/stream`** (operator NDJSON), not Claude Code CLI.
 
-**Regression quality** comes from **Next + `hsm_console` + model env**, not from this package: see **`docs/company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md`** for the locked env matrix ( **`NEXT_URL`**, **`HSM_URL`**, **`HSM_AGENT_CHAT_*`**, **`HSM_META_HARNESS_FORCE_WORKER`**, temporal flags, smoke thresholds).
+**Regression quality** comes from **Next + `hsm_console` + the immutable host binding**. `HSM_AGENT_CHAT_MODEL`/`DEFAULT_LLM_MODEL` are process configuration only and are never treated as authority. See **`docs/company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md`** for the stack and smoke thresholds.
 
 ## Parity with `services/claude-harness`
 
 | | Claude harness | Agent-chat harness |
 |--|----------------|---------------------|
 | Default port | `3848` (`HSM_CLAUDE_HARNESS_PORT`) | **`3849`** (`HSM_AGENT_CHAT_HARNESS_PORT`) |
-| `POST /run` body | `RunRequest` (`task_id`, `prompt`, …) | **`RunRequest`** / **`AgentChatRunRequest`** (`run_id`, `company_id`, `task_id`, `persona`, `message`, …) |
+| `POST /run` body | `RunRequest` (`task_id`, `prompt`, …) | **`RunRequest`** / **`AgentChatRunRequest`** (`run_id`, `company_id`, `task_id`, `persona`, `message`, **`host_model_binding`**, …) |
 | Response | NDJSON **`CompletionEvent`** (translated from Claude stream-json) | **Passthrough** Console NDJSON (`phase`, `runtime`, `done`, …) |
 | Session dir | `.hsmii/claude-harness-sessions` | **`.hsmii/agent-chat-harness-sessions`** |
 | Runner API | `runTask()` → async generator of events | **`streamAgentChatRun()`** / **`runTask()`** → Promise when stream completes |
 
 ## API
 
-- **`POST /run`** — JSON body: `run_id`, `company_id`, `task_id`, `persona`, `message` and/or `notes`; optional `web_base_url`, `force_worker_dispatch`, `timeout_ms`.
+- **`POST /run`** — JSON body: `run_id`, `company_id`, `task_id`, `persona`, `host_model_binding`, and `message` and/or `notes`; optional `web_base_url`, `force_worker_dispatch`, `timeout_ms`. The binding is required and immutable for the run. Use `source: "zeron_selected"` for an attended Zeron picker (provider `subs`/`pi`/`omp`/`local`/`openrouter` etc.); unattended callers must use `source: "company_adopted_fallback"` and the currently adopted Company model.
 - **`GET /sessions/:run_id/history`** — last persisted **`SessionHistoryRecord`** (same idea as claude-harness session JSON).
 - **`GET /health`** — status + resolved defaults + pointer to reference profile doc path.
 
@@ -29,6 +29,8 @@ Small HTTP service — **same layout as `services/claude-harness`** (`POST /run`
 | `HSM_COMPANY_CONSOLE_URL` / `HSM_AGENT_CHAT_WEB_BASE` / `NEXT_URL` | `http://127.0.0.1:3050` | Next origin |
 | `HSM_AGENT_CHAT_HARNESS_SESSION_DIR` | `.hsmii/agent-chat-harness-sessions` | Persisted JSON |
 | `HSM_AGENT_CHAT_HARNESS_TIMEOUT_MS` | `600000` | Stream wait cap |
+
+`host_model_binding` has schema `hsm.company_os.host_model_binding.v1` and carries `provider`, `model`, `effective_model`, `source`, `attestation`, and `fallback_policy`. The persisted session includes a `run_receipt` with requested/effective model, provider, source, fallback reason, usage, and cost (nullable when the provider does not report billing).
 
 ## Run
 

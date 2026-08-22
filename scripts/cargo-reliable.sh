@@ -8,6 +8,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# The user-global Cargo config enables sccache, whose cache/daemon state lives
+# outside Codex's writable sandbox. An empty environment override bypasses the
+# wrapper there without disabling sccache for ordinary terminals or CI.
+if [[ -n "${CODEX_SANDBOX:-}" ]]; then
+  export RUSTC_WRAPPER=""
+  export CARGO_BUILD_RUSTC_WRAPPER=""
+fi
+
 # Homebrew (Apple Silicon / Intel) — libzstd.pc lives here even when pkg-config is on PATH.
 for brew_prefix in /opt/homebrew /usr/local; do
   pc_dir="${brew_prefix}/opt/zstd/lib/pkgconfig"

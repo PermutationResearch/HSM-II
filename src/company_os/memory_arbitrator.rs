@@ -551,6 +551,35 @@ fn parse_memory_ids(ids: &[MemoryId]) -> Result<Vec<Uuid>, sqlx::Error> {
         .collect()
 }
 
+fn memory_admission_candidate_statement(has_agent: bool, entity_lookup: bool) -> String {
+    let mut next_bind = 3;
+    let agent_clause = if has_agent {
+        let clause = format!("company_agent_id = ${next_bind}");
+        next_bind += 1;
+        clause
+    } else {
+        "company_agent_id IS NULL".to_string()
+    };
+    let lookup_clause = if entity_lookup {
+        let entity_type_bind = next_bind;
+        let entity_id_bind = next_bind + 1;
+        format!("entity_type = ${entity_type_bind} AND entity_id = ${entity_id_bind}")
+    } else {
+        format!("source = ${next_bind}")
+    };
+    format!(
+        "SELECT id, entity_type, entity_id, title, body, source, source_type, source_uri\n\
+         FROM company_memory_entries\n\
+         WHERE company_id = $1\n\
+           AND scope = $2\n\
+           AND {agent_clause}\n\
+           AND is_latest = true\n\
+           AND {lookup_clause}\n\
+         ORDER BY updated_at DESC, id\n\
+         LIMIT 32"
+    )
+}
+
 async fn evaluate_memory_admission_tx(
     tx: &mut Transaction<'_, Postgres>,
     req: &MemoryWriteRequest,
@@ -614,28 +643,30 @@ async fn evaluate_memory_admission_tx(
         Option<String>,
         Option<String>,
     );
-    let rows: Vec<CandidateRow> = sqlx::query_as(
-        r#"SELECT id, entity_type, entity_id, title, body, source, source_type, source_uri
-           FROM company_memory_entries
-           WHERE company_id = $1
-             AND scope = $2
-             AND company_agent_id IS NOT DISTINCT FROM $3
-             AND is_latest = true
-             AND (
-               ($4::text IS NOT NULL AND entity_type = $4 AND entity_id = $5)
-               OR ($4::text IS NULL AND source = $6)
-             )
-           ORDER BY updated_at DESC, id
-           LIMIT 32"#,
-    )
-    .bind(req.company_id)
-    .bind(&req.scope)
-    .bind(req.company_agent_id)
-    .bind(req.entity_type.as_deref())
-    .bind(req.entity_id.as_deref())
-    .bind(&req.source)
-    .fetch_all(&mut **tx)
-    .await?;
+    // Keep the two lookup dimensions and the NULL agent case as separate SQL
+    // branches. The previous `IS NOT DISTINCT FROM $3` + OR shape made
+    // PostgreSQL estimate the all-NULL agent column as one row, choose a
+    // bitmap scan, and sort every retained memory row before applying LIMIT.
+    // `IS NULL`/`=` are planner-visible predicates and let the existing
+    // `(company_id, scope, updated_at DESC)` and `(company_id, entity_type,
+    // entity_id)` indexes stop at the bounded result set.
+    let entity_lookup = req.entity_type.is_some();
+    let statement =
+        memory_admission_candidate_statement(req.company_agent_id.is_some(), entity_lookup);
+    let mut candidate_query = sqlx::query_as::<_, CandidateRow>(&statement)
+        .bind(req.company_id)
+        .bind(&req.scope);
+    if let Some(company_agent_id) = req.company_agent_id {
+        candidate_query = candidate_query.bind(company_agent_id);
+    }
+    if entity_lookup {
+        candidate_query = candidate_query
+            .bind(req.entity_type.as_deref())
+            .bind(req.entity_id.as_deref());
+    } else {
+        candidate_query = candidate_query.bind(&req.source);
+    }
+    let rows: Vec<CandidateRow> = candidate_query.fetch_all(&mut **tx).await?;
     let ambiguous = req
         .tags
         .iter()
@@ -1106,6 +1137,17 @@ fn require_denial_receipt(receipt: &AdmissionReceipt) -> Result<(), sqlx::Error>
     }
 }
 
+async fn set_memory_tenant_context_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// Persist one rejected/quarantined admission receipt in its own transaction.
 /// Call this only after any outer transaction has been rolled back.
 pub async fn persist_memory_denial_receipt(
@@ -1114,6 +1156,10 @@ pub async fn persist_memory_denial_receipt(
 ) -> Result<(), sqlx::Error> {
     require_denial_receipt(receipt)?;
     let mut receipt_tx = pool.begin().await?;
+    let company_id = Uuid::parse_str(&receipt.tenant_id.0).map_err(|error| {
+        sqlx::Error::Protocol(format!("memory admission tenant UUID invalid: {error}"))
+    })?;
+    set_memory_tenant_context_tx(&mut receipt_tx, company_id).await?;
     persist_admission_receipt_tx(&mut receipt_tx, receipt).await?;
     receipt_tx.commit().await
 }
@@ -1168,6 +1214,7 @@ pub async fn write_memory(pool: &PgPool, mut req: MemoryWriteRequest) -> Result<
         req.provenance.policy_version = active_policy_version_label(pool, req.company_id).await;
     }
     let mut tx = pool.begin().await?;
+    set_memory_tenant_context_tx(&mut tx, req.company_id).await?;
     let outcome = admit_and_insert_memory_tx(&mut tx, &mut req, None).await?;
     match outcome {
         MemoryWriteTxOutcome::Stored {
@@ -1267,6 +1314,7 @@ pub async fn consolidate_memory(
         (MIN_CONSOLIDATION_PARENTS..=MAX_CONSOLIDATION_PARENTS).contains(&expected_parent_count);
 
     let mut tx = pool.begin().await?;
+    set_memory_tenant_context_tx(&mut tx, request.memory.company_id).await?;
     let parent_rows: Vec<(Uuid, String, String)> = if count_in_bounds {
         sqlx::query_as(
             r#"SELECT id,title,body FROM company_memory_entries
@@ -1551,6 +1599,27 @@ mod tests {
         let out = truncate_to_byte_budget(s, 8);
         assert!(out.ends_with('…'));
         assert!(out.len() <= 12);
+    }
+
+    #[test]
+    fn admission_lookup_uses_sargable_predicates_for_each_scope() {
+        let source_shared = memory_admission_candidate_statement(false, false);
+        assert!(source_shared.contains("company_agent_id IS NULL"));
+        assert!(source_shared.contains("source = $3"));
+        assert!(!source_shared.contains("IS NOT DISTINCT FROM"));
+        assert!(!source_shared.contains(" OR "));
+
+        let source_agent = memory_admission_candidate_statement(true, false);
+        assert!(source_agent.contains("company_agent_id = $3"));
+        assert!(source_agent.contains("source = $4"));
+
+        let entity_shared = memory_admission_candidate_statement(false, true);
+        assert!(entity_shared.contains("company_agent_id IS NULL"));
+        assert!(entity_shared.contains("entity_type = $3 AND entity_id = $4"));
+
+        let entity_agent = memory_admission_candidate_statement(true, true);
+        assert!(entity_agent.contains("company_agent_id = $3"));
+        assert!(entity_agent.contains("entity_type = $4 AND entity_id = $5"));
     }
 
     #[test]

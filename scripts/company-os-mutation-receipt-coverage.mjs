@@ -120,9 +120,9 @@ function functions(source) {
 // INSERTs are schema-qualified (INSERT INTO public.governance_events), so a
 // naive `governance_events` grep over .rs files misses them entirely.
 
-function receiptWritingSqlFunctions() {
-  const names = new Set()
-  if (!existsSync(migrationsRoot)) return names
+function sqlFunctionBodies() {
+  const bodies = new Map()
+  if (!existsSync(migrationsRoot)) return bodies
   const files = readdirSync(migrationsRoot).filter((name) => name.endsWith('.sql'))
   const createFn =
     /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?([A-Za-z0-9_]+)\s*\(/gis
@@ -133,8 +133,37 @@ function receiptWritingSqlFunctions() {
       const start = marks[i].index
       const end = i + 1 < marks.length ? marks[i + 1].index : source.length
       const body = source.slice(start, end)
-      if (/INSERT\s+INTO\s+(?:public\.)?governance_events/i.test(body)) {
-        names.add(marks[i][1])
+      bodies.set(marks[i][1], body)
+    }
+  }
+  return bodies
+}
+
+function receiptWritingSqlFunctions() {
+  const bodies = sqlFunctionBodies()
+  const names = new Set(
+    [...bodies].filter(([, body]) =>
+      /INSERT\s+INTO\s+(?:public\.)?governance_events/i.test(body),
+    ).map(([name]) => name),
+  )
+
+  // A SECURITY DEFINER wrapper may delegate the mutation and its receipt to
+  // another SQL function (the Gate-with-spend adapter is one example). Follow
+  // that small SQL call graph so a Rust handler invoking the wrapper is not
+  // reported as receipt-less merely because the INSERT lives one SQL function
+  // deeper. This remains conservative: only functions defined in the
+  // migrations are followed, and no Rust or arbitrary text is inferred.
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const [name, body] of bodies) {
+      if (names.has(name)) continue
+      for (const receiptName of names) {
+        if (new RegExp(`\\b${receiptName.replace(/[.*+?^${}()|[\\]\\]/g, '\\$&')}\\s*\\(`, 'i').test(body)) {
+          names.add(name)
+          changed = true
+          break
+        }
       }
     }
   }
@@ -148,12 +177,13 @@ const RECEIPT_RUST =
 const ADMISSION = /revalidate_mutation_admission_tx\s*\(/
 // A call is followed only when it plausibly stays inside the request's
 // transaction: it must be handed a transaction/executor argument.
-const TX_ARG = /&mut\s*\*{1,2}\s*tx\b|&mut\s+tx\b|\btx\s*,|\bexecutor\b/
+const TX_ARG =
+  /&mut\s*\*{1,2}\s*tx\b|&mut\s+tx\b|&mut\s+savepoint\b|\btx\s*,|\bsavepoint\s*,|\bexecutor\b/
 // ...or the callee opens the request's transaction itself. A thin handler that
 // delegates its whole body to a helper (promote_experiment -> decide_experiment)
 // passes no tx, but the helper still owns the transaction the DML and receipt
 // share, so refusing to follow it reports a false missing receipt.
-const OWNS_TX = /\.begin\s*\(\s*\)/
+const OWNS_TX = /(?:\.begin|begin_tenant_transaction)\s*\(/
 
 // Match free-function and module-qualified calls, but never Rust method calls.
 // Without the preceding-dot check, `tx.rollback()` can resolve to an unrelated

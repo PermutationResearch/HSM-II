@@ -1,7 +1,7 @@
 //! Governance events and policy rules HTTP handlers.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -15,8 +15,7 @@ use crate::console::ConsoleState;
 
 use super::no_db;
 use super::work_package_governance::{
-    governance_context_tx, redact_value, resolve_admin_principal_tx, resolve_principal_tx,
-    with_governance, SCOPE_POLICY,
+    governance_context_tx, redact_value, resolve_admin_principal_tx, with_governance, SCOPE_POLICY,
 };
 
 pub fn router() -> Router<ConsoleState> {
@@ -107,6 +106,7 @@ async fn post_governance(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PostGovBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -140,29 +140,25 @@ async fn post_governance(
             Json(json!({"error":e.to_string()})),
         )
     })?;
-    // The claimed actor is compared in the clear inside the shared guard; the
-    // stored value it returns is the authenticated principal (token) or a
-    // redacted claim (no token).
-    let (actor, auth) =
-        resolve_principal_tx(&mut tx, company_id, &headers, body.actor.trim(), "operator").await?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_POLICY).await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        SCOPE_POLICY,
+    )
+    .await?;
+    if body.actor.trim() != actor {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "actor does not match authenticated principal" })),
+        ));
+    }
     let mut payload = redact_value(&body.payload);
     if let Some(map) = payload.as_object_mut() {
         map.remove("governance");
     }
-    let governance = governance_context_tx(
-        &mut tx,
-        company_id,
-        &actor,
-        "company_os:governance_event",
-        auth.as_ref(),
-    )
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":e.to_string()})),
-        )
-    })?;
     let payload = with_governance(payload, &governance);
     // `origin = 'external'` is stamped by the endpoint and cannot be overridden
     // by the caller. This is what lets a caller post any action name (even one a
@@ -217,6 +213,38 @@ struct EvaluatePolicyBody {
     risk_level: String,
     #[serde(default)]
     amount: Option<f64>,
+}
+
+pub(crate) async fn require_policy_admin_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    claimed: &str,
+) -> Result<(String, Option<Value>), (StatusCode, Json<Value>)> {
+    let (actor, auth) =
+        resolve_admin_principal_tx(tx, company_id, headers, claimed, "operator").await?;
+    let is_admin: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    if !is_admin {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(
+                json!({ "error": "active owner/admin principal required for policy rule changes" }),
+            ),
+        ));
+    }
+    Ok((actor, auth))
 }
 
 pub(crate) fn normalize_risk(v: &str) -> Option<&'static str> {
@@ -311,30 +339,9 @@ async fn post_policy_rule(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_POLICY).await?;
     let claimed = body.actor.as_deref().unwrap_or("").trim();
-    let (actor, auth) =
-        resolve_admin_principal_tx(&mut tx, company_id, &headers, claimed, "operator").await?;
-    let is_admin: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
-    )
-    .bind(company_id)
-    .bind(&actor)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    if !is_admin {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(
-                json!({ "error": "active owner/admin principal required for policy rule changes" }),
-            ),
-        ));
-    }
+    let (actor, auth) = require_policy_admin_tx(&mut tx, company_id, &headers, claimed).await?;
 
     let row = sqlx::query_as::<_, PolicyRuleRow>(
         r#"INSERT INTO policy_rules (company_id, action_type, risk_level, amount_min, amount_max, decision_mode)
@@ -545,7 +552,13 @@ mod governance_boundary_tests {
         .fetch_one(&pool)
         .await
         .expect("seed company");
-        let governed = governed_headers_for(&pool, company_id, "operator", crate::company_os::work_package_governance::SCOPE_POLICY).await;
+        let governed = governed_headers_for(
+            &pool,
+            company_id,
+            "operator",
+            crate::company_os::work_package_governance::SCOPE_POLICY,
+        )
+        .await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-governance-boundary-test"),
             Some(pool.clone()),
@@ -555,6 +568,11 @@ mod governance_boundary_tests {
             State(state),
             Path(company_id),
             governed.clone(),
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "operator".into(),
+                platform_authority: false,
+            }),
             Json(PostGovBody {
                 actor: "operator".to_string(),
                 action: "boundary_test".to_string(),
@@ -608,7 +626,13 @@ mod governance_boundary_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let governed = governed_headers_for(&pool, company_id, "operator", crate::company_os::work_package_governance::SCOPE_POLICY).await;
+        let governed = governed_headers_for(
+            &pool,
+            company_id,
+            "operator",
+            crate::company_os::work_package_governance::SCOPE_POLICY,
+        )
+        .await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-governance-forgery-test"),
             Some(pool.clone()),
@@ -619,6 +643,11 @@ mod governance_boundary_tests {
             State(state),
             Path(company_id),
             governed.clone(),
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "operator".into(),
+                platform_authority: false,
+            }),
             Json(PostGovBody {
                 actor: "operator".into(),
                 action: "task_created".into(),
@@ -676,6 +705,11 @@ mod authority_hardening_tests {
             State(state),
             Path(company_id),
             HeaderMap::new(),
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "attacker".into(),
+                platform_authority: false,
+            }),
             Json(PostGovBody {
                 actor: "attacker".to_string(),
                 action: "authored_halo_trace_report".to_string(),

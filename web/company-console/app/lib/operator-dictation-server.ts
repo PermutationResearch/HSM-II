@@ -6,6 +6,8 @@
 
 import { UPSTREAM, readTextCapped, safeFetch } from "@/app/lib/agent-chat-server";
 import { createStructuredLogger } from "@/app/lib/structured-logger";
+import { asObject } from "@/app/lib/runtime-contract";
+import { isStringValue } from "@/app/lib/json-value";
 
 const log = createStructuredLogger("operator-dictation");
 
@@ -61,9 +63,6 @@ export function dictationCleanupEnabled(): boolean {
   return raw !== "0" && raw !== "false" && raw !== "off";
 }
 
-type AgentRow = { title?: string; agent_ref?: string; role?: string };
-type SkillRow = { slug?: string; title?: string; name?: string };
-
 export async function fetchCompanyDictationVocabulary(companyId: string): Promise<string[]> {
   const [agentsData, skillsData] = await Promise.all([
     safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agents`, 4000),
@@ -83,16 +82,22 @@ export async function fetchCompanyDictationVocabulary(companyId: string): Promis
     "hsm_console",
   ]);
 
-  for (const a of ((agentsData as { agents?: AgentRow[] })?.agents ?? []) as AgentRow[]) {
-    for (const v of [a.title, a.agent_ref, a.role]) {
-      const t = typeof v === "string" ? v.trim() : "";
+  const agents = asObject(agentsData)?.agents;
+  for (const item of Array.isArray(agents) ? agents : []) {
+    const agent = asObject(item);
+    if (!agent) continue;
+    for (const v of [agent.title, agent.agent_ref, agent.role]) {
+      const t = isStringValue(v) ? v.trim() : "";
       if (t.length >= 2) terms.add(t);
     }
   }
 
-  for (const s of ((skillsData as { skills?: SkillRow[] })?.skills ?? []) as SkillRow[]) {
-    for (const v of [s.slug, s.title, s.name]) {
-      const t = typeof v === "string" ? v.trim() : "";
+  const skills = asObject(skillsData)?.skills;
+  for (const item of Array.isArray(skills) ? skills : []) {
+    const skill = asObject(item);
+    if (!skill) continue;
+    for (const v of [skill.slug, skill.title, skill.name]) {
+      const t = isStringValue(v) ? v.trim() : "";
       if (t.length >= 2) terms.add(t);
     }
   }
@@ -159,8 +164,9 @@ export async function cleanupDictationTranscript(params: {
     throw new Error(`Ollama dictation cleanup failed (${res.status}): ${detail.slice(0, 200)}`);
   }
 
-  const payload = (await res.json()) as { message?: { content?: string } };
-  const cleaned = (payload.message?.content ?? "").trim();
+  const payload = asObject(await res.json().catch(() => null));
+  const message = asObject(payload?.message);
+  const cleaned = (isStringValue(message?.content) ? message.content : "").trim();
   if (!cleaned || cleaned.toUpperCase() === "EMPTY") return "";
   return cleaned.replace(/^["']|["']$/g, "").trim();
 }
@@ -202,7 +208,7 @@ export async function transcribeAudioWithGroq(params: {
   chunks.push(params.audio);
   push(`\r\n--${boundary}--\r\n`);
 
-  const body = Buffer.concat(chunks as unknown as readonly Uint8Array[]);
+  const body = new Blob(chunks, { type: `multipart/form-data; boundary=${boundary}` });
   const timeoutMs = Number(process.env.HSM_DICTATION_STT_TIMEOUT_MS ?? 20_000);
 
   const res = await fetch(`${groqBaseUrl()}/audio/transcriptions`, {
@@ -211,7 +217,7 @@ export async function transcribeAudioWithGroq(params: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": `multipart/form-data; boundary=${boundary}`,
     },
-    body: body as unknown as BodyInit,
+    body,
     signal: AbortSignal.timeout(timeoutMs),
   });
 
@@ -220,8 +226,8 @@ export async function transcribeAudioWithGroq(params: {
     throw new Error(`Groq transcription failed (${res.status}): ${detail.slice(0, 200)}`);
   }
 
-  const json = (await res.json()) as { text?: string };
-  return (json.text ?? "").trim();
+  const json = asObject(await res.json().catch(() => null));
+  return (isStringValue(json?.text) ? json.text : "").trim();
 }
 
 export async function processOperatorDictation(params: {

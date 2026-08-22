@@ -247,9 +247,12 @@ impl TurnExecutor for BlockingExecutor {
 #[tokio::test]
 async fn canonical_agent_lifecycle_cancels_reading_generation() {
     let started = Arc::new(AtomicBool::new(false));
-    let (agent, events) = hsm_agent_core::Agent::new(BlockingExecutor {
-        started: started.clone(),
-    })
+    let (agent, events) = hsm_agent_core::Agent::new(
+        BlockingExecutor {
+            started: started.clone(),
+        },
+        hsm_agent_runtime::TokioRuntime::current().unwrap(),
+    )
     .unwrap();
     drop(events);
     let turn = agent.prompt("reading").await.unwrap();

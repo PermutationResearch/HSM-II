@@ -16,7 +16,6 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -169,7 +168,7 @@ async fn promote_roodb_skills(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -276,6 +275,22 @@ async fn promote_roodb_skills(
         promoted += 1;
     }
 
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "roodb_skills_promoted",
+        "company",
+        &company_id.to_string(),
+        json!({
+            "promoted": promoted,
+            "skipped_already_promoted": skipped,
+            "rows": &rows,
+        }),
+        &governance,
+    )
+    .await?;
+
     tx.commit().await.map_err(db_err)?;
 
     let pool_embed = pool.clone();
@@ -327,7 +342,7 @@ async fn import_ladybug_bundle(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -433,6 +448,22 @@ async fn import_ladybug_bundle(
         imported += 1;
     }
 
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "ladybug_beliefs_imported",
+        "company",
+        &company_id.to_string(),
+        json!({
+            "imported": imported,
+            "skipped_already_imported": skipped,
+            "rows": &rows,
+        }),
+        &governance,
+    )
+    .await?;
+
     tx.commit().await.map_err(db_err)?;
 
     let pool_embed = pool.clone();
@@ -466,7 +497,7 @@ async fn rollback_promotion(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -514,19 +545,20 @@ async fn rollback_promotion(
         .await
         .map_err(db_err)?;
 
-    let _ = sqlx::query(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, $2, 'promotion_rollback', 'promotion', $3, $4, 'high')"#,
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "promotion_rollback",
+        "promotion",
+        &promotion_id.to_string(),
+        json!({
+            "target_table": target_table,
+            "target_id": target_id,
+        }),
+        &governance,
     )
-    .bind(company_id)
-    .bind("store_promotion")
-    .bind(promotion_id.to_string())
-    .bind(SqlxJson(json!({
-        "target_table": target_table,
-        "target_id": target_id,
-    })))
-    .execute(&mut *tx)
-    .await;
+    .await?;
 
     tx.commit().await.map_err(db_err)?;
 

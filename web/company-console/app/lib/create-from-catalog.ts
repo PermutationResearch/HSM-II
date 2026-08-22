@@ -5,6 +5,7 @@ import {
   slugBaseFromCatalogItem,
   type CompaniesShItem,
 } from "@/ui/src/hooks/useCompaniesShCatalog";
+import { isJsonValue, isNumberValue, isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
 
 export type CatalogCompanyLookup = {
   id: string;
@@ -25,6 +26,106 @@ export type CreateFromCatalogParams = {
   afterPaperclipTeamOpen?: () => void;
   onBootstrapToken?: (secret: { principal: string; principalToken: string; companyId: string }) => void;
 };
+
+type InstallResponse = {
+  skipped?: boolean;
+  hsmii_home?: string | null;
+  warning?: string;
+  error?: string;
+};
+
+type ImportResponse = {
+  error?: string;
+  agents_inserted?: number;
+  agents_skipped_existing?: number;
+  skills_saved?: number;
+};
+type ErrorResponse = { error?: string };
+
+type CreateCompanyResponse = {
+  company?: { id: string; hsmii_home?: string | null };
+  bootstrap?: { governance?: { owner_principal?: string; principal_token?: string } };
+  error?: string;
+};
+
+function parseString(value: JsonValue | undefined): string | undefined {
+  return isStringValue(value) ? value : undefined;
+}
+
+function parseCompanyLookup(value: JsonValue): CatalogCompanyLookup | null {
+  const object = isRecordValue(value) ? value : null;
+  const id = parseString(object?.id);
+  const slug = parseString(object?.slug);
+  const displayName = parseString(object?.display_name);
+  if (!id || !slug || !displayName) return null;
+  return {
+    id,
+    slug,
+    display_name: displayName,
+    hsmii_home: isStringValue(object?.hsmii_home) || object?.hsmii_home === null ? object.hsmii_home : undefined,
+  };
+}
+
+function parseCompanyList(value: JsonValue): CatalogCompanyLookup[] {
+  const object = isRecordValue(value) ? value : null;
+  const companies = object?.companies;
+  if (!Array.isArray(companies)) return [];
+  return companies.flatMap((item) => {
+    const company = parseCompanyLookup(item);
+    return company ? [company] : [];
+  });
+}
+
+function parseInstallResponse(value: JsonValue): InstallResponse {
+  const object = isRecordValue(value) ? value : {};
+  return {
+    skipped: object.skipped === true ? true : undefined,
+    hsmii_home: isStringValue(object.hsmii_home) || object.hsmii_home === null ? object.hsmii_home : undefined,
+    warning: parseString(object.warning),
+    error: parseString(object.error),
+  };
+}
+
+function parseImportResponse(value: JsonValue): ImportResponse {
+  const object = isRecordValue(value) ? value : {};
+  return {
+    error: parseString(object.error),
+    agents_inserted: isNumberValue(object.agents_inserted) ? object.agents_inserted : undefined,
+    agents_skipped_existing: isNumberValue(object.agents_skipped_existing) ? object.agents_skipped_existing : undefined,
+    skills_saved: isNumberValue(object.skills_saved) ? object.skills_saved : undefined,
+  };
+}
+
+function parseErrorResponse(value: JsonValue): ErrorResponse {
+  const object = isRecordValue(value) ? value : {};
+  return { error: parseString(object.error) };
+}
+
+function parseCreateCompanyResponse(value: JsonValue): CreateCompanyResponse {
+  const object = isRecordValue(value) ? value : {};
+  const company = isRecordValue(object.company) ? object.company : null;
+  const governanceRoot = isRecordValue(object.bootstrap) ? object.bootstrap : null;
+  const governance = governanceRoot && isRecordValue(governanceRoot.governance) ? governanceRoot.governance : null;
+  const id = parseString(company?.id);
+  return {
+    company: id
+      ? {
+          id,
+          hsmii_home:
+            isStringValue(company?.hsmii_home) || company?.hsmii_home === null ? company.hsmii_home : undefined,
+        }
+      : undefined,
+    bootstrap: governance
+      ? {
+          governance: {
+            owner_principal: parseString(governance.owner_principal),
+            principal_token: parseString(governance.principal_token),
+          },
+        }
+      : undefined,
+    error: parseString(object.error),
+  };
+}
 
 /**
  * Install / link a companies.sh catalog pack — shared by legacy `/` and `/workspace/marketplace`.
@@ -48,8 +149,8 @@ export async function createFromCatalogItem(p: CreateFromCatalogParams): Promise
   try {
     const lr = await fetch(`${apiBase}/api/company/companies`);
     if (!lr.ok) throw new Error(`companies ${lr.status}`);
-    const lj = (await lr.json()) as { companies?: CatalogCompanyLookup[] };
-    freshCompanies = lj.companies ?? [];
+    const lj = await lr.json().catch(() => null);
+    freshCompanies = isJsonValue(lj) ? parseCompanyList(lj) : [];
   } catch (e) {
     setError(e instanceof Error ? e.message : String(e));
     return;
@@ -68,15 +169,12 @@ export async function createFromCatalogItem(p: CreateFromCatalogParams): Promise
         body: JSON.stringify({ repo, slug: packSlug }),
       });
       const raw = await ir.text();
-      let ij = {} as {
-        skipped?: boolean;
-        hsmii_home?: string | null;
-        warning?: string;
-        error?: string;
-      };
+      let ij: InstallResponse = {};
       if (raw.trim()) {
         try {
-          ij = JSON.parse(raw) as typeof ij;
+          const parsed = JSON.parse(raw);
+          if (!isJsonValue(parsed)) throw new Error("non-json");
+          ij = parseInstallResponse(parsed);
         } catch {
           return { home: null, warning: raw.slice(0, 400) || `Pack install HTTP ${ir.status}` };
         }
@@ -84,7 +182,7 @@ export async function createFromCatalogItem(p: CreateFromCatalogParams): Promise
       if (!ir.ok) {
         return { home: null, warning: ij.error ?? `Pack install HTTP ${ir.status}` };
       }
-      if (typeof ij.hsmii_home === "string" && ij.hsmii_home.length > 0) {
+      if (isStringValue(ij.hsmii_home) && ij.hsmii_home.length > 0) {
         return { home: ij.hsmii_home, warning: null };
       }
       return { home: null, warning: ij.warning ?? null };
@@ -100,15 +198,12 @@ export async function createFromCatalogItem(p: CreateFromCatalogParams): Promise
         method: "POST",
       });
       const raw = await ir.text();
-      let ij = {} as {
-        error?: string;
-        agents_inserted?: number;
-        agents_skipped_existing?: number;
-        skills_saved?: number;
-      };
+      let ij: ImportResponse = {};
       if (raw.trim()) {
         try {
-          ij = JSON.parse(raw) as typeof ij;
+          const parsed = JSON.parse(raw);
+          if (!isJsonValue(parsed)) throw new Error("non-json");
+          ij = parseImportResponse(parsed);
         } catch {
           setPackImportOk(null);
           setError(
@@ -122,7 +217,7 @@ export async function createFromCatalogItem(p: CreateFromCatalogParams): Promise
       if (!ir.ok) {
         setPackImportOk(null);
         setError(
-          typeof ij.error === "string"
+          isStringValue(ij.error)
             ? `${ij.error} (${title}: hsm_console must be running; pack files must exist at hsmii_home on that host.)`
             : `${title} import failed (${ir.status})`,
         );
@@ -174,10 +269,12 @@ export async function createFromCatalogItem(p: CreateFromCatalogParams): Promise
           body: JSON.stringify({ hsmii_home: installed }),
         });
         const pRaw = await pr.text();
-        let pj = {} as { error?: string };
+        let pj: ErrorResponse = {};
         if (pRaw.trim()) {
           try {
-            pj = JSON.parse(pRaw) as typeof pj;
+            const parsed = JSON.parse(pRaw);
+            if (!isJsonValue(parsed)) throw new Error("non-json");
+            pj = parseErrorResponse(parsed);
           } catch {
             setError(pRaw.slice(0, 280) || `PATCH company ${pr.status}`);
             await selectCompany(existingRow.id);
@@ -228,11 +325,8 @@ export async function createFromCatalogItem(p: CreateFromCatalogParams): Promise
         hsmii_home: hsmii_home ?? undefined,
       }),
     });
-    const j = (await r.json()) as {
-      company?: { id: string; hsmii_home?: string | null };
-      bootstrap?: { governance?: { owner_principal?: string; principal_token?: string } };
-      error?: string;
-    };
+    const raw = await r.json().catch(() => null);
+    const j = isJsonValue(raw) ? parseCreateCompanyResponse(raw) : {};
     if (r.ok && j.company?.id) {
       const governance = j.bootstrap?.governance;
       const cid = j.company.id;

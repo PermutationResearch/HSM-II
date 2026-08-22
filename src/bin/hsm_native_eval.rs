@@ -74,6 +74,7 @@ fn session_to_messages(
             other => messages.push(Message {
                 role: other.to_string(),
                 content: turn.content.clone(),
+                external_source: None,
             }),
         }
     }

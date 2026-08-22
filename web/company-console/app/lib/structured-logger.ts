@@ -1,14 +1,18 @@
 type LogLevel = "debug" | "info" | "warn" | "error";
 
-type LogFields = Record<string, unknown>;
+import type { JsonValue } from "@/app/lib/json-value";
 
-function sanitize(value: unknown): unknown {
+type LogFields = Record<string, JsonValue | Error>;
+type ErrorLogValue = { name: string; message: string; stack?: string };
+
+function sanitize(value: JsonValue | Error): JsonValue | ErrorLogValue {
   if (value instanceof Error) {
-    return {
+    const result: ErrorLogValue = {
       name: value.name,
       message: value.message,
-      stack: value.stack,
     };
+    if (value.stack) result.stack = value.stack;
+    return result;
   }
   return value;
 }

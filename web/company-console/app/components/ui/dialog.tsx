@@ -33,6 +33,7 @@ function DialogClose({
   render?: React.ReactElement
 }) {
   if (render) {
+    // SAFETY: Radix supplies a concrete render element here; cloning it only replaces its children with the dialog close content.
     return (
       <DialogPrimitive.Close data-slot="dialog-close" asChild {...props}>
         {React.cloneElement(render, {

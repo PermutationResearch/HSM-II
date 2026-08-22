@@ -24,8 +24,11 @@ export function CompanySearchSurface() {
       try {
         const params = new URLSearchParams({ companyId, q: query, limit: "50" });
         const res = await fetch(`/api/company-search?${params.toString()}`, { signal: controller.signal });
+        // SAFETY: the company-search route owns the optional typed result collection; malformed JSON falls back to an empty result set.
         const json = (await res.json().catch(() => ({}))) as { results?: CompanySearchResult[] };
         setResults(Array.isArray(json.results) ? json.results : []);
+      } catch {
+        if (!controller.signal.aborted) setResults([]);
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }

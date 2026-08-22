@@ -37,17 +37,15 @@ test("run output compressor declares command-specific summarizers", () => {
   });
 });
 
-test("verified run timeline renders compact output badges and expensive retry gate", () => {
-  const projection = read("web/company-console/app/lib/verified-task-run.ts");
+test("run story keeps raw evidence lazy and settlement withholding visible", () => {
+  const raw = read("web/company-console/app/components/console/RunStoryRawEvidence.tsx");
   const component = read("web/company-console/app/components/console/VerifiedRunTimeline.tsx");
 
-  assert.match(projection, /compressedCommandOutputs/);
-  assert.match(projection, /expensiveRetryGate/);
-  assert.match(component, /Raw available/);
-  assert.match(component, /Compressed/);
-  assert.match(component, /Compression failed; showing raw output/);
-  assert.match(component, /Expensive retry gate/);
-  assert.match(component, /Human approval required/);
+  assert.match(raw, /<details/);
+  assert.match(raw, /\{open \? \(/);
+  assert.match(raw, /Raw ledger evidence/);
+  assert.match(component, /story\.run\.result_withheld/);
+  assert.match(component, /result withheld/);
 });
 
 test("backend run event writer enforces raw-output persistence contract", () => {
@@ -60,16 +58,14 @@ test("backend run event writer enforces raw-output persistence contract", () => 
   assert.match(source, /SqlxJson\(payload\)/);
 });
 
-test("verified run timeline renders context budget and provider cost badges", () => {
-  const projection = read("web/company-console/app/lib/verified-task-run.ts");
+test("run story renders measured provider usage without treating absence as zero", () => {
+  const projection = read("web/company-console/app/lib/run-story.ts");
   const component = read("web/company-console/app/components/console/VerifiedRunTimeline.tsx");
 
-  assert.match(projection, /contextBudget/);
-  assert.match(projection, /providerCostBadges/);
-  assert.match(projection, /estimatedTokens/);
-  assert.match(projection, /actualCostUsd/);
-  assert.match(component, /Context budget/);
-  assert.match(component, /Provider \/ cost/);
-  assert.match(component, /tokens/);
-  assert.match(component, /budget exceeded/);
+  assert.match(projection, /economics:/);
+  assert.match(projection, /spend_events/);
+  assert.match(component, /usage\.known/);
+  assert.match(component, /"unknown"/);
+  assert.match(component, /Tokens/);
+  assert.match(component, /Cost/);
 });

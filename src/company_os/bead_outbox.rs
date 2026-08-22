@@ -5,7 +5,7 @@
 //! or `reconciliation_required`.
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -21,7 +21,7 @@ use super::bead_correlation::close_readiness_tx;
 use super::{
     no_db,
     work_package_governance::{
-        require_company_agent_principal_tx, resolve_principal_read_only_tx, resolve_principal_tx,
+        require_company_agent_principal_tx, resolve_principal_read_only_tx,
         AuthenticatedCompanyAgent,
     },
 };
@@ -353,6 +353,7 @@ async fn prepare_operation_tx(
     Ok((row, created))
 }
 
+#[cfg(test)]
 async fn prepare_operation(
     pool: &PgPool,
     request: PrepareRequest<'_>,
@@ -374,16 +375,6 @@ pub(crate) async fn prepare_close_tx(
         return Err("embedded close preparation supports close only".into());
     }
     prepare_operation_tx(tx, request, not_after).await
-}
-
-async fn prepare_close(
-    pool: &PgPool,
-    request: PrepareRequest<'_>,
-) -> Result<(OutboxOperation, bool), String> {
-    if request.operation != Operation::Close {
-        return Err("generic outbox preparation supports close only".into());
-    }
-    prepare_operation(pool, request).await
 }
 
 #[cfg(test)]
@@ -554,8 +545,9 @@ struct PrepareBody {
     run_id: Option<Uuid>,
     operation: String,
     idempotency_key: String,
-    #[serde(default)]
-    actor: Option<String>,
+    // Retained for wire compatibility; attribution comes only from verified admission.
+    #[serde(default, rename = "actor")]
+    _actor: Option<String>,
 }
 #[derive(Deserialize)]
 struct BeginBody {
@@ -694,6 +686,7 @@ async fn post_prepare(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PrepareBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(pool) = st.company_db.as_ref() else {
@@ -704,25 +697,28 @@ async fn post_prepare(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let (actor, _) = resolve_principal_tx(
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
         &mut tx,
         company_id,
-        &headers,
-        body.actor.as_deref().unwrap_or(""),
-        "operator",
+        super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    tx.commit()
-        .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let (actor, _) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
     if kind == Operation::Claim {
         return Err(api_error(
             StatusCode::CONFLICT,
             "claim preparation requires the governed /flywheel/claim-offers endpoint",
         ));
     }
-    let (row, created) = prepare_close(
-        pool,
+    let (row, created) = prepare_close_tx(
+        &mut tx,
         PrepareRequest {
             company_id,
             bead_id: &body.bead_id,
@@ -732,9 +728,13 @@ async fn post_prepare(
             idempotency_key: &body.idempotency_key,
             actor: &actor,
         },
+        None,
     )
     .await
     .map_err(|e| api_error(StatusCode::CONFLICT, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok((
         if created {
             StatusCode::CREATED
@@ -1549,13 +1549,18 @@ mod tests {
             State(state.clone()),
             Path(company_id),
             headers.clone(),
+            Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "owner".into(),
+                platform_authority: false,
+            }),
             Json(PrepareBody {
                 bead_id: "hsm-outbox-visible".into(),
                 task_id,
                 run_id: None,
                 operation: "claim".into(),
                 idempotency_key: "legacy-public-claim".into(),
-                actor: None,
+                _actor: None,
             }),
         )
         .await

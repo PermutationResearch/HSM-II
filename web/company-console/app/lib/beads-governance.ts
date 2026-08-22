@@ -12,6 +12,9 @@
  * transport.
  */
 
+import { isRecordValue, isStringValue } from "./json-value";
+import type { JsonObject, JsonValue } from "./json-value";
+
 export const PRINCIPAL_COOKIE = "hsm_principal_token";
 export const PRINCIPAL_COMPANY_COOKIE = "hsm_principal_company_id";
 
@@ -40,9 +43,9 @@ export type ResolvedPrincipal =
   | { ok: true; principal: string; companyId: string; token: string }
   | { ok: false; status: number; error: string };
 
-export function parseCookieHeader(header: string | null): Record<string, string> {
-  const cookies: Record<string, string> = {};
-  if (!header) return cookies;
+export function parseCookieHeader(header: string | null) {
+  const entries: Array<[string, string]> = [];
+  if (!header) return Object.fromEntries(entries);
   for (const part of header.split(";")) {
     const eq = part.indexOf("=");
     if (eq <= 0) continue;
@@ -50,12 +53,12 @@ export function parseCookieHeader(header: string | null): Record<string, string>
     const raw = part.slice(eq + 1).trim();
     if (!name) continue;
     try {
-      cookies[name] = decodeURIComponent(raw);
+      entries.push([name, decodeURIComponent(raw)]);
     } catch {
-      cookies[name] = raw;
+      entries.push([name, raw]);
     }
   }
-  return cookies;
+  return Object.fromEntries(entries);
 }
 
 /** Extract the HttpOnly principal session, or null when absent/malformed. */
@@ -71,7 +74,7 @@ export function principalSessionFromCookies(cookieHeader: string | null): Princi
  * Reject payload-supplied identities. Returns the offending key when the
  * payload attempts to claim an actor, or null when the payload is clean.
  */
-export function forbiddenIdentityKey(payload: Record<string, unknown>): string | null {
+export function forbiddenIdentityKey(payload: JsonObject): string | null {
   for (const key of FORBIDDEN_IDENTITY_KEYS) {
     if (key in payload) return key;
   }
@@ -116,7 +119,7 @@ export async function resolveBeadsPrincipal(
   return { ok: true, principal, companyId: session.companyId, token: session.token };
 }
 
-export type GateResult = { gate?: unknown; passed?: unknown };
+export type GateResult = { gate?: JsonValue; passed?: JsonValue };
 
 /**
  * Latest-verdict-per-gate over a `br gate list --robot` results array
@@ -124,12 +127,11 @@ export type GateResult = { gate?: unknown; passed?: unknown };
  * gate names whose latest verdict is a failure — a non-empty result blocks
  * close through the governed lane unless the caller explicitly forces.
  */
-export function failingGateNames(results: unknown): string[] {
+export function failingGateNames(results: JsonValue | null | undefined): string[] {
   if (!Array.isArray(results)) return [];
   const latest = new Map<string, boolean>();
-  for (const entry of results as GateResult[]) {
-    if (!entry || typeof entry !== "object") continue;
-    const gate = typeof entry.gate === "string" ? entry.gate.trim() : "";
+  for (const entry of results.filter(isRecordValue)) {
+    const gate = isStringValue(entry.gate) ? entry.gate.trim() : "";
     if (!gate) continue;
     latest.set(gate, entry.passed === true);
   }

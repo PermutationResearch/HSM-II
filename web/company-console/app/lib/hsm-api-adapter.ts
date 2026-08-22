@@ -42,14 +42,14 @@ export function toPcCompany(row: HsmCompanyRow): PcCompany {
 export function taskToPcIssue(task: HsmTaskRow, issueKeyPrefix: string): PcIssue {
   const p = issueKeyPrefix.toUpperCase();
   const identifier =
-    typeof task.display_number === "number" ? `${p}-${task.display_number}` : `HSM-${task.id.slice(0, 8)}`;
+    task.display_number != null ? `${p}-${task.display_number}` : `HSM-${task.id.slice(0, 8)}`;
   return {
     id: task.id,
     identifier,
     title: task.title,
     status: task.state,
     assigneeId: task.owner_persona ?? task.checked_out_by ?? null,
-    priority: typeof task.priority === "number" ? task.priority : 0,
+    priority: task.priority ?? 0,
     decisionMode: task.decision_mode,
   };
 }

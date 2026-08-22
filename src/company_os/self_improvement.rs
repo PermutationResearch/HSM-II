@@ -15,6 +15,7 @@ use chrono::{DateTime, Utc};
 
 use crate::console::ConsoleState;
 
+use super::host_model_binding::HostModelBinding;
 use super::memory_arbitrator::{self, MemoryWriteRequest};
 use super::work_package_governance::{
     delegation_enforced_tx, governance_context_tx, redact_secret_text, resolve_principal_tx,
@@ -291,6 +292,22 @@ async fn generate_proposals_tx(
     .bind(limit)
     .fetch_all(&mut **tx)
     .await?;
+    // LLM-backed proposal synthesis is unattended Company OS work.  Resolve
+    // the adopted model once at admission and carry an explicit immutable
+    // fallback binding into every synthesis call; an ambient
+    // `HSM_SI_LLM_MODEL` must never become hidden model authority.
+    let adopted_binding = match sqlx::query_scalar::<_, String>(
+        "SELECT model_id FROM company_active_model WHERE company_id=$1",
+    )
+    .bind(company_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        Some(model) => Some(
+            HostModelBinding::company_adopted_fallback(&model).map_err(sqlx::Error::Protocol)?,
+        ),
+        None => None,
+    };
     let mut created = 0i64;
     for f in failures {
         // Prefer a real optimizer-synthesized patch that reads the actual
@@ -298,7 +315,7 @@ async fn generate_proposals_tx(
         // evidence used to be discarded here — that was the "static rules table"
         // gap.) `source` records which path produced the patch.
         let (target_surface, patch_kind, patch, source) =
-            match synthesize_patch(&f.failure_class, &f.evidence).await {
+            match synthesize_patch(adopted_binding.as_ref(), &f.failure_class, &f.evidence).await {
                 Some((s, k, p)) => (s, k, p, "optimizer"),
                 None => {
                     let selected =
@@ -377,18 +394,34 @@ async fn generate_proposals(
 /// does NOT train or fine-tune model weights. The returned patch always carries
 /// a top-level `rule` string so the existing replay validator accepts it.
 async fn synthesize_patch(
+    binding: Option<&HostModelBinding>,
     failure_class: &str,
     evidence: &Value,
 ) -> Option<(String, String, Value)> {
     if !env_flag("HSM_SI_LLM_PROPOSALS", false) {
         return None;
     }
+    let binding = binding?;
     let client = crate::llm::LlmClient::new().ok()?;
-    let model = std::env::var("HSM_SI_LLM_MODEL")
+    // Keep the historical env var as a consistency assertion only.  It may
+    // opt the optimizer out, but it cannot select a different provider/model
+    // for unattended work.
+    if let Some(configured_model) = std::env::var("HSM_SI_LLM_MODEL")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "gpt-4o-mini".to_string());
+    {
+        if configured_model != binding.effective_model {
+            tracing::warn!(
+                target: "hsm.self_improvement",
+                configured_model = %configured_model,
+                adopted_model = %binding.effective_model,
+                "ignoring contradictory HSM_SI_LLM_MODEL for unattended proposal synthesis"
+            );
+            return None;
+        }
+    }
+    let model = binding.effective_model.clone();
     let evidence_str: String = serde_json::to_string(evidence)
         .unwrap_or_default()
         .chars()
@@ -406,7 +439,12 @@ async fn synthesize_patch(
         max_tokens: Some(300),
         ..Default::default()
     };
-    let resp = client.chat(req).await.ok()?;
+    let resp = crate::company_os::model_gateway::with_host_model_binding(
+        binding.clone(),
+        client.chat(req),
+    )
+    .await
+    .ok()?;
     let text = resp.content;
     let start = text.find('{')?;
     let end = text.rfind('}')?;
@@ -1205,8 +1243,7 @@ async fn apply_proposal_core(
     // RLS-bound and resolve the tenant from the signed context
     // (company_set_tenant_context). A bare transaction fails their inserts
     // with an RLS violation and the whole apply rolls back.
-    let mut tx =
-        company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     if http_headers.is_some() {
         super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_SELF_IMPROVEMENT)
             .await

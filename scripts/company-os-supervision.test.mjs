@@ -69,6 +69,43 @@ test("restart policy preserves exponential backoff until stable uptime", () => {
   assert.equal(policy(16, 900, 1000), "1 1");
 });
 
+test("default startup initializes the worker backend before provider-specific branches", () => {
+  const defaultsStart = source.indexOf("# Canonical default: OpenRouter free.");
+  const providerBranch = source.indexOf(
+    'if [[ "${HSM_EXECUTION_BACKEND}" == "claude" ]]',
+    defaultsStart,
+  );
+  assert.notEqual(defaultsStart, -1);
+  assert.notEqual(providerBranch, -1);
+  const canonicalDefaults = source.slice(defaultsStart, providerBranch);
+  assert.match(
+    canonicalDefaults,
+    /export HSM_EXECUTE_WORKER_BACKEND="\$\{HSM_EXECUTE_WORKER_BACKEND:-hsm_native_worker\}"/,
+  );
+});
+
+test("an explicit chat-provider preset replaces stale provider-order fallback", () => {
+  const presetStart = source.indexOf(
+    'if [[ -n "${HSM_COMPANY_OS_CHAT_PROVIDER_PRESET:-}" ]]',
+  );
+  const openRouterStack = source.indexOf(
+    'if [[ "${HSM_OPENROUTER_STACK:-0}" == "1"',
+    presetStart,
+  );
+  assert.notEqual(presetStart, -1);
+  assert.notEqual(openRouterStack, -1);
+  const presetContract = source.slice(presetStart, openRouterStack);
+  assert.match(presetContract, /export HSM_AGENT_CHAT_PROVIDER=/);
+  assert.match(
+    presetContract,
+    /export HSM_LLM_PROVIDER_ORDER="\$HSM_AGENT_CHAT_PROVIDER"/,
+  );
+  assert.match(
+    source.slice(openRouterStack, source.indexOf("\n", openRouterStack)),
+    /HSM_COMPANY_OS_CHAT_PROVIDER_PRESET/,
+  );
+});
+
 test("console, UI, projection, and Beads outbox supervision use measured child start times", () => {
   assert.match(source, /HSM_STARTED_AT="\$\(date \+%s\)"/);
   assert.match(source, /NEXT_STARTED_AT="\$\(date \+%s\)"/);
@@ -92,6 +129,12 @@ test("console, UI, projection, and Beads outbox supervision use measured child s
   assert.match(source, /HSM_STARTED_AT=0/);
   assert.match(source, /export HSM_BR_BV_BINDING_FILE=/);
   assert.equal((source.match(/local binding_file="\$\{HSM_BR_BV_BINDING_FILE/g) ?? []).length, 2);
+  assert.match(source, /HSM_BEADS_PROJECTION_PID_FILE/);
+  assert.match(source, /beads-projection-sync\.pid/);
+  assert.match(source, /HSM_BEADS_OUTBOX_PID_FILE/);
+  assert.match(source, /beads-outbox-worker\.pid/);
+  assert.match(source, /HSM_COMPANY_OS_SKIP_NEXT/);
+  assert.match(source, /supervising Company OS API and sidecars without starting the Company Console UI/);
 });
 
 test("projection child exit is detected and restarted by the parent supervisor", async () => {

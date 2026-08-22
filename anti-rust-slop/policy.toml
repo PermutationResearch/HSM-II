@@ -1,0 +1,14 @@
+version = 1
+
+[profiles.fast]
+description = "Fast local evidence: formatting and compilation"
+rules = ["format", "check"]
+
+[profiles.local]
+description = "Normal local evidence: format, compile, project Clippy policy, and tests"
+rules = ["format", "check", "clippy", "test"]
+
+[profiles.ci]
+description = "Comprehensive CI evidence on the declared workspace/target surface"
+rules = ["format", "check", "clippy-strict", "build", "test", "doctest", "rustdoc"]
+

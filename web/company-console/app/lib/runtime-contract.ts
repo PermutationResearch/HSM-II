@@ -1,7 +1,16 @@
 export type RunStatus = "running" | "waiting" | "success" | "error" | "cancelled";
 
-/** Which engine executed the turn (orthogonal to lifecycle phase). */
-export type ExecutionBackend = "native" | "rlm" | "smol_code" | "ax" | "chat" | "unknown";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonObject, JsonValue } from "@/app/lib/json-value";
+
+/** Which execution adapter ran the turn (orthogonal to lifecycle phase). */
+export type ExecutionBackend =
+  | "hsm_native_worker"
+  | "rlm_repl"
+  | "smol_code"
+  | "ax"
+  | "chat"
+  | "unknown";
 
 /** Lifecycle phase for agent-run execution telemetry. */
 export type ExecutionPhase = "pending" | "running" | "done";
@@ -60,7 +69,7 @@ export type PendingElicitationCheckpoint = {
   call_id?: string | null;
   message?: string;
   resume_token?: string | null;
-  interaction?: Record<string, unknown> | null;
+  interaction?: JsonObject | null;
   ts_ms?: number;
 };
 
@@ -78,7 +87,7 @@ export type AgentRunMeta = {
     tool_name?: string;
     call_id?: string | null;
     message?: string;
-    interaction?: Record<string, unknown> | null;
+    interaction?: JsonObject | null;
     ts_ms?: number;
   }>;
   todo_queue?: Array<{
@@ -105,7 +114,7 @@ export type AgentRunMeta = {
     call_count?: number;
     updated_at?: string;
   } | null;
-  [k: string]: unknown;
+  [k: string]: JsonValue | undefined;
 };
 
 export type AgentRunRecord = {
@@ -114,6 +123,12 @@ export type AgentRunRecord = {
   summary?: string | null;
   task_id?: string | null;
   meta?: AgentRunMeta;
+};
+
+export type RunExecutionMeta = {
+  execution_mode: ExecutionMode;
+  execution_backend: ExecutionBackend;
+  execution_phase: ExecutionPhase;
 };
 
 export type AgentRunResponse = { run?: AgentRunRecord | null; error?: string };
@@ -135,7 +150,7 @@ export type ResumeRunResponse = {
   execution_mode?: string;
 };
 
-export const ALLOWED_LOOP_TRANSITIONS: Record<RunLoopState, RunLoopState[]> = {
+export const ALLOWED_LOOP_TRANSITIONS = {
   running: [
     "waiting_tool",
     "waiting_elicitation",
@@ -156,32 +171,41 @@ export const ALLOWED_LOOP_TRANSITIONS: Record<RunLoopState, RunLoopState[]> = {
   resumed: ["running", "completed", "cancelled"],
   completed: [],
   cancelled: [],
-};
+} satisfies Record<RunLoopState, RunLoopState[]>;
 
 export function canTransitionRunLoopState(from: RunLoopState, to: RunLoopState): boolean {
-  return ALLOWED_LOOP_TRANSITIONS[from]?.includes(to) ?? false;
+  const allowed: readonly RunLoopState[] = ALLOWED_LOOP_TRANSITIONS[from];
+  return allowed.includes(to);
 }
 
-export function isExecutionMode(input: unknown): input is ExecutionMode {
-  return typeof input === "string" && (EXECUTION_MODES as readonly string[]).includes(input);
+export function isExecutionMode<T>(input: T): input is T & ExecutionMode {
+  return isStringValue(input) && EXECUTION_MODES.some((mode) => mode === input);
 }
 
-export function parseExecutionMode(input: unknown): ExecutionMode {
-  const v = typeof input === "string" ? input.trim() : "";
+export function parseExecutionMode<T>(input: T): ExecutionMode {
+  const v = isStringValue(input) ? input.trim() : "";
   if (isExecutionMode(v)) return v;
   return "pending";
 }
 
-export function parseExecutionBackend(input: unknown): ExecutionBackend {
-  const v = typeof input === "string" ? input.trim().toLowerCase() : "";
-  if (v === "rlm" || v === "rlm_repl") return "rlm";
-  if (v === "native_hermes" || v === "hermes" || v === "thin_react") return "native";
-  if (v === "native" || v === "smol_code" || v === "ax" || v === "chat") return v;
+export function parseExecutionBackend<T>(input: T): ExecutionBackend {
+  const v = isStringValue(input) ? input.trim().toLowerCase() : "";
+  if (v === "rlm" || v === "rlm_repl") return "rlm_repl";
+  if (
+    v === "hsm_native_worker" ||
+    v === "native_hermes" ||
+    v === "hermes" ||
+    v === "thin_react" ||
+    v === "native"
+  ) {
+    return "hsm_native_worker";
+  }
+  if (v === "smol_code" || v === "ax" || v === "chat") return v;
   return "unknown";
 }
 
-export function parseExecutionPhase(input: unknown): ExecutionPhase {
-  const v = typeof input === "string" ? input.trim().toLowerCase() : "";
+export function parseExecutionPhase<T>(input: T): ExecutionPhase {
+  const v = isStringValue(input) ? input.trim().toLowerCase() : "";
   if (v === "pending" || v === "running" || v === "done") return v;
   return "running";
 }
@@ -195,7 +219,7 @@ export function backendPhaseFromMode(
       return { backend: "unknown", phase: "pending" };
     case "worker":
       return {
-        backend: "native",
+        backend: "hsm_native_worker",
         phase:
           runStatus === "success" ||
           runStatus === "error" ||
@@ -227,8 +251,8 @@ export function backendPhaseFromMode(
 export function wireExecutionMode(backend: ExecutionBackend, phase: ExecutionPhase): ExecutionMode {
   if (phase === "pending") return "pending";
   switch (backend) {
-    case "native":
-    case "rlm":
+    case "hsm_native_worker":
+    case "rlm_repl":
       return "worker";
     case "smol_code":
       return "smol_code";
@@ -249,7 +273,7 @@ export function runExecutionFromParts(
 }
 
 export function parseRunExecution(
-  meta: Record<string, unknown> | null | undefined,
+  meta: JsonObject | null | undefined,
   runStatus?: RunStatus,
 ): RunExecution {
   const m = meta ?? {};
@@ -271,7 +295,7 @@ export function parseRunExecution(
 
 export function formatRunExecutionMeta(
   exec: RunExecution,
-): Pick<AgentRunMeta, "execution_mode" | "execution_backend" | "execution_phase"> {
+): RunExecutionMeta {
   return {
     execution_mode: exec.mode,
     execution_backend: exec.backend,
@@ -284,8 +308,8 @@ export function formatRunExecutionLabel(exec: RunExecution): string {
   return `${exec.backend} · ${exec.phase}`;
 }
 
-export function parseRunStatus(input: unknown): RunStatus {
-  const v = typeof input === "string" ? input : "";
+export function parseRunStatus<T>(input: T): RunStatus {
+  const v: string = isStringValue(input) ? input : "";
   if (
     v === "running" ||
     v === "waiting" ||
@@ -298,8 +322,8 @@ export function parseRunStatus(input: unknown): RunStatus {
   return "running";
 }
 
-export function parseRunLoopState(input: unknown): RunLoopState | null {
-  const v = typeof input === "string" ? input : "";
+export function parseRunLoopState<T>(input: T): RunLoopState | null {
+  const v: string = isStringValue(input) ? input : "";
   if (
     v === "running" ||
     v === "waiting_tool" ||
@@ -318,11 +342,10 @@ export function parseRunLoopState(input: unknown): RunLoopState | null {
   return null;
 }
 
-export function asObject(input: unknown): Record<string, unknown> | null {
-  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
-  return input as Record<string, unknown>;
+export function asObject<T>(input: T): JsonObject | null {
+  return isRecordValue(input) ? input : null;
 }
 
-export function asArray(input: unknown): unknown[] {
+export function asArray<T>(input: T): unknown[] {
   return Array.isArray(input) ? input : [];
 }

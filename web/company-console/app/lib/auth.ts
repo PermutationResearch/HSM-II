@@ -39,6 +39,13 @@ function secureCompare(a: string, b: string): boolean {
   return timingSafeEqual(enc.encode(a), enc.encode(b));
 }
 
+/** Verify a candidate without exposing the configured server secret. */
+export function verifyOperatorCandidate(candidate: string): boolean {
+  const secret = (process.env.OPERATOR_SECRET ?? "").trim();
+  const normalized = candidate.trim();
+  return Boolean(secret && normalized) && secureCompare(normalized, secret);
+}
+
 /**
  * Return true when the request carries a valid operator token, or when
  * `OPERATOR_SECRET` is unset outside of production (open/dev mode).
@@ -70,7 +77,7 @@ export function verifyOperatorToken(req: Request): boolean {
   const authHeader = req.headers.get("authorization") ?? "";
   if (authHeader.startsWith("Bearer ")) {
     const candidate = authHeader.slice("Bearer ".length).trim();
-    return secureCompare(candidate, secret);
+    return verifyOperatorCandidate(candidate);
   }
 
   // 2. Cookie: op_token=<secret>
@@ -79,7 +86,7 @@ export function verifyOperatorToken(req: Request): boolean {
     const [name, ...rest] = pair.trim().split("=");
     if (name.trim() === "op_token") {
       const value = rest.join("=").trim();
-      if (secureCompare(value, secret)) return true;
+      if (verifyOperatorCandidate(value)) return true;
     }
   }
 

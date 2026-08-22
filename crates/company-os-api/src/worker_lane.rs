@@ -144,6 +144,10 @@ pub fn lite_lane_tool_allowed(tool_name: &str) -> bool {
         "edit",
         "patch",
         "company_create_task",
+        // A scout-lane child must not spawn further children; the mutating
+        // spawn tool is worker-lane only (the server also refuses by depth
+        // and tree budget, but the lane blocks it at the tool boundary).
+        "company_delegate_subagent",
         "company_update_task",
         "company_task_requires_human",
         "company_checkout_task",
@@ -183,7 +187,14 @@ mod tests {
 
     #[test]
     fn operator_vocabulary_resolves_to_the_lanes_that_already_enforce_it() {
-        for scout in ["scout", "SCOUT", " scout ", "worker_lite", "lite", "inspect"] {
+        for scout in [
+            "scout",
+            "SCOUT",
+            " scout ",
+            "worker_lite",
+            "lite",
+            "inspect",
+        ] {
             assert_eq!(WorkerLane::parse(Some(scout)).unwrap(), WorkerLane::Lite);
         }
         for ship in ["ship", "Ship", "worker_full", "full", "execute"] {
@@ -215,7 +226,14 @@ mod tests {
     fn the_scout_label_matches_what_the_lane_actually_refuses() {
         assert!(!WorkerLane::Lite.can_mutate());
         assert!(WorkerLane::Full.can_mutate());
-        for mutator in ["bash", "write", "edit", "patch", "company_update_task"] {
+        for mutator in [
+            "bash",
+            "write",
+            "edit",
+            "patch",
+            "company_update_task",
+            "company_delegate_subagent",
+        ] {
             assert!(
                 !lite_lane_tool_allowed(mutator),
                 "scout must refuse {mutator}"

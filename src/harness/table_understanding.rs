@@ -48,8 +48,6 @@ pub fn extract_understanding_from_code(
     code: &str,
     language: &str,
 ) -> TableUnderstanding {
-    
-
     TableUnderstanding {
         table_name: table_name.to_string(),
         producer: identify_producer(language, code),

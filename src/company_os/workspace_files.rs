@@ -2,7 +2,7 @@
 
 use axum::{
     body::Body,
-    extract::{Multipart, Path as PathParam, Query, State},
+    extract::{Extension, Multipart, Path as PathParam, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::Response,
     routing::{get, post},
@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+use super::agent_file_leases::{AcquireOutcome, AcquireRequest, Lease, LeaseMode};
 use super::no_db;
 use super::work_package_governance::{
     delegation_enforced_tx, governance_context_tx, redact_secret_text, resolve_principal_tx,
@@ -31,8 +32,10 @@ const MAX_UPLOAD_BYTES: usize = 12 * 1024 * 1024;
 /// Inline viewer responses for Extend UI document previews.
 const MAX_RAW_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_LIST_ENTRIES: usize = 800;
+const WORKSPACE_MUTATION_LEASE_TTL_SECONDS: i64 = 15 * 60;
 
 const WORKSPACE_MUTATION_SUBJECT: &str = "workspace_path";
+type WorkspaceApiError = (StatusCode, Json<Value>);
 
 async fn authorize_workspace_mutation_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -77,15 +80,14 @@ struct WorkspaceMutationAuthority {
     intent_id: Uuid,
 }
 
-async fn start_workspace_mutation(
-    pool: &PgPool,
+async fn start_workspace_mutation_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     headers: &HeaderMap,
     operation: &str,
     path_hint: &str,
 ) -> Result<WorkspaceMutationAuthority, (StatusCode, Json<Value>)> {
-    let mut tx = pool.begin().await.map_err(workspace_db_err)?;
-    let (actor, governance) = authorize_workspace_mutation_tx(&mut tx, company_id, headers).await?;
+    let (actor, governance) = authorize_workspace_mutation_tx(tx, company_id, headers).await?;
     let subject_id = redact_secret_text(path_hint.trim());
     let origin = if governance.get("auth_mode").and_then(Value::as_str) == Some("principal_token") {
         "system"
@@ -107,10 +109,9 @@ async fn start_workspace_mutation(
         &governance,
     )))
     .bind(origin)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(workspace_db_err)?;
-    tx.commit().await.map_err(workspace_db_err)?;
     Ok(WorkspaceMutationAuthority {
         actor,
         governance,
@@ -125,7 +126,7 @@ async fn complete_workspace_mutation(
     action: &str,
     path: &str,
     result: Value,
-) -> Result<(), (StatusCode, Json<Value>)> {
+) -> Result<Uuid, (StatusCode, Json<Value>)> {
     let mut tx = pool.begin().await.map_err(workspace_db_err)?;
     let origin = if authority
         .governance
@@ -137,10 +138,11 @@ async fn complete_workspace_mutation(
     } else {
         "external"
     };
-    sqlx::query(
+    let receipt_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO governance_events
            (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
-           VALUES ($1, $2, $3, $4, $5, $6, 'info', $7)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, 'info', $7)
+           RETURNING id"#,
     )
     .bind(company_id)
     .bind(&authority.actor)
@@ -152,10 +154,232 @@ async fn complete_workspace_mutation(
         &authority.governance,
     )))
     .bind(origin)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await
     .map_err(workspace_db_err)?;
-    tx.commit().await.map_err(workspace_db_err)
+    tx.commit().await.map_err(workspace_db_err)?;
+    Ok(receipt_id)
+}
+
+async fn acquire_workspace_mutation_lease(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: &str,
+    path: &str,
+) -> Result<Lease, WorkspaceApiError> {
+    match super::agent_file_leases::acquire(
+        pool,
+        AcquireRequest {
+            company_id,
+            task_id: None,
+            run_id: None,
+            agent_id: actor,
+            path,
+            mode: LeaseMode::Exclusive,
+            ttl_seconds: WORKSPACE_MUTATION_LEASE_TTL_SECONDS,
+        },
+    )
+    .await
+    {
+        Ok(AcquireOutcome::Acquired(lease)) => Ok(lease),
+        Ok(AcquireOutcome::Conflict {
+            holder_agent_id,
+            holder_mode,
+            holder_expires_at,
+        }) => Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "workspace path is leased by another mutation",
+                "path": path,
+                "holder_agent_id": holder_agent_id,
+                "holder_mode": format!("{holder_mode:?}").to_ascii_lowercase(),
+                "holder_expires_at": holder_expires_at,
+            })),
+        )),
+        Err(error) => {
+            tracing::error!(%error, %company_id, %path, "workspace lease acquisition failed");
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "workspace lease acquisition failed" })),
+            ))
+        }
+    }
+}
+
+async fn finish_workspace_mutation_lease<T>(
+    pool: &PgPool,
+    lease: Lease,
+    outcome: Result<T, WorkspaceApiError>,
+) -> Result<T, WorkspaceApiError> {
+    let release = super::agent_file_leases::release(pool, lease.company_id, &lease.fence).await;
+    match (outcome, release) {
+        (Ok(value), Ok(())) => Ok(value),
+        (Err(error), Ok(())) => Err(error),
+        (Err(error), Err(release_error)) => {
+            tracing::error!(
+                error = %release_error,
+                company_id = %lease.company_id,
+                path = %lease.path,
+                "workspace mutation failed and its lease could not be released"
+            );
+            Err(error)
+        }
+        (Ok(_), Err(error)) => {
+            tracing::error!(
+                %error,
+                company_id = %lease.company_id,
+                path = %lease.path,
+                "workspace mutation succeeded but its lease could not be released"
+            );
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "workspace mutation succeeded but lease release failed",
+                    "path": lease.path,
+                })),
+            ))
+        }
+    }
+}
+
+fn workspace_mutation_lease_paths(rel: &Path) -> Vec<String> {
+    let mut current = PathBuf::new();
+    let mut paths = Vec::new();
+    for component in rel.components() {
+        if let Component::Normal(part) = component {
+            current.push(part);
+            paths.push(current.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    paths.sort_by_key(|path| path.to_ascii_lowercase());
+    paths.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    paths
+}
+
+async fn acquire_workspace_mutation_leases(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: &str,
+    paths: &[String],
+) -> Result<Vec<Lease>, WorkspaceApiError> {
+    let mut leases = Vec::with_capacity(paths.len());
+    for path in paths {
+        match acquire_workspace_mutation_lease(pool, company_id, actor, path).await {
+            Ok(lease) => leases.push(lease),
+            Err(error) => {
+                release_workspace_mutation_leases(pool, leases).await;
+                return Err(error);
+            }
+        }
+    }
+    Ok(leases)
+}
+
+async fn release_workspace_mutation_leases(pool: &PgPool, leases: Vec<Lease>) -> bool {
+    let mut release_failed = false;
+    for lease in leases.into_iter().rev() {
+        if let Err(error) =
+            super::agent_file_leases::release(pool, lease.company_id, &lease.fence).await
+        {
+            release_failed = true;
+            tracing::error!(
+                %error,
+                company_id = %lease.company_id,
+                path = %lease.path,
+                "workspace mutation lease release failed"
+            );
+        }
+    }
+    release_failed
+}
+
+async fn acquire_workspace_rename_leases(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: &str,
+    from_path: &str,
+    to_path: &str,
+    mut leases: Vec<Lease>,
+) -> Result<Vec<Lease>, WorkspaceApiError> {
+    let source = match super::agent_file_leases::acquire_rename(
+        pool,
+        company_id,
+        actor,
+        from_path,
+        to_path,
+        WORKSPACE_MUTATION_LEASE_TTL_SECONDS,
+    )
+    .await
+    {
+        Ok(AcquireOutcome::Acquired(source)) => source,
+        Ok(AcquireOutcome::Conflict {
+            holder_agent_id,
+            holder_mode,
+            holder_expires_at,
+        }) => {
+            release_workspace_mutation_leases(pool, leases).await;
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "workspace rename path is leased by another mutation",
+                    "from": from_path,
+                    "to": to_path,
+                    "holder_agent_id": holder_agent_id,
+                    "holder_mode": format!("{holder_mode:?}").to_ascii_lowercase(),
+                    "holder_expires_at": holder_expires_at,
+                })),
+            ));
+        }
+        Err(error) => {
+            release_workspace_mutation_leases(pool, leases).await;
+            tracing::error!(%error, %company_id, from = %from_path, to = %to_path, "workspace rename lease acquisition failed");
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "workspace rename lease acquisition failed" })),
+            ));
+        }
+    };
+    let destination = match super::agent_file_leases::active_lease(pool, company_id, actor, to_path)
+        .await
+    {
+        Ok(Some(destination)) => destination,
+        Ok(None) => {
+            leases.push(source);
+            release_workspace_mutation_leases(pool, leases).await;
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "workspace destination lease missing" })),
+            ));
+        }
+        Err(error) => {
+            leases.push(source);
+            release_workspace_mutation_leases(pool, leases).await;
+            tracing::error!(%error, %company_id, to = %to_path, "workspace destination lease lookup failed");
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "workspace destination lease lookup failed" })),
+            ));
+        }
+    };
+    leases.push(source);
+    leases.push(destination);
+    Ok(leases)
+}
+
+async fn finish_workspace_mutation_leases<T>(
+    pool: &PgPool,
+    leases: Vec<Lease>,
+    outcome: Result<T, WorkspaceApiError>,
+) -> Result<T, WorkspaceApiError> {
+    let release_failed = release_workspace_mutation_leases(pool, leases).await;
+    match (outcome, release_failed) {
+        (Err(error), _) => Err(error),
+        (Ok(value), false) => Ok(value),
+        (Ok(_), true) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "workspace mutation succeeded but lease release failed" })),
+        )),
+    }
 }
 
 pub fn router() -> Router<ConsoleState> {
@@ -766,87 +990,110 @@ async fn get_workspace_file(
 async fn delete_workspace_file_by_rel_path(
     pool: &PgPool,
     company_id: Uuid,
+    authority: &WorkspaceMutationAuthority,
     rel_path: &str,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Json<Value>, WorkspaceApiError> {
     if rel_path.trim().is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "path is required" })),
         ));
     }
-    let home_cell = fetch_hsmii_home_cell(pool, company_id).await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    let Some(home_opt) = home_cell else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "company not found" })),
-        ));
-    };
-    let Some(home_str) = home_opt.filter(|s| !s.trim().is_empty()) else {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "company has no hsmii_home" })),
-        ));
-    };
-    let home = Path::new(home_str.trim());
-    let home_canon = canonical_home(home).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
     let rel = parse_rel_path(rel_path)
         .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
-    let file_abs = resolve_under_home(&home_canon, &rel)
-        .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
-    if !file_abs.is_file() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": "not a file (only regular files can be deleted)",
-                "path": rel_path,
-            })),
-        ));
-    }
-    std::fs::remove_file(&file_abs).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
+    let lease_path = rel.to_string_lossy().replace('\\', "/");
+    let lease =
+        acquire_workspace_mutation_lease(pool, company_id, &authority.actor, &lease_path).await?;
+    let outcome = async {
+        let home_cell = fetch_hsmii_home_cell(pool, company_id).await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        let Some(home_opt) = home_cell else {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "company not found" })),
+            ));
+        };
+        let Some(home_str) = home_opt.filter(|s| !s.trim().is_empty()) else {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "company has no hsmii_home" })),
+            ));
+        };
+        let home = Path::new(home_str.trim());
+        let home_canon = canonical_home(home).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        let file_abs = resolve_under_home(&home_canon, &rel)
+            .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
+        if !file_abs.is_file() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "not a file (only regular files can be deleted)",
+                    "path": rel_path,
+                })),
+            ));
+        }
+        std::fs::remove_file(&file_abs).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        let out = Json(json!({
+            "ok": true,
+            "path": rel_display(&home_canon, &file_abs),
+        }));
+        let path = out.0["path"]
+            .as_str()
+            .unwrap_or(lease_path.as_str())
+            .to_string();
+        complete_workspace_mutation(
+            pool,
+            company_id,
+            authority,
+            "workspace_file_deleted",
+            &path,
+            out.0.clone(),
         )
-    })?;
-    Ok(Json(json!({
-        "ok": true,
-        "path": rel_display(&home_canon, &file_abs),
-    })))
+        .await?;
+        Ok(out)
+    }
+    .await;
+    finish_workspace_mutation_lease(pool, lease, outcome).await
 }
 
 async fn delete_workspace_file(
     State(st): State<ConsoleState>,
     PathParam(company_id): PathParam<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Query(q): Query<FileQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let authority =
-        start_workspace_mutation(pool, company_id, &headers, "delete_file", &q.path).await?;
-    let out = delete_workspace_file_by_rel_path(pool, company_id, &q.path).await?;
-    let path = out.0["path"].as_str().unwrap_or(q.path.trim()).to_string();
-    complete_workspace_mutation(
-        pool,
-        company_id,
-        &authority,
-        "workspace_file_deleted",
-        &path,
-        out.0.clone(),
+    admission.require_company(company_id)?;
+    let mut tx = pool.begin().await.map_err(workspace_db_err)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_WORKSPACE_FILES).await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        SCOPE_WORKSPACE_FILES,
     )
     .await?;
-    Ok(out)
+    let authority =
+        start_workspace_mutation_tx(&mut tx, company_id, &headers, "delete_file", &q.path).await?;
+    tx.commit().await.map_err(workspace_db_err)?;
+    delete_workspace_file_by_rel_path(pool, company_id, &authority, &q.path).await
 }
 
 #[derive(Deserialize)]
@@ -858,28 +1105,27 @@ async fn post_delete_workspace_file(
     State(st): State<ConsoleState>,
     PathParam(company_id): PathParam<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<DeleteWorkspaceFileBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let authority =
-        start_workspace_mutation(pool, company_id, &headers, "delete_file", &body.path).await?;
-    let out = delete_workspace_file_by_rel_path(pool, company_id, &body.path).await?;
-    let path = out.0["path"]
-        .as_str()
-        .unwrap_or(body.path.trim())
-        .to_string();
-    complete_workspace_mutation(
-        pool,
-        company_id,
-        &authority,
-        "workspace_file_deleted",
-        &path,
-        out.0.clone(),
+    admission.require_company(company_id)?;
+    let mut tx = pool.begin().await.map_err(workspace_db_err)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_WORKSPACE_FILES).await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        SCOPE_WORKSPACE_FILES,
     )
     .await?;
-    Ok(out)
+    let authority =
+        start_workspace_mutation_tx(&mut tx, company_id, &headers, "delete_file", &body.path)
+            .await?;
+    tx.commit().await.map_err(workspace_db_err)?;
+    delete_workspace_file_by_rel_path(pool, company_id, &authority, &body.path).await
 }
 
 const RECYCLE_REL: &str = ".recycle";
@@ -894,44 +1140,18 @@ async fn post_trash_workspace_file(
     State(st): State<ConsoleState>,
     PathParam(company_id): PathParam<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<TrashWorkspaceFileBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let authority =
-        start_workspace_mutation(pool, company_id, &headers, "trash_file", &body.path).await?;
     if body.path.trim().is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "path is required" })),
         ));
     }
-    let home_cell = fetch_hsmii_home_cell(pool, company_id).await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    let Some(home_opt) = home_cell else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "company not found" })),
-        ));
-    };
-    let Some(home_str) = home_opt.filter(|s| !s.trim().is_empty()) else {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "company has no hsmii_home" })),
-        ));
-    };
-    let home = Path::new(home_str.trim());
-    let home_canon = canonical_home(home).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
     let rel = parse_rel_path(&body.path)
         .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
     let rel_disp = rel.to_string_lossy().replace('\\', "/");
@@ -944,83 +1164,151 @@ async fn post_trash_workspace_file(
             })),
         ));
     }
-    let file_abs = resolve_under_home(&home_canon, &rel)
-        .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
-    if !file_abs.is_file() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": "not a regular file (only files can be moved to recycle)",
-                "path": body.path,
-            })),
-        ));
-    }
-    let recycle_root = resolve_under_home(&home_canon, Path::new(RECYCLE_REL))
-        .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
-    std::fs::create_dir_all(&recycle_root).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    let recycle_canon = std::fs::canonicalize(&recycle_root).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    if !recycle_canon.starts_with(&home_canon) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "recycle path escapes workspace root" })),
-        ));
-    }
-
-    let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
-    let flat: String = rel_disp.chars().filter(|c| *c != '\0').collect();
-    let flat = flat.replace('/', "__");
-    let flat = if flat.is_empty() {
-        "unnamed".to_string()
-    } else if flat.len() > 180 {
-        format!("{}…{}", &flat[..120], flat.len())
-    } else {
-        flat
-    };
-
-    let from_disp = rel_display(&home_canon, &file_abs);
-    let mut dest_abs = recycle_canon.join(format!("{}__{}", ts, flat));
-    let mut n = 0u32;
-    while dest_abs.exists() {
-        n += 1;
-        if n > 500 {
-            return Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": "could not allocate unique recycle name" })),
-            ));
-        }
-        dest_abs = recycle_canon.join(format!("{}__{}_{}", ts, flat, n));
-    }
-
-    std::fs::rename(&file_abs, &dest_abs).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    let to_disp = rel_display(&home_canon, &dest_abs);
-
-    let payload = json!({ "ok": true, "from": from_disp, "to": to_disp });
-    complete_workspace_mutation(
-        pool,
-        company_id,
-        &authority,
-        "workspace_file_trashed",
-        &from_disp,
-        payload.clone(),
+    admission.require_company(company_id)?;
+    let mut tx = pool.begin().await.map_err(workspace_db_err)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_WORKSPACE_FILES).await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        SCOPE_WORKSPACE_FILES,
     )
     .await?;
+    let authority =
+        start_workspace_mutation_tx(&mut tx, company_id, &headers, "trash_file", &body.path)
+            .await?;
+    tx.commit().await.map_err(workspace_db_err)?;
 
-    Ok(Json(payload))
+    let recycle_paths = [RECYCLE_REL.to_string()];
+    let recycle_leases =
+        acquire_workspace_mutation_leases(pool, company_id, &authority.actor, &recycle_paths)
+            .await?;
+    let prepared = async {
+        let home_cell = fetch_hsmii_home_cell(pool, company_id).await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        let Some(home_opt) = home_cell else {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "company not found" })),
+            ));
+        };
+        let Some(home_str) = home_opt.filter(|s| !s.trim().is_empty()) else {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "company has no hsmii_home" })),
+            ));
+        };
+        let home_canon = canonical_home(Path::new(home_str.trim())).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        let file_abs = resolve_under_home(&home_canon, &rel)
+            .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
+        if !file_abs.is_file() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "not a regular file (only files can be moved to recycle)",
+                    "path": body.path,
+                })),
+            ));
+        }
+        let recycle_root = resolve_under_home(&home_canon, Path::new(RECYCLE_REL))
+            .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
+        std::fs::create_dir_all(&recycle_root).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        let recycle_canon = std::fs::canonicalize(&recycle_root).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        if !recycle_canon.starts_with(&home_canon) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "recycle path escapes workspace root" })),
+            ));
+        }
+
+        let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
+        let flat: String = rel_disp.chars().filter(|c| *c != '\0').collect();
+        let flat = flat.replace('/', "__");
+        let flat = if flat.is_empty() {
+            "unnamed".to_string()
+        } else if flat.len() > 180 {
+            format!("{}…{}", &flat[..120], flat.len())
+        } else {
+            flat
+        };
+        let from_disp = rel_display(&home_canon, &file_abs);
+        let mut dest_abs = recycle_canon.join(format!("{}__{}", ts, flat));
+        let mut n = 0u32;
+        while dest_abs.exists() {
+            n += 1;
+            if n > 500 {
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": "could not allocate unique recycle name" })),
+                ));
+            }
+            dest_abs = recycle_canon.join(format!("{}__{}_{}", ts, flat, n));
+        }
+        let to_disp = rel_display(&home_canon, &dest_abs);
+        Ok((file_abs, dest_abs, from_disp, to_disp))
+    }
+    .await;
+    let (file_abs, dest_abs, from_disp, to_disp) = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            return finish_workspace_mutation_leases(pool, recycle_leases, Err(error)).await;
+        }
+    };
+    let leases = acquire_workspace_rename_leases(
+        pool,
+        company_id,
+        &authority.actor,
+        &from_disp,
+        &to_disp,
+        recycle_leases,
+    )
+    .await?;
+    let outcome = async {
+        if dest_abs.exists() {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({ "error": "recycle destination already exists", "path": to_disp })),
+            ));
+        }
+        std::fs::rename(&file_abs, &dest_abs).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        let payload = json!({ "ok": true, "from": from_disp, "to": to_disp });
+        complete_workspace_mutation(
+            pool,
+            company_id,
+            &authority,
+            "workspace_file_trashed",
+            &from_disp,
+            payload.clone(),
+        )
+        .await?;
+        Ok(Json(payload))
+    }
+    .await;
+    finish_workspace_mutation_leases(pool, leases, outcome).await
 }
 
 #[derive(Deserialize)]
@@ -1033,6 +1321,7 @@ async fn post_mkdir_workspace(
     State(st): State<ConsoleState>,
     PathParam(company_id): PathParam<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<MkdirBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -1044,39 +1333,61 @@ async fn post_mkdir_workspace(
             Json(json!({ "error": "path is required" })),
         ));
     }
-    let authority =
-        start_workspace_mutation(pool, company_id, &headers, "mkdir", &body.path).await?;
-    let home_cell = fetch_hsmii_home_cell(pool, company_id).await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    let Some(home_opt) = home_cell else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "company not found" })),
-        ));
-    };
-    let Some(home_str) = home_opt.filter(|s| !s.trim().is_empty()) else {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "company has no hsmii_home" })),
-        ));
-    };
-    let home = Path::new(home_str.trim());
-    let home_canon = canonical_home(home).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
     let rel = parse_rel_path(&body.path)
         .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
-    let dir_abs = resolve_under_home(&home_canon, &rel)
-        .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
-    if dir_abs.exists() {
-        if dir_abs.is_dir() {
+    admission.require_company(company_id)?;
+    let mut tx = pool.begin().await.map_err(workspace_db_err)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_WORKSPACE_FILES).await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
+    let authority =
+        start_workspace_mutation_tx(&mut tx, company_id, &headers, "mkdir", &body.path).await?;
+    tx.commit().await.map_err(workspace_db_err)?;
+    let lease_paths = workspace_mutation_lease_paths(&rel);
+    let leases =
+        acquire_workspace_mutation_leases(pool, company_id, &authority.actor, &lease_paths).await?;
+    let outcome = async {
+        let home_cell = fetch_hsmii_home_cell(pool, company_id).await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        let Some(home_opt) = home_cell else {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "company not found" })),
+            ));
+        };
+        let Some(home_str) = home_opt.filter(|s| !s.trim().is_empty()) else {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "company has no hsmii_home" })),
+            ));
+        };
+        let home = Path::new(home_str.trim());
+        let home_canon = canonical_home(home).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        let dir_abs = resolve_under_home(&home_canon, &rel)
+            .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
+        if dir_abs.exists() {
+            if !dir_abs.is_dir() {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(
+                        json!({ "error": "path exists but is not a directory", "path": body.path }),
+                    ),
+                ));
+            }
             let canon = std::fs::canonicalize(&dir_abs).map_err(|e| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -1106,45 +1417,43 @@ async fn post_mkdir_workspace(
             .await?;
             return Ok(Json(payload));
         }
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "path exists but is not a directory", "path": body.path })),
-        ));
-    }
-    std::fs::create_dir_all(&dir_abs).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
+        std::fs::create_dir_all(&dir_abs).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        let canon = std::fs::canonicalize(&dir_abs).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        if !canon.starts_with(&home_canon) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "path escapes workspace root" })),
+            ));
+        }
+        let path = rel_display(&home_canon, &canon);
+        let payload = json!({
+            "ok": true,
+            "path": path,
+            "created": true,
+        });
+        complete_workspace_mutation(
+            pool,
+            company_id,
+            &authority,
+            "workspace_directory_created",
+            &path,
+            payload.clone(),
         )
-    })?;
-    let canon = std::fs::canonicalize(&dir_abs).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    if !canon.starts_with(&home_canon) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "path escapes workspace root" })),
-        ));
+        .await?;
+        Ok(Json(payload))
     }
-    let path = rel_display(&home_canon, &canon);
-    let payload = json!({
-        "ok": true,
-        "path": path,
-        "created": true,
-    });
-    complete_workspace_mutation(
-        pool,
-        company_id,
-        &authority,
-        "workspace_directory_created",
-        &path,
-        payload.clone(),
-    )
-    .await?;
-    Ok(Json(payload))
+    .await;
+    finish_workspace_mutation_leases(pool, leases, outcome).await
 }
 
 fn sanitize_upload_filename(raw: &str) -> Result<String, &'static str> {
@@ -1176,6 +1485,7 @@ async fn put_workspace_file(
     State(st): State<ConsoleState>,
     PathParam(company_id): PathParam<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PutFileBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -1187,8 +1497,6 @@ async fn put_workspace_file(
             Json(json!({ "error": "path is required" })),
         ));
     }
-    let authority =
-        start_workspace_mutation(pool, company_id, &headers, "write_file", &body.path).await?;
     let write_bytes = if let Some(b64) = body
         .content_base64
         .as_deref()
@@ -1219,101 +1527,124 @@ async fn put_workspace_file(
             Json(json!({ "error": format!("payload larger than {MAX_UPLOAD_BYTES} bytes") })),
         ));
     }
-    let home_cell = fetch_hsmii_home_cell(pool, company_id).await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    let Some(home_opt) = home_cell else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "company not found" })),
-        ));
-    };
-    let Some(home_str) = home_opt.filter(|s| !s.trim().is_empty()) else {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "company has no hsmii_home" })),
-        ));
-    };
-    let home = Path::new(home_str.trim());
-    let home_canon = canonical_home(home).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
     let rel = parse_rel_path(&body.path)
         .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
-    let file_abs = resolve_under_home(&home_canon, &rel)
-        .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
-    let parent = file_abs.parent().ok_or_else(|| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "invalid file path" })),
-        )
-    })?;
-    if !parent.exists() {
-        std::fs::create_dir_all(parent).map_err(|e| {
+    admission.require_company(company_id)?;
+    let mut tx = pool.begin().await.map_err(workspace_db_err)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_WORKSPACE_FILES).await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
+    let authority =
+        start_workspace_mutation_tx(&mut tx, company_id, &headers, "write_file", &body.path)
+            .await?;
+    tx.commit().await.map_err(workspace_db_err)?;
+    let lease_paths = workspace_mutation_lease_paths(&rel);
+    let leases =
+        acquire_workspace_mutation_leases(pool, company_id, &authority.actor, &lease_paths).await?;
+    let outcome = async {
+        let home_cell = fetch_hsmii_home_cell(pool, company_id).await.map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": e.to_string() })),
             )
         })?;
-    }
-    let parent_canon = std::fs::canonicalize(parent).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    if !parent_canon.starts_with(&home_canon) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "path escapes workspace root" })),
-        ));
-    }
-    crate::fs_atomic::write_atomic(&file_abs, &write_bytes).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    let mut out = json!({
-        "ok": true,
-        "path": rel_display(&home_canon, &file_abs),
-        "byte_len": write_bytes.len(),
-        "encoding": if body.content_base64.is_some() { "base64" } else { "utf-8" },
-    });
-    if file_abs.extension().and_then(|e| e.to_str()) == Some("pdf") {
-        match super::pdf_text::extract_pdf_text_detailed(&write_bytes) {
-            Ok(detail) => {
-                out["pdf_text_chars"] = json!(detail.text.chars().count());
-                out["pdf_extract_ok"] = json!(true);
-                out["pdf_extract_method"] = json!(match detail.method {
-                    super::pdf_text::PdfExtractMethod::Native => "native",
-                    super::pdf_text::PdfExtractMethod::StreamFallback => "stream",
-                    super::pdf_text::PdfExtractMethod::Ocr => "ocr",
-                });
-            }
-            Err(e) => {
-                out["pdf_extract_ok"] = json!(false);
-                out["pdf_extract_error"] = json!(e);
+        let Some(home_opt) = home_cell else {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "company not found" })),
+            ));
+        };
+        let Some(home_str) = home_opt.filter(|s| !s.trim().is_empty()) else {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "company has no hsmii_home" })),
+            ));
+        };
+        let home = Path::new(home_str.trim());
+        let home_canon = canonical_home(home).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        let file_abs = resolve_under_home(&home_canon, &rel)
+            .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
+        let parent = file_abs.parent().ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid file path" })),
+            )
+        })?;
+        if !parent.exists() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?;
+        }
+        let parent_canon = std::fs::canonicalize(parent).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        if !parent_canon.starts_with(&home_canon) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "path escapes workspace root" })),
+            ));
+        }
+        crate::fs_atomic::write_atomic(&file_abs, &write_bytes).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        let mut out = json!({
+            "ok": true,
+            "path": rel_display(&home_canon, &file_abs),
+            "byte_len": write_bytes.len(),
+            "encoding": if body.content_base64.is_some() { "base64" } else { "utf-8" },
+        });
+        if file_abs.extension().and_then(|e| e.to_str()) == Some("pdf") {
+            match super::pdf_text::extract_pdf_text_detailed(&write_bytes) {
+                Ok(detail) => {
+                    out["pdf_text_chars"] = json!(detail.text.chars().count());
+                    out["pdf_extract_ok"] = json!(true);
+                    out["pdf_extract_method"] = json!(match detail.method {
+                        super::pdf_text::PdfExtractMethod::Native => "native",
+                        super::pdf_text::PdfExtractMethod::StreamFallback => "stream",
+                        super::pdf_text::PdfExtractMethod::Ocr => "ocr",
+                    });
+                }
+                Err(e) => {
+                    out["pdf_extract_ok"] = json!(false);
+                    out["pdf_extract_error"] = json!(e);
+                }
             }
         }
+        let path = out["path"].as_str().unwrap_or(body.path.trim()).to_string();
+        let receipt_id = complete_workspace_mutation(
+            pool,
+            company_id,
+            &authority,
+            "workspace_file_written",
+            &path,
+            out.clone(),
+        )
+        .await?;
+        out["receipt_id"] = json!(receipt_id);
+        out["intent_id"] = json!(authority.intent_id);
+        Ok(Json(out))
     }
-    let path = out["path"].as_str().unwrap_or(body.path.trim()).to_string();
-    complete_workspace_mutation(
-        pool,
-        company_id,
-        &authority,
-        "workspace_file_written",
-        &path,
-        out.clone(),
-    )
-    .await?;
-    Ok(Json(out))
+    .await;
+    finish_workspace_mutation_leases(pool, leases, outcome).await
 }
 
 #[derive(Deserialize)]
@@ -1330,14 +1661,27 @@ async fn post_workspace_upload(
     State(st): State<ConsoleState>,
     PathParam(company_id): PathParam<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Query(q): Query<UploadQuery>,
     mut multipart: Multipart,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    admission.require_company(company_id)?;
+    let mut tx = pool.begin().await.map_err(workspace_db_err)?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_WORKSPACE_FILES).await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
     let authority =
-        start_workspace_mutation(pool, company_id, &headers, "upload_file", q.dir.trim()).await?;
+        start_workspace_mutation_tx(&mut tx, company_id, &headers, "upload_file", q.dir.trim())
+            .await?;
+    tx.commit().await.map_err(workspace_db_err)?;
     let home_cell = fetch_hsmii_home_cell(pool, company_id).await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1412,76 +1756,85 @@ async fn post_workspace_upload(
     } else {
         dir_rel.join(&safe_name)
     };
-    let file_abs = resolve_under_home(&home_canon, &file_rel)
-        .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
-    let parent = file_abs.parent().ok_or_else(|| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "invalid file path" })),
-        )
-    })?;
-    std::fs::create_dir_all(parent).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    let parent_canon = std::fs::canonicalize(parent).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    if !parent_canon.starts_with(&home_canon) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "path escapes workspace root" })),
-        ));
-    }
-    crate::fs_atomic::write_atomic(&file_abs, &bytes).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    let path_disp = rel_display(&home_canon, &file_abs);
-    let mut out = json!({
-        "ok": true,
-        "path": path_disp,
-        "byte_len": bytes.len(),
-        "filename": safe_name,
-    });
-    let mut extracted_text: Option<String> = None;
-    if file_abs.extension().and_then(|e| e.to_str()) == Some("pdf") {
-        match super::pdf_text::extract_pdf_text_detailed(&bytes) {
-            Ok(detail) => {
-                out["pdf_extract_ok"] = json!(true);
-                out["pdf_text_chars"] = json!(detail.text.chars().count());
-                out["pdf_extract_method"] = json!(match detail.method {
-                    super::pdf_text::PdfExtractMethod::Native => "native",
-                    super::pdf_text::PdfExtractMethod::StreamFallback => "stream",
-                    super::pdf_text::PdfExtractMethod::Ocr => "ocr",
-                });
-                if let Some(n) = detail.page_count {
-                    out["pdf_ocr_pages"] = json!(n);
+    let lease_paths = workspace_mutation_lease_paths(&file_rel);
+    let leases =
+        acquire_workspace_mutation_leases(pool, company_id, &authority.actor, &lease_paths).await?;
+    let outcome = async {
+        let file_abs = resolve_under_home(&home_canon, &file_rel)
+            .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
+        let parent = file_abs.parent().ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid file path" })),
+            )
+        })?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        let parent_canon = std::fs::canonicalize(parent).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        if !parent_canon.starts_with(&home_canon) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "path escapes workspace root" })),
+            ));
+        }
+        crate::fs_atomic::write_atomic(&file_abs, &bytes).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+        let path_disp = rel_display(&home_canon, &file_abs);
+        let mut out = json!({
+            "ok": true,
+            "path": path_disp,
+            "byte_len": bytes.len(),
+            "filename": safe_name,
+        });
+        let mut extracted_text: Option<String> = None;
+        if file_abs.extension().and_then(|e| e.to_str()) == Some("pdf") {
+            match super::pdf_text::extract_pdf_text_detailed(&bytes) {
+                Ok(detail) => {
+                    out["pdf_extract_ok"] = json!(true);
+                    out["pdf_text_chars"] = json!(detail.text.chars().count());
+                    out["pdf_extract_method"] = json!(match detail.method {
+                        super::pdf_text::PdfExtractMethod::Native => "native",
+                        super::pdf_text::PdfExtractMethod::StreamFallback => "stream",
+                        super::pdf_text::PdfExtractMethod::Ocr => "ocr",
+                    });
+                    if let Some(n) = detail.page_count {
+                        out["pdf_ocr_pages"] = json!(n);
+                    }
+                    extracted_text = Some(detail.text);
                 }
-                extracted_text = Some(detail.text);
-            }
-            Err(e) => {
-                out["pdf_extract_ok"] = json!(false);
-                out["pdf_extract_error"] = json!(e);
+                Err(e) => {
+                    out["pdf_extract_ok"] = json!(false);
+                    out["pdf_extract_error"] = json!(e);
+                }
             }
         }
+        complete_workspace_mutation(
+            pool,
+            company_id,
+            &authority,
+            "workspace_file_uploaded",
+            &path_disp,
+            out.clone(),
+        )
+        .await?;
+        Ok((out, path_disp, extracted_text))
     }
-    complete_workspace_mutation(
-        pool,
-        company_id,
-        &authority,
-        "workspace_file_uploaded",
-        &path_disp,
-        out.clone(),
-    )
-    .await?;
+    .await;
+    let (mut out, path_disp, extracted_text) =
+        finish_workspace_mutation_leases(pool, leases, outcome).await?;
     let auto_index = q
         .auto_index
         .as_deref()
@@ -1600,6 +1953,8 @@ fn walk_agent_markdown(
 
 #[cfg(test)]
 mod governance_tests {
+    use axum::extract::FromRequest;
+
     use super::super::work_package_governance::{
         hash_principal_token, known_scopes, PRINCIPAL_TOKEN_HEADER,
     };
@@ -1643,6 +1998,11 @@ mod governance_tests {
             State(state),
             PathParam(company_id),
             HeaderMap::new(),
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "owner".to_string(),
+                platform_authority: false,
+            }),
             Json(PutFileBody {
                 path: "blocked.txt".into(),
                 content: Some("must not be written".into()),
@@ -1724,6 +2084,11 @@ mod governance_tests {
             State(state),
             PathParam(company_id),
             headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "worker".to_string(),
+                platform_authority: false,
+            }),
             Json(PutFileBody {
                 path: "governed.txt".into(),
                 content: Some("governed".into()),
@@ -1749,5 +2114,297 @@ mod governance_tests {
         assert_eq!(receipt.2, SCOPE_WORKSPACE_FILES);
         assert_eq!(receipt.3, "delegated");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn admitted_workspace_delete_transports_release_leases_and_receipt_verified_actor(
+        pool: PgPool,
+    ) {
+        let home = tempfile::tempdir().expect("workspace root");
+        let company_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO companies (slug, display_name, hsmii_home, metadata)
+               VALUES ($1, 'Workspace Delete Admission', $2, '{}')
+               RETURNING id"#,
+        )
+        .bind(format!("workspace-delete-{}", Uuid::new_v4()))
+        .bind(home.path().to_string_lossy().to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("company");
+        let bootstrap =
+            super::super::work_package_api::bootstrap_owner_principal(&pool, company_id, true)
+                .await
+                .expect("owner principal");
+        let token = bootstrap["principal_token"]
+            .as_str()
+            .expect("principal token");
+        let mut headers = HeaderMap::new();
+        headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().expect("token header"));
+        headers.insert(
+            super::super::http_api::PRINCIPAL_COMPANY_HEADER,
+            company_id.to_string().parse().expect("company header"),
+        );
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "owner".to_string(),
+            platform_authority: false,
+        };
+        let state = ConsoleState::new(home.path().to_path_buf(), Some(pool.clone()));
+
+        std::fs::write(home.path().join("delete-query.txt"), "query transport")
+            .expect("query fixture");
+        std::fs::write(home.path().join("delete-post.txt"), "post transport")
+            .expect("post fixture");
+        std::fs::write(home.path().join("must-remain.txt"), "forged admission")
+            .expect("forgery fixture");
+
+        let query_deleted = delete_workspace_file(
+            State(state.clone()),
+            PathParam(company_id),
+            headers.clone(),
+            Extension(admission.clone()),
+            Query(FileQuery {
+                path: "delete-query.txt".to_string(),
+            }),
+        )
+        .await
+        .expect("DELETE transport");
+        assert_eq!(query_deleted.0["ok"], true);
+
+        let post_deleted = post_delete_workspace_file(
+            State(state.clone()),
+            PathParam(company_id),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(DeleteWorkspaceFileBody {
+                path: "delete-post.txt".to_string(),
+            }),
+        )
+        .await
+        .expect("POST delete transport");
+        assert_eq!(post_deleted.0["ok"], true);
+        assert!(!home.path().join("delete-query.txt").exists());
+        assert!(!home.path().join("delete-post.txt").exists());
+
+        let missing = delete_workspace_file(
+            State(state.clone()),
+            PathParam(company_id),
+            headers.clone(),
+            Extension(admission.clone()),
+            Query(FileQuery {
+                path: "missing.txt".to_string(),
+            }),
+        )
+        .await
+        .expect_err("missing file");
+        assert_eq!(missing.0, StatusCode::BAD_REQUEST);
+
+        let forged = post_delete_workspace_file(
+            State(state),
+            PathParam(company_id),
+            headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "forged-owner".to_string(),
+                platform_authority: false,
+            }),
+            Json(DeleteWorkspaceFileBody {
+                path: "must-remain.txt".to_string(),
+            }),
+        )
+        .await
+        .expect_err("revalidation must reject a forged admitted actor");
+        assert_eq!(forged.0, StatusCode::UNAUTHORIZED);
+        assert!(home.path().join("must-remain.txt").exists());
+
+        let (receipts, actors_verified, governance_verified): (i64, bool, bool) = sqlx::query_as(
+            r#"SELECT COUNT(*),
+                          COALESCE(bool_and(actor='owner'), false),
+                          COALESCE(bool_and(
+                            payload->'governance'->>'scope'=$2
+                            AND payload->'governance'->>'auth_mode'='principal_token'
+                            AND payload->'governance'->>'authenticated_principal'=actor
+                          ), false)
+                   FROM governance_events
+                   WHERE company_id=$1 AND action='workspace_file_deleted'"#,
+        )
+        .bind(company_id)
+        .bind(SCOPE_WORKSPACE_FILES)
+        .fetch_one(&pool)
+        .await
+        .expect("delete receipts");
+        assert_eq!(receipts, 2);
+        assert!(actors_verified);
+        assert!(governance_verified);
+
+        let (acquired, released, active): (i64, i64, i64) = sqlx::query_as(
+            r#"SELECT
+                 COUNT(*) FILTER (WHERE event='acquire'),
+                 COUNT(*) FILTER (WHERE event='release'),
+                 (SELECT COUNT(*) FROM company_os_agent_file_leases
+                   WHERE company_id=$1 AND released_at IS NULL)
+               FROM company_os_agent_file_lease_events
+               WHERE company_id=$1"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("lease lifecycle");
+        assert_eq!((acquired, released, active), (3, 3, 0));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn admitted_workspace_mutation_family_releases_every_path_lease(pool: PgPool) {
+        let home = tempfile::tempdir().expect("workspace root");
+        let company_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO companies (slug, display_name, hsmii_home, metadata)
+               VALUES ($1, 'Workspace Mutation Family', $2, '{}')
+               RETURNING id"#,
+        )
+        .bind(format!("workspace-family-{}", Uuid::new_v4()))
+        .bind(home.path().to_string_lossy().to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("company");
+        let bootstrap =
+            super::super::work_package_api::bootstrap_owner_principal(&pool, company_id, true)
+                .await
+                .expect("owner principal");
+        let token = bootstrap["principal_token"]
+            .as_str()
+            .expect("principal token");
+        let mut headers = HeaderMap::new();
+        headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().expect("token header"));
+        headers.insert(
+            super::super::http_api::PRINCIPAL_COMPANY_HEADER,
+            company_id.to_string().parse().expect("company header"),
+        );
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "owner".to_string(),
+            platform_authority: false,
+        };
+        let state = ConsoleState::new(home.path().to_path_buf(), Some(pool.clone()));
+
+        let made = post_mkdir_workspace(
+            State(state.clone()),
+            PathParam(company_id),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(MkdirBody {
+                path: "nested/dir".to_string(),
+            }),
+        )
+        .await
+        .expect("mkdir");
+        assert_eq!(made.0["created"], true);
+
+        let written = put_workspace_file(
+            State(state.clone()),
+            PathParam(company_id),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(PutFileBody {
+                path: "nested/dir/file.txt".to_string(),
+                content: Some("leased write".to_string()),
+                content_base64: None,
+            }),
+        )
+        .await
+        .expect("put");
+        assert_eq!(written.0["ok"], true);
+
+        let trashed = post_trash_workspace_file(
+            State(state.clone()),
+            PathParam(company_id),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(TrashWorkspaceFileBody {
+                path: "nested/dir/file.txt".to_string(),
+            }),
+        )
+        .await
+        .expect("trash");
+        assert_eq!(trashed.0["ok"], true);
+        assert!(!home.path().join("nested/dir/file.txt").exists());
+        let recycled = trashed.0["to"].as_str().expect("recycle path");
+        assert!(home.path().join(recycled).is_file());
+
+        let boundary = "hsm-workspace-upload-boundary";
+        let multipart_body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"uploaded.txt\"\r\nContent-Type: text/plain\r\n\r\nleased upload\r\n--{boundary}--\r\n"
+        );
+        let multipart_request = axum::http::Request::builder()
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(multipart_body))
+            .expect("multipart request");
+        let multipart = Multipart::from_request(multipart_request, &())
+            .await
+            .expect("multipart extractor");
+        let uploaded = post_workspace_upload(
+            State(state),
+            PathParam(company_id),
+            headers,
+            Extension(admission),
+            Query(UploadQuery {
+                dir: "uploads/deep".to_string(),
+                auto_index: None,
+            }),
+            multipart,
+        )
+        .await
+        .expect("upload");
+        assert_eq!(uploaded.0["ok"], true);
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("uploads/deep/uploaded.txt"))
+                .expect("uploaded file"),
+            "leased upload"
+        );
+
+        let (acquired, released, active): (i64, i64, i64) = sqlx::query_as(
+            r#"SELECT
+                 COUNT(*) FILTER (WHERE event='acquire'),
+                 COUNT(*) FILTER (WHERE event='release'),
+                 (SELECT COUNT(*) FROM company_os_agent_file_leases
+                   WHERE company_id=$1 AND released_at IS NULL)
+               FROM company_os_agent_file_lease_events
+               WHERE company_id=$1"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("lease lifecycle");
+        assert_eq!(acquired, released);
+        assert_eq!(acquired, 11);
+        assert_eq!(active, 0);
+
+        let (receipts, actors_verified, governance_verified): (i64, bool, bool) = sqlx::query_as(
+            r#"SELECT COUNT(*),
+                          COALESCE(bool_and(actor='owner'), false),
+                          COALESCE(bool_and(
+                            payload->'governance'->>'scope'=$2
+                            AND payload->'governance'->>'authenticated_principal'=actor
+                          ), false)
+                   FROM governance_events
+                   WHERE company_id=$1
+                     AND action = ANY($3::text[])"#,
+        )
+        .bind(company_id)
+        .bind(SCOPE_WORKSPACE_FILES)
+        .bind(vec![
+            "workspace_directory_created",
+            "workspace_file_written",
+            "workspace_file_trashed",
+            "workspace_file_uploaded",
+        ])
+        .fetch_one(&pool)
+        .await
+        .expect("workspace receipts");
+        assert_eq!(receipts, 4);
+        assert!(actors_verified);
+        assert!(governance_verified);
     }
 }

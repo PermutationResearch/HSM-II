@@ -165,7 +165,7 @@ async fn start_managed_process(
             return ToolOutput::error(format!(
                 "failed to start {kind} process `{}`: {err}",
                 resolved_program.display()
-            ))
+            ));
         }
     };
     if let Ok(mut table) = process_table().lock() {
@@ -514,7 +514,7 @@ impl Tool for EditPreviewCreateTool {
         let content = match tokio::fs::read_to_string(&path).await {
             Ok(content) => content,
             Err(err) => {
-                return ToolOutput::error(format!("failed to read {}: {err}", path.display()))
+                return ToolOutput::error(format!("failed to read {}: {err}", path.display()));
             }
         };
         if !content.contains(old_text) {
@@ -589,7 +589,7 @@ impl Tool for EditResolveApplyTool {
         let content = match tokio::fs::read_to_string(&path).await {
             Ok(content) => content,
             Err(err) => {
-                return ToolOutput::error(format!("failed to read {}: {err}", path.display()))
+                return ToolOutput::error(format!("failed to read {}: {err}", path.display()));
             }
         };
         let current_sha256 = sha256_hex(content.as_bytes());

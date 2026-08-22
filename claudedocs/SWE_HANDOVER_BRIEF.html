@@ -1,0 +1,791 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body, h1, h2, h3, p, ul, ol, li, figure, pre { margin: 0; padding: 0; }
+  ul, ol { list-style-position: outside; }
+  img, svg { max-width: 100%; display: block; }
+  table { border-collapse: collapse; }
+  a { text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  @media print {
+    body { background: #fff; color: #111; font-size: 10.5pt; }
+    .wrap { max-width: none; padding: 0 0 1rem; }
+    section { break-inside: auto; margin-bottom: 1.6rem; }
+    .card, .spine, .pull, ol.plan > li, tr { break-inside: avoid; }
+    .sec-head, h2, h3 { break-after: avoid; }
+    .stats { break-inside: avoid; }
+    pre { white-space: pre-wrap; }
+  }
+</style>
+<title>HSM-II / Company OS — Engineering Handover Brief</title>
+<style>
+  :root {
+    --bg:        #F5F7F5;
+    --surface:   #FFFFFF;
+    --surface-2: #EDF1EF;
+    --ink:       #161B19;
+    --ink-2:     #38443F;
+    --muted:     #5B6A66;
+    --rule:      #DBE2DF;
+    --rule-2:    #C6D1CD;
+    --accent:    #2E6F66;
+    --accent-bg: #E3EEEB;
+    --crit:      #A63A32;
+    --crit-bg:   #F6E7E5;
+    --warn:      #8F6314;
+    --warn-bg:   #F5EDDC;
+    --good:      #2E6F66;
+
+    --display: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+    --body: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+    --measure: 68ch;
+    --pad: clamp(1.1rem, 4vw, 2.6rem);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:        #0F1311;
+      --surface:   #161C19;
+      --surface-2: #1D2522;
+      --ink:       #E1E8E5;
+      --ink-2:     #C0CCC8;
+      --muted:     #8FA29D;
+      --rule:      #242E2A;
+      --rule-2:    #33403B;
+      --accent:    #63B3A6;
+      --accent-bg: #172B27;
+      --crit:      #D4756B;
+      --crit-bg:   #2B1A18;
+      --warn:      #D2A143;
+      --warn-bg:   #2A2317;
+      --good:      #63B3A6;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --bg:        #0F1311;
+    --surface:   #161C19;
+    --surface-2: #1D2522;
+    --ink:       #E1E8E5;
+    --ink-2:     #C0CCC8;
+    --muted:     #8FA29D;
+    --rule:      #242E2A;
+    --rule-2:    #33403B;
+    --accent:    #63B3A6;
+    --accent-bg: #172B27;
+    --crit:      #D4756B;
+    --crit-bg:   #2B1A18;
+    --warn:      #D2A143;
+    --warn-bg:   #2A2317;
+    --good:      #63B3A6;
+  }
+
+  :root[data-theme="light"] {
+    --bg:        #F5F7F5;
+    --surface:   #FFFFFF;
+    --surface-2: #EDF1EF;
+    --ink:       #161B19;
+    --ink-2:     #38443F;
+    --muted:     #5B6A66;
+    --rule:      #DBE2DF;
+    --rule-2:    #C6D1CD;
+    --accent:    #2E6F66;
+    --accent-bg: #E3EEEB;
+    --crit:      #A63A32;
+    --crit-bg:   #F6E7E5;
+    --warn:      #8F6314;
+    --warn-bg:   #F5EDDC;
+    --good:      #2E6F66;
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--body);
+    font-size: 16.5px;
+    line-height: 1.62;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap {
+    max-width: 78rem;
+    margin: 0 auto;
+    padding: 0 var(--pad) 6rem;
+  }
+
+  .col { max-width: var(--measure); }
+
+  /* ---------- masthead ---------- */
+
+  .masthead {
+    padding: clamp(2.5rem, 7vw, 5rem) 0 2rem;
+    border-bottom: 2px solid var(--ink);
+  }
+
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--accent);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.9rem;
+    align-items: baseline;
+    margin-bottom: 1.4rem;
+  }
+  .eyebrow .dim { color: var(--muted); }
+
+  h1 {
+    font-family: var(--display);
+    font-weight: 600;
+    font-size: clamp(2.1rem, 5.6vw, 3.5rem);
+    line-height: 1.06;
+    letter-spacing: -0.018em;
+    text-wrap: balance;
+    margin-bottom: 1.1rem;
+  }
+
+  .standfirst {
+    font-size: clamp(1.02rem, 2.1vw, 1.18rem);
+    color: var(--ink-2);
+    max-width: 58ch;
+    line-height: 1.55;
+  }
+  .standfirst strong { color: var(--ink); font-weight: 600; }
+
+  /* ---------- stat strip ---------- */
+
+  /* flex-wrap, not grid: trailing items in the last row grow to fill, so no
+     empty tracks expose the separator colour behind the strip */
+  .stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1px;
+    background: var(--rule);
+    border-bottom: 1px solid var(--rule);
+    margin-bottom: 3.5rem;
+  }
+  .stat {
+    flex: 1 1 8.5rem;
+    background: var(--bg);
+    padding: 1.15rem 0.2rem 1.25rem;
+  }
+  .stat .n {
+    font-family: var(--mono);
+    font-size: clamp(1.25rem, 3vw, 1.6rem);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+    display: block;
+    line-height: 1.15;
+  }
+  .stat .l {
+    font-family: var(--mono);
+    font-size: 0.64rem;
+    letter-spacing: 0.11em;
+    text-transform: uppercase;
+    color: var(--muted);
+    display: block;
+    margin-top: 0.4rem;
+  }
+  .stat.is-crit .n { color: var(--crit); }
+  .stat.is-good .n { color: var(--good); }
+
+  /* ---------- sections ---------- */
+
+  section { margin-bottom: 3.9rem; }
+
+  .sec-head {
+    display: flex;
+    align-items: baseline;
+    gap: 0.85rem;
+    border-top: 1px solid var(--rule-2);
+    padding-top: 0.75rem;
+    margin-bottom: 1.5rem;
+  }
+  .sec-num {
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    color: var(--accent);
+    letter-spacing: 0.08em;
+    flex: none;
+  }
+  h2 {
+    font-family: var(--display);
+    font-size: clamp(1.4rem, 3.1vw, 1.9rem);
+    font-weight: 600;
+    letter-spacing: -0.014em;
+    line-height: 1.16;
+    text-wrap: balance;
+  }
+
+  h3 {
+    font-family: var(--body);
+    font-size: 1rem;
+    font-weight: 650;
+    letter-spacing: -0.005em;
+    margin: 2rem 0 0.6rem;
+  }
+
+  p { margin-bottom: 1rem; }
+  p:last-child { margin-bottom: 0; }
+
+  a { color: var(--accent); }
+
+  code {
+    font-family: var(--mono);
+    font-size: 0.855em;
+    background: var(--surface-2);
+    padding: 0.1em 0.34em;
+    border-radius: 2px;
+    word-break: break-word;
+  }
+
+  pre {
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    line-height: 1.65;
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-left: 2px solid var(--accent);
+    padding: 1rem 1.15rem;
+    overflow-x: auto;
+    margin: 1.2rem 0;
+  }
+  pre code { background: none; padding: 0; font-size: inherit; }
+
+  ul, ol { margin: 0 0 1rem 1.15rem; }
+  li { margin-bottom: 0.5rem; padding-left: 0.15rem; }
+  li:last-child { margin-bottom: 0; }
+
+  /* ---------- callouts ---------- */
+
+  .pull {
+    font-family: var(--display);
+    font-size: clamp(1.05rem, 2.4vw, 1.28rem);
+    line-height: 1.42;
+    color: var(--ink);
+    border-left: 2px solid var(--accent);
+    padding: 0.15rem 0 0.15rem 1.15rem;
+    margin: 1.5rem 0;
+    max-width: 54ch;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-left: 3px solid var(--rule-2);
+    padding: 1.25rem 1.35rem;
+    margin-bottom: 1.1rem;
+  }
+  .card.crit { border-left-color: var(--crit); }
+  .card.warn { border-left-color: var(--warn); }
+  .card.good { border-left-color: var(--good); }
+
+  .card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.7rem;
+    margin-bottom: 0.7rem;
+  }
+  .card-head h3 { margin: 0; font-size: 1.02rem; }
+
+  .tag {
+    font-family: var(--mono);
+    font-size: 0.62rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    padding: 0.2em 0.5em;
+    border-radius: 2px;
+    flex: none;
+    white-space: nowrap;
+  }
+  .tag.crit { background: var(--crit-bg); color: var(--crit); }
+  .tag.warn { background: var(--warn-bg); color: var(--warn); }
+  .tag.good { background: var(--accent-bg); color: var(--good); }
+
+  /* ---------- tables ---------- */
+
+  .tscroll { overflow-x: auto; margin: 1.3rem 0; }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 0.87rem;
+    min-width: 30rem;
+  }
+  th {
+    text-align: left;
+    font-family: var(--mono);
+    font-size: 0.64rem;
+    letter-spacing: 0.11em;
+    text-transform: uppercase;
+    color: var(--muted);
+    font-weight: 400;
+    padding: 0 0.9rem 0.55rem 0;
+    border-bottom: 1px solid var(--rule-2);
+    vertical-align: bottom;
+  }
+  td {
+    padding: 0.6rem 0.9rem 0.6rem 0;
+    border-bottom: 1px solid var(--rule);
+    vertical-align: top;
+  }
+  td:first-child, th:first-child { padding-left: 0; }
+  tr:last-child td { border-bottom: none; }
+  .num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .path { font-family: var(--mono); font-size: 0.8rem; word-break: break-word; }
+  .fail { color: var(--crit); }
+  .pass { color: var(--good); }
+
+  /* ---------- dependency spine ---------- */
+
+  .spine {
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    padding: 1.6rem 1.4rem;
+    margin: 1.4rem 0;
+  }
+  .node {
+    display: grid;
+    grid-template-columns: 1.6rem 1fr;
+    gap: 0 0.9rem;
+    align-items: start;
+  }
+  .node .dot {
+    grid-row: 1 / span 2;
+    position: relative;
+    display: flex;
+    justify-content: center;
+    align-self: stretch;
+    min-height: 100%;
+  }
+  .node .dot::before {
+    content: "";
+    width: 9px; height: 9px;
+    border-radius: 50%;
+    background: var(--accent);
+    margin-top: 0.42rem;
+    flex: none;
+    z-index: 1;
+  }
+  .node .dot::after {
+    content: "";
+    position: absolute;
+    top: 0.42rem; bottom: -0.4rem;
+    width: 1px;
+    background: var(--rule-2);
+  }
+  .node:last-child .dot::after { display: none; }
+  .node.terminal .dot::before { background: var(--crit); }
+
+  .node .id {
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .node .what {
+    font-size: 0.85rem;
+    color: var(--muted);
+    padding-bottom: 1.15rem;
+  }
+
+  .fanout {
+    margin: 0.3rem 0 0 2.5rem;
+    padding-left: 1.1rem;
+    border-left: 1px solid var(--rule-2);
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+  .fanout div { font-size: 0.85rem; color: var(--muted); }
+  .fanout .id { font-size: 0.78rem; }
+
+  /* ---------- ordered plan ---------- */
+
+  ol.plan { list-style: none; margin: 1.3rem 0 0; padding: 0; counter-reset: step; }
+  ol.plan > li {
+    counter-increment: step;
+    display: grid;
+    grid-template-columns: 2.1rem 1fr;
+    gap: 0 0.85rem;
+    padding: 0.95rem 0;
+    border-top: 1px solid var(--rule);
+    margin: 0;
+  }
+  ol.plan > li::before {
+    content: counter(step, decimal-leading-zero);
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    color: var(--accent);
+    padding-top: 0.16rem;
+  }
+  ol.plan > li:last-child { border-bottom: 1px solid var(--rule); }
+  ol.plan b { font-weight: 650; }
+
+  .footnote {
+    font-size: 0.83rem;
+    color: var(--muted);
+    border-top: 1px solid var(--rule-2);
+    padding-top: 1rem;
+    margin-top: 3rem;
+  }
+
+  @media (max-width: 34rem) {
+    .stat { padding: 0.9rem 0.2rem 1rem; }
+    .node { grid-template-columns: 1.2rem 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="masthead">
+    <div class="eyebrow">
+      <span>Engineering handover brief</span>
+      <span class="dim">HSM-II · Company OS</span>
+      <span class="dim">2026-08-06</span>
+    </div>
+    <h1>A governed agent OS with a strong foundation and a consolidation debt</h1>
+    <p class="standfirst">
+      Everything here was measured from the repository and the beads ledger on 2026-08-06 —
+      not taken from issue prose. <strong>Where the ledger and the code disagree, the code wins</strong>,
+      and the gap is called out.
+    </p>
+  </header>
+
+  <div class="stats">
+    <div class="stat"><span class="n">559k</span><span class="l">Rust LOC</span></div>
+    <div class="stat"><span class="n">220</span><span class="l">Migrations</span></div>
+    <div class="stat is-good"><span class="n">88</span><span class="l">Beads closed / 7d</span></div>
+    <div class="stat"><span class="n">189</span><span class="l">Commits / 7d</span></div>
+    <div class="stat is-crit"><span class="n">332</span><span class="l">Commits off main</span></div>
+    <div class="stat is-crit"><span class="n">145</span><span class="l">Files uncommitted</span></div>
+  </div>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">01</span><h2>What the system is</h2></div>
+    <div class="col">
+      <p>
+        A Rust <strong>multi-agent operating system</strong> where AI agents run a company under a
+        governed control loop. Not an agent framework and not a chatbot wrapper — a Postgres-backed
+        operational graph of companies, tasks, agents, memory, governance, evals and workflows.
+        Every unit of work passes through the same five phases:
+      </p>
+      <pre><code>Signal  →  Frame  →  Execute  →  Gate  →  Compound</code></pre>
+      <ul>
+        <li><b>Gate is adversarial.</b> A <em>different</em> agent verifies. Nothing ships with open approvals.</li>
+        <li><b>Spend is tracked per agent</b> with hard-stop budgets.</li>
+        <li><b>Compound is the product thesis.</b> Successful traces become versioned skills, so the next task is cheaper. Work compounds instead of resetting.</li>
+        <li><b>Failure re-enters the loop</b> as Repair, rehydrating context from Postgres. Two consecutive failures escalate to governance.</li>
+      </ul>
+
+      <h3>The engineering bet worth understanding on day one</h3>
+      <p>
+        <strong>Authority is enforced in Postgres, not in application code.</strong> Append-only
+        triggers, separated roles, <code>SECURITY DEFINER</code> routines, signed event chains,
+        revoked runtime grants. That is why the repo is 220 migrations deep and why most recent
+        work sits at the database layer rather than in handlers.
+      </p>
+      <div class="pull">
+        A guard that only holds when callers behave detects nothing — because the attacker it
+        guards against can write the table.
+      </div>
+      <p>
+        If he comes from an app-layer-auth background this will feel inverted at first. It is
+        deliberate, and it is the most defensible thing in the codebase.
+      </p>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">02</span><h2>Where it stands, measured</h2></div>
+    <div class="tscroll">
+      <table>
+        <thead><tr><th>Dimension</th><th>Value</th><th>Note</th></tr></thead>
+        <tbody>
+          <tr><td>Rust</td><td class="num">559,128 LOC · 930 files · 16 crates</td><td><code>src/company_os/</code> alone is 271k</td></tr>
+          <tr><td>Migrations</td><td class="num">220</td><td>Treated as product contracts</td></tr>
+          <tr><td>Console UI</td><td class="num">427 files</td><td><code>web/company-console/</code></td></tr>
+          <tr><td>Beads ledger</td><td class="num">225 issues</td><td>179 closed · 27 in progress · 15 blocked · 6 ready</td></tr>
+          <tr><td>Velocity</td><td class="num">88 / 7d · 179 / 30d</td><td>Avg lead time 2.4 days</td></tr>
+          <tr><td>Commits</td><td class="num">189 / 7d · 366 / 30d</td><td><strong>One human author.</strong> All agent-driven</td></tr>
+          <tr><td>Dependency graph</td><td class="num">226 nodes / 131 edges</td><td class="pass">No cycles</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="col">
+      <p>
+        Throughput is genuinely high. The problems below are not velocity problems — they are
+        <em>consolidation</em> problems produced by that velocity.
+      </p>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">03</span><h2>What he must know before touching anything</h2></div>
+
+    <div class="card crit">
+      <div class="card-head"><span class="tag crit">Blocking</span><h3>332 commits have never reached <code>main</code>, and the branches do not merge</h3></div>
+      <p>
+        Every feature branch sits 290–332 commits ahead of <code>main</code>; <code>main</code> is
+        5 ahead of all of them. The two decisive lineages —
+        <code>feat/pilot-metrics-collector</code> and <code>feat/airflow-primitives-nwy</code> —
+        have diverged <span class="num">36 / 14</span>.
+      </p>
+      <p>
+        A merge that <code>git merge-tree</code> reported <strong>clean</strong> produced
+        <strong>12 syntax errors</strong>. Both lineages actively rewrite
+        <code>http_worker.rs</code> and <code>self_improvement.rs</code> in adjacent regions; git
+        combined them without a textual conflict into invalid Rust.
+      </p>
+      <div class="pull">
+        Zero conflict markers means git found no <em>overlapping</em> edit. It does not mean the
+        merge is valid. Compile the result before keeping it.
+      </div>
+      <p>Recorded on <code>hsm-q9sc</code>. The broken merge was reset.</p>
+    </div>
+
+    <div class="card crit">
+      <div class="card-head"><span class="tag crit">Blocking</span><h3>No single branch produces a runnable console</h3></div>
+      <ul>
+        <li><code>feat/pilot-metrics-collector</code> carries the signing-keys migration the <strong>live database has already applied</strong> — but lacks the <code>tool_catalog::require_governed_principal_read_only_tx</code> callee.</li>
+        <li><code>feat/airflow-primitives-nwy</code> has the callee — but lacks the migration, so startup fails with <em>"migration 20260805130000 was previously applied but is missing in the resolved migrations."</em></li>
+      </ul>
+      <p>
+        Startup currently needs <code>HSM_COMPANY_OS_AUTO_MIGRATE=0</code>. The console that has
+        been running was a <strong>working-tree artifact nobody could reconstruct</strong> — which
+        is exactly the condition that caused the outage this work responds to.
+      </p>
+      <p>
+        The role-validator half <em>is</em> fixed and committed (<code>11f4705</code>), verified
+        clean. Only the migration lineage remains.
+      </p>
+    </div>
+
+    <div class="card warn">
+      <div class="card-head"><span class="tag warn">Hazard</span><h3>The working tree is shared, and 145 files are uncommitted</h3></div>
+      <p>141 are source. 13 are <strong>untracked</strong> — including whole programs no branch contains:</p>
+      <pre><code>src/company_os/quality_ratchet.rs
+src/harness/runtime_candidate.rs
+src/bin/runtime_promotion_compare.rs
+migrations/20260806150000__company_quality_ratchet.sql
+services/vendor-cli-shim/</code></pre>
+      <p>
+        Multiple agent lanes edit one checkout concurrently. Before believing any deliverable is
+        done, check <code>git ls-files</code> for it — beads have closed citing files that were
+        never tracked.
+      </p>
+    </div>
+
+    <div class="card warn">
+      <div class="card-head"><span class="tag warn">Hazard</span><h3>CI now gates feature branches — and it is red</h3></div>
+      <div class="tscroll">
+        <table>
+          <thead><tr><th>Branch</th><th>Failing</th><th>Passing</th></tr></thead>
+          <tbody>
+            <tr><td class="path">main</td><td class="fail">CI Cognitive Infrastructure, Meta-Harness</td><td>—</td></tr>
+            <tr><td class="path">feat/airflow-primitives-nwy</td><td class="fail">CI Cognitive Infra, Company OS, Meta-Harness, Scheduled health</td><td class="pass">SDK, Security Review, docs-site</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        The feature-branch trigger itself is <em>new and correct</em> — it was added because a
+        main-only gate never fired on real work.
+      </p>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">04</span><h2>What is genuinely solid</h2></div>
+    <div class="col">
+      <p>
+        This matters as much as the section above. Presented alone, those problems read as a
+        disaster, and that would be the wrong conclusion. The governance substrate is real and
+        <strong>independently verified against the live database</strong> — not merely asserted by
+        the code that wrote it.
+      </p>
+    </div>
+
+    <div class="card good">
+      <div class="card-head"><span class="tag good">Verified</span><h3>Append-only ledgers · <code>hsm-hhpx</code></h3></div>
+      <p>
+        Seven event tables hardened, runtime rewrite grants revoked, 12 tests green, applied and
+        verified on the live DB. The finding corrected itself four times during implementation:
+        there were seven tables, not six — a trigger <em>count</em> of 1 had read as "protected"
+        when it was a sequence-sync trigger, not a guard.
+      </p>
+    </div>
+
+    <div class="card good">
+      <div class="card-head"><span class="tag good">Verified</span><h3>Per-actor signatures · <code>eoqe.1</code></h3></div>
+      <p>
+        Ed25519 key registry, run-scoped signing broker, signed checkpoints over the dialogue hash
+        chain. Four migrations applied and verified. Monotonicity and the predecessor link are
+        enforced by a <strong>database trigger, not the recording function</strong>.
+      </p>
+    </div>
+
+    <div class="card good">
+      <div class="card-head"><span class="tag good">Verified</span><h3>Mutation-auth inventory gate · <code>tbh.1.2.5.7</code></h3></div>
+      <p>
+        293 mutation routes measured, with <code>review_required</code> 0,
+        <code>unmatched_scope_routes</code> 0 and <code>central_lock_guard_only</code> 0.
+        Contract suite 22/22.
+      </p>
+    </div>
+
+    <div class="col">
+      <h3>The cultural asset — beads correct their own closures</h3>
+      <p>
+        <code>08o5.5</code> closed claiming "rules only ADD markers, so adoption can only make the
+        gate stricter." An adversarial review then proved the opposite: a rule adding the
+        <em>first</em> marker made a previously-REFUSED compaction ADMITTED — inverting the
+        guarantee. That correction was written <em>into the closed bead</em> rather than buried.
+      </p>
+      <div class="pull">
+        A team that records the inversion of its own claim can be trusted with the rest of it.
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">05</span><h2>Where it is going — one P0 spine</h2></div>
+    <div class="col">
+      <p>
+        Everything hangs off verified local identity. This is a real dependency chain from the
+        ledger graph, not a priority list.
+      </p>
+    </div>
+
+    <div class="spine">
+      <div class="node">
+        <div class="dot"></div>
+        <div><span class="id">hsm-7pr8</span> + <span class="id">tbh.1.2.5</span></div>
+        <div class="what">Runtime grant narrowing · handler-owned admission — both in flight</div>
+      </div>
+      <div class="node">
+        <div class="dot"></div>
+        <div><span class="id">tbh.1.2.3</span></div>
+        <div class="what">Complete mutation-route adversarial and independent security review</div>
+      </div>
+      <div class="node">
+        <div class="dot"></div>
+        <div><span class="id">tbh.1</span> · <span class="id">tbh.2</span></div>
+        <div class="what">Verified principal sessions · self-healing recovery and Beads projections — <strong>tbh.1 is P0, ready and unclaimed</strong></div>
+      </div>
+      <div class="node">
+        <div class="dot"></div>
+        <div><span class="id">tbh</span></div>
+        <div class="what">Verified local identity and ledger convergence — the gate</div>
+      </div>
+      <div class="node terminal">
+        <div class="dot"></div>
+        <div><span class="id">th1.8</span></div>
+        <div class="what">Canonical-path cutover release and rollback proof, which unblocks:</div>
+      </div>
+      <div class="fanout">
+        <div><span class="id">th1</span> — runtime consolidation onto one kernel</div>
+        <div><span class="id">nwy.2</span> — trait Executor seam + conformance suite</div>
+        <div><span class="id">eoqe</span> — collaboration layer seating humans beside agents</div>
+      </div>
+    </div>
+
+    <div class="tscroll">
+      <table>
+        <thead><tr><th>Program</th><th>Children</th><th>Delivers</th></tr></thead>
+        <tbody>
+          <tr><td class="path">lcm-frontier-compaction-08o5</td><td class="num pass">6 / 6 — closable</td><td>Deferred validation + learned compaction guidelines</td></tr>
+          <tr><td class="path">scenario-lab-economics-6jr</td><td class="num">10 / 11</td><td>Conversational workflow-economics engine</td></tr>
+          <tr><td class="path">review-control-tower-my1p</td><td class="num">8 / 9</td><td>Decision-ready agent code review</td></tr>
+          <tr><td class="path">th1</td><td class="num">7 / 8</td><td>Runtime consolidation + canonical-path cutover</td></tr>
+          <tr><td class="path">airflow-primitives-nwy</td><td class="num">4 / 5</td><td>Deferrable sensors, executor seam, retry rules</td></tr>
+          <tr><td class="path">verified-local-identity-tbh</td><td class="num fail">0 / 2</td><td><strong>The gate everything waits on</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">06</span><h2>Where to actually look</h2></div>
+    <div class="tscroll">
+      <table>
+        <thead><tr><th>Path</th><th>Role</th></tr></thead>
+        <tbody>
+          <tr><td class="path">src/bin/hsm_console.rs</td><td>The API the console talks to. Loads <code>.env</code>, connects Postgres, runs migrations, starts workers. <strong>The product spine.</strong></td></tr>
+          <tr><td class="path">src/company_os/</td><td>271k LOC operational graph. Hotspots: <code>vcs_broker.rs</code> 12k · <code>http_api.rs</code> 11k · <code>http_tasks.rs</code> 6.4k</td></tr>
+          <tr><td class="path">migrations/</td><td>220 files. Product contracts, not schema housekeeping</td></tr>
+          <tr><td class="path">crates/company-os-core/src/database.rs</td><td>Role-membership validator that fails closed — the thing that refused to start</td></tr>
+          <tr><td class="path">crates/hsm-api-contract/</td><td>Shared types that prevent handler/caller drift</td></tr>
+          <tr><td class="path">docs/REPO_MAP.md</td><td><strong>Read before exploring.</strong> <code>src/main.rs</code>, <code>personal_agent.rs</code> and the top-level <code>web/</code> are <em>not</em> the product path</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">07</span><h2>What to ask him to do first</h2></div>
+    <div class="col">
+      <p>Order matters, because step 1 decides whether anything else is verifiable.</p>
+    </div>
+    <ol class="plan">
+      <li><span><b>Reconcile the two branch lineages.</b> <code>http_worker.rs</code> and <code>self_improvement.rs</code> are the two files. The swarm has already proven it cannot do this mechanically. Highest-leverage task available, and it is a human merge.</span></li>
+      <li><span><b>Produce one branch that builds <em>and starts</em> from committed code</b> with auto-migrate enabled, serving an authenticated read of <code>/tasks</code> with no env overrides. That is <code>hsm-q9sc</code>'s acceptance and the precondition for trusting any gate.</span></li>
+      <li><span><b>Extend the compile gate to a start-up gate.</b> <code>hsm-nc6j</code>'s own closing note asks for this: a green compile gate would have passed the entire time the system was unrunnable.</span></li>
+      <li><span><b>Then take <code>tbh.1</code></b> — P0, ready, unclaimed, and it unblocks the longest chain in the graph.</span></li>
+      <li><span><b>Get CI green on the reconciled branch</b> before merging to <code>main</code>.</span></li>
+    </ol>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">08</span><h2>Gotchas in the first hour</h2></div>
+    <div class="col">
+      <ul>
+        <li><b><code>br ready</code> lies by omission.</b> <code>hsm-q9sc</code> looks claimable; half of it is already committed. Always read a bead's closing <em>comment</em> — several close with only "see closing comment for the decision taken."</li>
+        <li><b>"In progress" is not "someone is on it."</b> 27 claims, none fresh by the ledger's own measure; the most recently touched is ~9h old.</li>
+        <li><b>Bead <code>notes</code> are append logs and go stale.</b> Closed beads still lead with "NOT STARTED."</li>
+        <li><b>Tests need a <code>rolcreatedb</code> role</b> — <code>postgres://hsm:hsm@127.0.0.1:5432/hsm_company_os</code>, <em>not</em> the runtime role, which fails closed with <code>42501</code> and looks like a broken database.</li>
+        <li><b>A pipe masks cargo's exit code.</b> Several "green" results in this repo's history were <code>cmd | tail</code> hiding a non-zero exit.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">09</span><h2>How to frame the conversation</h2></div>
+    <div class="col">
+      <p>
+        Lead with the branch problem, not the architecture. The instinct is to open with the
+        governance substrate because it is the impressive part — but he cannot evaluate any of it
+        while "does committed code run?" is open. Sequence the pitch the way the work should go:
+      </p>
+      <ol>
+        <li>What it does and the bet it makes — two minutes.</li>
+        <li>The one thing blocking verification. This is where he earns his first win.</li>
+        <li>What is already proven, so he knows the foundation is real.</li>
+        <li>The spine, and where he fits on it.</li>
+      </ol>
+      <div class="pull">
+        A system with a strong, database-enforced governance foundation and unusually rigorous
+        self-review, currently held back by a consolidation debt that one focused human merge can
+        clear.
+      </div>
+    </div>
+  </section>
+
+  <p class="footnote">
+    Sources: <code>git</code> at <code>ef69131</code>, the beads ledger (225 issues), and
+    <code>gh run list</code>, all read 2026-08-06. Claims about code were checked against the
+    files rather than against bead prose; the two disagreed in three places, each noted above.
+  </p>
+
+</div>
+</body>
+</html>

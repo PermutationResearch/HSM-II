@@ -113,13 +113,13 @@ export const AGENT_PIXEL_LANES: AgentPixelLane[] = [
   },
 ];
 
-const LANE_WEIGHT: Record<AgentPixelLaneId, number> = {
+const LANE_WEIGHT = {
   blocked: 5,
   waiting_approval: 4,
   running: 3,
   learning: 2,
   ready: 1,
-};
+} satisfies Record<AgentPixelLaneId, number>;
 
 function stableHash(value: string): number {
   let hash = 0;
@@ -187,7 +187,7 @@ function chooseAgentLane(tasks: AgentPixelTask[], status: string): AgentPixelLan
   return "ready";
 }
 
-function laneSlot(lane: AgentPixelLane, index: number): { x: number; y: number } {
+function laneSlot(lane: AgentPixelLane, index: number) {
   const innerW = Math.max(1, lane.w - 1);
   return {
     x: lane.x + 0.65 + (index % innerW),

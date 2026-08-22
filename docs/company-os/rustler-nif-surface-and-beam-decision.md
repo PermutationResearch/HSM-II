@@ -118,7 +118,7 @@ CompanyOsNative.runtime_status()
 | Elixir NIF | Args → Return | Current implementation |
 |------------|---------------|------------------------|
 | **`run_skill/2`** | `task_id`, opts map → result map | `POST /api/company/tasks/:task_id/execute-worker` → `http_worker::post_execute_task_worker` |
-| `resolve_backend/2` | `prompt`, opts → `"rlm_repl" \| "native_hermes"` | `rlm_repl::resolve_execute_worker_backend` |
+| `resolve_backend/2` | `prompt`, opts → `"rlm_repl" \| "hsm_native_worker"` | `rlm_repl::resolve_execute_worker_backend` |
 | `build_context_prefix/3` | `company_id`, `task_id`, `actor` → binary | `http_worker::build_worker_context_prefix` |
 | `append_run_telemetry/3` | `task_id`, telemetry map → `:ok` | `POST .../run-telemetry` |
 
@@ -131,7 +131,7 @@ CompanyOsNative.runtime_status()
 | `skill_slug` | string | default `"operator-chat"` |
 | `ralph_iterations` | 0..5 | Ralph loop cycles |
 | `risk_level` | `"high"` \| nil | Extended preflight |
-| `backend` | `"rlm_repl"` \| `"native_hermes"` | ReAct vs executor REPL |
+| `backend` | `"rlm_repl"` \| `"hsm_native_worker"` | ReAct vs executor REPL; `native_hermes` is a legacy input alias |
 | `worker_lane` | `"worker_lite"` \| `"worker_full"` | Tool/budget envelope |
 
 **Return map** (mirror HTTP JSON):
@@ -140,7 +140,7 @@ CompanyOsNative.runtime_status()
 %{
   "run_id" => uuid,
   "status" => "completed" | "error" | "running",
-  "backend" => "native_hermes" | "rlm_repl",
+  "backend" => "hsm_native_worker" | "rlm_repl",
   "tool_calls" => integer,
   "log_tail" => string,
   "agent_reply" => string | nil
@@ -149,7 +149,7 @@ CompanyOsNative.runtime_status()
 
 **Rust internals (unchanged):**
 
-- `native_hermes` → `enhanced_agent` ReAct loop (`src/personal/enhanced_agent.rs`)
+- `hsm_native_worker` → `enhanced_agent` native ReAct loop (`src/personal/enhanced_agent.rs`)
 - `rlm_repl` → `rlm_repl::run_execute_worker_rlm` (TypeScript executor + host tools)
 - Trace routing → `trace_router::route_worker_path` when `HSM_TRACE_ROUTER` enabled
 
@@ -270,7 +270,7 @@ Elixir supervisors subscribe via `after_seq` polling or Postgres `LISTEN` — sa
 | `spawn_step/3` | region, step spec → ref | Region-owned task; capability-gated tool effects |
 | `cancel_region/1` | region → `:ok` | Deterministic cancellation + replay tests |
 
-Current status: `HSM_ASUPERSYNC_RUNTIME=1` sets **experimental adapter requested** only (`structured_runtime.rs`). Tokio remains default until eval gate in `docs/company-os/native-dynamic-workflows.md` passes.
+Current status: in an `asupersync-runtime` feature build, `HSM_ASUPERSYNC_RUNTIME=1` activates the **experimental coding-worker cancellation/drain adapter**. Parent cancellation propagates through a real asupersync `Cx`; the region finalizes only after the external process group is terminated and its direct child reaped. Company OS persists bounded admission/cancellation/cleanup replay events atomically with region identity and verifies their append-only sequence and digest on restart. This is durable replay evidence, not executable cancellation replay or promotion evidence. Builds without the feature refuse the request explicitly. Tokio remains the default until held-out evidence and independent promotion review pass.
 
 ---
 

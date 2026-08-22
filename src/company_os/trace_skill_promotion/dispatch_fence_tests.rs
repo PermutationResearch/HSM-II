@@ -304,6 +304,7 @@ async fn pending_source_trace_cannot_be_verified_or_promoted(pool: sqlx::PgPool)
             verifier: Some("owner".into()),
             notes: None,
             require_re_run_success: Some(false),
+            regression_eval_run_id: None,
         }),
     )
     .await
@@ -413,6 +414,7 @@ async fn task_only_rerun_success_cannot_verify_a_different_exact_run(pool: sqlx:
             verifier: Some("owner".into()),
             notes: None,
             require_re_run_success: Some(true),
+            regression_eval_run_id: None,
         }),
     )
     .await
@@ -425,7 +427,7 @@ async fn task_only_rerun_success_cannot_verify_a_different_exact_run(pool: sqlx:
         .execute(&pool)
         .await
         .unwrap();
-    let promoted = verify_trace_skill_promotion(
+    let next_gate = verify_trace_skill_promotion(
         State(state),
         Path((company_id, promotion_id)),
         headers,
@@ -434,11 +436,15 @@ async fn task_only_rerun_success_cannot_verify_a_different_exact_run(pool: sqlx:
             verifier: Some("owner".into()),
             notes: None,
             require_re_run_success: Some(true),
+            regression_eval_run_id: None,
         }),
     )
     .await
-    .unwrap();
-    assert_eq!(promoted.0["status"], "promoted");
+    .unwrap_err();
+    assert_eq!(
+        next_gate.1 .0["code"],
+        "trace_skill_distinct_task_evidence_required"
+    );
     let promoted_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM company_skills WHERE company_id=$1 AND source='trace2skill'",
     )
@@ -446,5 +452,5 @@ async fn task_only_rerun_success_cannot_verify_a_different_exact_run(pool: sqlx:
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(promoted_count, 1);
+    assert_eq!(promoted_count, 0);
 }

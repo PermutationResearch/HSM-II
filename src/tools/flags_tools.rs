@@ -161,7 +161,11 @@ impl super::Tool for CreateFlagTool {
             description,
             initial_rollout,
             cohort_msg,
-            if rollback_on_error { "enabled" } else { "disabled" },
+            if rollback_on_error {
+                "enabled"
+            } else {
+                "disabled"
+            },
             error_threshold.unwrap_or(0.05) * 100.0
         ))
     }

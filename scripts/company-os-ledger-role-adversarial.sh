@@ -50,8 +50,11 @@ PROMOTION_FEEDBACK_RESPONSE_FILE="${TEST_ROOT}/promotion-feedback-response.json"
 PROMOTION_RESPONSE_FILE="${TEST_ROOT}/promotion-response.json"
 FEEDBACK_RACE_FIRST_LOG="${TEST_ROOT}/feedback-race-first.log"
 FEEDBACK_RACE_SECOND_LOG="${TEST_ROOT}/feedback-race-second.log"
+RUNTIME_AUTH_ERROR_FILE="${TEST_ROOT}/runtime-auth.error.log"
 RUNTIME_PID=""
 RUNTIME_PORT="${HSM_LEDGER_ROLE_SMOKE_PORT:-48947}"
+RUNTIME_WAIT_ATTEMPTS="${HSM_LEDGER_ROLE_RUNTIME_WAIT_ATTEMPTS:-300}"
+TRANSPORT_BEARER="${HSM_LEDGER_ROLE_TRANSPORT_BEARER:-role-proof-transport-bearer}"
 ROLE_MIGRATION_PATH="migrations/20260728010000__company_ledger_roles_and_terminal_receipts.sql"
 mkdir -p "${SOCKET_DIR}" "${RESTORE_SOCKET_DIR}" "${ROLLBACK_SOCKET_DIR}" "${OLD_SOURCE_DIR}"
 
@@ -69,7 +72,11 @@ cleanup() {
   if [[ -f "${ROLLBACK_DATA_DIR}/postmaster.pid" ]]; then
     "${PG_BIN}/pg_ctl" -D "${ROLLBACK_DATA_DIR}" -m fast -w stop >/dev/null 2>&1 || true
   fi
-  rm -rf "${TEST_ROOT}"
+  if [[ "${HSM_LEDGER_ROLE_KEEP_ROOT:-0}" == "1" ]]; then
+    echo "role-proof-test-root=${TEST_ROOT}" >&2
+  else
+    rm -rf "${TEST_ROOT}"
+  fi
 }
 trap cleanup EXIT
 
@@ -88,6 +95,11 @@ CREATE ROLE hsm_company_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NORE
 CREATE ROLE hsm_company_executor NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_company_reconciler NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_company_readonly NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+-- The startup validator checks the complete migration-owner capability graph
+-- before it can apply migrations. Review delivery is a later schema migration,
+-- but its owner role is therefore a cluster-bootstrap prerequisite just like
+-- the VCS owner roles below.
+CREATE ROLE hsm_review_ledger_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_migration_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_runtime_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_executor_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
@@ -95,6 +107,8 @@ CREATE ROLE hsm_reconciler_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATE
 CREATE ROLE hsm_readonly_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 GRANT hsm_company_migration_owner TO hsm_migration_probe WITH INHERIT FALSE, SET TRUE;
 GRANT USAGE, CREATE ON SCHEMA public TO hsm_company_migration_owner;
+GRANT hsm_review_ledger_owner TO hsm_company_migration_owner WITH ADMIN OPTION;
+GRANT USAGE, CREATE ON SCHEMA public TO hsm_review_ledger_owner;
 GRANT hsm_company_runtime TO hsm_runtime_probe WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_executor TO hsm_executor_probe WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_reconciler TO hsm_reconciler_probe WITH INHERIT FALSE, SET TRUE;
@@ -151,14 +165,27 @@ fi
 
 # Build the exact pre-cutover binary/schema, migrate the source database with
 # the former shared LOGIN, and take the rollback backup before the new
-# migration is visible.
-git -C "${ROOT_DIR}" archive --format=tar --output="${OLD_SOURCE_ARCHIVE}" "${PREVIOUS_SOURCE_REF}"
-tar -xf "${OLD_SOURCE_ARCHIVE}" -C "${OLD_SOURCE_DIR}"
-CARGO_TARGET_DIR="${ROOT_DIR}/target" cargo build --quiet \
-  --manifest-path "${OLD_SOURCE_DIR}/Cargo.toml" \
-  --bin hsm_company_os_migrate --bin hsm_console
-cp "${ROOT_DIR}/target/debug/hsm_company_os_migrate" "${OLD_MIGRATOR}"
-cp "${ROOT_DIR}/target/debug/hsm_console" "${OLD_CONSOLE}"
+# migration is visible.  A prior proof run may retain byte-identical binaries;
+# reusing them avoids rebuilding the whole Rust workspace when the shared
+# Cargo target is occupied or the host is under disk pressure.
+PREBUILT_OLD_MIGRATOR="${HSM_LEDGER_ROLE_OLD_MIGRATOR:-}"
+PREBUILT_OLD_CONSOLE="${HSM_LEDGER_ROLE_OLD_CONSOLE:-}"
+if [[ -n "${PREBUILT_OLD_MIGRATOR}" || -n "${PREBUILT_OLD_CONSOLE}" ]]; then
+  if [[ ! -x "${PREBUILT_OLD_MIGRATOR}" || ! -x "${PREBUILT_OLD_CONSOLE}" ]]; then
+    echo "error: both HSM_LEDGER_ROLE_OLD_MIGRATOR and HSM_LEDGER_ROLE_OLD_CONSOLE must be executable" >&2
+    exit 1
+  fi
+  cp "${PREBUILT_OLD_MIGRATOR}" "${OLD_MIGRATOR}"
+  cp "${PREBUILT_OLD_CONSOLE}" "${OLD_CONSOLE}"
+else
+  git -C "${ROOT_DIR}" archive --format=tar --output="${OLD_SOURCE_ARCHIVE}" "${PREVIOUS_SOURCE_REF}"
+  tar -xf "${OLD_SOURCE_ARCHIVE}" -C "${OLD_SOURCE_DIR}"
+  RUSTC_WRAPPER= CARGO_TARGET_DIR="${ROOT_DIR}/target" cargo build --quiet \
+    --manifest-path "${OLD_SOURCE_DIR}/Cargo.toml" \
+    --bin hsm_company_os_migrate --bin hsm_console
+  cp "${ROOT_DIR}/target/debug/hsm_company_os_migrate" "${OLD_MIGRATOR}"
+  cp "${ROOT_DIR}/target/debug/hsm_console" "${OLD_CONSOLE}"
+fi
 HSM_COMPANY_OS_DATABASE_URL="${MIGRATION_URL}" "${OLD_MIGRATOR}"
 "${PG_BIN}/pg_dump" -h "${SOCKET_DIR}" -d role_proof \
   -f "${PRE_ROLLOUT_BACKUP_FILE}"
@@ -173,9 +200,14 @@ GRANT hsm_vcs_ledger_owner,hsm_vcs_ledger_client,hsm_vcs_broker TO hsm_company_m
 GRANT hsm_vcs_broker TO hsm_vcs_broker_login WITH INHERIT FALSE, SET TRUE;
 SQL
 
+CURRENT_MIGRATOR="${HSM_LEDGER_ROLE_MIGRATOR:-${ROOT_DIR}/target/debug/hsm_company_os_migrate}"
+if [[ ! -x "${CURRENT_MIGRATOR}" ]]; then
+  echo "error: current migrator is not executable: ${CURRENT_MIGRATOR}" >&2
+  exit 1
+fi
 HSM_COMPANY_OS_MIGRATION_DATABASE_URL="${MIGRATION_URL}" \
   HSM_COMPANY_OS_DATABASE_URL="${MIGRATION_URL}" \
-  cargo run --quiet --manifest-path "${ROOT_DIR}/Cargo.toml" --bin hsm_company_os_migrate
+  "${CURRENT_MIGRATOR}"
 
 # Exact membership names are insufficient: an unexpected ADMIN option would
 # let the LOGIN delegate migration authority after RESET ROLE. Startup must
@@ -184,7 +216,7 @@ HSM_COMPANY_OS_MIGRATION_DATABASE_URL="${MIGRATION_URL}" \
   -c "GRANT hsm_company_migration_owner TO hsm_migration_probe WITH ADMIN TRUE, INHERIT FALSE, SET TRUE" >/dev/null
 if HSM_COMPANY_OS_MIGRATION_DATABASE_URL="${MIGRATION_URL}" \
   HSM_COMPANY_OS_DATABASE_URL="${MIGRATION_URL}" \
-  "${ROOT_DIR}/target/debug/hsm_company_os_migrate" >"${ROLE_VALIDATION_LOG}" 2>&1; then
+  "${CURRENT_MIGRATOR}" >"${ROLE_VALIDATION_LOG}" 2>&1; then
   echo "error: migration LOGIN with delegable capability authority passed startup validation" >&2
   exit 1
 fi
@@ -241,14 +273,14 @@ if [[ "${GUC_SPOOF_DENIED}" != "t" ]]; then
 fi
 
 EXECUTOR_ALLOWED="$("${PG_BIN}/psql" -h "${SOCKET_DIR}" -U hsm_executor_probe -d role_proof \
-  -q -v ON_ERROR_STOP=1 -tAc "BEGIN; SET ROLE hsm_company_executor; SELECT company_set_tenant_context('91000000-0000-0000-0000-000000000002'); SELECT created FROM company_executor_begin_outbox('91000000-0000-0000-0000-000000000002','94000000-0000-0000-0000-000000000001','role-proof-attempt','fixture-executor','v1'); COMMIT" 2>/dev/null | grep -E '^(t|f)$' | tail -n 1)"
+  -q -v ON_ERROR_STOP=1 -tAc "BEGIN; SET ROLE hsm_company_executor; SELECT company_set_tenant_context('91000000-0000-0000-0000-000000000002'); SELECT created FROM company_executor_begin_outbox('91000000-0000-0000-0000-000000000002','94000000-0000-0000-0000-000000000001','role-proof-attempt','role-owner','v1'); COMMIT" 2>/dev/null | grep -E '^(t|f)$' | tail -n 1)"
 if [[ "${EXECUTOR_ALLOWED}" != "t" ]]; then
   echo "error: executor constrained begin was not allowed" >&2
   exit 1
 fi
 
 EXECUTOR_REPLAY="$("${PG_BIN}/psql" -h "${SOCKET_DIR}" -U hsm_executor_probe -d role_proof \
-  -q -v ON_ERROR_STOP=1 -tAc "BEGIN; SET ROLE hsm_company_executor; SELECT company_set_tenant_context('91000000-0000-0000-0000-000000000002'); SELECT created FROM company_executor_begin_outbox('91000000-0000-0000-0000-000000000002','94000000-0000-0000-0000-000000000001','role-proof-attempt','fixture-executor','v1'); COMMIT" 2>/dev/null | grep -E '^(t|f)$' | tail -n 1)"
+  -q -v ON_ERROR_STOP=1 -tAc "BEGIN; SET ROLE hsm_company_executor; SELECT company_set_tenant_context('91000000-0000-0000-0000-000000000002'); SELECT created FROM company_executor_begin_outbox('91000000-0000-0000-0000-000000000002','94000000-0000-0000-0000-000000000001','role-proof-attempt','role-owner','v1'); COMMIT" 2>/dev/null | grep -E '^(t|f)$' | tail -n 1)"
 if [[ "${EXECUTOR_REPLAY}" != "f" ]]; then
   echo "error: executor begin replay did not return the existing immutable attempt" >&2
   exit 1
@@ -256,10 +288,15 @@ fi
 
 OWNER_TOKEN_HASH="$("${PG_BIN}/psql" -h "${SOCKET_DIR}" -d role_proof -q -tAc \
   "SELECT encode(sha256(convert_to('role-proof-owner-token','UTF8')),'hex')")"
-RUNTIME_AUTH="$("${PG_BIN}/psql" -h "${SOCKET_DIR}" -U hsm_runtime_probe -d role_proof \
-  -q -v ON_ERROR_STOP=1 -tAc "BEGIN; SET ROLE hsm_company_runtime; SELECT company_resolve_task_company_for_token('92000000-0000-0000-0000-000000000003','${OWNER_TOKEN_HASH}')='91000000-0000-0000-0000-000000000002'::uuid; SELECT token_id='96000000-0000-0000-0000-000000000001'::uuid FROM company_authenticate_principal_token('91000000-0000-0000-0000-000000000002','${OWNER_TOKEN_HASH}',TRUE); COMMIT" 2>/dev/null | grep -E '^(t|f)$' | tr '\n' ' ')"
-if [[ "${RUNTIME_AUTH}" != "t t " ]]; then
+RUNTIME_AUTH_QUERY_STATUS=0
+RUNTIME_AUTH_RAW="$("${PG_BIN}/psql" -h "${SOCKET_DIR}" -U hsm_runtime_probe -d role_proof \
+  -q -v ON_ERROR_STOP=1 -tAc "BEGIN; SET ROLE hsm_company_runtime; SELECT company_resolve_task_company_for_token('92000000-0000-0000-0000-000000000003','${OWNER_TOKEN_HASH}')='91000000-0000-0000-0000-000000000002'::uuid; SELECT token_id='96000000-0000-0000-0000-000000000001'::uuid FROM company_authenticate_principal_token('91000000-0000-0000-0000-000000000002','${OWNER_TOKEN_HASH}',TRUE); COMMIT" 2>"${RUNTIME_AUTH_ERROR_FILE}")" || RUNTIME_AUTH_QUERY_STATUS=$?
+RUNTIME_AUTH="$(printf '%s\n' "${RUNTIME_AUTH_RAW}" | grep -E '^(t|f)$' | tr '\n' ' ')"
+if [[ "${RUNTIME_AUTH_QUERY_STATUS}" != "0" || "${RUNTIME_AUTH}" != "t t " ]]; then
   echo "error: runtime token resolver/authenticator did not bind the exact task tenant" >&2
+  printf 'runtime-auth-status=%s\n' "${RUNTIME_AUTH_QUERY_STATUS}" >&2
+  printf 'runtime-auth-output=%s\n' "${RUNTIME_AUTH_RAW}" >&2
+  cat "${RUNTIME_AUTH_ERROR_FILE}" >&2 || true
   exit 1
 fi
 
@@ -481,12 +518,15 @@ CREATE ROLE hsm_company_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NORE
 CREATE ROLE hsm_company_executor NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_company_reconciler NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_company_readonly NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE hsm_review_ledger_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_migration_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_runtime_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_executor_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_reconciler_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_readonly_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 GRANT hsm_company_migration_owner TO hsm_migration_probe WITH INHERIT FALSE, SET TRUE;
+GRANT hsm_review_ledger_owner TO hsm_company_migration_owner WITH ADMIN OPTION;
+GRANT USAGE, CREATE ON SCHEMA public TO hsm_review_ledger_owner;
 GRANT hsm_company_runtime TO hsm_runtime_probe WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_executor TO hsm_executor_probe WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_reconciler TO hsm_reconciler_probe WITH INHERIT FALSE, SET TRUE;
@@ -511,14 +551,16 @@ if [[ "${ROLLBACK_SCHEMA_OK}" != "t" ]]; then
   exit 1
 fi
 ROLLBACK_URL="postgresql://hsm_migration_probe@localhost/role_rollback?host=${ROLLBACK_SOCKET_DIR}"
-HSM_COMPANY_OS_AUTO_MIGRATE=0 HSM_COMPANY_OS_DATABASE_URL="${ROLLBACK_URL}" \
+HSM_COMPANY_OS_AUTO_MIGRATE=0 HSM_COMPANY_API_BEARER_TOKEN="${TRANSPORT_BEARER}" \
+  HSM_COMPANY_OS_DATABASE_URL="${ROLLBACK_URL}" \
   "${OLD_CONSOLE}" --host 127.0.0.1 --port "${RUNTIME_PORT}" \
   >"${ROLLBACK_RUNTIME_LOG}" 2>&1 &
 RUNTIME_PID=$!
 ROLLBACK_READY=0
-for _ in $(seq 1 120); do
+for _ in $(seq 1 "${RUNTIME_WAIT_ATTEMPTS}"); do
   if curl -fsS "http://127.0.0.1:${RUNTIME_PORT}/api/health" >/dev/null 2>&1 \
-    && curl -fsS "http://127.0.0.1:${RUNTIME_PORT}/api/company/health" >/dev/null 2>&1; then
+    && curl -fsS -H "Authorization: Bearer ${TRANSPORT_BEARER}" \
+      "http://127.0.0.1:${RUNTIME_PORT}/api/company/health" >/dev/null 2>&1; then
     ROLLBACK_READY=1
     break
   fi
@@ -578,13 +620,18 @@ CREATE ROLE hsm_company_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NORE
 CREATE ROLE hsm_company_executor NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_company_reconciler NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_company_readonly NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE hsm_review_ledger_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_migration_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_runtime_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_executor_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_reconciler_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE hsm_readonly_probe LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 GRANT hsm_company_migration_owner TO hsm_migration_probe WITH INHERIT FALSE, SET TRUE;
+GRANT hsm_review_ledger_owner TO hsm_company_migration_owner WITH ADMIN OPTION;
+GRANT USAGE, CREATE ON SCHEMA public TO hsm_review_ledger_owner;
 GRANT USAGE, CREATE ON SCHEMA public TO hsm_company_migration_owner;
+GRANT USAGE ON SCHEMA public TO
+  hsm_company_runtime,hsm_company_executor,hsm_company_reconciler,hsm_company_readonly;
 GRANT hsm_company_runtime TO hsm_runtime_probe WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_executor TO hsm_executor_probe WITH INHERIT FALSE, SET TRUE;
 GRANT hsm_company_reconciler TO hsm_reconciler_probe WITH INHERIT FALSE, SET TRUE;
@@ -608,6 +655,12 @@ if [[ "${RESTORE_PROOF}" != "t" ]]; then
   echo "error: clean post-migration restore did not retain valid receipt chains" >&2
   exit 1
 fi
+# Keep projection drift actionable when a restored event stream and its live
+# authority row disagree: the route-level error otherwise only names the
+# aggregate version and hides the two snapshots needed to repair the fixture.
+AUTHORITY_PROJECTION_DIAGNOSTIC="$(${PG_BIN}/psql -h "${RESTORE_SOCKET_DIR}" -d role_restore -qAt \
+  -c "SELECT row_to_json(d) FROM company_principal_token_projection_drift('91000000-0000-0000-0000-000000000002','96000000-0000-0000-0000-000000000001') AS d")"
+echo "authority_projection=${AUTHORITY_PROJECTION_DIAGNOSTIC}" >&2
 
 # Boot the restored database through the real four-pool runtime and exercise
 # the read-only, executor, and reconciler HTTP consumers with real LOGINs.
@@ -615,17 +668,27 @@ RUNTIME_URL="postgresql://hsm_runtime_probe@localhost/role_restore?host=${RESTOR
 EXECUTOR_URL="postgresql://hsm_executor_probe@localhost/role_restore?host=${RESTORE_SOCKET_DIR}"
 RECONCILIATION_URL="postgresql://hsm_reconciler_probe@localhost/role_restore?host=${RESTORE_SOCKET_DIR}"
 READ_ONLY_URL="postgresql://hsm_readonly_probe@localhost/role_restore?host=${RESTORE_SOCKET_DIR}"
-HSM_COMPANY_OS_AUTO_MIGRATE=0 \
-  HSM_COMPANY_OS_DATABASE_URL="${RUNTIME_URL}" \
-  HSM_COMPANY_OS_EXECUTOR_DATABASE_URL="${EXECUTOR_URL}" \
-  HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL="${RECONCILIATION_URL}" \
-  HSM_COMPANY_OS_READ_ONLY_DATABASE_URL="${READ_ONLY_URL}" \
-  HSM_BEADS_OUTBOX_EXECUTOR_TOKEN="role-proof-executor-token" \
+export HSM_COMPANY_OS_AUTO_MIGRATE=0
+export HSM_COMPANY_OS_DATABASE_URL="${RUNTIME_URL}"
+export HSM_COMPANY_OS_EXECUTOR_DATABASE_URL="${EXECUTOR_URL}"
+export HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL="${RECONCILIATION_URL}"
+export HSM_COMPANY_OS_READ_ONLY_DATABASE_URL="${READ_ONLY_URL}"
+export HSM_COMPANY_API_BEARER_TOKEN="${TRANSPORT_BEARER}"
+export HSM_BEADS_OUTBOX_EXECUTOR_TOKEN="role-proof-executor-token"
+export HSM_BEADS_OUTBOX_EXECUTOR_COMPANY_ID="91000000-0000-0000-0000-000000000002"
+if [[ -n "${HSM_LEDGER_ROLE_CONSOLE:-}" ]]; then
+  if [[ ! -x "${HSM_LEDGER_ROLE_CONSOLE}" ]]; then
+    echo "error: restored runtime console is not executable: ${HSM_LEDGER_ROLE_CONSOLE}" >&2
+    exit 1
+  fi
+  "${HSM_LEDGER_ROLE_CONSOLE}" --host 127.0.0.1 --port "${RUNTIME_PORT}" >"${RUNTIME_LOG}" 2>&1 &
+else
   cargo run --quiet --manifest-path "${ROOT_DIR}/Cargo.toml" --bin hsm_console -- \
     --host 127.0.0.1 --port "${RUNTIME_PORT}" >"${RUNTIME_LOG}" 2>&1 &
+fi
 RUNTIME_PID=$!
 RUNTIME_READY=0
-for _ in $(seq 1 120); do
+for _ in $(seq 1 "${RUNTIME_WAIT_ATTEMPTS}"); do
   if curl -fsS "http://127.0.0.1:${RUNTIME_PORT}/api/health" >/dev/null 2>&1 \
     && curl -fsS "http://127.0.0.1:${RUNTIME_PORT}/api/company/health" >/dev/null 2>&1; then
     RUNTIME_READY=1
@@ -642,8 +705,9 @@ fi
 
 OWNER_HEADER="x-hsm-principal-token: role-proof-owner-token"
 EXECUTOR_HEADER="x-hsm-beads-outbox-executor: role-proof-executor-token"
+TRANSPORT_HEADER="Authorization: Bearer ${TRANSPORT_BEARER}"
 TERMINAL_FAILURE_STATUS="$(curl -sS -o "${TERMINAL_FAILURE_RESPONSE_FILE}" -w '%{http_code}' \
-  -X PATCH -H 'content-type: application/json' -H "${OWNER_HEADER}" \
+  -X PATCH -H 'content-type: application/json' -H "${TRANSPORT_HEADER}" -H "${OWNER_HEADER}" \
   -d '{"status":"error","expected_status":"running","summary":"connection timeout in restored runtime","finished_at":true}' \
   "http://127.0.0.1:${RUNTIME_PORT}/api/company/companies/91000000-0000-0000-0000-000000000002/agent-runs/97000000-0000-0000-0000-000000000003")"
 TERMINAL_FAILURE_HTTP="$(<"${TERMINAL_FAILURE_RESPONSE_FILE}")"
@@ -660,7 +724,7 @@ if [[ "${TERMINAL_FAILURES}" != "1" ]]; then
   exit 1
 fi
 PROMOTION_FEEDBACK_STATUS="$(curl -sS -o "${PROMOTION_FEEDBACK_RESPONSE_FILE}" -w '%{http_code}' \
-  -H 'content-type: application/json' -H "${OWNER_HEADER}" \
+  -H 'content-type: application/json' -H "${TRANSPORT_HEADER}" -H "${OWNER_HEADER}" \
   -d '{"actor":"role-owner","body":"promote this exact feedback","kind":"comment"}' \
   "http://127.0.0.1:${RUNTIME_PORT}/api/company/companies/91000000-0000-0000-0000-000000000002/agent-runs/97000000-0000-0000-0000-000000000002/feedback")"
 if [[ "${PROMOTION_FEEDBACK_STATUS}" != "201" ]]; then
@@ -675,7 +739,7 @@ if [[ -z "${PROMOTION_FEEDBACK_ID}" ]]; then
   exit 1
 fi
 PROMOTION_STATUS="$(curl -sS -o "${PROMOTION_RESPONSE_FILE}" -w '%{http_code}' \
-  -H 'content-type: application/json' -H "${OWNER_HEADER}" \
+  -H 'content-type: application/json' -H "${TRANSPORT_HEADER}" -H "${OWNER_HEADER}" \
   -d '{"title":"Promoted role proof task","specification":"exact constrained feedback promotion","owner_persona":"role-owner","priority":1}' \
   "http://127.0.0.1:${RUNTIME_PORT}/api/company/companies/91000000-0000-0000-0000-000000000002/agent-runs/97000000-0000-0000-0000-000000000002/feedback/${PROMOTION_FEEDBACK_ID}/promote-task")"
 PROMOTION_HTTP="$(<"${PROMOTION_RESPONSE_FILE}")"
@@ -691,37 +755,37 @@ if [[ "${PROMOTION_BOUND}" != "t" ]]; then
   echo "error: restored feedback promotion did not bind one exact task/event/run tuple" >&2
   exit 1
 fi
-OUTBOX_LIST="$(curl -fsS -H "${OWNER_HEADER}" \
+OUTBOX_LIST="$(curl -fsS -H "${TRANSPORT_HEADER}" -H "${OWNER_HEADER}" \
   "http://127.0.0.1:${RUNTIME_PORT}/api/company/companies/91000000-0000-0000-0000-000000000002/beads/outbox")"
 if [[ "${OUTBOX_LIST}" != *'94000000-0000-0000-0000-000000000001'* ]]; then
   echo "error: restored read-only outbox HTTP consumer did not return bounded tenant data" >&2
   exit 1
 fi
-CROSS_TENANT_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -H "${OWNER_HEADER}" \
+CROSS_TENANT_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -H "${TRANSPORT_HEADER}" -H "${OWNER_HEADER}" \
   "http://127.0.0.1:${RUNTIME_PORT}/api/company/companies/91000000-0000-0000-0000-000000000001/beads/outbox")"
 if [[ "${CROSS_TENANT_STATUS}" == "200" ]]; then
   echo "error: restored read-only HTTP consumer accepted a foreign-tenant token" >&2
   exit 1
 fi
-BEGIN_REPLAY="$(curl -fsS -H 'content-type: application/json' -H "${EXECUTOR_HEADER}" \
-  -d '{"execution_key":"role-proof-attempt","executor_identity":"fixture-executor","executor_version":"v1"}' \
+BEGIN_REPLAY="$(curl -fsS -H 'content-type: application/json' -H "${TRANSPORT_HEADER}" -H "${EXECUTOR_HEADER}" -H "${OWNER_HEADER}" \
+  -d '{"execution_key":"role-proof-attempt","executor_identity":"role-owner","executor_version":"v1"}' \
   "http://127.0.0.1:${RUNTIME_PORT}/api/company/companies/91000000-0000-0000-0000-000000000002/beads/outbox/94000000-0000-0000-0000-000000000001/begin")"
 if [[ "${BEGIN_REPLAY}" != *'"created":false'* ]]; then
   echo "error: restored executor HTTP begin did not replay the exact attempt" >&2
   exit 1
 fi
 OBSERVATION='{"classification":"applied","external_status":"in_progress","exit_code":0,"result_digest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}'
-OBSERVED="$(curl -fsS -H 'content-type: application/json' -H "${EXECUTOR_HEADER}" \
+OBSERVED="$(curl -fsS -H 'content-type: application/json' -H "${TRANSPORT_HEADER}" -H "${EXECUTOR_HEADER}" -H "${OWNER_HEADER}" \
   -d "${OBSERVATION}" \
   "http://127.0.0.1:${RUNTIME_PORT}/api/company/companies/91000000-0000-0000-0000-000000000002/beads/outbox/94000000-0000-0000-0000-000000000001/observe")"
-OBSERVED_REPLAY="$(curl -fsS -H 'content-type: application/json' -H "${EXECUTOR_HEADER}" \
+OBSERVED_REPLAY="$(curl -fsS -H 'content-type: application/json' -H "${TRANSPORT_HEADER}" -H "${EXECUTOR_HEADER}" -H "${OWNER_HEADER}" \
   -d "${OBSERVATION}" \
   "http://127.0.0.1:${RUNTIME_PORT}/api/company/companies/91000000-0000-0000-0000-000000000002/beads/outbox/94000000-0000-0000-0000-000000000001/observe")"
 if [[ "${OBSERVED}" != *'"recorded":true'* || "${OBSERVED_REPLAY}" != *'"recorded":false'* ]]; then
   echo "error: restored executor HTTP settlement/replay did not converge" >&2
   exit 1
 fi
-BREAK_GLASS_REPLAY_HTTP="$(curl -fsS -H 'content-type: application/json' -H "${OWNER_HEADER}" \
+BREAK_GLASS_REPLAY_HTTP="$(curl -fsS -H 'content-type: application/json' -H "${TRANSPORT_HEADER}" -H "${OWNER_HEADER}" \
   -d '{"state":"done","reason":"audited role proof recovery","idempotency_key":"role-proof-break-glass","expected_run_id":"97000000-0000-0000-0000-000000000001","actor":"role-owner"}' \
   "http://127.0.0.1:${RUNTIME_PORT}/api/company/tasks/92000000-0000-0000-0000-000000000003/terminal-break-glass")"
 if [[ "${BREAK_GLASS_REPLAY_HTTP}" != *'"created":false'* ]]; then
@@ -729,7 +793,7 @@ if [[ "${BREAK_GLASS_REPLAY_HTTP}" != *'"created":false'* ]]; then
   exit 1
 fi
 FEEDBACK_STATUS="$(curl -sS -o "${FEEDBACK_RESPONSE_FILE}" -w '%{http_code}' \
-  -H 'content-type: application/json' -H "${OWNER_HEADER}" \
+  -H 'content-type: application/json' -H "${TRANSPORT_HEADER}" -H "${OWNER_HEADER}" \
   -d '{"actor":"role-owner","body":"connection timed out after published error","kind":"blocker"}' \
   "http://127.0.0.1:${RUNTIME_PORT}/api/company/companies/91000000-0000-0000-0000-000000000002/agent-runs/97000000-0000-0000-0000-000000000002/feedback")"
 FEEDBACK_HTTP="$(<"${FEEDBACK_RESPONSE_FILE}")"

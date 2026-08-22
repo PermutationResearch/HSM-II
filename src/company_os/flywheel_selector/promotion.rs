@@ -44,8 +44,13 @@ pub(crate) const MAX_STRATUM_COST_REGRESSION: f64 = 0.10;
 
 const GLOBAL_CONTROL_LOCK_KEY: &str = "hsm.flywheel.exploration-global-control.v1";
 const COMPANY_CONTROL_LOCK_KEY: &str = "hsm.flywheel.near-tie-canary.v1";
+const PROMOTION_EVIDENCE_WINDOW_SECONDS: [i64; 2] = [7 * 24 * 60 * 60, 30 * 24 * 60 * 60];
 
 type ApiError = (StatusCode, Json<Value>);
+
+fn supported_evidence_window(start: DateTime<Utc>, end: DateTime<Utc>) -> bool {
+    PROMOTION_EVIDENCE_WINDOW_SECONDS.contains(&end.signed_duration_since(start).num_seconds())
+}
 
 #[cfg(test)]
 #[derive(Clone, Debug)]
@@ -246,6 +251,14 @@ async fn record_assessment(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    if !supported_evidence_window(body.evidence_window_start, body.evidence_window_end) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error":"evidence window must be exactly seven or thirty days"
+            })),
+        ));
+    }
     let token = principal_token(&headers)?;
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await

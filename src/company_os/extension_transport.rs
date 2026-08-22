@@ -7,25 +7,27 @@
 
 use async_trait::async_trait;
 use axum::{
-    Json, Router,
     extract::{
-        Extension, Path, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
+        DefaultBodyLimit, Extension, Path, State, WebSocketUpgrade,
     },
     http::HeaderMap,
     response::IntoResponse,
     routing::{get, post},
+    Json, Router,
 };
 use futures_util::StreamExt;
 use hsm_api_contract::extension::{
-    CapabilityToken, EXTENSION_LIFECYCLE_SCHEMA, ExtensionEffect, ExtensionFeatureSet,
-    ExtensionInvocation, ExtensionLifecycleMethod, ExtensionLifecycleRequest,
-    ExtensionLifecycleResponse, ExtensionNegotiationRequest, ExtensionNegotiationResponse,
+    CapabilityToken, ExtensionEffect, ExtensionFeatureSet, ExtensionInvocation,
+    ExtensionLifecycleMethod, ExtensionLifecycleRequest, ExtensionLifecycleResponse,
+    ExtensionNegotiationRequest, ExtensionNegotiationResponse, EXTENSION_LIFECYCLE_SCHEMA,
 };
+use hsm_api_contract::extension_policy::ExtensionPolicyAdvice;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use super::extension_host::CapabilityRequest;
@@ -34,6 +36,9 @@ use crate::console::ConsoleState;
 use crate::tools::ToolRegistry;
 
 pub const MAX_LIFECYCLE_FRAME_BYTES: usize = 256 * 1024;
+pub const LIFECYCLE_SESSION_TTL: Duration = Duration::from_secs(15 * 60);
+const MAX_LIFECYCLE_SESSIONS: usize = 1024;
+const MAX_SESSION_INVOCATIONS: usize = 1024;
 
 #[derive(Clone)]
 struct CompanyOsLifecycleRuntime {
@@ -67,6 +72,7 @@ pub fn company_os_lifecycle_router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/extensions/lifecycle/ws",
             get(company_os_websocket_upgrade),
         )
+        .layer(DefaultBodyLimit::max(MAX_LIFECYCLE_FRAME_BYTES))
         .layer(Extension(CompanyOsLifecycleRuntime::default()))
 }
 
@@ -78,10 +84,12 @@ async fn company_os_http_lifecycle(
     Json(request): Json<ExtensionLifecycleRequest>,
 ) -> Result<Json<ExtensionLifecycleResponse>, (axum::http::StatusCode, Json<Value>)> {
     let pool = state.company_db.ok_or_else(super::no_db)?;
+    let executor_pool = state.company_db_executor.ok_or_else(super::no_db)?;
     super::verify_company(&pool, company_id).await?;
     let session_id = lifecycle_session_id(&headers)?;
     let host = CompanyOsLifecycleHost::with_cancellations(
         pool,
+        Some(executor_pool),
         company_id,
         runtime.registry,
         runtime.cancellations,
@@ -104,6 +112,9 @@ async fn company_os_websocket_upgrade(
     let Some(pool) = state.company_db else {
         return super::no_db().into_response();
     };
+    let Some(executor_pool) = state.company_db_executor else {
+        return super::no_db().into_response();
+    };
     if let Err(error) = super::verify_company(&pool, company_id).await {
         return error.into_response();
     }
@@ -120,6 +131,7 @@ async fn company_os_websocket_upgrade(
     };
     let host = CompanyOsLifecycleHost::with_cancellations(
         pool,
+        Some(executor_pool),
         company_id,
         runtime.registry,
         runtime.cancellations,
@@ -129,7 +141,7 @@ async fn company_os_websocket_upgrade(
         runtime.sessions,
         tenant_session_namespace(company_id, &session_id),
     );
-    upgrade
+    bounded_websocket_upgrade(upgrade)
         .on_upgrade(move |socket| websocket_connection_with_dispatcher(socket, dispatcher))
         .into_response()
 }
@@ -162,6 +174,7 @@ where
 {
     Router::new()
         .route("/lifecycle", post(http_lifecycle))
+        .layer(DefaultBodyLimit::max(MAX_LIFECYCLE_FRAME_BYTES))
         .with_state(ExtensionLifecycleDispatcher::new(host))
 }
 
@@ -201,9 +214,15 @@ where
         )
             .into_response();
     };
-    upgrade
+    bounded_websocket_upgrade(upgrade)
         .on_upgrade(move |socket| websocket_connection(socket, dispatcher, session_id))
         .into_response()
+}
+
+fn bounded_websocket_upgrade(upgrade: WebSocketUpgrade) -> WebSocketUpgrade {
+    upgrade
+        .max_frame_size(MAX_LIFECYCLE_FRAME_BYTES)
+        .max_message_size(MAX_LIFECYCLE_FRAME_BYTES)
 }
 
 async fn websocket_connection<H>(
@@ -250,6 +269,9 @@ async fn websocket_connection_with_dispatcher<H>(
             break;
         }
     }
+    dispatcher
+        .sessions
+        .remove_namespace_transport(&dispatcher.namespace, TransportKind::WebSocket);
 }
 
 async fn http_lifecycle<H>(
@@ -288,6 +310,54 @@ pub enum TransportKind {
     Stdio,
 }
 
+#[derive(Clone, Debug)]
+pub struct LifecycleHostError {
+    pub code: &'static str,
+    pub message: String,
+    pub details: Value,
+}
+
+impl LifecycleHostError {
+    fn refused(message: impl Into<String>) -> Self {
+        Self {
+            code: "invocation.refused",
+            message: message.into(),
+            details: Value::Null,
+        }
+    }
+}
+
+impl From<String> for LifecycleHostError {
+    fn from(message: String) -> Self {
+        Self::refused(message)
+    }
+}
+
+impl From<(&'static str, String)> for LifecycleHostError {
+    fn from((code, message): (&'static str, String)) -> Self {
+        Self {
+            code,
+            message,
+            details: Value::Null,
+        }
+    }
+}
+
+impl From<super::extension_host_dispatch::ExtensionDispatchError> for LifecycleHostError {
+    fn from(error: super::extension_host_dispatch::ExtensionDispatchError) -> Self {
+        match error {
+            super::extension_host_dispatch::ExtensionDispatchError::Policy(
+                super::extension_policy::ExtensionPolicyProjectionError::ApprovalRequired(required),
+            ) => Self {
+                code: "approval_required",
+                message: "exact human approval is required before final authorization".into(),
+                details: serde_json::to_value(required).unwrap_or(Value::Null),
+            },
+            other => Self::refused(other.to_string()),
+        }
+    }
+}
+
 impl TransportKind {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -308,13 +378,24 @@ pub trait LifecycleHost: Clone + Send + Sync + 'static {
         extension_version: &str,
     ) -> Result<ExtensionNegotiationResponse, String>;
 
-    async fn invoke(&self, payload: Value) -> Result<Value, String>;
+    async fn invoke(
+        &self,
+        payload: Value,
+        expected_extension_id: &str,
+        expected_extension_version: &str,
+    ) -> Result<Value, LifecycleHostError>;
 
     async fn event(&self, payload: Value) -> Result<Value, String> {
         Ok(payload)
     }
 
-    async fn cancel(&self, invocation_id: Uuid, payload: Value) -> Result<Value, String>;
+    async fn cancel(
+        &self,
+        invocation_id: Uuid,
+        payload: Value,
+        expected_extension_id: &str,
+        expected_extension_version: &str,
+    ) -> Result<Value, String>;
 
     async fn finalize(&self, _invocation_id: Uuid, payload: Value) -> Result<Value, String> {
         Ok(payload)
@@ -327,14 +408,13 @@ pub trait LifecycleHost: Clone + Send + Sync + 'static {
 enum InvocationState {
     Active,
     Suspended,
-    Cancelled,
-    Finalized,
 }
 
 #[derive(Clone, Debug)]
 struct NegotiatedSession {
     features: ExtensionFeatureSet,
     invocations: HashMap<Uuid, InvocationState>,
+    last_activity: Instant,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -348,6 +428,39 @@ struct SessionKey {
 #[derive(Clone, Default)]
 pub struct ExtensionLifecycleSessions {
     inner: Arc<Mutex<HashMap<SessionKey, NegotiatedSession>>>,
+}
+
+impl ExtensionLifecycleSessions {
+    pub fn prune_expired_at(&self, now: Instant) {
+        lock_sessions(self).retain(|_, session| {
+            !session.invocations.is_empty()
+                || now.saturating_duration_since(session.last_activity) < LIFECYCLE_SESSION_TTL
+        });
+    }
+
+    #[must_use]
+    pub fn invocation_count(&self) -> usize {
+        lock_sessions(self)
+            .values()
+            .map(|session| session.invocations.len())
+            .sum()
+    }
+
+    #[must_use]
+    pub fn session_count(&self) -> usize {
+        lock_sessions(self).len()
+    }
+
+    fn touch(&self, key: &SessionKey, now: Instant) {
+        if let Some(session) = lock_sessions(self).get_mut(key) {
+            session.last_activity = now;
+        }
+    }
+
+    fn remove_namespace_transport(&self, namespace: &str, transport: TransportKind) {
+        lock_sessions(self)
+            .retain(|key, _| key.namespace != namespace || key.transport != transport);
+    }
 }
 
 #[derive(Clone)]
@@ -405,13 +518,24 @@ where
             extension_id: request.extension_id.clone(),
             extension_version: request.extension_version.clone(),
         };
+        let now = Instant::now();
+        self.sessions.prune_expired_at(now);
+        self.sessions.touch(&key, now);
+        if request.method == ExtensionLifecycleMethod::Invoke {
+            return match self.invoke(&key, &request).await {
+                Ok((payload, terminal)) => accepted(&request, payload, terminal),
+                Err(error) => {
+                    rejected_with_details(&request, error.code, error.message, error.details)
+                }
+            };
+        }
         let outcome = match request.method {
             ExtensionLifecycleMethod::Initialize => Ok((json!({"initialized": true}), false)),
             ExtensionLifecycleMethod::Negotiate => self
                 .negotiate(transport, &key, &request)
                 .await
                 .map(|payload| (payload, false)),
-            ExtensionLifecycleMethod::Invoke => self.invoke(&key, &request).await,
+            ExtensionLifecycleMethod::Invoke => unreachable!("invoke returned above"),
             ExtensionLifecycleMethod::Event => self.event(&key, &request).await,
             ExtensionLifecycleMethod::Cancel => self.cancel(&key, &request).await,
             ExtensionLifecycleMethod::Suspend => self.suspend(&key, &request),
@@ -466,11 +590,19 @@ where
             .validate()
             .map_err(|error| ("negotiation.invalid_response", error.to_string()))?;
         if response.accepted {
-            lock_sessions(&self.sessions).insert(
+            let mut sessions = lock_sessions(&self.sessions);
+            if !sessions.contains_key(key) && sessions.len() >= MAX_LIFECYCLE_SESSIONS {
+                return Err((
+                    "negotiation.session_capacity",
+                    "lifecycle session capacity is exhausted; shut down an existing session".into(),
+                ));
+            }
+            sessions.insert(
                 key.clone(),
                 NegotiatedSession {
                     features: response.features.clone(),
                     invocations: HashMap::new(),
+                    last_activity: Instant::now(),
                 },
             );
         }
@@ -482,7 +614,7 @@ where
         &self,
         key: &SessionKey,
         request: &ExtensionLifecycleRequest,
-    ) -> Result<(Value, bool), (&'static str, String)> {
+    ) -> Result<(Value, bool), LifecycleHostError> {
         let invocation_id = invocation_id(request)?;
         if let Some(payload_invocation_id) = request.payload.get("invocationId") {
             let payload_invocation_id = payload_invocation_id
@@ -496,7 +628,8 @@ where
                 return Err((
                     "invocation.id_mismatch",
                     "lifecycle invocation id does not match invocation payload".into(),
-                ));
+                )
+                    .into());
             }
         }
         {
@@ -508,13 +641,29 @@ where
                 return Err((
                     "invocation.duplicate",
                     "invocation id has already been used in this negotiated session".into(),
-                ));
+                )
+                    .into());
+            }
+            if session.invocations.len() >= MAX_SESSION_INVOCATIONS {
+                return Err((
+                    "invocation.session_capacity",
+                    "negotiated session invocation capacity is exhausted; finalize or shut down"
+                        .into(),
+                )
+                    .into());
             }
             session
                 .invocations
                 .insert(invocation_id, InvocationState::Active);
         }
-        let result = self.host.invoke(request.payload.clone()).await;
+        let result = self
+            .host
+            .invoke(
+                request.payload.clone(),
+                &key.extension_id,
+                &key.extension_version,
+            )
+            .await;
         if result.is_err() {
             let mut sessions = lock_sessions(&self.sessions);
             if let Some(session) = sessions.get_mut(key) {
@@ -523,9 +672,7 @@ where
                 }
             }
         }
-        result
-            .map(|payload| (payload, false))
-            .map_err(|error| ("invocation.refused", error))
+        result.map(|payload| (payload, false))
     }
 
     async fn event(
@@ -580,16 +727,19 @@ where
         }
         let payload = self
             .host
-            .cancel(invocation_id, request.payload.clone())
+            .cancel(
+                invocation_id,
+                request.payload.clone(),
+                &key.extension_id,
+                &key.extension_version,
+            )
             .await
             .map_err(|error| ("cancellation.refused", error))?;
         let mut sessions = lock_sessions(&self.sessions);
         let session = sessions
             .get_mut(key)
             .ok_or_else(|| negotiation_required())?;
-        session
-            .invocations
-            .insert(invocation_id, InvocationState::Cancelled);
+        session.invocations.remove(&invocation_id);
         Ok((payload, true))
     }
 
@@ -668,9 +818,7 @@ where
         let session = sessions
             .get_mut(key)
             .ok_or_else(|| negotiation_required())?;
-        session
-            .invocations
-            .insert(invocation_id, InvocationState::Finalized);
+        session.invocations.remove(&invocation_id);
         Ok((payload, true))
     }
 }
@@ -738,6 +886,20 @@ fn rejected(
     code: &str,
     message: String,
 ) -> ExtensionLifecycleResponse {
+    rejected_with_details(request, code, message, Value::Null)
+}
+
+fn rejected_with_details(
+    request: &ExtensionLifecycleRequest,
+    code: &str,
+    message: String,
+    details: Value,
+) -> ExtensionLifecycleResponse {
+    let error = if details.is_null() {
+        json!({"code": code, "message": message})
+    } else {
+        json!({"code": code, "message": message, "details": details})
+    };
     ExtensionLifecycleResponse {
         schema: EXTENSION_LIFECYCLE_SCHEMA.into(),
         request_id: request.request_id,
@@ -746,7 +908,7 @@ fn rejected(
         terminal: false,
         invocation_id: request.invocation_id,
         payload: Value::Null,
-        error: Some(json!({"code": code, "message": message})),
+        error: Some(error),
     }
 }
 
@@ -796,7 +958,7 @@ where
     W: tokio::io::AsyncWrite + Unpin,
     H: LifecycleHost,
 {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let session_id = Uuid::new_v4().to_string();
     let dispatcher = ExtensionLifecycleDispatcher::with_sessions(
@@ -804,15 +966,33 @@ where
         ExtensionLifecycleSessions::default(),
         session_id,
     );
-    let mut lines = tokio::io::BufReader::new(reader).lines();
-    while let Some(line) = lines.next_line().await.map_err(|error| error.to_string())? {
-        let response = if line.len() > MAX_LIFECYCLE_FRAME_BYTES {
+    let mut reader = tokio::io::BufReader::new(reader);
+    let mut frame = Vec::with_capacity(4096);
+    loop {
+        frame.clear();
+        let mut too_large = false;
+        loop {
+            let byte = reader.read_u8().await;
+            match byte {
+                Ok(b'\n') => break,
+                Ok(byte) if frame.len() < MAX_LIFECYCLE_FRAME_BYTES => frame.push(byte),
+                Ok(_) => too_large = true,
+                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    if frame.is_empty() && !too_large {
+                        return Ok(());
+                    }
+                    return Err("stdio lifecycle frame ended before newline".into());
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        let response = if too_large {
             malformed_transport_response(
                 "stdio.frame_too_large",
                 format!("stdio frame exceeds {MAX_LIFECYCLE_FRAME_BYTES} bytes"),
             )
         } else {
-            match serde_json::from_str::<ExtensionLifecycleRequest>(&line) {
+            match serde_json::from_slice::<ExtensionLifecycleRequest>(&frame) {
                 Ok(request) => dispatcher.handle(TransportKind::Stdio, request).await,
                 Err(error) => malformed_transport_response("stdio.invalid_json", error.to_string()),
             }
@@ -823,7 +1003,6 @@ where
             .map_err(|error| error.to_string())?;
         writer.flush().await.map_err(|error| error.to_string())?;
     }
-    Ok(())
 }
 
 fn malformed_transport_response(code: &str, message: String) -> ExtensionLifecycleResponse {
@@ -845,6 +1024,7 @@ fn malformed_transport_response(code: &str, message: String) -> ExtensionLifecyc
 #[derive(Clone)]
 pub struct CompanyOsLifecycleHost {
     pool: sqlx::PgPool,
+    executor_pool: Option<sqlx::PgPool>,
     company_id: Uuid,
     registry: Arc<tokio::sync::Mutex<ToolRegistry>>,
     cancellations: Arc<Mutex<HashMap<CancellationKey, tokio::sync::watch::Sender<bool>>>>,
@@ -884,6 +1064,7 @@ impl CompanyOsLifecycleHost {
     ) -> Self {
         Self::with_cancellations(
             pool,
+            None,
             company_id,
             registry,
             Arc::new(Mutex::new(HashMap::new())),
@@ -893,12 +1074,14 @@ impl CompanyOsLifecycleHost {
     #[must_use]
     fn with_cancellations(
         pool: sqlx::PgPool,
+        executor_pool: Option<sqlx::PgPool>,
         company_id: Uuid,
         registry: Arc<tokio::sync::Mutex<ToolRegistry>>,
         cancellations: Arc<Mutex<HashMap<CancellationKey, tokio::sync::watch::Sender<bool>>>>,
     ) -> Self {
         Self {
             pool,
+            executor_pool,
             company_id,
             registry,
             cancellations,
@@ -934,15 +1117,24 @@ impl CompanyOsLifecycleHost {
         })
     }
 
-    async fn dispatch_invocation(&self, invocation: &ExtensionInvocation) -> Result<Value, String> {
-        let context = self.token_context(&invocation.token)?;
-        let extension_row_id = self.extension_row_id(&invocation.token).await?;
-        let run_id = invocation
-            .token
-            .run_id
-            .ok_or_else(|| "transport host operations require a run-bound token".to_string())?;
+    async fn dispatch_invocation(
+        &self,
+        invocation: &ExtensionInvocation,
+    ) -> Result<Value, LifecycleHostError> {
+        let context = self
+            .token_context(&invocation.token)
+            .map_err(LifecycleHostError::from)?;
+        let extension_row_id = self
+            .extension_row_id(&invocation.token)
+            .await
+            .map_err(LifecycleHostError::from)?;
+        let run_id = invocation.token.run_id.ok_or_else(|| {
+            LifecycleHostError::refused("transport host operations require a run-bound token")
+        })?;
         let operation: TransportHostOperation = serde_json::from_value(invocation.input.clone())
-            .map_err(|error| format!("invalid transport host operation: {error}"))?;
+            .map_err(|error| {
+                LifecycleHostError::refused(format!("invalid transport host operation: {error}"))
+            })?;
         let token = &invocation.token;
         let generation_epoch = token.generation_epoch;
         match operation {
@@ -995,7 +1187,9 @@ impl CompanyOsLifecycleHost {
                 }
                 request @ CapabilityRequest::Session { .. } => {
                     let host_session_id = host_session_id.ok_or_else(|| {
-                        "session host operation requires hostSessionId".to_string()
+                        super::extension_host_dispatch::ExtensionDispatchError::Refused(
+                            "session host operation requires hostSessionId".into(),
+                        )
                     })?;
                     super::extension_host_dispatch::dispatch_session_request_with_token(
                         &self.pool,
@@ -1127,15 +1321,66 @@ impl CompanyOsLifecycleHost {
                 .await
                 .and_then(to_json)
             }
-            TransportHostOperation::EffectPrepare { effect } => {
-                super::extension_host_dispatch::dispatch_effect_prepare_with_token(
-                    &self.pool,
+            TransportHostOperation::EffectPrepare {
+                effect,
+                policy_authorization_id,
+            } => super::extension_host_dispatch::dispatch_effect_prepare_with_token(
+                &self.pool,
+                context,
+                extension_row_id,
+                token,
+                policy_authorization_id,
+                effect,
+            )
+            .await
+            .and_then(to_json),
+            TransportHostOperation::EffectPolicyPreview { effect } => {
+                let executor_pool = self.executor_pool.as_ref().ok_or_else(|| {
+                    super::extension_host_dispatch::ExtensionDispatchError::Refused(
+                        "policy preview requires the role-separated executor lane".into(),
+                    )
+                })?;
+                super::extension_policy::create_effect_policy_challenge(
+                    executor_pool,
                     context,
                     extension_row_id,
                     token,
-                    effect,
+                    &effect,
                 )
                 .await
+                .map_err(super::extension_host_dispatch::ExtensionDispatchError::from)
+                .and_then(to_json)
+            }
+            TransportHostOperation::EffectPolicyAuthorize {
+                challenge_id,
+                policy_advice,
+            } => {
+                let executor_pool = self.executor_pool.as_ref().ok_or_else(|| {
+                    super::extension_host_dispatch::ExtensionDispatchError::Refused(
+                        "policy authorization requires the role-separated executor lane".into(),
+                    )
+                })?;
+                super::extension_policy::bind_effect_policy_advice(
+                    executor_pool,
+                    context,
+                    extension_row_id,
+                    token,
+                    challenge_id,
+                    &policy_advice,
+                )
+                .await
+                .map_err(super::extension_host_dispatch::ExtensionDispatchError::from)?;
+                super::extension_policy::authorize_effect_policy(
+                    executor_pool,
+                    context,
+                    extension_row_id,
+                    token,
+                    challenge_id,
+                    &policy_advice,
+                    None,
+                )
+                .await
+                .map_err(super::extension_host_dispatch::ExtensionDispatchError::from)
                 .and_then(to_json)
             }
             TransportHostOperation::EffectTransition {
@@ -1174,7 +1419,7 @@ impl CompanyOsLifecycleHost {
                 .and_then(to_json)
             }
         }
-        .map_err(|error| error.to_string())
+        .map_err(LifecycleHostError::from)
     }
 }
 
@@ -1202,25 +1447,41 @@ impl LifecycleHost for CompanyOsLifecycleHost {
         ))
     }
 
-    async fn invoke(&self, payload: Value) -> Result<Value, String> {
-        let invocation: ExtensionInvocation = serde_json::from_value(payload)
-            .map_err(|error| format!("invalid extension invocation: {error}"))?;
+    async fn invoke(
+        &self,
+        payload: Value,
+        expected_extension_id: &str,
+        expected_extension_version: &str,
+    ) -> Result<Value, LifecycleHostError> {
+        let invocation: ExtensionInvocation = serde_json::from_value(payload).map_err(|error| {
+            LifecycleHostError::refused(format!("invalid extension invocation: {error}"))
+        })?;
         invocation
             .validate(chrono::Utc::now())
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| LifecycleHostError::refused(error.to_string()))?;
         if invocation.token.company_id != self.company_id {
-            return Err("invocation token company does not match transport company".into());
+            return Err(LifecycleHostError::refused(
+                "invocation token company does not match transport company",
+            ));
+        }
+        if invocation.token.extension_id != expected_extension_id
+            || invocation.token.extension_version != expected_extension_version
+        {
+            return Err(LifecycleHostError::refused(
+                "invocation token extension identity does not match the negotiated session",
+            ));
         }
         let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
         let cancellation_key = cancellation_key(&invocation.token, invocation.invocation_id);
-        register_cancellation(&self.cancellations, cancellation_key.clone(), cancel_tx)?;
+        register_cancellation(&self.cancellations, cancellation_key.clone(), cancel_tx)
+            .map_err(LifecycleHostError::from)?;
         let result = tokio::select! {
             result = self.dispatch_invocation(&invocation) => result,
             changed = cancel_rx.changed() => {
                 match changed {
-                    Ok(()) if *cancel_rx.borrow() => Err("invocation cancelled".into()),
-                    Ok(()) => Err("invocation cancellation channel changed unexpectedly".into()),
-                    Err(_) => Err("invocation cancellation channel closed".into()),
+                    Ok(()) if *cancel_rx.borrow() => Err(LifecycleHostError::refused("invocation cancelled")),
+                    Ok(()) => Err(LifecycleHostError::refused("invocation cancellation channel changed unexpectedly")),
+                    Err(_) => Err(LifecycleHostError::refused("invocation cancellation channel closed")),
                 }
             }
         };
@@ -1228,9 +1489,23 @@ impl LifecycleHost for CompanyOsLifecycleHost {
         result
     }
 
-    async fn cancel(&self, invocation_id: Uuid, payload: Value) -> Result<Value, String> {
+    async fn cancel(
+        &self,
+        invocation_id: Uuid,
+        payload: Value,
+        expected_extension_id: &str,
+        expected_extension_version: &str,
+    ) -> Result<Value, String> {
         let cancellation: TransportCancellation = serde_json::from_value(payload)
             .map_err(|error| format!("invalid cancellation payload: {error}"))?;
+        if cancellation.token.extension_id != expected_extension_id
+            || cancellation.token.extension_version != expected_extension_version
+        {
+            return Err(
+                "cancellation token extension identity does not match the negotiated session"
+                    .into(),
+            );
+        }
         let context = self.token_context(&cancellation.token)?;
         super::extension_trust::verify_capability_token(
             &self.pool,
@@ -1301,7 +1576,7 @@ mod cancellation_scope_tests {
     use super::*;
     use chrono::Utc;
     use hsm_api_contract::extension::{
-        CapabilityGrant, EXTENSION_TOKEN_SCHEMA, EffectClass, ExtensionResourceScope,
+        CapabilityGrant, EffectClass, ExtensionResourceScope, EXTENSION_TOKEN_SCHEMA,
     };
 
     fn token(company_id: Uuid, extension_id: &str, token_id: &str) -> CapabilityToken {
@@ -1426,6 +1701,15 @@ enum TransportHostOperation {
     },
     EffectPrepare {
         effect: ExtensionEffect,
+        policy_authorization_id: Uuid,
+    },
+    EffectPolicyPreview {
+        effect: ExtensionEffect,
+    },
+    EffectPolicyAuthorize {
+        challenge_id: Uuid,
+        #[serde(default)]
+        policy_advice: Vec<ExtensionPolicyAdvice>,
     },
     EffectTransition {
         expected_state_version: i64,

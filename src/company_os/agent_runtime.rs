@@ -15,6 +15,7 @@ const ALL_PROVIDERS: &[&str] = &[
     "openrouter",
     "openai",
     "sglang",
+    "vllm",
     "anthropic",
     "xai",
     "gemini",
@@ -159,6 +160,9 @@ fn default_order() -> Vec<&'static str> {
     {
         out.push("sglang");
     }
+    if env_nonempty("HSM_VLLM_BASE_URL") || env_is("HSM_AGENT_CHAT_PROVIDER", &["vllm"]) {
+        out.push("vllm");
+    }
     if env_nonempty("ANTHROPIC_API_KEY") {
         out.push("anthropic");
     }
@@ -183,6 +187,11 @@ fn provider_available(p: &str) -> bool {
                 || env_nonempty("HSM_SGLANG_BASE_URL")
                 || env_nonempty("HSM_NEMOTRON_SGLANG_BASE_URL")
                 || env_is("HSM_AGENT_CHAT_PROVIDER", &["sglang", "nemotron_sglang"])
+        }
+        "vllm" => {
+            env_nonempty("HSM_VLLM_API_KEY")
+                || env_nonempty("HSM_VLLM_BASE_URL")
+                || env_is("HSM_AGENT_CHAT_PROVIDER", &["vllm"])
         }
         "anthropic" => env_nonempty("ANTHROPIC_API_KEY"),
         "xai" => env_nonempty("XAI_API_KEY"),
@@ -222,6 +231,8 @@ mod tests {
             "HSM_SGLANG_API_KEY",
             "HSM_SGLANG_BASE_URL",
             "HSM_NEMOTRON_SGLANG_BASE_URL",
+            "HSM_VLLM_API_KEY",
+            "HSM_VLLM_BASE_URL",
             "HSM_AGENT_CHAT_PROVIDER",
             "ANTHROPIC_API_KEY",
             "XAI_API_KEY",
@@ -287,7 +298,17 @@ mod tests {
         assert_eq!(r.primary, "sglang");
         assert_eq!(r.source, "env_override");
 
-        // Companion mode never advertises or selects a native model lane,
+        // 7. vLLM is another explicit local OpenAI-compatible provider and
+        //    must remain visible instead of falling back to Ollama.
+        clear_provider_env();
+        std::env::set_var("HSM_LLM_PROVIDER_ORDER", "vllm");
+        std::env::set_var("HSM_VLLM_BASE_URL", "http://127.0.0.1:8000/v1");
+        let r = resolve_provider_chain();
+        assert_eq!(r.chain, vec!["vllm"]);
+        assert_eq!(r.primary, "vllm");
+        assert_eq!(r.source, "env_override");
+
+        // 8. Companion mode never advertises or selects a native model lane,
         // even when the parent shell contains provider credentials.
         clear_provider_env();
         std::env::set_var("OPENROUTER_API_KEY", "x");

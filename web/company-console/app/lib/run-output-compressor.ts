@@ -1,4 +1,5 @@
-import { asObject } from "@/app/lib/runtime-contract";
+import { isStringValue } from "@/app/lib/json-value";
+import type { JsonObject, JsonValue } from "@/app/lib/json-value";
 
 export type RunOutputCompressionBadge = "raw_available" | "compressed" | "compression_failed";
 
@@ -17,7 +18,7 @@ export type CompressedRunOutput = {
 type OutputEvent = {
   event_seq?: number;
   tool_name?: string | null;
-  payload?: Record<string, unknown> | null;
+  payload?: JsonObject | null;
 };
 
 type CommandSummarizer = {
@@ -26,15 +27,15 @@ type CommandSummarizer = {
   summarize: (rawOutput: string) => string;
 };
 
-function text(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? value.trim() : null;
+function text(value: JsonValue | undefined): string | null {
+  return isStringValue(value) && value.trim() ? value.trim() : null;
 }
 
-function commandFromPayload(payload: Record<string, unknown>, fallback: string | null): string {
+function commandFromPayload(payload: JsonObject, fallback: string | null): string {
   return text(payload.command) ?? text(payload.cmd) ?? text(payload.args) ?? fallback ?? "command";
 }
 
-function rawOutputFromPayload(payload: Record<string, unknown>): string | null {
+function rawOutputFromPayload(payload: JsonObject): string | null {
   const rawOutput = text(payload.raw_output) ?? text(payload.rawOutput);
   if (rawOutput) return rawOutput;
   const stdout = text(payload.stdout);
@@ -99,7 +100,7 @@ function summarizerFor(command: string): CommandSummarizer {
 export const RunOutputCompressor = {
   fromEvents(events: OutputEvent[]): CompressedRunOutput[] {
     return events.flatMap((event): CompressedRunOutput[] => {
-      const payload = asObject(event.payload) ?? {};
+      const payload = event.payload ?? {};
       const rawOutput = rawOutputFromPayload(payload);
       if (!rawOutput) return [];
 
@@ -110,7 +111,7 @@ export const RunOutputCompressor = {
         const compressed = compactOutput.length < rawOutput.length;
         return [
           {
-            eventSeq: typeof event.event_seq === "number" ? event.event_seq : null,
+            eventSeq: event.event_seq ?? null,
             command,
             summarizer: summarizer.name,
             rawOutput,
@@ -124,7 +125,7 @@ export const RunOutputCompressor = {
       } catch {
         return [
           {
-            eventSeq: typeof event.event_seq === "number" ? event.event_seq : null,
+            eventSeq: event.event_seq ?? null,
             command,
             summarizer: summarizer.name,
             rawOutput,

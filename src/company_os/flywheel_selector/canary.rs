@@ -43,6 +43,8 @@ struct CanaryControlRow {
     max_score_gap: Option<i64>,
     blast_radius_bps: Option<i16>,
     approval_expires_at: Option<DateTime<Utc>>,
+    review_artifact_id: Option<Uuid>,
+    calibration_candidate_id: Option<Uuid>,
     reason: String,
     actor: String,
     receipt_id: Uuid,
@@ -62,6 +64,10 @@ struct CanaryControlBody {
     blast_radius_bps: Option<i16>,
     #[serde(default)]
     approval_expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    review_artifact_id: Option<Uuid>,
+    #[serde(default)]
+    calibration_candidate_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -106,8 +112,9 @@ async fn latest_control_tx(
 ) -> Result<Option<CanaryControlRow>, sqlx::Error> {
     sqlx::query_as::<_, CanaryControlRow>(
         r#"SELECT id,company_id,policy_version,action,supersedes_id,max_score_gap,
-                  blast_radius_bps,approval_expires_at,reason,actor,receipt_id,
-                  ledger_sequence,created_at
+                  blast_radius_bps,approval_expires_at,review_artifact_id,
+                  calibration_candidate_id,reason,actor,receipt_id,ledger_sequence,
+                  created_at
              FROM company_flywheel_exploration_canary_controls
             WHERE company_id=$1 AND policy_version=$2
             ORDER BY ledger_sequence DESC LIMIT 1"#,
@@ -178,6 +185,14 @@ fn pair_is_low_risk(candidates: &[FlywheelRecommendation], max_score_gap: i64) -
                 && has_budget_headroom(candidate, "company_daily_budget_cents")
                 && has_budget_headroom(candidate, "agent_monthly_budget_cents")
         })
+}
+
+fn evidence_rate(numerator: i64, denominator: i64) -> f64 {
+    if denominator <= 0 {
+        0.0
+    } else {
+        numerator as f64 / denominator as f64
+    }
 }
 
 async fn pair_has_no_active_external_operation_tx(
@@ -324,6 +339,8 @@ pub(crate) async fn plan_assignment_tx(
         "canary_policy_version":CANARY_POLICY_VERSION,
         "control_id":control.id,
         "approval_expires_at":expires_at,
+        "review_artifact_id":control.review_artifact_id,
+        "calibration_candidate_id":control.calibration_candidate_id,
         "max_score_gap":max_score_gap,
         "blast_radius_bps":blast_radius_bps,
         "selection_count_after":selection_count_after,
@@ -488,7 +505,13 @@ async fn mutate_control(
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| db_err("read canary control ledger clock", error))?;
-    let (max_score_gap, blast_radius_bps, approval_expires_at) = if action == "approve" {
+    let (
+        max_score_gap,
+        blast_radius_bps,
+        approval_expires_at,
+        review_artifact_id,
+        calibration_candidate_id,
+    ) = if action == "approve" {
         let gap = body
             .max_score_gap
             .ok_or_else(|| bad_request("max_score_gap is required"))?;
@@ -507,15 +530,35 @@ async fn mutate_control(
         if expiry <= now || expiry > now + Duration::days(MAX_APPROVAL_LIFETIME_DAYS) {
             return Err(bad_request("approval must expire within seven days"));
         }
-        (Some(gap), Some(bps), Some(expiry))
+        let review_artifact_id = body
+            .review_artifact_id
+            .ok_or_else(|| bad_request("review_artifact_id is required"))?;
+        let calibration_candidate_id = body
+            .calibration_candidate_id
+            .ok_or_else(|| bad_request("calibration_candidate_id is required"))?;
+        (
+            Some(gap),
+            Some(bps),
+            Some(expiry),
+            Some(review_artifact_id),
+            Some(calibration_candidate_id),
+        )
     } else {
-        (None, None, None)
+        if body.review_artifact_id.is_some() || body.calibration_candidate_id.is_some() {
+            return Err(bad_request(
+                "revocation cannot carry review or calibration readiness",
+            ));
+        }
+        (None, None, None, None, None)
     };
     let row = sqlx::query_as::<_, CanaryControlRow>(
         r#"SELECT id,company_id,policy_version,action,supersedes_id,max_score_gap,
-                  blast_radius_bps,approval_expires_at,reason,actor,receipt_id,
-                  ledger_sequence,created_at
-             FROM company_apply_flywheel_canary_control($1,$2,$3,$4,$5,$6,$7)"#,
+                  blast_radius_bps,approval_expires_at,review_artifact_id,
+                  calibration_candidate_id,reason,actor,receipt_id,ledger_sequence,
+                  created_at
+             FROM company_apply_flywheel_canary_control(
+                 $1,$2,$3,$4,$5,$6,$7,$8,$9
+             )"#,
     )
     .bind(company_id)
     .bind(principal_token)
@@ -524,6 +567,8 @@ async fn mutate_control(
     .bind(max_score_gap)
     .bind(blast_radius_bps)
     .bind(approval_expires_at)
+    .bind(review_artifact_id)
+    .bind(calibration_candidate_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| db_err("apply authenticated canary control", error))?;
@@ -564,16 +609,27 @@ async fn control_status(
     let (
         lifetime_selection_count,
         lifetime_canary_count,
+        lifetime_complete_count,
         lifetime_mature_count,
         selection_count,
         canary_count,
+        complete_count,
         mature_count,
         now,
-    ): (i64, i64, i64, i64, i64, i64, DateTime<Utc>) = sqlx::query_as(
+    ): (i64, i64, i64, i64, i64, i64, i64, i64, DateTime<Utc>) = sqlx::query_as(
         r#"SELECT
              (SELECT count(*) FROM company_flywheel_selection_decisions WHERE company_id=$1),
              (SELECT count(*) FROM company_flywheel_exploration_decisions
                WHERE company_id=$1 AND assignment_mode='randomized_canary'),
+             (SELECT count(*)
+                FROM company_flywheel_exploration_decisions decision
+               WHERE decision.company_id=$1
+                 AND decision.assignment_mode='randomized_canary'
+                 AND (SELECT count(*)
+                        FROM company_flywheel_exploration_propensities propensity
+                       WHERE propensity.company_id=decision.company_id
+                         AND propensity.exploration_decision_id=decision.id)
+                     = decision.returned_candidate_count),
              (SELECT count(*)
                 FROM company_flywheel_exploration_outcomes($1,clock_timestamp()) outcome
                 JOIN company_flywheel_exploration_decisions decision
@@ -586,6 +642,16 @@ async fn control_status(
              (SELECT count(*) FROM company_flywheel_exploration_decisions
                WHERE company_id=$1 AND assignment_mode='randomized_canary'
                  AND $2::timestamptz IS NOT NULL AND created_at>=$2),
+             (SELECT count(*)
+                FROM company_flywheel_exploration_decisions decision
+               WHERE decision.company_id=$1
+                 AND decision.assignment_mode='randomized_canary'
+                 AND $2::timestamptz IS NOT NULL AND decision.created_at>=$2
+                 AND (SELECT count(*)
+                        FROM company_flywheel_exploration_propensities propensity
+                       WHERE propensity.company_id=decision.company_id
+                         AND propensity.exploration_decision_id=decision.id)
+                     = decision.returned_candidate_count),
              (SELECT count(*)
                 FROM company_flywheel_exploration_outcomes($1,clock_timestamp()) outcome
                 JOIN company_flywheel_exploration_decisions decision
@@ -617,10 +683,14 @@ async fn control_status(
             "windowStartedAt":window_started_at,
             "selectionCount":selection_count,
             "canaryCount":canary_count,
+            "completeIntegrityCanaryCount":complete_count,
             "matureCanaryCount":mature_count,
+            "integrityRate":evidence_rate(complete_count, canary_count),
+            "maturityRate":evidence_rate(mature_count, canary_count),
             "realizedBlastRadius":if selection_count==0 { 0.0 } else { canary_count as f64/selection_count as f64 },
             "lifetimeSelectionCount":lifetime_selection_count,
             "lifetimeCanaryCount":lifetime_canary_count,
+            "lifetimeCompleteIntegrityCanaryCount":lifetime_complete_count,
             "lifetimeMatureCanaryCount":lifetime_mature_count,
             "dailyCompanyLimit":1,
             "propensities":{"rank1":0.9,"rank2":0.1},
@@ -770,5 +840,12 @@ mod tests {
         let mut stale = second;
         stale.bead_evidence.status = "stale".into();
         assert!(!pair_is_low_risk(&[first, stale], 100));
+    }
+
+    #[test]
+    fn evidence_rate_is_zero_without_observations() {
+        assert_eq!(evidence_rate(0, 0), 0.0);
+        assert_eq!(evidence_rate(4, -1), 0.0);
+        assert!((evidence_rate(19, 20) - 0.95).abs() < f64::EPSILON);
     }
 }

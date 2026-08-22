@@ -346,7 +346,7 @@ async fn update_focus_progress_http(
         )
     })?;
     lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
-    let (principal, _) =
+    let (principal, governance) =
         revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS).await?;
     let artifact = get_review_artifact_tx(&mut tx, company_id, task_id, run_id, artifact_id)
         .await
@@ -397,7 +397,7 @@ async fn update_focus_progress_http(
     .bind(row.id)
     .bind(&focus_id)
     .bind(&status)
-    .bind(reason)
+    .bind(&reason)
     .bind(&principal)
     .fetch_one(&mut *tx)
     .await
@@ -407,6 +407,23 @@ async fn update_focus_progress_http(
             format!("review progress update failed: {error}"),
         )
     })?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &principal,
+        "review_focus_progress_updated",
+        "review_map_focus",
+        &format!("{}:{focus_id}", row.id),
+        json!({
+            "review_map_id": row.id,
+            "focus_id": &focus_id,
+            "status": &status,
+            "status_reason": &reason,
+            "review_artifact_id": artifact.id,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         review_map_error(
             StatusCode::INTERNAL_SERVER_ERROR,

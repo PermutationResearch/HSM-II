@@ -1,13 +1,16 @@
 /**
  * Model-agnostic Company OS harness — Codex/Claude-Code *shape*, any LLM backend.
  *
- * Drives `POST …/execute-worker` on hsm_console (`rlm_repl` or `native_hermes`) and maps
- * progress to CompletionEvent NDJSON. Model comes from HSM gateway env (Ollama, OpenRouter, …).
+ * Drives `POST …/execute-worker` on hsm_console (`rlm_repl` or `hsm_native_worker`) and maps
+ * progress to CompletionEvent NDJSON. The model comes from the immutable host
+ * binding; an unattended caller must explicitly provide the Company-adopted
+ * fallback binding rather than relying on this process's environment.
  *
  * Set `HSM_HARNESS_DRIVER=company` (default for local stack). Use `claude` only when you want
  * the Claude Code CLI subprocess path in `runner.ts`.
  */
-import type { CompletionEvent, RunRequest } from './types.js';
+import type { CompletionEvent, HostModelBinding, RunRequest } from './types.js';
+import { validateHostModelBinding } from './runner.js';
 
 function now(): number {
   return Date.now();
@@ -17,12 +20,27 @@ function makeEvent(
   partial: Omit<CompletionEvent, 'success' | 'message' | 'ts_ms'> &
     Partial<Pick<CompletionEvent, 'success' | 'message' | 'ts_ms'>>,
 ): CompletionEvent {
-  return {
+  const event = {
     success: true,
     message: '',
     ts_ms: now(),
     ...partial,
   } as CompletionEvent;
+  const binding = event.host_model_binding;
+  if (binding) {
+    event.provider = binding.provider;
+    // `model` is the effective identity on the provider-neutral event.  A
+    // Company-adopted fallback may retain the originally requested model in
+    // `binding.model` while routing to `binding.effective_model`; publishing
+    // the requested value here would make lightweight consumers disagree with
+    // the receipt and v2 event projection.
+    event.model = binding.effective_model;
+    event.requested_model = binding.requested_model ?? undefined;
+    event.effective_model = binding.effective_model;
+    event.model_source = binding.source;
+    event.fallback_reason = binding.fallback_reason;
+  }
+  return event;
 }
 
 async function responseTextLimited(res: Response, maxBytes = 65_536): Promise<string> {
@@ -59,7 +77,7 @@ function hsmBase(): string {
   ).replace(/\/$/, '');
 }
 
-function workerBackend(req?: RunRequest): 'rlm_repl' | 'native_hermes' {
+function workerBackend(req?: RunRequest): 'rlm_repl' | 'hsm_native_worker' {
   const b = (
     req?.worker_backend?.trim() ||
     process.env['HSM_HARNESS_WORKER_BACKEND'] ||
@@ -69,8 +87,8 @@ function workerBackend(req?: RunRequest): 'rlm_repl' | 'native_hermes' {
   )
     .trim()
     .toLowerCase();
-  if (b === 'native_hermes' || b === 'react' || b === 'hermes' || b === 'native') {
-    return 'native_hermes';
+  if (b === 'native_hermes' || b === 'hsm_native_worker' || b === 'react' || b === 'hermes' || b === 'native') {
+    return 'hsm_native_worker';
   }
   return 'rlm_repl';
 }
@@ -98,10 +116,24 @@ async function resolveCompanyId(taskId: string, hint?: string): Promise<string> 
 }
 
 type TaskRunSnapshot = {
+  run_id?: string;
   status?: string;
   tool_calls?: number;
   log_tail?: string;
 };
+
+function responseRunId(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const object = value as Record<string, unknown>;
+  const direct = object['run_id'];
+  if (typeof direct === 'string' && direct.trim()) return direct.trim();
+  const run = object['run'];
+  if (run && typeof run === 'object' && !Array.isArray(run)) {
+    const nested = (run as Record<string, unknown>)['run_id'];
+    if (typeof nested === 'string' && nested.trim()) return nested.trim();
+  }
+  return undefined;
+}
 
 async function fetchTaskRun(
   companyId: string,
@@ -124,6 +156,7 @@ const TOOL_LINE =
 function emitLinesAsToolEvents(
   chunk: string,
   seen: Set<string>,
+  hostModelBinding?: HostModelBinding,
 ): CompletionEvent[] {
   const out: CompletionEvent[] = [];
   for (const line of chunk.split('\n')) {
@@ -140,6 +173,7 @@ function emitLinesAsToolEvents(
         tool_name: toolName.replace(/^tools\.call\(['"]/, '').slice(0, 64),
         harness_state: 'waiting_tool',
         message: t.slice(0, 4000),
+        host_model_binding: hostModelBinding,
       }),
     );
     out.push(
@@ -149,6 +183,7 @@ function emitLinesAsToolEvents(
         harness_state: 'running',
         success: true,
         message: t.slice(0, 4000),
+        host_model_binding: hostModelBinding,
       }),
     );
   }
@@ -156,6 +191,27 @@ function emitLinesAsToolEvents(
 }
 
 export async function* runCompanyTask(req: RunRequest): AsyncGenerator<CompletionEvent> {
+  if (!req.host_model_binding) {
+    yield makeEvent({
+      event_type: 'background_completion',
+      success: false,
+      harness_state: 'failed',
+      message: 'company harness requires an authenticated host_model_binding',
+    });
+    return;
+  }
+  try {
+    validateHostModelBinding(req.host_model_binding);
+  } catch (error) {
+    yield makeEvent({
+      event_type: 'background_completion',
+      success: false,
+      harness_state: 'failed',
+      message: String(error),
+      host_model_binding: req.host_model_binding,
+    });
+    return;
+  }
   const taskId = req.task_id?.trim();
   if (!taskId) {
     yield makeEvent({
@@ -163,6 +219,7 @@ export async function* runCompanyTask(req: RunRequest): AsyncGenerator<Completio
       success: false,
       harness_state: 'failed',
       message: 'task_id required',
+      host_model_binding: req.host_model_binding,
     });
     return;
   }
@@ -180,6 +237,7 @@ export async function* runCompanyTask(req: RunRequest): AsyncGenerator<Completio
     harness_state: 'queued',
     message: `company harness backend=${backend}`,
     task_key: taskId,
+    host_model_binding: req.host_model_binding,
   });
 
   yield makeEvent({
@@ -187,6 +245,7 @@ export async function* runCompanyTask(req: RunRequest): AsyncGenerator<Completio
     harness_state: 'running',
     message: `dispatch execute-worker (${backend})`,
     task_key: taskId,
+    host_model_binding: req.host_model_binding,
   });
 
   const workerLane =
@@ -194,13 +253,7 @@ export async function* runCompanyTask(req: RunRequest): AsyncGenerator<Completio
     process.env['HSM_DEFAULT_WORKER_LANE']?.trim() ||
     'worker_full';
 
-  const execBody: Record<string, unknown> = {
-    actor: process.env['HSM_HARNESS_ACTOR']?.trim() || 'company-harness',
-    skill_slug: req.skill_slug?.trim() || 'repo-intel',
-    prompt: req.prompt,
-    backend,
-    worker_lane: workerLane,
-  };
+  const execBody = buildExecuteWorkerBody(req, backend, workerLane);
 
   const execRes = await fetch(
     `${hsmBase()}/api/company/tasks/${encodeURIComponent(taskId)}/execute-worker`,
@@ -219,9 +272,17 @@ export async function* runCompanyTask(req: RunRequest): AsyncGenerator<Completio
       harness_state: 'failed',
       message: `execute-worker failed: ${errText || execRes.statusText}`,
       task_key: taskId,
+      host_model_binding: req.host_model_binding,
     });
     return;
   }
+
+  // The admission response owns the canonical run identity.  Carry it onto
+  // the mutable request object so the server can enrich compatibility events
+  // and the v2 bridge can use it without guessing from a task key.
+  const admitted = await responseJsonLimited(execRes).catch(() => null);
+  const admittedRunId = responseRunId(admitted);
+  if (admittedRunId) req.run_id = admittedRunId;
 
   const deadline = Date.now() + maxWaitMs;
   let lastTail = '';
@@ -233,6 +294,7 @@ export async function* runCompanyTask(req: RunRequest): AsyncGenerator<Completio
     const snap = await fetchTaskRun(companyId, taskId);
     if (snap) {
       lastSnap = snap;
+      if (snap.run_id?.trim()) req.run_id = snap.run_id.trim();
       const tail = snap.log_tail ?? '';
       const toolCalls = snap.tool_calls ?? 0;
       if (toolCalls > lastToolCalls) {
@@ -245,6 +307,7 @@ export async function* runCompanyTask(req: RunRequest): AsyncGenerator<Completio
             harness_state: 'waiting_tool',
             message: `execute-worker tool_calls=${toolCalls}`,
             task_key: taskId,
+            host_model_binding: req.host_model_binding,
           });
           yield makeEvent({
             event_type: 'tool_completion',
@@ -253,13 +316,14 @@ export async function* runCompanyTask(req: RunRequest): AsyncGenerator<Completio
             success: true,
             message: `execute-worker tool_calls=${toolCalls}`,
             task_key: taskId,
+            host_model_binding: req.host_model_binding,
           });
         }
       }
       if (tail.length > lastTail.length) {
         const delta = tail.slice(lastTail.length);
         lastTail = tail;
-        for (const ev of emitLinesAsToolEvents(delta, seenLines)) {
+        for (const ev of emitLinesAsToolEvents(delta, seenLines, req.host_model_binding)) {
           yield ev;
         }
       }
@@ -274,6 +338,7 @@ export async function* runCompanyTask(req: RunRequest): AsyncGenerator<Completio
           message: tail.slice(-4000) || `worker ${st}`,
           task_key: taskId,
           output_len: toolCalls,
+          host_model_binding: req.host_model_binding,
         });
         return;
       }
@@ -289,5 +354,21 @@ export async function* runCompanyTask(req: RunRequest): AsyncGenerator<Completio
       lastSnap?.log_tail?.slice(-2000) ||
       `timed out after ${maxWaitMs}ms waiting for execute-worker`,
     task_key: taskId,
+    host_model_binding: req.host_model_binding,
   });
+}
+
+export function buildExecuteWorkerBody(
+  req: RunRequest,
+  backend: 'rlm_repl' | 'hsm_native_worker',
+  workerLane: string,
+): Record<string, unknown> {
+  return {
+    actor: process.env['HSM_HARNESS_ACTOR']?.trim() || 'company-harness',
+    skill_slug: req.skill_slug?.trim() || 'repo-intel',
+    prompt: req.prompt,
+    backend,
+    worker_lane: workerLane,
+    ...(req.host_model_binding ? { host_model_binding: req.host_model_binding } : {}),
+  };
 }

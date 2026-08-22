@@ -1,11 +1,11 @@
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -1940,7 +1940,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.0, StatusCode::FORBIDDEN);
         assert!(
-            error.1.0["error"]
+            error.1 .0["error"]
                 .as_str()
                 .unwrap_or_default()
                 .contains("delegation required"),
@@ -2263,11 +2263,9 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(audit_args.0["note"], "[redacted]");
-        assert!(
-            escrow
-                .as_deref()
-                .is_some_and(|value| value.starts_with("enc:v2:"))
-        );
+        assert!(escrow
+            .as_deref()
+            .is_some_and(|value| value.starts_with("enc:v2:")));
         assert!(!escrow.unwrap().contains("paused_operand_secret"));
 
         let _ = resume_execution(

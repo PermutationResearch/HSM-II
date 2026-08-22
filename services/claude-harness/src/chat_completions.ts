@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import * as http from 'node:http';
-import { resolveClaudeCommand } from './runner.js';
+import { resolveClaudeCommand, validateHostModelBinding } from './runner.js';
+import type { HostModelBinding } from './types.js';
 
 /**
  * OpenAI-compatible single-turn chat completions served by the local `claude`
@@ -28,6 +29,8 @@ interface ChatCompletionRequest {
   messages?: ChatMessage[];
   max_tokens?: number;
   stream?: boolean;
+  /** Immutable authority selected by the attended Claude host. */
+  host_model_binding?: HostModelBinding;
 }
 
 const CHAT_TIMEOUT_MS = Math.max(
@@ -83,7 +86,58 @@ export async function handleChatCompletions(
     return;
   }
 
-  const model = (request.model ?? '').trim();
+  const binding = request.host_model_binding;
+  if (!binding) {
+    jsonReply(res, 400, {
+      error: {
+        message: 'host_model_binding is required; raw model names are not authority',
+        code: 'host_model_binding_required',
+      },
+    });
+    return;
+  }
+  try {
+    validateHostModelBinding(binding);
+  } catch (error) {
+    jsonReply(res, 400, {
+      error: { message: String(error), code: 'host_model_binding_invalid' },
+    });
+    return;
+  }
+  if (binding.provider !== 'claude' || binding.source !== 'claude_host') {
+    jsonReply(res, 409, {
+      error: {
+        message: 'chat completions requires an attended Claude host binding',
+        code: 'host_model_binding_run_mismatch',
+      },
+    });
+    return;
+  }
+  // The optional caller metadata is not part of the receipt authority and may
+  // contain host-local paths or credentials. Keep only the canonical binding
+  // fields in the response projection.
+  const receiptBinding: HostModelBinding = {
+    schema: binding.schema,
+    effective_model: binding.effective_model,
+    model: binding.model,
+    provider: binding.provider,
+    source: binding.source,
+    attestation: binding.attestation,
+    fallback_policy: binding.fallback_policy,
+    ...(binding.fallback_reason === undefined ? {} : { fallback_reason: binding.fallback_reason }),
+    ...(binding.requested_model === undefined ? {} : { requested_model: binding.requested_model }),
+  };
+  const requestedModel = (request.model ?? '').trim();
+  if (requestedModel && requestedModel !== binding.effective_model) {
+    jsonReply(res, 409, {
+      error: {
+        message: `requested model ${JSON.stringify(requestedModel)} contradicts bound effective model ${JSON.stringify(binding.effective_model)}`,
+        code: 'model_binding_contradiction',
+      },
+    });
+    return;
+  }
+  const model = binding.effective_model.trim();
   if (!/^claude[a-z0-9._:-]*$/i.test(model)) {
     jsonReply(res, 400, {
       error: {
@@ -181,14 +235,20 @@ export async function handleChatCompletions(
   let content = '';
   let inputTokens = 0;
   let outputTokens = 0;
+  let costUsd: number | undefined;
   try {
     const parsed = JSON.parse(stdout) as {
       result?: unknown;
       usage?: { input_tokens?: number; output_tokens?: number };
+      total_cost_usd?: number;
     };
     content = typeof parsed.result === 'string' ? parsed.result : '';
     inputTokens = parsed.usage?.input_tokens ?? 0;
     outputTokens = parsed.usage?.output_tokens ?? 0;
+    costUsd =
+      typeof parsed.total_cost_usd === 'number' && Number.isFinite(parsed.total_cost_usd)
+        ? parsed.total_cost_usd
+        : undefined;
   } catch {
     jsonReply(res, 502, {
       error: { message: `claude CLI produced non-JSON output: ${stdout.slice(0, 500)}` },
@@ -201,6 +261,12 @@ export async function handleChatCompletions(
     object: 'chat.completion',
     created: Math.floor(Date.now() / 1000),
     model,
+    provider: binding.provider,
+    requested_model: binding.requested_model ?? binding.model,
+    effective_model: binding.effective_model,
+    model_source: binding.source,
+    fallback_reason: binding.fallback_reason ?? null,
+    host_model_binding: receiptBinding,
     choices: [
       {
         index: 0,
@@ -213,5 +279,8 @@ export async function handleChatCompletions(
       completion_tokens: outputTokens,
       total_tokens: inputTokens + outputTokens,
     },
+    // Claude's JSON result does not always provide a price. Preserve the
+    // provider-reported amount when present without fabricating a cost.
+    ...(costUsd === undefined ? {} : { cost_usd: costUsd }),
   });
 }

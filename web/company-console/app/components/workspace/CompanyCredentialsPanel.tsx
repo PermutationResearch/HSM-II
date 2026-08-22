@@ -14,12 +14,12 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
-import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { Textarea } from "@/app/components/ui/textarea";
 import type { HsmCompanyCredential, HsmConnectorAccount } from "@/app/lib/hsm-api-types";
 import { companyOsUrl } from "@/app/lib/company-api-url";
+import { readKnownValue } from "@/app/lib/known-value";
 import {
   useConnectorAccounts,
   useExecutorStatus,
@@ -83,7 +83,7 @@ const CATEGORIES = ["All", "AI", "Dev", "Comms", "Knowledge", "PM", "Productivit
 
 // ── Category colour accents ───────────────────────────────────────────────────
 
-const CATEGORY_COLOR: Record<string, string> = {
+const CATEGORY_COLOR = {
   AI:           "bg-violet-500/15 text-violet-300 border-violet-500/30",
   Dev:          "bg-sky-500/15 text-sky-300 border-sky-500/30",
   Comms:        "bg-blue-500/15 text-blue-300 border-blue-500/30",
@@ -93,7 +93,7 @@ const CATEGORY_COLOR: Record<string, string> = {
   Growth:       "bg-pink-500/15 text-pink-300 border-pink-500/30",
   Finance:      "bg-teal-500/15 text-teal-300 border-teal-500/30",
   Research:     "bg-orange-500/15 text-orange-300 border-orange-500/30",
-};
+} satisfies Record<string, string>;
 
 // ── OAuth / Executor drawer ───────────────────────────────────────────────────
 
@@ -127,6 +127,7 @@ function OAuthConnectorDrawer({
           }),
         },
       );
+      // SAFETY: credential synchronization reports failures through the documented optional error envelope.
       const j = (await r.json().catch(() => ({}))) as { error?: string };
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
     },
@@ -297,6 +298,7 @@ function ApiKeyDrawer({
           }),
         },
       );
+      // SAFETY: credential creation reports failures through the documented optional error envelope.
       const j = (await r.json().catch(() => ({}))) as { error?: string };
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
     },
@@ -317,6 +319,7 @@ function ApiKeyDrawer({
           body: JSON.stringify({ provider_key: provider.key }),
         },
       );
+      // SAFETY: credential deletion reports failures through the documented optional error envelope.
       const j = (await r.json().catch(() => ({}))) as { error?: string };
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
     },
@@ -437,7 +440,7 @@ function ConnectorCard({
   const isOAuth = provider.authMode === "oauth2";
   const connected = isOAuth ? !!account : !!credential;
   const catColor =
-    CATEGORY_COLOR[provider.category] ?? "bg-muted text-muted-foreground border-transparent";
+    readKnownValue(CATEGORY_COLOR, provider.category) ?? "bg-muted text-muted-foreground border-transparent";
 
   return (
     <div

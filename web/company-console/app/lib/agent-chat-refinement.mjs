@@ -41,12 +41,12 @@ export function parseRefinementTrigger(value) {
   };
 }
 export function parseRefinementRequest(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+  if (!isRecordValue(value)) {
     return { ok: false, error: "JSON object required" };
   }
 
-  const companyId = typeof value.companyId === "string" ? value.companyId.trim() : "";
-  const message = typeof value.message === "string" ? value.message.trim() : "";
+  const companyId = isStringValue(value.companyId) ? value.companyId.trim() : "";
+  const message = isStringValue(value.message) ? value.message.trim() : "";
   if (!companyId) return { ok: false, error: "companyId required" };
   if (!message) return { ok: false, error: "message required" };
   if (message.length > MAX_REFINEMENT_INPUT_CHARS) {
@@ -61,8 +61,8 @@ export function parseRefinementRequest(value) {
     value: {
       companyId,
       message,
-      persona: typeof value.persona === "string" ? value.persona.trim().slice(0, 200) : "",
-      taskTitle: typeof value.taskTitle === "string" ? value.taskTitle.trim().slice(0, 500) : "",
+      persona: isStringValue(value.persona) ? value.persona.trim().slice(0, 200) : "",
+      taskTitle: isStringValue(value.taskTitle) ? value.taskTitle.trim().slice(0, 500) : "",
     },
   };
 }
@@ -77,3 +77,4 @@ export function normalizeRefinementOutput(value) {
   }
   return refined;
 }
+import { isRecordValue, isStringValue } from "./runtime-value-predicates.mjs";

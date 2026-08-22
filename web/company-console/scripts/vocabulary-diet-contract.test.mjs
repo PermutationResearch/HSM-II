@@ -85,5 +85,6 @@ test("every de-listed surface stays reachable via the Operate directory or a fam
   assert.match(shell, /WORKSPACE_SURFACE_DIRECTORY/, "surface directory must exist as the single source of truth");
   const operate = read("app/workspace/operate/page.tsx");
   assert.match(operate, /WORKSPACE_SURFACE_DIRECTORY/, "Operate hub must render the shared directory, not its own list");
-  assert.match(operate, /WorkspacePagePattern/, "Operate hub follows the shared page pattern");
+  assert.match(operate, /data-operate-directory/, "Operate hub must use the flat control-plane directory");
+  assert.doesNotMatch(operate, /rounded-2xl/, "Operate directory must not regress to nested card grids");
 });

@@ -4,6 +4,9 @@ export interface ExecutorToolResultPayload {
   output?: string;
   error?: string;
   interaction?: unknown;
+  toolResults?: Array<{ tool: string; source: string; success: boolean }>;
+  sandbox?: unknown;
+  terminal?: unknown;
 }
 
 export async function parseExecutorHttpResponse(

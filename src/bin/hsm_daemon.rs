@@ -286,6 +286,7 @@ async fn move_task_state(client: &Client, cfg: &Config, task_id: &str, state: &s
     let body = PatchTaskStateRequest {
         state: state.to_string(),
         actor: cfg.agent_ref.clone(),
+        expected_version: None,
     };
     let resp = with_api_auth(cfg, client.patch(&url).json(&body))
         .send()

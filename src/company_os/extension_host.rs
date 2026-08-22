@@ -293,15 +293,13 @@ mod tests {
     #[test]
     fn ui_and_event_payloads_are_bounded_and_typed() {
         let mut ui = policy(&["ui:prompt"], 2);
-        assert!(
-            admit_request(
-                &mut ui,
-                &CapabilityRequest::Ui {
-                    message: "operator prompt".into(),
-                },
-            )
-            .is_ok()
-        );
+        assert!(admit_request(
+            &mut ui,
+            &CapabilityRequest::Ui {
+                message: "operator prompt".into(),
+            },
+        )
+        .is_ok());
         assert!(matches!(
             admit_request(
                 &mut ui,
@@ -313,15 +311,13 @@ mod tests {
         ));
 
         let mut events = policy(&["event:bus"], 2);
-        assert!(
-            admit_request(
-                &mut events,
-                &CapabilityRequest::Event {
-                    topic: "extension.ready/v1".into(),
-                },
-            )
-            .is_ok()
-        );
+        assert!(admit_request(
+            &mut events,
+            &CapabilityRequest::Event {
+                topic: "extension.ready/v1".into(),
+            },
+        )
+        .is_ok());
         assert!(matches!(
             admit_request(
                 &mut events,

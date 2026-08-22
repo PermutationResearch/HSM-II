@@ -7,6 +7,24 @@ import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { Badge } from "@/app/components/ui/badge";
 import { ScrollArea } from "@/app/components/ui/scroll-area";
+import { isRecordValue } from "@/app/lib/json-value";
+import type { JsonObject, JsonValue } from "@/app/lib/json-value";
+
+type DashboardResponse = { dashboards: JsonObject[] };
+type CheckResponse = { checks: JsonObject[] };
+
+function readJsonValue(response: Response): Promise<JsonValue | null> {
+  return response.json().catch(() => null);
+}
+
+function responseObject(value: JsonValue | null): JsonObject {
+  return isRecordValue(value) ? value : {};
+}
+
+function responseRows(value: JsonValue | null, key: "dashboards" | "checks"): JsonObject[] {
+  const body = responseObject(value);
+  return Array.isArray(body[key]) ? body[key].filter(isRecordValue) : [];
+}
 
 export function DbCxoPanel({ apiBase, companyId }: { apiBase: string; companyId: string }) {
   const qc = useQueryClient();
@@ -18,7 +36,7 @@ export function DbCxoPanel({ apiBase, companyId }: { apiBase: string; companyId:
     queryFn: async () => {
       const r = await fetch(`${apiBase}/api/company/companies/${companyId}/intelligence/dashboards`);
       if (!r.ok) throw new Error(`${r.status}`);
-      return r.json() as Promise<{ dashboards: Array<Record<string, unknown>> }>;
+      return { dashboards: responseRows(await readJsonValue(r), "dashboards") } satisfies DashboardResponse;
     },
     enabled: !!companyId,
   });
@@ -28,7 +46,7 @@ export function DbCxoPanel({ apiBase, companyId }: { apiBase: string; companyId:
     queryFn: async () => {
       const r = await fetch(`${apiBase}/api/company/companies/${companyId}/intelligence/checks`);
       if (!r.ok) throw new Error(`${r.status}`);
-      return r.json() as Promise<{ checks: Array<Record<string, unknown>> }>;
+      return { checks: responseRows(await readJsonValue(r), "checks") } satisfies CheckResponse;
     },
     enabled: !!companyId,
   });
@@ -40,7 +58,7 @@ export function DbCxoPanel({ apiBase, companyId }: { apiBase: string; companyId:
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ database_url: dbUrl.trim(), max_tables: 8, sample_rows: 2 }),
       });
-      const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+      const j = responseObject(await readJsonValue(r));
       if (!r.ok) throw new Error(String(j.error ?? r.status));
       return j;
     },
@@ -51,7 +69,14 @@ export function DbCxoPanel({ apiBase, companyId }: { apiBase: string; companyId:
 
   const promote = useMutation({
     mutationFn: async () => {
-      const previewData = previewJson.trim() ? (JSON.parse(previewJson) as Record<string, unknown>) : {};
+      let previewData: JsonValue = {};
+      if (previewJson.trim()) {
+        try {
+          previewData = JSON.parse(previewJson);
+        } catch {
+          throw new Error("Preview JSON is invalid.");
+        }
+      }
       const r = await fetch(
         `${apiBase}/api/company/companies/${companyId}/intelligence/db-preview/promote`,
         {
@@ -60,7 +85,7 @@ export function DbCxoPanel({ apiBase, companyId }: { apiBase: string; companyId:
           body: JSON.stringify({ preview: previewData, promoted_by: "operator-ui" }),
         },
       );
-      const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+      const j = responseObject(await readJsonValue(r));
       if (!r.ok) throw new Error(String(j.error ?? r.status));
       return j;
     },

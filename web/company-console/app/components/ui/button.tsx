@@ -40,6 +40,11 @@ const buttonVariants = cva(
   }
 )
 
+type ButtonRenderProps = React.HTMLAttributes<HTMLElement> & {
+  type?: React.ComponentProps<"button">["type"];
+  [key: `data-${string}`]: string | null | undefined;
+};
+
 function Button({
   className,
   variant = "default",
@@ -55,8 +60,7 @@ function Button({
     render?: React.ReactElement
 }) {
   if (render) {
-    const renderProps: React.HTMLAttributes<HTMLElement> &
-      Record<string, unknown> & { type?: React.ComponentProps<"button">["type"] } = {
+    const renderProps: ButtonRenderProps = {
       ...props,
       className: cn(buttonVariants({ variant, size, className }), render.props.className),
       children,
@@ -69,6 +73,7 @@ function Button({
     } else if (render.type === "button") {
       renderProps.type = "button"
     }
+    // SAFETY: render is a React element and renderProps contains only HTML attributes for its clone.
     return React.cloneElement(render, {
       ...renderProps,
     } as React.HTMLAttributes<HTMLElement>)

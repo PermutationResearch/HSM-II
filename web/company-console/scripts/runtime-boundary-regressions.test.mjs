@@ -8,6 +8,7 @@ import * as integrationImport from "../app/lib/integration-import.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const read = (path) => readFileSync(resolve(root, path), "utf8");
+const assertFunction = (value, message) => assert.equal(value instanceof Function, true, message);
 
 test("every catch-all proxy contains decoded path segments inside its upstream prefix", () => {
   for (const route of [
@@ -38,7 +39,7 @@ test("every catch-all proxy contains decoded path segments inside its upstream p
 });
 
 test("proxy response headers cannot set console-origin cookies", () => {
-  assert.equal(typeof proxySafety.sanitizeProxyResponseHeaders, "function");
+  assertFunction(proxySafety.sanitizeProxyResponseHeaders, "sanitizeProxyResponseHeaders export");
   const headers = proxySafety.sanitizeProxyResponseHeaders(new Headers({
     "set-cookie": "op_token=attacker; HttpOnly",
     "content-type": "application/json",
@@ -50,7 +51,7 @@ test("proxy response headers cannot set console-origin cookies", () => {
 });
 
 test("company ids compare canonically without weakening UUID validation", () => {
-  assert.equal(typeof proxySafety.normalizeCompanyId, "function");
+  assertFunction(proxySafety.normalizeCompanyId, "normalizeCompanyId export");
   assert.equal(
     proxySafety.normalizeCompanyId("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"),
     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -121,7 +122,9 @@ test("governance session preserves cookies on transient validation failures", ()
 });
 
 test("bootstrap activation includes company identity", () => {
-  const page = read("app/page.tsx");
+  // The root route now redirects to /workspace; the retained classic
+  // company-creation surface owns the direct bootstrap-session activation.
+  const page = read("app/classic/page.tsx");
   const call = page.match(/fetch\(["']\/api\/governance-session[\s\S]{0,500}?JSON\.stringify\(\{[\s\S]{0,180}?\}\)/)?.[0] ?? "";
   assert.match(call, /companyId\s*:/);
 });
@@ -141,9 +144,9 @@ test("failed integration imports preserve server receipts for partial-state reco
 });
 
 test("request size enforcement measures UTF-8 bytes and checks declared length", () => {
-  assert.equal(typeof integrationImport.utf8ByteLength, "function");
+  assertFunction(integrationImport.utf8ByteLength, "utf8ByteLength export");
   assert.equal(integrationImport.utf8ByteLength("😀"), 4);
-  assert.equal(typeof integrationImport.declaredBodyTooLarge, "function");
+  assertFunction(integrationImport.declaredBodyTooLarge, "declaredBodyTooLarge export");
   assert.equal(integrationImport.declaredBodyTooLarge(new Headers({ "content-length": "65537" }), 65536), true);
   for (const route of [
     "app/api/integrations-discovery/route.ts",
@@ -156,7 +159,7 @@ test("request size enforcement measures UTF-8 bytes and checks declared length",
 });
 
 test("chunked request bodies cancel as soon as they cross the byte limit", async () => {
-  assert.equal(typeof integrationImport.readBoundedUtf8Body, "function");
+  assertFunction(integrationImport.readBoundedUtf8Body, "readBoundedUtf8Body export");
   let cancelled = false;
   let emitted = 0;
   const stream = new ReadableStream({
@@ -175,7 +178,7 @@ test("chunked request bodies cancel as soon as they cross the byte limit", async
 });
 
 test("bounded request reader accepts an exact-limit UTF-8 body", async () => {
-  assert.equal(typeof integrationImport.readBoundedUtf8Body, "function");
+  assertFunction(integrationImport.readBoundedUtf8Body, "readBoundedUtf8Body export");
   const bytes = new TextEncoder().encode("😀".repeat(16 * 1024));
   const stream = new ReadableStream({
     start(controller) {
@@ -191,7 +194,7 @@ test("bounded request reader accepts an exact-limit UTF-8 body", async () => {
 });
 
 test("bounded raw reader preserves binary proxy bodies", async () => {
-  assert.equal(typeof integrationImport.readBoundedBody, "function");
+  assertFunction(integrationImport.readBoundedBody, "readBoundedBody export");
   const expected = Uint8Array.from([0, 255, 1, 254]);
   const stream = new ReadableStream({
     start(controller) {
@@ -218,7 +221,7 @@ test("discovery routes use the bounded stream reader instead of Request.text", (
 
 test("principal-session validation canonicalizes the upstream company id", () => {
   const route = read("app/api/governance-session/route.ts");
-  assert.match(route, /normalizeCompanyId\(typeof body\.company_id/);
+  assert.match(route, /normalizeCompanyId\(isStringValue\(body\.company_id\)/);
   assert.doesNotMatch(route, /body\.company_id !== companyId/);
 });
 
@@ -234,7 +237,7 @@ test("server principal reaches task-scoped Company OS mutations without widening
 });
 
 test("integration import prefers the browser cookie principal binding", () => {
-  assert.equal(typeof integrationImport.selectImportPrincipalBinding, "function");
+  assertFunction(integrationImport.selectImportPrincipalBinding, "selectImportPrincipalBinding export");
   assert.deepEqual(integrationImport.selectImportPrincipalBinding({
     cookieToken: "cookie-token",
     cookieCompanyId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -247,7 +250,7 @@ test("integration import prefers the browser cookie principal binding", () => {
 });
 
 test("authenticated server import can bind its principal header to the requested company", () => {
-  assert.equal(typeof integrationImport.selectImportPrincipalBinding, "function");
+  assertFunction(integrationImport.selectImportPrincipalBinding, "selectImportPrincipalBinding export");
   assert.deepEqual(integrationImport.selectImportPrincipalBinding({
     headerToken: "header-token",
     requestedCompanyId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
@@ -332,7 +335,7 @@ test("Flywheel claim handoff consumes typed control.v2 query and command routes"
 });
 
 test("secret-field recognition covers common camelCase credential names", () => {
-  assert.equal(typeof integrationImport.findForbiddenSecretKey, "function");
+  assertFunction(integrationImport.findForbiddenSecretKey, "findForbiddenSecretKey export");
   for (const key of ["accessToken", "refreshToken", "authState", "clientSecret", "apiKey"]) {
     assert.equal(integrationImport.findForbiddenSecretKey({ nested: [{ [key]: "value" }] }), key);
   }

@@ -572,7 +572,7 @@ async fn verify_adapter(
         super::work_package_governance::SCOPE_CONNECTORS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -628,6 +628,21 @@ async fn verify_adapter(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "external_adapter_verified",
+        "external_adapter_install",
+        &install_id.to_string(),
+        json!({
+            "status": status,
+            "verified": diagnostics.status != "fail",
+            "migrated_agent_id": migrated_agent_id,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -909,7 +924,7 @@ async fn create_routine_run(
         super::work_package_governance::SCOPE_WORKFLOW,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -937,6 +952,23 @@ async fn create_routine_run(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    let routine_run_id: Uuid = row.get("id");
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "routine_run_created",
+        "routine_run",
+        &routine_run_id.to_string(),
+        json!({
+            "routine_id": routine_id,
+            "task_id": body.task_id,
+            "agent_run_id": body.agent_run_id,
+            "coalescing_key": body.coalescing_key,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -944,7 +976,7 @@ async fn create_routine_run(
         )
     })?;
     Ok(Json(json!({
-        "routine_run_id": row.get::<Uuid, _>("id"),
+        "routine_run_id": routine_run_id,
         "status": row.get::<String, _>("status"),
         "receipt": RECEIPT_ROUTINE_RUN
     })))
@@ -1156,7 +1188,7 @@ async fn add_squad_member(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -1226,6 +1258,22 @@ async fn add_squad_member(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    let member_id: Uuid = row.get("id");
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "squad_member_upserted",
+        "squad_member",
+        &member_id.to_string(),
+        json!({
+            "squad_id": squad_id,
+            "member_agent_id": body.member_agent_id,
+            "member_ref": &member_ref,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1233,7 +1281,7 @@ async fn add_squad_member(
         )
     })?;
     Ok(Json(json!({
-        "member_id": row.get::<Uuid, _>("id"),
+        "member_id": member_id,
         "receipt": RECEIPT_SQUAD_ROUTING
     })))
 }
@@ -1570,7 +1618,7 @@ async fn install_skill(
         super::work_package_governance::SCOPE_TOOLS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -1601,6 +1649,21 @@ async fn install_skill(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    let install_id: Uuid = row.get("id");
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "skill_install_recorded",
+        "skill_install",
+        &install_id.to_string(),
+        json!({
+            "skill_slug": &slug,
+            "install_count": row.get::<i32, _>("install_count"),
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1608,7 +1671,7 @@ async fn install_skill(
         )
     })?;
     Ok(Json(json!({
-        "install_id": row.get::<Uuid, _>("id"),
+        "install_id": install_id,
         "skill_slug": slug,
         "install_count": row.get::<i32, _>("install_count"),
         "receipt": RECEIPT_SKILLS_STORE
@@ -1682,7 +1745,7 @@ async fn register_sandbox_provider(
         super::work_package_governance::SCOPE_TOOLS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -1716,6 +1779,22 @@ async fn register_sandbox_provider(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    let provider_id: Uuid = row.get("id");
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "sandbox_provider_registered",
+        "sandbox_provider",
+        &provider_id.to_string(),
+        json!({
+            "name": &name,
+            "provider_type": &provider_type,
+            "endpoint": body.endpoint,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1723,7 +1802,7 @@ async fn register_sandbox_provider(
         )
     })?;
     Ok(Json(json!({
-        "provider_id": row.get::<Uuid, _>("id"),
+        "provider_id": provider_id,
         "diagnostics": diagnostics,
         "receipt": RECEIPT_SANDBOX_PROVIDER
     })))

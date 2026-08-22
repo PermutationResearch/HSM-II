@@ -17,7 +17,7 @@ HSM-II implements a subset of [google/ax](https://github.com/google/ax) (Agent E
 
 | `backend` | Behavior |
 |-----------|----------|
-| `native_hermes` | ReAct agent loop (`POST …/execute-worker`, `backend=native_hermes`) — thin chat / meta / Ralph |
+| `hsm_native_worker` | HSM-owned ReAct agent loop (`POST …/execute-worker`, `backend=hsm_native_worker`) — thin chat / meta / Ralph. `native_hermes` is a legacy input alias. |
 | `rlm_repl` (default substantive) | Executor TypeScript REPL + `…/rlm-tools` host bridge — tool results in variables, not inlined ReAct |
 | `claude_harness` | NDJSON `POST {HSM_CLAUDE_HARNESS_URL}/run` → events appended |
 | `ax_harness` | NDJSON `POST …/run-ax` → events appended |

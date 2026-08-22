@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -eq 0 ]]; then
+  echo "usage: papercut <dead-end, broken tool, or flaky command>" >&2
+  exit 64
+fi
+
+agent_dir="${PI_CODING_AGENT_DIR:-${HOME}/.omp/agent}"
+target="${agent_dir}/papercuts.md"
+mkdir -p "${agent_dir}"
+summary="$*"
+printf -- '- %s [manual] %s\n  - Working directory: %s\n' \
+  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${summary//$'\n'/ }" "$PWD" >> "$target"
+chmod 600 "$target"
+echo "Recorded papercut in $target"

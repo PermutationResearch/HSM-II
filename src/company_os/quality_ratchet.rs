@@ -47,7 +47,8 @@ pub const METRIC_IMPROVEMENT_RUN: &str = "improvement_run";
 /// from `run_failure_events`, improvement-run metrics from the run itself. They
 /// are pinned here rather than to the eval-pack hash so that editing the packs
 /// does not retire a bound the packs were never the instrument for.
-pub const INSTRUMENT_INDEPENDENT: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+pub const INSTRUMENT_INDEPENDENT: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
 
 /// The company's current eval-pack content hash — the instrument for
 /// eval-derived metrics.
@@ -100,9 +101,19 @@ pub enum BoundVerdict {
     /// Nothing has ever been demonstrated for this lineage on any instrument.
     Unbounded,
     /// No bound on the current instrument, but one was demonstrated elsewhere.
-    NoComparableEvidence { carried: CarriedBound },
-    Clears { bound: f64, floor: f64, value: f64 },
-    Below { bound: f64, floor: f64, value: f64 },
+    NoComparableEvidence {
+        carried: CarriedBound,
+    },
+    Clears {
+        bound: f64,
+        floor: f64,
+        value: f64,
+    },
+    Below {
+        bound: f64,
+        floor: f64,
+        value: f64,
+    },
 }
 
 impl BoundVerdict {
@@ -192,15 +203,13 @@ pub async fn current_bound_tx(
     metric_key: &str,
     instrument: &str,
 ) -> Result<Option<f64>, sqlx::Error> {
-    sqlx::query_scalar::<_, Option<f64>>(
-        "SELECT company_quality_bound($1, $2, $3, $4)::float8",
-    )
-    .bind(company_id)
-    .bind(metric)
-    .bind(metric_key)
-    .bind(instrument)
-    .fetch_one(&mut **tx)
-    .await
+    sqlx::query_scalar::<_, Option<f64>>("SELECT company_quality_bound($1, $2, $3, $4)::float8")
+        .bind(company_id)
+        .bind(metric)
+        .bind(metric_key)
+        .bind(instrument)
+        .fetch_one(&mut **tx)
+        .await
 }
 
 /// Best bound demonstrated on any instrument, and which one demonstrated it.
@@ -491,12 +500,11 @@ async fn list_bounds(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let current_hash: String =
-        sqlx::query_scalar("SELECT company_eval_dataset_content_hash($1)")
-            .bind(company_id)
-            .fetch_one(pool)
-            .await
-            .map_err(internal)?;
+    let current_hash: String = sqlx::query_scalar("SELECT company_eval_dataset_content_hash($1)")
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .map_err(internal)?;
 
     let rows: Vec<StandingRow> = sqlx::query_as(
         r#"SELECT DISTINCT ON (metric, metric_key, dataset_content_hash)
@@ -585,7 +593,9 @@ async fn release_bound(
     if body.reason.trim().is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({"error": "reason required: a release without a stated reason is the drift this table exists to prevent"})),
+            Json(
+                json!({"error": "reason required: a release without a stated reason is the drift this table exists to prevent"}),
+            ),
         ));
     }
 
@@ -698,7 +708,10 @@ mod tests {
             );
             moving_baseline = candidate;
         }
-        assert!(moving_baseline < 0.71, "relative gate drifted to {moving_baseline}");
+        assert!(
+            moving_baseline < 0.71,
+            "relative gate drifted to {moving_baseline}"
+        );
         assert!(
             !clears(moving_baseline, floor, true),
             "the ratchet floor refuses what five relative hops allowed"
@@ -780,23 +793,53 @@ mod tests {
 
         // A measurement establishes the bar, and better measurements raise it.
         assert_eq!(
-            observe(&pool, company_id, METRIC_MEAN_SCORE, "", true, 0.80, None, json!({}))
-                .await
-                .expect("establish"),
+            observe(
+                &pool,
+                company_id,
+                METRIC_MEAN_SCORE,
+                "",
+                true,
+                0.80,
+                None,
+                json!({})
+            )
+            .await
+            .expect("establish"),
             Observed::Established { bound: 0.80 }
         );
         assert_eq!(
-            observe(&pool, company_id, METRIC_MEAN_SCORE, "", true, 0.91, None, json!({}))
-                .await
-                .expect("raise"),
-            Observed::Raised { from: 0.80, to: 0.91 }
+            observe(
+                &pool,
+                company_id,
+                METRIC_MEAN_SCORE,
+                "",
+                true,
+                0.91,
+                None,
+                json!({})
+            )
+            .await
+            .expect("raise"),
+            Observed::Raised {
+                from: 0.80,
+                to: 0.91
+            }
         );
         // A worse measurement is not a new standard. This is the single most
         // important line in the module: the ONLY automatic path is upward.
         assert_eq!(
-            observe(&pool, company_id, METRIC_MEAN_SCORE, "", true, 0.60, None, json!({}))
-                .await
-                .expect("held"),
+            observe(
+                &pool,
+                company_id,
+                METRIC_MEAN_SCORE,
+                "",
+                true,
+                0.60,
+                None,
+                json!({})
+            )
+            .await
+            .expect("held"),
             Observed::Held { bound: 0.91 }
         );
 
@@ -813,7 +856,10 @@ mod tests {
         .await
         .expect_err("an automated release must be refused");
         assert_eq!(
-            refused.as_database_error().and_then(|d| d.code()).as_deref(),
+            refused
+                .as_database_error()
+                .and_then(|d| d.code())
+                .as_deref(),
             Some("42501"),
             "expected insufficient_privilege, got {refused}"
         );
@@ -823,7 +869,10 @@ mod tests {
             .await
             .expect_err("a 'raise' that lowers the bound must be refused");
         assert_eq!(
-            refused.as_database_error().and_then(|d| d.code()).as_deref(),
+            refused
+                .as_database_error()
+                .and_then(|d| d.code())
+                .as_deref(),
             Some("23514")
         );
 
@@ -832,7 +881,10 @@ mod tests {
             .await
             .expect_err("direction flip must be refused");
         assert_eq!(
-            refused.as_database_error().and_then(|d| d.code()).as_deref(),
+            refused
+                .as_database_error()
+                .and_then(|d| d.code())
+                .as_deref(),
             Some("23514")
         );
 
@@ -916,15 +968,35 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn a_release_needs_a_reason_and_the_history_cannot_be_rewritten(pool: PgPool) {
         let company_id = seed_company(&pool, "ratchet-audit").await;
-        observe(&pool, company_id, METRIC_MEAN_SCORE, "", true, 0.90, None, json!({}))
-            .await
-            .expect("establish");
+        observe(
+            &pool,
+            company_id,
+            METRIC_MEAN_SCORE,
+            "",
+            true,
+            0.90,
+            None,
+            json!({}),
+        )
+        .await
+        .expect("establish");
 
-        let refused = raw_insert(&pool, company_id, "release", 0.5, "operator:bob", None, true)
-            .await
-            .expect_err("a release with no reason must be refused");
+        let refused = raw_insert(
+            &pool,
+            company_id,
+            "release",
+            0.5,
+            "operator:bob",
+            None,
+            true,
+        )
+        .await
+        .expect_err("a release with no reason must be refused");
         assert_eq!(
-            refused.as_database_error().and_then(|d| d.code()).as_deref(),
+            refused
+                .as_database_error()
+                .and_then(|d| d.code())
+                .as_deref(),
             Some("23514")
         );
 
@@ -946,21 +1018,31 @@ mod tests {
             .execute(&pool)
             .await
             .expect("company erasure must cascade through the ratchet tables");
-        let remaining: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM company_quality_ratchet WHERE company_id = $1")
-                .bind(company_id)
-                .fetch_one(&pool)
-                .await
-                .expect("count");
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_quality_ratchet WHERE company_id = $1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count");
         assert_eq!(remaining, 0);
     }
 
     #[sqlx::test(migrations = "./migrations")]
     async fn editing_the_eval_pack_is_recorded_and_does_not_silently_clear_the_bar(pool: PgPool) {
         let company_id = seed_company(&pool, "ratchet-instrument").await;
-        observe(&pool, company_id, METRIC_MEAN_SCORE, "", true, 0.91, None, json!({}))
-            .await
-            .expect("establish");
+        observe(
+            &pool,
+            company_id,
+            METRIC_MEAN_SCORE,
+            "",
+            true,
+            0.91,
+            None,
+            json!({}),
+        )
+        .await
+        .expect("establish");
 
         assert!(
             matches!(

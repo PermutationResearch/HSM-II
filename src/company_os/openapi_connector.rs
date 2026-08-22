@@ -431,6 +431,12 @@ async fn ingest_openapi_spec(
             Json(json!({"error": e.to_string()})),
         )
     })?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
     let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
         &mut tx,
         company_id,
@@ -1360,6 +1366,10 @@ pub(super) async fn read_response_capped(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::items_after_test_module,
+    reason = "URL security tests stay beside response validation while connector execution follows"
+)]
 mod security_tests {
     use super::*;
 
@@ -1403,7 +1413,7 @@ mod security_tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn credential_resolution_never_reads_process_environment(pool: sqlx::PgPool) {
-        let _env = super::super::workspace_catalog::credential_env_lock();
+        let _env = super::super::workspace_catalog::credential_env_lock().await;
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('openapi-env-isolation', 'OpenAPI env isolation') RETURNING id",
         )

@@ -9,6 +9,7 @@ import { AgentScopedMemoryPanel } from "@/app/components/console/AgentScopedMemo
 import { AgentOperatorChatPanel } from "@/app/components/console/AgentOperatorChatPanel";
 import { AgentWorkspacePanel } from "@/app/components/console/AgentWorkspacePanel";
 import { AgentRunsPanel } from "@/app/components/console/AgentRunsPanel";
+import { CompanyScopeChooser, useCompanyScope } from "@/app/components/console/CompanyScopedRoute";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
@@ -16,6 +17,7 @@ import { Skeleton } from "@/app/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/app/components/ui/tabs";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { useCompanyAgents } from "@/app/lib/hsm-queries";
+import { companyScopedAgentHref } from "@/app/lib/company-scoped-routes";
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -29,6 +31,15 @@ const TAB_VALUES = [
   "runs",
 ] as const;
 type AgentTab = (typeof TAB_VALUES)[number];
+
+function routeParam(value: string | string[] | undefined): string {
+  return Array.isArray(value) ? value[0] ?? "" : value ?? "";
+}
+
+function parseAgentTab(value: string | null): AgentTab {
+  if (value === "configuration") return "dashboard";
+  return TAB_VALUES.find((tab) => tab === value) ?? "workspace";
+}
 
 function humanizeAgentName(name: string): string {
   return name
@@ -49,35 +60,43 @@ function AgentDetailFallback() {
   );
 }
 
-function AgentDetailContent() {
-  const params = useParams();
+export type ScopedAgentDetailProps = {
+  scopedCompanyId?: string;
+  scopedCompanySlug?: string;
+};
+
+function AgentDetailContent({
+  scopedCompanyId,
+  scopedCompanySlug,
+}: Required<ScopedAgentDetailProps>) {
+  const params = useParams<{ agentId?: string | string[] }>();
   const searchParams = useSearchParams();
   const router = useRouter();
-  const agentId = typeof params.agentId === "string" ? params.agentId : "";
-  const { apiBase, companyId, companies, setPropertiesSelection, postgresOk } = useWorkspace();
+  const agentId = routeParam(params.agentId);
+  const {
+    apiBase,
+    companies,
+    setPropertiesSelection,
+    postgresOk,
+  } = useWorkspace();
+  const companyId = scopedCompanyId;
   const { data: agents = [], isLoading, error } = useCompanyAgents(apiBase, companyId);
 
   const validId = useMemo(() => UUID_RE.test(agentId), [agentId]);
   const agent = useMemo(() => agents.find((a) => a.id === agentId), [agents, agentId]);
 
   const rawTab = searchParams.get("tab");
-  const normalizedTab =
-    rawTab === "configuration"
-      ? "dashboard"
-      : rawTab && (TAB_VALUES as readonly string[]).includes(rawTab)
-        ? rawTab
-        : "workspace";
-  const tab: AgentTab =
-    normalizedTab && (TAB_VALUES as readonly string[]).includes(normalizedTab)
-      ? (normalizedTab as AgentTab)
-      : "workspace";
+  const tab = parseAgentTab(rawTab);
   const requestedPath = searchParams.get("path");
   const artifactBefore = searchParams.get("artifact_before");
   const artifactAfter = searchParams.get("artifact_after");
 
   const setTab = (next: string) => {
-    if (!(TAB_VALUES as readonly string[]).includes(next)) return;
-    router.replace(`/workspace/agents/${agentId}?tab=${next}`, { scroll: false });
+    const nextTab = TAB_VALUES.find((candidate) => candidate === next);
+    if (!nextTab) return;
+    const nextQuery = new URLSearchParams(searchParams.toString());
+    nextQuery.set("tab", nextTab);
+    router.replace(companyScopedAgentHref(scopedCompanySlug, agentId, nextQuery), { scroll: false });
   };
 
   useEffect(() => {
@@ -91,7 +110,9 @@ function AgentDetailContent() {
 
   useEffect(() => {
     if (searchParams.get("tab") === "configuration" && agentId) {
-      router.replace(`/workspace/agents/${agentId}?tab=dashboard`, { scroll: false });
+      const nextQuery = new URLSearchParams(searchParams.toString());
+      nextQuery.set("tab", "dashboard");
+      router.replace(companyScopedAgentHref(scopedCompanySlug, agentId, nextQuery), { scroll: false });
     }
   }, [agentId, router, searchParams]);
 
@@ -288,6 +309,7 @@ function AgentDetailContent() {
             apiBase={apiBase}
             companyId={companyId}
             agentId={agent.id}
+            companySlug={scopedCompanySlug}
           />
         </TabsContent>
       </Tabs>
@@ -295,10 +317,22 @@ function AgentDetailContent() {
   );
 }
 
+function AgentDetailRouteContent() {
+  const params = useParams<{ companySlug?: string | string[]; agentId?: string | string[] }>();
+  const searchParams = useSearchParams();
+  const companySlug = routeParam(params.companySlug);
+  const agentId = routeParam(params.agentId);
+  const { company } = useCompanyScope(companySlug || null);
+  if (!company) {
+    return <CompanyScopeChooser companySlug={companySlug} resource="agents" resourceId={agentId} query={searchParams} />;
+  }
+  return <AgentDetailContent scopedCompanyId={company.id} scopedCompanySlug={company.slug} />;
+}
+
 export default function AgentDetailPage() {
   return (
     <Suspense fallback={<AgentDetailFallback />}>
-      <AgentDetailContent />
+      <AgentDetailRouteContent />
     </Suspense>
   );
 }

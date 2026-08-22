@@ -10,6 +10,7 @@ import {
   sanitizeProxyResponseHeaders,
 } from "@/app/lib/proxy-safety";
 import { declaredBodyTooLarge, readBoundedUtf8Body } from "@/app/lib/integration-import";
+import { isJsonValue, type JsonValue } from "@/app/lib/json-value";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -47,9 +48,13 @@ export async function POST(req: NextRequest) {
   if (!body.ok) {
     return Response.json({ error: "request body too large" }, { status: 413 });
   }
-  let parsed: unknown;
+  let parsed: JsonValue | null = null;
   try {
-    parsed = JSON.parse(body.text);
+    const candidate = JSON.parse(body.text);
+    if (!isJsonValue(candidate)) {
+      return Response.json({ error: "invalid JSON body" }, { status: 400 });
+    }
+    parsed = candidate;
   } catch {
     return Response.json({ error: "invalid JSON body" }, { status: 400 });
   }

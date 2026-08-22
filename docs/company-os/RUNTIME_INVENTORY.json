@@ -25,6 +25,13 @@
         "migration": "Thin non-interactive NDJSON adapter over the canonical kernel and transport; no independent lifecycle authority."
       },
       {
+        "id": "acp-stdio-adapter",
+        "path": "crates/hsm-agent-cli/src/bin/hsm_acp.rs",
+        "decision": "adapter",
+        "owner": "hsm-agent-cli",
+        "migration": "Authenticated-host ACP projection over RuntimeSession. It accepts host-verified tenant/principal/scopes, owns no Company ledger state, and cannot emit an independent terminal grammar."
+      },
+      {
         "id": "company-agent-runtime",
         "path": "src/company_os/agent_runtime.rs",
         "decision": "adapter",
@@ -43,21 +50,27 @@
         "path": "src/company_os/rlm_repl.rs",
         "decision": "migration-only",
         "owner": "company-os-api",
-        "migration": "Preserve governed execution evidence while migrating callers to one runtime API."
+        "migration": "Preserve governed execution evidence while migrating callers to one runtime API.",
+        "retirement_gate": "hsm-th1.5",
+        "retire_by": "2027-03-31"
       },
       {
         "id": "personal-enhanced-agent",
         "path": "src/personal/enhanced_agent.rs",
         "decision": "migration-only",
         "owner": "legacy-runtime",
-        "migration": "Move live consumers behind the Company OS adapter, then retire the loop in Gate 7."
+        "migration": "Move live consumers behind the Company OS adapter, then retire the loop in Gate 7.",
+        "retirement_gate": "hsm-th1.7",
+        "retire_by": "2027-09-30"
       },
       {
         "id": "coder-assistant-loop",
         "path": "src/coder_assistant/agent_loop.rs",
         "decision": "retire",
         "owner": "legacy-runtime",
-        "migration": "Retain only until tool/session callers use the governed runtime."
+        "migration": "Retain only until tool/session callers use the governed runtime.",
+        "retirement_gate": "hsm-th1.7",
+        "retire_by": "2027-09-30"
       },
       {
         "id": "root-workflow-combinators",
@@ -79,7 +92,9 @@
         "path": "web/company-console/app/lib/agent-chat-server.ts",
         "decision": "migration-only",
         "owner": "company-console",
-        "migration": "Keep product orchestration, but remove direct provider/loop ownership after Gate 5."
+        "migration": "Keep product orchestration, but remove direct provider/loop ownership after Gate 5.",
+        "retirement_gate": "hsm-th1.5",
+        "retire_by": "2027-03-31"
       },
       {
         "id": "agent-chat-harness",
@@ -160,28 +175,36 @@
         "path": "src/llm/client.rs",
         "decision": "migration-only",
         "owner": "legacy-runtime",
-        "migration": "Move product callers to hsm-agent-transport plus Company OS gateway."
+        "migration": "Move product callers to hsm-agent-transport plus Company OS gateway.",
+        "retirement_gate": "hsm-th1.5",
+        "retire_by": "2027-03-31"
       },
       {
         "id": "root-ollama-client",
         "path": "src/ollama_client.rs",
         "decision": "retire",
         "owner": "legacy-runtime",
-        "migration": "Retain for research callers until their adapters are explicit."
+        "migration": "Retain for research callers until their adapters are explicit.",
+        "retirement_gate": "hsm-th1.5",
+        "retire_by": "2027-03-31"
       },
       {
         "id": "console-provider-client",
         "path": "web/company-console/app/lib/agent-chat-provider.mjs",
         "decision": "migration-only",
         "owner": "company-console",
-        "migration": "Remove direct provider calls after Console uses the single runtime API."
+        "migration": "Remove direct provider calls after Console uses the single runtime API.",
+        "retirement_gate": "hsm-th1.5",
+        "retire_by": "2027-03-31"
       },
       {
         "id": "worker-provider-selection",
         "path": "src/company_os/rlm_repl.rs",
         "decision": "migration-only",
         "owner": "company-os-api",
-        "migration": "Fold OpenRouter/Ollama selection into the canonical transport adapter."
+        "migration": "Fold OpenRouter/Ollama selection into the canonical transport adapter.",
+        "retirement_gate": "hsm-th1.5",
+        "retire_by": "2027-03-31"
       }
     ],
     "tool_dispatch_paths": [
@@ -255,21 +278,27 @@
         "path": "src/context_manifest.rs",
         "decision": "migration-only",
         "owner": "legacy-runtime",
-        "migration": "Retain compatibility until all callers use admitted context contracts."
+        "migration": "Retain compatibility until all callers use admitted context contracts.",
+        "retirement_gate": "hsm-th1.6",
+        "retire_by": "2027-06-30"
       },
       {
         "id": "personal-prompt-assembly",
         "path": "src/personal/prompt_assembly.rs",
         "decision": "migration-only",
         "owner": "legacy-runtime",
-        "migration": "Extract reusable prompt inputs; retire loop-specific assembly."
+        "migration": "Extract reusable prompt inputs; retire loop-specific assembly.",
+        "retirement_gate": "hsm-th1.6",
+        "retire_by": "2027-06-30"
       },
       {
         "id": "console-stream-context",
         "path": "web/company-console/app/lib/agent-chat-stream-context.ts",
         "decision": "migration-only",
         "owner": "company-console",
-        "migration": "Limit to product projection after runtime context ownership moves server-side."
+        "migration": "Limit to product projection after runtime context ownership moves server-side.",
+        "retirement_gate": "hsm-th1.6",
+        "retire_by": "2027-06-30"
       }
     ],
     "persistence_stores": [
@@ -285,7 +314,9 @@
         "path": "src/company_os",
         "decision": "migration-only",
         "owner": "company-os-core",
-        "migration": "Compatibility facades and product adapters while remaining Postgres ledger modules move behind company-os-core contracts."
+        "migration": "Compatibility facades and product adapters while remaining Postgres ledger modules move behind company-os-core contracts.",
+        "retirement_gate": "hsm-th1.6",
+        "retire_by": "2027-06-30"
       },
       {
         "id": "local-sqlite",
@@ -299,7 +330,9 @@
         "path": "src/database.rs",
         "decision": "retire",
         "owner": "legacy-runtime",
-        "migration": "Replace remaining callers or require explicit legacy-roodb before Gate 7."
+        "migration": "Replace remaining callers or require explicit legacy-roodb before Gate 7.",
+        "retirement_gate": "hsm-th1.7",
+        "retire_by": "2027-09-30"
       },
       {
         "id": "bincode-snapshots",
@@ -380,35 +413,45 @@
         "path": "src/agent_core/mod.rs",
         "decision": "migration-only",
         "owner": "legacy-runtime",
-        "migration": "Move callers to hsm-agent-core and delete the root duplicate in Gate 7."
+        "migration": "Move callers to hsm-agent-core and delete the root duplicate in Gate 7.",
+        "retirement_gate": "hsm-th1.7",
+        "retire_by": "2027-09-30"
       },
       {
         "id": "pi-ai",
         "path": "src/pi_ai_compat/mod.rs",
         "decision": "migration-only",
         "owner": "legacy-runtime",
-        "migration": "Isolate JS-style compatibility from the canonical provider transport."
+        "migration": "Isolate JS-style compatibility from the canonical provider transport.",
+        "retirement_gate": "hsm-th1.7",
+        "retire_by": "2027-09-30"
       },
       {
         "id": "ouroboros",
         "path": "src/ouroboros_compat/mod.rs",
         "decision": "retire",
         "owner": "legacy-runtime",
-        "migration": "Remove after policy callers migrate."
+        "migration": "Remove after policy callers migrate.",
+        "retirement_gate": "hsm-th1.7",
+        "retire_by": "2027-09-30"
       },
       {
         "id": "dialogue-migration",
         "path": "src/company_os/dialogue_migration.rs",
         "decision": "migration-only",
         "owner": "company-os-core",
-        "migration": "Delete after canonical dialogue store cutover evidence."
+        "migration": "Delete after canonical dialogue store cutover evidence.",
+        "retirement_gate": "hsm-th1.7",
+        "retire_by": "2027-09-30"
       },
       {
         "id": "rlm-tools-bridge",
         "path": "src/company_os/rlm_tools_bridge.rs",
         "decision": "migration-only",
         "owner": "company-os-api",
-        "migration": "Fold into strict tool/execution adapters."
+        "migration": "Fold into strict tool/execution adapters.",
+        "retirement_gate": "hsm-th1.7",
+        "retire_by": "2027-09-30"
       },
       {
         "id": "console-smol-code",

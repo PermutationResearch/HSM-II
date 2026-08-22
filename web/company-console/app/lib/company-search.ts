@@ -5,11 +5,16 @@ export type CompanySearchKind =
   | "goal"
   | "memory"
   | "workspace_file"
+  | "document"
   | "agent_run"
   | "activity"
+  | "comment"
   | "connector"
   | "route"
   | "recent";
+
+import { isRecordValue, isStringValue } from "./json-value";
+import type { JsonObject, JsonValue } from "./json-value";
 
 export type CompanySearchResult = {
   id: string;
@@ -23,27 +28,7 @@ export type CompanySearchResult = {
   updated_at?: string;
 };
 
-type SearchableRecord = {
-  id?: unknown;
-  title?: unknown;
-  name?: unknown;
-  display_name?: unknown;
-  label?: unknown;
-  state?: unknown;
-  status?: unknown;
-  kind?: unknown;
-  description?: unknown;
-  specification?: unknown;
-  notes?: unknown;
-  content?: unknown;
-  summary?: unknown;
-  body?: unknown;
-  path?: unknown;
-  file_path?: unknown;
-  created_at?: unknown;
-  updated_at?: unknown;
-  run?: unknown;
-};
+type SearchableRecord = JsonObject;
 
 export const COMPANY_SEARCH_ROUTES: CompanySearchResult[] = [
   { id: "route-dashboard", kind: "route", title: "Dashboard", subtitle: "Company overview", href: "/workspace/dashboard", score: 3, source: "routes" },
@@ -59,12 +44,12 @@ export const COMPANY_SEARCH_ROUTES: CompanySearchResult[] = [
   { id: "route-governance", kind: "route", title: "Governance", subtitle: "Principal tokens, scoped delegations, and enforcement policy", href: "/workspace/governance", score: 3, source: "routes" },
 ];
 
-function text(v: unknown): string {
-  return typeof v === "string" ? v.trim() : "";
+function text(v: JsonValue | undefined): string {
+  return isStringValue(v) ? v.trim() : "";
 }
 
-function obj(v: unknown): Record<string, unknown> | null {
-  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+function obj(v: JsonValue | undefined): JsonObject | null {
+  return isRecordValue(v) ? v : null;
 }
 
 function collectText(record: SearchableRecord): string {
@@ -131,13 +116,13 @@ export function makeSnippet(query: string, haystack: string, max = 160): string 
 export function normalizeSearchRecords(input: {
   kind: CompanySearchKind;
   source: string;
-  records: unknown[];
+  records: JsonValue[];
   query: string;
   hrefFor?: (record: SearchableRecord) => string | undefined;
 }): CompanySearchResult[] {
   const results: CompanySearchResult[] = [];
   input.records.forEach((raw, index) => {
-    const record = obj(raw) as SearchableRecord | null;
+    const record = obj(raw);
     if (!record) return;
     const body = collectText(record);
     const score = searchScore(input.query, body);

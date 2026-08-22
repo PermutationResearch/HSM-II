@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HSM_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Finder/LaunchServices does not inherit a developer shell's environment. Load
+# only the provider keys this launcher owns from the repository env file; the
+# authenticated HSM_ACP_VERIFIED_* handoff is deliberately never sourced here.
+HSM_ACP_ENV_FILE="${HSM_ACP_ENV_FILE:-$HSM_ROOT/.env}"
+
+load_env_value() {
+  local key="$1" line value
+  [[ -n "${!key:-}" || ! -f "$HSM_ACP_ENV_FILE" ]] && return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    if [[ "$line" == "$key="* ]]; then
+      value="${line#*=}"
+    elif [[ "$line" == "export $key="* ]]; then
+      value="${line#*=}"
+    else
+      continue
+    fi
+    value="${value%"${value##*[![:space:]]}"}"
+    if (( ${#value} >= 2 )); then
+      if [[ "${value:0:1}" == '"' && "${value: -1}" == '"' ]] ||
+         [[ "${value:0:1}" == "'" && "${value: -1}" == "'" ]]; then
+        value="${value:1:${#value}-2}"
+      fi
+    fi
+    printf -v "$key" '%s' "$value"
+    export "$key"
+    return 0
+  done <"$HSM_ACP_ENV_FILE"
+}
+
+for key in \
+  HSM_ACP_PROVIDER_BASE_URL HSM_ACP_MODEL HSM_ACP_API_KEY_ENV HSM_ACP_JOURNAL_PATH \
+  OPENROUTER_API_BASE OPENROUTER_API_KEY; do
+  load_env_value "$key"
+done
+
+HSM_ACP_PROVIDER_BASE_URL="${HSM_ACP_PROVIDER_BASE_URL:-${OPENROUTER_API_BASE:-}}"
+if [[ -z "${HSM_ACP_API_KEY_ENV:-}" && -n "${OPENROUTER_API_KEY:-}" ]]; then
+  HSM_ACP_API_KEY_ENV="OPENROUTER_API_KEY"
+fi
+
+: "${HSM_ACP_PROVIDER_BASE_URL:?Company OS has no ACP provider URL; set HSM_ACP_PROVIDER_BASE_URL or OPENROUTER_API_BASE}"
+: "${HSM_ACP_VERIFIED_HOST_MODEL_BINDING:?Company OS has no authenticated HostModelBinding; the host must provide HSM_ACP_VERIFIED_HOST_MODEL_BINDING}"
+
+if [[ -n "${HSM_ACP_API_KEY_ENV:-}" ]]; then
+  if [[ ! "$HSM_ACP_API_KEY_ENV" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+    echo "Company OS ACP API-key environment variable name is invalid" >&2
+    exit 78
+  fi
+  load_env_value "$HSM_ACP_API_KEY_ENV"
+  if [[ -z "${!HSM_ACP_API_KEY_ENV:-}" ]]; then
+    echo "Company OS ACP provider credential $HSM_ACP_API_KEY_ENV is not configured" >&2
+    exit 78
+  fi
+fi
+
+missing_authority=()
+for key in HSM_ACP_VERIFIED_COMPANY_ID HSM_ACP_VERIFIED_PRINCIPAL HSM_ACP_VERIFIED_SCOPES; do
+  [[ -z "${!key:-}" ]] && missing_authority+=("$key")
+done
+if (( ${#missing_authority[@]} > 0 && ${#missing_authority[@]} < 3 )); then
+  echo "Company OS received an incomplete authorization handoff. The trusted desktop host must provide all of HSM_ACP_VERIFIED_COMPANY_ID, HSM_ACP_VERIFIED_PRINCIPAL, and HSM_ACP_VERIFIED_SCOPES together." >&2
+  exit 78
+fi
+
+HSM_ACP_JOURNAL_PATH="${HSM_ACP_JOURNAL_PATH:-$HSM_ROOT/.hsm/company-os-desktop/provider-evidence.jsonl}"
+mkdir -p "$(dirname "$HSM_ACP_JOURNAL_PATH")"
+
+ARGS=(
+  --provider-base-url "$HSM_ACP_PROVIDER_BASE_URL"
+  --journal-path "$HSM_ACP_JOURNAL_PATH"
+)
+
+# A model passed by a caller is only a consistency assertion. The binary reads
+# the effective model from the authenticated HostModelBinding and refuses a
+# contradiction before any provider process starts.
+if [[ -n "${HSM_ACP_MODEL:-}" ]]; then
+  ARGS+=(--model "$HSM_ACP_MODEL")
+fi
+
+if [[ -n "${HSM_ACP_API_KEY_ENV:-}" ]]; then
+  ARGS+=(--api-key-env "$HSM_ACP_API_KEY_ENV")
+fi
+
+if [[ "${HSM_ACP_VALIDATE_ONLY:-0}" == "1" ]]; then
+  exit 0
+fi
+
+if [[ -x "$HSM_ROOT/target/release/hsm_acp" ]]; then
+  exec "$HSM_ROOT/target/release/hsm_acp" "${ARGS[@]}"
+fi
+
+if [[ -x "$HSM_ROOT/target/debug/hsm_acp" ]]; then
+  exec "$HSM_ROOT/target/debug/hsm_acp" "${ARGS[@]}"
+fi
+
+exec cargo run --quiet --manifest-path "$HSM_ROOT/Cargo.toml" \
+  -p hsm-agent-cli --bin hsm_acp -- "${ARGS[@]}"

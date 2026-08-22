@@ -41,6 +41,7 @@ export function AgentScopedMemoryPanel({ apiBase, companyId, agentId, postgresOk
         const n = needle.trim();
         if (n) sp.set("q", n);
         const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/memory?${sp}`));
+        // SAFETY: the company-memory list route returns the documented entries/error envelope for this scoped request.
         const j = (await r.json().catch(() => ({}))) as { entries?: CompanyMemoryEntry[]; error?: string };
         if (!r.ok) throw new Error(j.error ?? `memory ${r.status}`);
         setEntries(j.entries ?? []);
@@ -147,6 +148,7 @@ export function AgentScopedMemoryPanel({ apiBase, companyId, agentId, postgresOk
                   kind: "general",
                 }),
               });
+              // SAFETY: the company-memory create route returns only the documented optional error on failure.
               const j = (await r.json().catch(() => ({}))) as { error?: string };
               if (!r.ok) throw new Error(j.error ?? `${r.status}`);
               setNewTitle("");
@@ -202,6 +204,7 @@ export function AgentScopedMemoryPanel({ apiBase, companyId, agentId, postgresOk
                           companyOsUrl(apiBase, `/api/company/companies/${companyId}/memory/${e.id}/delete`),
                           { method: "POST" },
                         );
+                        // SAFETY: the company-memory delete route returns only the documented optional error on failure.
                         const j = (await r.json().catch(() => ({}))) as { error?: string };
                         if (!r.ok) throw new Error(j.error ?? `${r.status}`);
                         await refetch(searchApplied);

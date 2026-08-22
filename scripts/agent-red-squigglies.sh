@@ -189,6 +189,31 @@ for f in "${CHANGED_FILES[@]}"; do
   fi
 done
 
+# A raw `br` mutation can leave the merge anchor stale or create a real
+# dependency/ranking contradiction. Older `br doctor` versions also report
+# satisfied closed prerequisites as dead edges, so resolve those two findings
+# through the project verifier instead of treating diagnostic cleanliness as
+# authority.
+if is_changed '^\.beads/(issues\.jsonl|beads\.db)$'; then
+  BR_DIAGNOSTIC_BIN="${HSM_RED_SQUIGGLES_BR:-br}"
+  BEADS_DOCTOR_STATUS=0
+  BEADS_DOCTOR_JSON="$($BR_DIAGNOSTIC_BIN --json doctor 2>/dev/null)" || BEADS_DOCTOR_STATUS=$?
+  if [[ "$BEADS_DOCTOR_STATUS" -le 1 && -n "$BEADS_DOCTOR_JSON" ]]; then
+    if printf '%s' "$BEADS_DOCTOR_JSON" | rg -q '"name"[[:space:]]*:[[:space:]]*"base_jsonl\.missing_post_flush"[^}]*"status"[[:space:]]*:[[:space:]]*"(warn|error)"'; then
+      warn "Beads merge-anchor maintenance is incomplete. Use node scripts/br-governed.mjs repair --json."
+    fi
+    if printf '%s' "$BEADS_DOCTOR_JSON" | rg -q '"name"[[:space:]]*:[[:space:]]*"(dep\.dead_closed_blocking_edges|dep\.fully_unblocked_open)"[^}]*"status"[[:space:]]*:[[:space:]]*"(warn|error)"'; then
+      if [[ -n "${HSM_BEADS_RANKING_VERIFIER:-}" ]]; then
+        "$HSM_BEADS_RANKING_VERIFIER" >/dev/null 2>&1 || warn "Beads dependency/ranking consistency failed. Run node scripts/verify-beads-ranking-consistency.mjs."
+      else
+        node scripts/verify-beads-ranking-consistency.mjs >/dev/null 2>&1 || warn "Beads dependency/ranking consistency failed. Run node scripts/verify-beads-ranking-consistency.mjs."
+      fi
+    fi
+  else
+    warn "Could not inspect Beads doctor output after a ledger change."
+  fi
+fi
+
 # Product path should not leak lab/runtime internals.
 BEGINNER_PATTERN='^(README\.md|docs/QUICKSTART\.md|docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH\.md|docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE\.md|web/company-console/app/workspace/start/|web/company-console/app/components/workspace/FirstRunOnboarding\.tsx)'
 LAB_TERMS='native_hermes|claude-harness|agent-chat-harness|3848|3850|Power Mode'

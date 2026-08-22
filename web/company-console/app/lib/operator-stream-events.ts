@@ -3,6 +3,7 @@
  * Stream `write()` payloads and harness CompletionEvents map into this shape.
  */
 import type { TurnPlanV1 } from "@/app/lib/turn-plan";
+import type { JsonObject } from "@/app/lib/json-value";
 
 export const OPERATOR_STREAM_GRAMMAR = "operator_stream_v1" as const;
 
@@ -15,7 +16,7 @@ export type OperatorStreamEventV1 = {
   success?: boolean;
   message?: string;
   harness_state?: string;
-  payload?: Record<string, unknown>;
+  payload?: JsonObject;
 };
 
 export function mapCompletionToOperatorEvent(ev: {
@@ -50,16 +51,19 @@ export function operatorEventLine(ev: OperatorStreamEventV1): string {
   return JSON.stringify({ type: "operator_event", ...ev });
 }
 
-export function turnPlanStreamPayload(plan: TurnPlanV1): Record<string, unknown> {
-  return {
+export function turnPlanStreamPayload(plan: TurnPlanV1) {
+  const payload = {
     type: "turn_plan",
     grammar: OPERATOR_STREAM_GRAMMAR,
     plan,
     operator_intent: plan.operator_intent,
     operator_phase: plan.lane === "chat" ? "routed" : plan.intel_sources.length ? "gathering_context" : "running_worker",
     route_debug: plan.route_debug,
-    ...(process.env.HSM_OPERATOR_CHAT_DEBUG_PLAN === "1" ? { debug_route: plan.route_debug } : {}),
   };
+  if (process.env.HSM_OPERATOR_CHAT_DEBUG_PLAN === "1") {
+    return { ...payload, debug_route: plan.route_debug };
+  }
+  return payload;
 }
 
 export function turnUpgradedPayload(from: TurnPlanV1, toLane: TurnPlanV1["lane"], reason: string) {

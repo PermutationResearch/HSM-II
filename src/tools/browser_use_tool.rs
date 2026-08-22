@@ -116,7 +116,7 @@ impl Tool for BrowserUseRunTool {
         let endpoint = match validate_outbound_url(&endpoint) {
             Ok(url) => url,
             Err(e) => {
-                return ToolOutput::error(format!("Browser Use base blocked by SSRF guard: {e}"))
+                return ToolOutput::error(format!("Browser Use base blocked by SSRF guard: {e}"));
             }
         };
         let mut body = serde_json::json!({ "task": task });

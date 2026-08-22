@@ -1,0 +1,14 @@
+{
+  "schema": "hsm.company_os.workflow_recipe_eval.v1",
+  "recipe": "parallel-ticket-fleet",
+  "workflowSource": ".hsm/workflows/parallel-ticket-fleet.workflow.md",
+  "cases": [
+    {
+      "name": "four isolated tickets join before integration",
+      "inputs": { "ticketFleet": ["A", "B", "C", "D"], "integrationPolicy": "deterministic" },
+      "expectedNodeIds": ["ticket-fleet", "plan-wave", "ticket-wave", "ticket-slot-1", "ticket-slot-2", "ticket-slot-3", "ticket-slot-4", "integrate", "validate", "fleet-review"],
+      "expectedReceipts": ["capacity_bound", "workspace_isolation", "parallel_join", "validation", "independent_review"],
+      "refusals": ["concurrency_5", "integrate_before_join", "success_with_unsettled_required_ticket"]
+    }
+  ]
+}

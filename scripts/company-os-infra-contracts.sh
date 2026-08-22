@@ -13,8 +13,73 @@ fail() {
 grep -q 'path = "/api/company/health"' deploy/company-os/fly.toml \
   || fail "Fly readiness must use the Postgres-aware Company OS health endpoint"
 
-grep -q 'HSM_DOCKER_HEALTH_URL' infrastructure/docker/Dockerfile \
-  || fail "Docker healthcheck must be configurable for selected binary"
+compose_model="$({
+  COMPANY_OS_SUPERUSER_PASSWORD=contract-superuser \
+  COMPANY_OS_MIGRATION_PASSWORD=contract-migration \
+  COMPANY_OS_RUNTIME_PASSWORD=contract-runtime \
+  COMPANY_OS_EXECUTOR_PASSWORD=contract-executor \
+  COMPANY_OS_RECONCILER_PASSWORD=contract-reconciler \
+  COMPANY_OS_READONLY_PASSWORD=contract-readonly \
+  COMPANY_OS_VCS_BROKER_PASSWORD=contract-vcs \
+  COMPANY_OS_API_TOKEN=contract-api \
+    docker compose -f docker-compose.company-os.yml config --format json
+} 2>&1)" || fail "canonical Compose config could not be resolved: $compose_model"
+
+compose_errors="$({
+  printf '%s' "$compose_model" | node -e '
+    let input = "";
+    process.stdin.on("data", (chunk) => { input += chunk; });
+    process.stdin.on("end", () => {
+      const errors = [];
+      try {
+        const model = JSON.parse(input);
+        const services = model.services ?? {};
+        const postgres = services.postgres ?? {};
+        const api = services.api ?? {};
+        const bootstrap = services.bootstrap ?? {};
+        const consoleService = services.console ?? {};
+
+        if (!postgres.healthcheck || !postgres.healthcheck.test) {
+          errors.push("postgres.healthcheck is missing");
+        }
+        if (!api.healthcheck || !Array.isArray(api.healthcheck.test) ||
+            !api.healthcheck.test.join(" ").includes("/api/company/health")) {
+          errors.push("api.healthcheck.test must probe /api/company/health");
+        }
+        if (api.environment?.HSM_COMPANY_OS_ALLOW_IMAGE_MIGRATIONS !== "1") {
+          errors.push("api must enable the release-image migration allowlist");
+        }
+        if (!bootstrap.depends_on?.postgres ||
+            bootstrap.depends_on.postgres.condition !== "service_healthy") {
+          errors.push("bootstrap must wait for healthy postgres");
+        }
+        if (!api.depends_on?.bootstrap ||
+            api.depends_on.bootstrap.condition !== "service_completed_successfully") {
+          errors.push("api must wait for bootstrap completion");
+        }
+        if (!consoleService.depends_on?.api ||
+            consoleService.depends_on.api.condition !== "service_healthy") {
+          errors.push("console must wait for healthy api");
+        }
+      } catch (error) {
+        errors.push(`resolved Compose model is not valid JSON: ${error.message}`);
+      }
+      process.stdout.write(errors.join("; "));
+      process.exitCode = errors.length > 0 ? 1 : 0;
+    });
+  '
+})" || fail "canonical Compose health/dependency model is invalid: $compose_errors"
+
+COMPANY_OS_SUPERUSER_PASSWORD=contract-superuser \
+COMPANY_OS_MIGRATION_PASSWORD=contract-migration \
+COMPANY_OS_RUNTIME_PASSWORD=contract-runtime \
+COMPANY_OS_EXECUTOR_PASSWORD=contract-executor \
+COMPANY_OS_RECONCILER_PASSWORD=contract-reconciler \
+COMPANY_OS_READONLY_PASSWORD=contract-readonly \
+COMPANY_OS_VCS_BROKER_PASSWORD=contract-vcs \
+COMPANY_OS_API_TOKEN=contract-api \
+  docker compose -f docker-compose.company-os.yml -f docker-compose.build.yml config --quiet \
+  || fail "canonical Compose build override does not resolve"
 
 latest_artifact_constraint="$(
   rg -l 'company_memory_entries_artifact_type_chk' migrations/*.sql | sort | tail -1
@@ -62,6 +127,18 @@ grep -q 'observability_router' src/bin/hsm_console.rs \
 
 rg -q 'HSM_COMPANY_OS_AUTO_MIGRATE' crates/company-os-core/src/database.rs src/company_os/mod.rs \
   || fail "Company OS must support separating production startup from migration execution"
+
+[[ -x infrastructure/docker/company-os-entrypoint.sh ]] || \
+  fail "release image migration entrypoint must be executable"
+
+rg -q 'company-os-migration-allowlist' infrastructure/docker/Dockerfile \
+  || fail "Dockerfile must package the exact release-image migration allowlist"
+
+rg -q 'company-os-entrypoint' infrastructure/docker/Dockerfile \
+  || fail "Dockerfile must install the release-image migration entrypoint"
+
+rg -q 'HSM_COMPANY_OS_ALLOW_IMAGE_MIGRATIONS' docker-compose.company-os.yml \
+  || fail "canonical Compose must expose the release-image migration switch"
 
 grep -q 'migrate-only' src/bin/hsm_console.rs \
   || fail "hsm_console must expose explicit migration-only rollout command"

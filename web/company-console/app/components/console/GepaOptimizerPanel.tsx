@@ -6,6 +6,7 @@ import { useState } from "react";
 import { Button } from "@/app/components/ui/button";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { listSnapshots, optimizeGepa } from "@/app/lib/power-features-client";
+import type { JsonValue } from "@/app/lib/json-value";
 
 export function GepaOptimizerPanel() {
   const { companyId, apiBase } = useWorkspace();
@@ -22,7 +23,7 @@ export function GepaOptimizerPanel() {
 
   const optimizeMut = useMutation({
     mutationFn: async () => {
-      let parsed: unknown;
+      let parsed: JsonValue;
       try {
         parsed = JSON.parse(candidate);
       } catch {

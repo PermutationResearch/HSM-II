@@ -24,6 +24,7 @@ import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { companyOsUrl } from "@/app/lib/company-api-url";
 import { asArray, asObject } from "@/app/lib/runtime-contract";
 import { createWorkspaceRouteState } from "@/app/lib/workspace-page-contract";
+import { isNumberValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 
 const SOURCE_LANES = [
   { kind: "crm", label: "CRM" },
@@ -34,21 +35,21 @@ const SOURCE_LANES = [
   { kind: "support", label: "Support" },
 ];
 
-const ENTITY_LABELS: Record<string, string> = {
+const ENTITY_LABELS = {
   customers: "Customers",
   products: "Products",
   suppliers: "Suppliers",
   orders: "Orders",
   tickets: "Tickets",
   invoices: "Invoices",
-};
+} satisfies Record<string, string>;
 
-function stringValue(input: unknown, fallback = ""): string {
-  return typeof input === "string" && input.trim() ? input.trim() : fallback;
+function stringValue(input: JsonValue | undefined, fallback = ""): string {
+  return isStringValue(input) && input.trim() ? input.trim() : fallback;
 }
 
-function numberValue(input: unknown): number {
-  return typeof input === "number" && Number.isFinite(input) ? input : 0;
+function numberValue(input: JsonValue | undefined): number {
+  return isNumberValue(input) && Number.isFinite(input) ? input : 0;
 }
 
 function statusVariant(status: string): "default" | "secondary" | "destructive" | "outline" {
@@ -58,7 +59,7 @@ function statusVariant(status: string): "default" | "secondary" | "destructive" 
   return "outline";
 }
 
-function entityEntries(counts: unknown): Array<{ key: string; label: string; value: number }> {
+function entityEntries(counts: JsonValue | undefined): Array<{ key: string; label: string; value: number }> {
   const obj = asObject(counts) ?? {};
   return Object.entries(ENTITY_LABELS).map(([key, label]) => ({
     key,
@@ -74,7 +75,7 @@ function CompactList({
 }: {
   items: unknown[];
   empty: string;
-  render: (item: Record<string, unknown>, index: number) => ReactNode;
+  render: (item: JsonObject, index: number) => ReactNode;
 }) {
   if (items.length === 0) {
     return <p className="rounded-md border border-admin-border bg-background/55 p-3 text-sm text-muted-foreground">{empty}</p>;

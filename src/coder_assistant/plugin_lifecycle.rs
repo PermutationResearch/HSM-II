@@ -128,6 +128,18 @@ impl PluginManager {
     }
 
     pub fn list_manifests(&self) -> Result<Vec<PluginManifest>> {
+        self.list_manifests_inner(true)
+    }
+
+    /// Read and checksum-validate manifests for diagnostics without writing
+    /// vulnerability reports or applying the runtime security scan. Static
+    /// composition dumps must remain read-only and must never mutate plugin
+    /// state as a side effect of inspection.
+    pub fn list_manifests_for_diagnostics(&self) -> Result<Vec<PluginManifest>> {
+        self.list_manifests_inner(false)
+    }
+
+    fn list_manifests_inner(&self, scan_security: bool) -> Result<Vec<PluginManifest>> {
         if !self.manifest_dir.exists() {
             return Ok(Vec::new());
         }
@@ -143,7 +155,9 @@ impl PluginManager {
             let mut manifest: PluginManifest = serde_json::from_slice(&raw)
                 .map_err(|e| anyhow!("invalid manifest {}: {}", path.display(), e))?;
             self.verify_checksum(&path, &raw, &manifest)?;
-            self.scan_manifest_security(&manifest, &path)?;
+            if scan_security {
+                self.scan_manifest_security(&manifest, &path)?;
+            }
             if let Some(v) = state.enabled.get(&manifest.id) {
                 manifest.enabled = *v;
             }

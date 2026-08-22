@@ -2094,7 +2094,10 @@ async fn lazy_seed_provisions_replay_gate_inputs_for_a_post_backfill_company(poo
             .fetch_one(&pool)
             .await
             .expect("recount packs");
-    assert_eq!(checks_after, 2, "re-running must not duplicate check functions");
+    assert_eq!(
+        checks_after, 2,
+        "re-running must not duplicate check functions"
+    );
     assert_eq!(packs_after, 3, "re-running must not duplicate eval packs");
 }
 

@@ -201,9 +201,7 @@ pub fn parse_select(sql: &str) -> SqlStatement {
     // Extract LIMIT
     if let Some(limit_pos) = upper.find("LIMIT") {
         let after_limit = sql[limit_pos + 5..].trim_start();
-        let end = after_limit
-            .find([';', '\n'])
-            .unwrap_or(after_limit.len());
+        let end = after_limit.find([';', '\n']).unwrap_or(after_limit.len());
         if let Ok(n) = after_limit[..end].trim().parse::<u32>() {
             stmt.limit = Some(n);
         }

@@ -109,12 +109,7 @@ pub const DAEMON_SCHEDULER: WakeTarget = WakeTarget::new("daemon_scheduler");
 /// A target absent from this list is never listened on, so its wakes are sent
 /// into a channel with no subscriber and silently discarded. Keeping the list
 /// exhaustive is what makes [`wake_in_tx`] honest.
-pub const ALL: &[WakeTarget] = &[
-    WAIT_POLLER,
-    REPLANNER,
-    BEAD_CORRELATION,
-    DAEMON_SCHEDULER,
-];
+pub const ALL: &[WakeTarget] = &[WAIT_POLLER, REPLANNER, BEAD_CORRELATION, DAEMON_SCHEDULER];
 
 /// Publish a wake that becomes visible when the caller's transaction commits.
 ///
@@ -161,6 +156,10 @@ pub fn start_wake_listener(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> 
         );
         return None;
     }
+    super::worker_supervisor::configure_supervision(
+        "work_wake_listener",
+        super::worker_supervisor::SupervisionPolicy::event_driven(),
+    );
     Some(super::worker_supervisor::spawn_supervised_loop(
         "work_wake_listener",
         move || {

@@ -1,16 +1,17 @@
 //! Central model gateway for Company OS: scoped OpenRouter keys (platform vs BYO vault),
 //! spend / turn quotas, kill switch, and `llm_gateway_events` audit rows.
 //!
-//! Active scope is stored in a process-global mutex and must only be held while a single
-//! Company OS LLM-driving call stack runs (agent-chat holds the company chat agent mutex;
-//! execute-worker sets scope around `handle_message`).
+//! Active scope is task-local so concurrent Company OS runs cannot overwrite one another's
+//! provider, budget, or spend attribution. Nested scopes naturally restore the parent scope.
 
 use chrono::{Datelike, NaiveDate, Utc};
 use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Arc;
 use uuid::Uuid;
+
+use super::host_model_binding::HostModelBinding;
 
 #[derive(Clone)]
 pub struct ActiveLlmGateway {
@@ -30,34 +31,110 @@ pub struct ActiveLlmGateway {
     pub spend_company_agent_id: Option<Uuid>,
     /// Backward-compatible display snapshot paired with `spend_company_agent_id`.
     pub spend_agent_ref: Option<String>,
+    /// Explicit run-fork branch identity for branch-scoped spend attribution.
+    pub run_fork_branch_id: Option<Uuid>,
+    /// Immutable branch budget identity paired with `run_fork_branch_id`.
+    pub budget_scope: Option<String>,
 }
 
-static ACTIVE: OnceLock<Mutex<Option<ActiveLlmGateway>>> = OnceLock::new();
-
-fn slot() -> &'static Mutex<Option<ActiveLlmGateway>> {
-    ACTIVE.get_or_init(|| Mutex::new(None))
+tokio::task_local! {
+    static ACTIVE: Arc<ActiveLlmGateway>;
+    /// Immutable host-selected model authority for the current LLM-driving
+    /// future.  This is separate from the quota gateway because a vendor or
+    /// host binding may be established before the spend scope is available.
+    static ACTIVE_HOST_MODEL_BINDING: Arc<HostModelBinding>;
 }
 
-pub fn push_active(g: ActiveLlmGateway) {
-    let mut m = slot().lock().expect("llm gateway mutex poisoned");
-    *m = Some(g);
+/// Run one LLM-driving future under an exact gateway scope.
+///
+/// Tokio restores the parent task-local value after this future completes, which makes nested
+/// provider/advisor calls safe without a process-global mutable slot.
+pub async fn with_company_llm_scope<F>(gateway: ActiveLlmGateway, future: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    ACTIVE.scope(Arc::new(gateway), future).await
 }
 
-pub fn pop_active() {
-    let mut m = slot().lock().expect("llm gateway mutex poisoned");
-    *m = None;
+/// Run one provider call stack under an immutable host model binding.
+///
+/// Admission code must validate the binding before entering this scope.  The
+/// task-local is intentionally not mutable: nested calls inherit the binding,
+/// and Tokio restores any parent binding when the future returns.
+pub async fn with_host_model_binding<F>(binding: HostModelBinding, future: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    ACTIVE_HOST_MODEL_BINDING
+        .scope(Arc::new(binding), future)
+        .await
+}
+
+pub fn active_host_model_binding() -> Option<HostModelBinding> {
+    ACTIVE_HOST_MODEL_BINDING
+        .try_with(|binding| (**binding).clone())
+        .ok()
+}
+
+/// Resolve an explicit binding for a model-driven auxiliary runtime.  An
+/// attended host binding wins when one is already scoped; otherwise the caller
+/// must be inside a Company gateway and the requested model must exactly equal
+/// the currently adopted company model before the explicit fallback is minted.
+/// This keeps review/reading/meta-harness helpers from silently using an
+/// ambient `OLLAMA_MODEL` or optimizer environment variable.
+pub async fn active_or_adopted_binding_for_model(model: &str) -> Result<HostModelBinding, String> {
+    let model = model.trim();
+    if model.is_empty() {
+        return Err("model binding resolution requires a non-empty model".into());
+    }
+    if let Some(binding) = active_host_model_binding() {
+        binding.validate_for_event()?;
+        if binding.effective_model != model {
+            return Err(format!(
+                "requested auxiliary model {:?} contradicts active host binding {:?}",
+                model, binding.effective_model
+            ));
+        }
+        return Ok(binding);
+    }
+    let gateway = peek_active().ok_or_else(|| {
+        "auxiliary model execution requires a Company gateway or host model binding".to_string()
+    })?;
+    let adopted: Option<String> =
+        sqlx::query_scalar("SELECT model_id FROM company_active_model WHERE company_id=$1")
+            .bind(gateway.company_id)
+            .fetch_optional(&gateway.pool)
+            .await
+            .map_err(|error| format!("adopted Company model lookup failed: {error}"))?;
+    let Some(adopted) = adopted else {
+        return Err("no adopted Company model is available for auxiliary execution".into());
+    };
+    if adopted != model {
+        return Err(format!(
+            "auxiliary model {:?} is not the adopted Company model {:?}",
+            model, adopted
+        ));
+    }
+    HostModelBinding::company_adopted_fallback(&adopted)
 }
 
 pub fn peek_active() -> Option<ActiveLlmGateway> {
-    slot().lock().ok()?.clone()
+    ACTIVE.try_with(|gateway| (**gateway).clone()).ok()
 }
 
 pub fn active_company_id() -> Option<Uuid> {
     Some(peek_active()?.company_id)
 }
 
-/// Task, run, and agent attribution for `spend_events` while gateway scope is active.
-pub fn active_spend_attribution() -> (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<String>) {
+/// Task, run, branch, budget, and agent attribution for `spend_events` while gateway scope is active.
+pub fn active_spend_attribution() -> (
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<String>,
+    Option<Uuid>,
+    Option<String>,
+) {
     peek_active()
         .map(|g| {
             (
@@ -65,22 +142,16 @@ pub fn active_spend_attribution() -> (Option<Uuid>, Option<Uuid>, Option<Uuid>, 
                 Some(g.run_id),
                 g.spend_company_agent_id,
                 g.spend_agent_ref.clone(),
+                g.run_fork_branch_id,
+                g.budget_scope.clone(),
             )
         })
-        .unwrap_or((None, None, None, None))
+        .unwrap_or((None, None, None, None, None, None))
 }
 
 pub fn add_tokens_this_run(n: usize) {
     if let Some(g) = peek_active() {
         g.tokens_this_run.fetch_add(n, Ordering::Relaxed);
-    }
-}
-
-pub struct LlmGatewayScopeGuard;
-
-impl Drop for LlmGatewayScopeGuard {
-    fn drop(&mut self) {
-        pop_active();
     }
 }
 
@@ -266,9 +337,11 @@ pub async fn enter_company_llm_scope(
     task_id: Option<Uuid>,
     run_id: Uuid,
     bearer_sha256: Option<String>,
+    run_fork_branch_id: Option<Uuid>,
+    budget_scope: Option<&str>,
     spend_company_agent_id: Option<Uuid>,
     spend_agent_ref: Option<&str>,
-) -> Result<(LlmGatewayScopeGuard, ActiveLlmGateway), String> {
+) -> Result<ActiveLlmGateway, String> {
     let evidence_pool =
         evidence_pool.ok_or_else(|| "trusted LLM gateway evidence lane unavailable".to_string())?;
     let policy = load_policy(pool, company_id)
@@ -359,6 +432,19 @@ pub async fn enter_company_llm_scope(
         }
     }
 
+    if run_fork_branch_id.is_some() != budget_scope.is_some() {
+        return Err(
+            "run-fork gateway attribution requires branch id and budget scope together".to_string(),
+        );
+    }
+    let budget_scope = budget_scope
+        .map(str::trim)
+        .filter(|scope| !scope.is_empty())
+        .map(str::to_string);
+    if run_fork_branch_id.is_some() && budget_scope.is_none() {
+        return Err("run-fork budget scope cannot be empty".to_string());
+    }
+
     let g = ActiveLlmGateway {
         pool: pool.clone(),
         evidence_pool: evidence_pool.clone(),
@@ -373,10 +459,11 @@ pub async fn enter_company_llm_scope(
         max_completion_tokens_per_run,
         spend_company_agent_id,
         spend_agent_ref,
+        run_fork_branch_id,
+        budget_scope,
     };
 
-    push_active(g.clone());
-    Ok((LlmGatewayScopeGuard, g))
+    Ok(g)
 }
 
 pub fn assert_tokens_per_run_before_llm_call() -> Result<(), String> {

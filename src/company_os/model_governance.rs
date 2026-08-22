@@ -177,10 +177,16 @@ async fn evaluate_swap_parity_tx(
     // establish — and would then pass on a second identical call. `observe_tx`
     // has no downward path, so recording first can only ever raise the bar the
     // candidate must clear, never lower it.
-    let instrument =
-        quality_ratchet::instrument_for_tx(&mut *tx, company_id, quality_ratchet::METRIC_MEAN_SCORE)
-            .await?;
-    for (model_id, score) in [(Some(candidate), candidate_score), (baseline, baseline_score)] {
+    let instrument = quality_ratchet::instrument_for_tx(
+        &mut *tx,
+        company_id,
+        quality_ratchet::METRIC_MEAN_SCORE,
+    )
+    .await?;
+    for (model_id, score) in [
+        (Some(candidate), candidate_score),
+        (baseline, baseline_score),
+    ] {
         if let (Some(model_id), Some(score)) = (model_id, score) {
             quality_ratchet::observe_tx(
                 &mut *tx,
@@ -244,11 +250,15 @@ async fn evaluate_swap_parity_tx(
             _ => match (candidate_score, baseline_score) {
                 (Some(c), Some(b)) => (
                     false,
-                    format!("candidate {c:.3} within tolerance of baseline {b:.3} and clears the quality ratchet"),
+                    format!(
+                        "candidate {c:.3} within tolerance of baseline {b:.3} and clears the quality ratchet"
+                    ),
                 ),
                 (Some(c), None) => (
                     false,
-                    format!("candidate {c:.3} has eval evidence and clears the quality ratchet; no baseline to regress against"),
+                    format!(
+                        "candidate {c:.3} has eval evidence and clears the quality ratchet; no baseline to regress against"
+                    ),
                 ),
                 _ => (true, "candidate has no eval evidence".to_string()),
             },
@@ -633,6 +643,10 @@ struct ProbeBody {
 /// `company_eval_runs` row attributed to `model_id` so the parity gate and cost
 /// selector have real evidence. Fail-soft: returns None if the model provider is
 /// unconfigured or there are no such packs. `HSM_MODEL_PARITY_PROBE` gates it.
+/// This is an authenticated, non-run evaluation probe: it deliberately measures
+/// the candidate named by the operator and does not emit an agent-run receipt or
+/// route unattended Company work. Runtime work must enter through an explicit
+/// HostModelBinding instead.
 async fn score_model_answer_keyword_packs(
     pool: &PgPool,
     company_id: Uuid,
@@ -737,7 +751,7 @@ async fn parity_probe(
         super::work_package_governance::SCOPE_TOOLS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -761,6 +775,22 @@ async fn parity_probe(
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("model_governance.probe_insert", e))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "model_parity_probe_recorded",
+        "eval_run",
+        &run_id.to_string(),
+        json!({
+            "model_id": model_id,
+            "mean_score": score,
+            "passed": score >= threshold,
+            "probe": "answer_keywords",
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -980,7 +1010,10 @@ mod tests {
 
             // The relative half never objects — that is the defect.
             let relative_ok = score >= score + 0.04 - tolerance;
-            assert!(relative_ok, "step {step} is within tolerance by construction");
+            assert!(
+                relative_ok,
+                "step {step} is within tolerance by construction"
+            );
 
             if verdict.blocked {
                 blocked_at = Some((step, score));

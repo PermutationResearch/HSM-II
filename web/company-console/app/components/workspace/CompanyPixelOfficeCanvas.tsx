@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import type { AgentPixelLaneId, AgentPixelScene } from "@/app/lib/agent-pixels";
+import { isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonValue } from "@/app/lib/json-value";
 
 const ASSET_URL = "/assets/company-os-pixels/company-office-layout.json";
 const AGENT_PIXELS_ASSET_ROOT = "/assets/company-os-pixels/vendor/agent-pixels";
@@ -51,6 +53,16 @@ type PixelOfficeLayout = {
   rooms: PixelRoom[];
   furniture: PixelFurniture[];
 };
+
+type LaneTaskCounts = {
+  ready: number;
+  running: number;
+  waiting_approval: number;
+  blocked: number;
+  learning: number;
+};
+
+type PixelPoint = { x: number; y: number };
 
 type CompanyPixelOfficeCanvasProps = {
   scene: AgentPixelScene;
@@ -158,19 +170,108 @@ const AGENT_PALETTES = [
   { body: "#d0f4de", hair: "#23352a", accent: "#f0fff5" },
 ];
 
-function normalizeLayout(value: unknown): PixelOfficeLayout {
-  if (!value || typeof value !== "object") return FALLBACK_LAYOUT;
-  const maybe = value as Partial<PixelOfficeLayout>;
-  if (!Array.isArray(maybe.rooms) || !Array.isArray(maybe.furniture)) return FALLBACK_LAYOUT;
+const PIXEL_LANE_IDS: ReadonlySet<string> = new Set([
+  "ready",
+  "running",
+  "waiting_approval",
+  "blocked",
+  "learning",
+]);
+
+const PIXEL_FURNITURE_KINDS: ReadonlySet<string> = new Set([
+  "arcade",
+  "board_table",
+  "bookshelf",
+  "coffee_table",
+  "desk_cluster",
+  "plant",
+  "pool",
+  "server_rack",
+  "sofa",
+  "water_cooler",
+  "whiteboard",
+]);
+
+function isPixelLaneId(value: JsonValue | undefined): value is AgentPixelLaneId {
+  return isStringValue(value) && PIXEL_LANE_IDS.has(value);
+}
+
+function isPixelFurnitureKind(value: JsonValue | undefined): value is PixelFurniture["kind"] {
+  return isStringValue(value) && PIXEL_FURNITURE_KINDS.has(value);
+}
+
+function finiteNumberOr(value: JsonValue | undefined, fallback: number): number {
+  return isNumberValue(value) && Number.isFinite(value) ? value : fallback;
+}
+
+function parsePixelRoom(value: JsonValue): PixelRoom | null {
+  if (
+    !isRecordValue(value) ||
+    !isPixelLaneId(value.id) ||
+    !isStringValue(value.name) ||
+    !isNumberValue(value.x) ||
+    !isNumberValue(value.y) ||
+    !isNumberValue(value.w) ||
+    !isNumberValue(value.h) ||
+    !isStringValue(value.floor) ||
+    !isStringValue(value.floor_alt) ||
+    !isStringValue(value.wall) ||
+    !isStringValue(value.accent)
+  ) {
+    return null;
+  }
   return {
-    schema: typeof maybe.schema === "string" ? maybe.schema : FALLBACK_LAYOUT.schema,
-    tile_size: typeof maybe.tile_size === "number" ? maybe.tile_size : FALLBACK_LAYOUT.tile_size,
+    id: value.id,
+    name: value.name,
+    x: value.x,
+    y: value.y,
+    w: value.w,
+    h: value.h,
+    floor: value.floor,
+    floor_alt: value.floor_alt,
+    wall: value.wall,
+    accent: value.accent,
+  };
+}
+
+function parsePixelFurniture(value: JsonValue): PixelFurniture | null {
+  if (
+    !isRecordValue(value) ||
+    !isPixelFurnitureKind(value.kind) ||
+    !isPixelLaneId(value.lane) ||
+    !isNumberValue(value.x) ||
+    !isNumberValue(value.y) ||
+    !isNumberValue(value.w) ||
+    !isNumberValue(value.h)
+  ) {
+    return null;
+  }
+  return {
+    kind: value.kind,
+    lane: value.lane,
+    x: value.x,
+    y: value.y,
+    w: value.w,
+    h: value.h,
+  };
+}
+
+function normalizeLayout(value: JsonValue | null): PixelOfficeLayout {
+  if (!isRecordValue(value) || !Array.isArray(value.rooms) || !Array.isArray(value.furniture)) {
+    return FALLBACK_LAYOUT;
+  }
+  const rooms = value.rooms.map(parsePixelRoom).filter((room): room is PixelRoom => room !== null);
+  const furniture = value.furniture.map(parsePixelFurniture).filter((item): item is PixelFurniture => item !== null);
+  const canvas = isRecordValue(value.canvas) ? value.canvas : undefined;
+  return {
+    schema: isStringValue(value.schema) ? value.schema : FALLBACK_LAYOUT.schema,
+    tile_size: finiteNumberOr(value.tile_size, FALLBACK_LAYOUT.tile_size),
     canvas: {
-      width: typeof maybe.canvas?.width === "number" ? maybe.canvas.width : FALLBACK_SIZE.width,
-      height: typeof maybe.canvas?.height === "number" ? maybe.canvas.height : FALLBACK_SIZE.height,
+      width: finiteNumberOr(canvas?.width, FALLBACK_SIZE.width),
+      height: finiteNumberOr(canvas?.height, FALLBACK_SIZE.height),
     },
-    rooms: maybe.rooms as PixelRoom[],
-    furniture: maybe.furniture as PixelFurniture[],
+    rooms,
+    furniture,
   };
 }
 
@@ -379,7 +480,7 @@ function pointInRoom(room: PixelRoom, x: number, y: number): boolean {
   return x >= room.x - 12 && x <= room.x + room.w + 12 && y >= room.y - 18 && y <= room.y + room.h + 12;
 }
 
-function laneTaskCounts(scene: AgentPixelScene): Record<AgentPixelLaneId, number> {
+function laneTaskCounts(scene: AgentPixelScene): LaneTaskCounts {
   return {
     ready: scene.tasks.filter((task) => task.lane === "ready").length,
     running: scene.tasks.filter((task) => task.lane === "running").length,
@@ -389,7 +490,7 @@ function laneTaskCounts(scene: AgentPixelScene): Record<AgentPixelLaneId, number
   };
 }
 
-function slotPoint(room: PixelRoom, slot: number): { x: number; y: number } {
+function slotPoint(room: PixelRoom, slot: number): PixelPoint {
   const cols = Math.max(2, Math.floor(room.w / 78));
   const x = room.x + 54 + (slot % cols) * 72;
   const y = room.y + 72 + Math.floor(slot / cols) * 56;
@@ -460,7 +561,7 @@ function drawAgent(
   ctx.fillText(label, px - width / 2 + 5, py + 51);
 }
 
-function roomCenter(room: PixelRoom): { x: number; y: number } {
+function roomCenter(room: PixelRoom): PixelPoint {
   return { x: room.x + room.w / 2, y: room.y + room.h / 2 };
 }
 

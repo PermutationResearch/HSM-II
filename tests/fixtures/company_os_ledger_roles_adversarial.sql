@@ -34,9 +34,14 @@ INSERT INTO company_bead_outbox_operations(
     repeat('a',64),receipt.id,'fixture' FROM receipt;
 
 -- Exact owner/run/link evidence for the real-LOGIN positive break-glass lane.
+-- The privileged-role trigger permits bootstrap only through the table owner
+-- (the migration-owned setup lane). Exercise that lane explicitly instead of
+-- having the superuser connection bypass the contract as `cno`.
+SET ROLE hsm_company_migration_owner;
 INSERT INTO company_agents(id,company_id,name,role,title,status)
 VALUES ('95000000-0000-0000-0000-000000000001',
         '91000000-0000-0000-0000-000000000002','role-owner','owner','Owner','active');
+RESET ROLE;
 INSERT INTO company_principal_tokens(
     id,company_id,principal,token_hash,created_by,principal_kind,principal_id
 ) VALUES (
@@ -45,6 +50,23 @@ INSERT INTO company_principal_tokens(
     encode(sha256(convert_to('role-proof-owner-token','UTF8')),'hex'),
     'fixture','company_agent','95000000-0000-0000-0000-000000000001'
 );
+-- Current mutation admission requires an explicit scoped delegation when the
+-- company policy enforces delegation. Seed the owner self-delegation through
+-- the migration-owned setup lane so the HTTP proof exercises the real
+-- verified-identity + delegation path rather than an unscoped compatibility
+-- bypass.
+SET ROLE hsm_company_migration_owner;
+INSERT INTO company_delegations(
+    id,company_id,grantor,grantee,action_scope,status,expires_at,
+    grantor_kind,grantor_id,grantee_kind,grantee_id
+) VALUES (
+    '99000000-0000-0000-0000-000000000001',
+    '91000000-0000-0000-0000-000000000002',
+    'role-owner','role-owner','company_os:tasks','active',now()+interval '1 hour',
+    'company_agent','95000000-0000-0000-0000-000000000001',
+    'company_agent','95000000-0000-0000-0000-000000000001'
+);
+RESET ROLE;
 INSERT INTO agent_runs(id,company_id,task_id,status,external_system)
 VALUES ('97000000-0000-0000-0000-000000000001',
         '91000000-0000-0000-0000-000000000002',
@@ -119,12 +141,20 @@ BEGIN
        OR NOT has_table_privilege('hsm_company_readonly', 'company_terminal_receipts', 'SELECT') THEN
         RAISE EXCEPTION 'database role matrix does not match the declared authority contract';
     END IF;
+    -- The VCS ledger has a deliberate read-only runtime lane (migration
+    -- 20260731190000).  The boundary is crossed only if Company OS takes
+    -- ownership or receives mutation privileges; SELECT is not a violation.
     IF to_regclass('public.company_vcs_workspace_intents') IS NOT NULL
        AND (
-           has_table_privilege('hsm_company_runtime', 'company_vcs_workspace_intents', 'SELECT')
-           OR (SELECT tableowner = 'hsm_company_migration_owner'
-                 FROM pg_tables
-                WHERE schemaname = 'public' AND tablename = 'company_vcs_workspace_intents')
+           (SELECT tableowner = 'hsm_company_migration_owner'
+              FROM pg_tables
+             WHERE schemaname = 'public' AND tablename = 'company_vcs_workspace_intents')
+           OR has_table_privilege('hsm_company_runtime', 'company_vcs_workspace_intents', 'INSERT')
+           OR has_table_privilege('hsm_company_runtime', 'company_vcs_workspace_intents', 'UPDATE')
+           OR has_table_privilege('hsm_company_runtime', 'company_vcs_workspace_intents', 'DELETE')
+           OR has_table_privilege('hsm_company_readonly', 'company_vcs_workspace_intents', 'INSERT')
+           OR has_table_privilege('hsm_company_readonly', 'company_vcs_workspace_intents', 'UPDATE')
+           OR has_table_privilege('hsm_company_readonly', 'company_vcs_workspace_intents', 'DELETE')
        ) THEN
         RAISE EXCEPTION 'Company OS role migration crossed the dedicated VCS ledger boundary';
     END IF;

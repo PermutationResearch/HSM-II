@@ -11,10 +11,13 @@ use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-/// Skill identity captured at run start (slug + body hash for Reflex pairing).
+/// Skill identity captured at run start for Reflex pairing and exact exposure proof.
 #[derive(Clone, Debug, Default)]
 pub struct SkillSnapshotAtRun {
+    pub skill_id: Uuid,
     pub slug: String,
+    pub version: String,
+    pub content_sha256: String,
     pub body_hash: String,
     pub body_excerpt: String,
 }
@@ -29,8 +32,9 @@ pub async fn load_skill_snapshot(
     if normalized.is_empty() || normalized.eq_ignore_ascii_case("operator-chat") {
         return None;
     }
-    let row: Option<(String, String)> = match sqlx::query_as(
-        r#"SELECT COALESCE(body, ''), COALESCE(description, '')
+    let row: Option<(Uuid, String, String, String, String)> = match sqlx::query_as(
+        r#"SELECT id, COALESCE(version, ''), COALESCE(content_sha256, ''),
+                  COALESCE(body, ''), COALESCE(description, '')
            FROM company_skills
            WHERE company_id = $1 AND lower(slug) = lower($2)
            LIMIT 1"#,
@@ -52,7 +56,7 @@ pub async fn load_skill_snapshot(
             return None;
         }
     };
-    let (body, description) = row?;
+    let (skill_id, version, content_sha256, body, description) = row?;
     let combined = if body.trim().is_empty() {
         description
     } else {
@@ -60,14 +64,20 @@ pub async fn load_skill_snapshot(
     };
     if combined.trim().is_empty() {
         return Some(SkillSnapshotAtRun {
+            skill_id,
             slug: normalized.to_string(),
+            version,
+            content_sha256,
             body_hash: crate::company_os::trace2skill_bridge::sha256_hex(""),
             body_excerpt: String::new(),
         });
     }
     let excerpt: String = combined.chars().take(4096).collect();
     Some(SkillSnapshotAtRun {
+        skill_id,
         slug: normalized.to_string(),
+        version,
+        content_sha256,
         body_hash: crate::company_os::trace2skill_bridge::sha256_hex(&combined),
         body_excerpt: excerpt,
     })
@@ -256,13 +266,23 @@ impl TraceWriter {
                 &steps,
                 &persisted_outcome,
             );
+            let derived_failure_class =
+                if persisted_outcome == "success" || persisted_outcome == "settlement_pending" {
+                    None
+                } else {
+                    crate::company_os::trace2skill_bridge::failure_class_for_trace(
+                        &steps,
+                        &persisted_outcome,
+                    )
+                };
             let trace_id: Uuid = sqlx::query_scalar(
                 r#"INSERT INTO agent_run_traces
                    (company_id, run_id, task_id, actor, prompt_hash, context_snapshot,
                     outcome, failure_class, total_turns, total_tool_calls, total_tokens, latency_ms,
                     skill_snapshot_slug, skill_snapshot_body_hash, skill_snapshot_body_excerpt,
+                    skill_snapshot_skill_id, skill_snapshot_version, skill_snapshot_content_sha256,
                     error_taxonomy, derivation_policy)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
                    RETURNING id"#,
             )
             .bind(self.company_id)
@@ -272,7 +292,7 @@ impl TraceWriter {
             .bind(&self.prompt_hash)
             .bind(SqlxJson(&self.context_snapshot))
             .bind(&persisted_outcome)
-            .bind(failure_class)
+            .bind(failure_class.or(derived_failure_class.as_deref()))
             .bind(stats.total_turns)
             .bind(stats.total_tool_calls)
             .bind(stats.total_tokens)
@@ -280,6 +300,9 @@ impl TraceWriter {
             .bind(skill_snapshot.as_ref().map(|s| s.slug.as_str()))
             .bind(skill_snapshot.as_ref().map(|s| s.body_hash.as_str()))
             .bind(skill_excerpt)
+            .bind(skill_snapshot.as_ref().map(|s| s.skill_id))
+            .bind(skill_snapshot.as_ref().map(|s| s.version.as_str()))
+            .bind(skill_snapshot.as_ref().map(|s| s.content_sha256.as_str()))
             .bind(SqlxJson(&error_taxonomy))
             .bind(SqlxJson(&derivation_policy))
             .fetch_one(&mut *tx)

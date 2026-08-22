@@ -197,7 +197,7 @@ async fn upsert_business_source(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -216,6 +216,21 @@ async fn upsert_business_source(
     )
     .await
     .map_err(|e| db_err("business_data.upsert_source", e))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "business_source_upserted",
+        "business_source",
+        &source["id"].to_string(),
+        json!({
+            "source_kind": source["source_kind"],
+            "status": source["status"],
+            "sync_mode": source["sync_mode"],
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -259,7 +274,7 @@ async fn record_sync_run(
         super::work_package_governance::SCOPE_CONNECTORS,
     )
     .await?;
-    let (actor, _) = super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -337,6 +352,23 @@ async fn record_sync_run(
         .await
         .map_err(|e| db_err("business_data.record_sync.source_touch", e))?;
     }
+
+    let sync_run_id = sync_run["id"].to_string();
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "business_data_sync_completed",
+        "business_data_sync_run",
+        &sync_run_id,
+        json!({
+            "source_kind": source_kind,
+            "status": status,
+            "entity_counts": entity_counts,
+        }),
+        &governance,
+    )
+    .await?;
 
     tx.commit()
         .await
@@ -423,7 +455,7 @@ async fn upsert_business_definition(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -461,6 +493,21 @@ async fn upsert_business_definition(
     .await
     .map_err(|e| db_err("business_data.definition", e))?
     .0;
+    let definition_id = definition["id"].to_string();
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "business_definition_upserted",
+        "business_definition",
+        &definition_id,
+        json!({
+            "term_key": definition["term_key"],
+            "status": definition["status"],
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -602,7 +649,7 @@ async fn run_quality_checks(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -612,6 +659,17 @@ async fn run_quality_checks(
     persist_compute_quality_checks_tx(&mut tx, company_id, &checks)
         .await
         .map_err(|e| db_err("business_data.quality.run", e))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "business_quality_checks_run",
+        "business_quality",
+        &company_id.to_string(),
+        json!({ "check_count": checks.len() }),
+        &governance,
+    )
+    .await?;
     tx.commit()
         .await
         .map_err(|e| db_err("business_data.quality.run", e))?;
@@ -728,7 +786,7 @@ async fn run_analytics_signals(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -738,6 +796,17 @@ async fn run_analytics_signals(
     persist_compute_analytics_signals_tx(&mut tx, company_id, &signals)
         .await
         .map_err(|e| db_err("business_data.analytics.run", e))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "business_analytics_signals_run",
+        "business_analytics",
+        &company_id.to_string(),
+        json!({ "signal_count": signals.len() }),
+        &governance,
+    )
+    .await?;
     tx.commit()
         .await
         .map_err(|e| db_err("business_data.analytics.run", e))?;
@@ -779,7 +848,7 @@ async fn upsert_analytics_store(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -811,6 +880,21 @@ async fn upsert_analytics_store(
     .await
     .map_err(|e| db_err("business_data.analytics_store", e))?
     .0;
+    let store_id = store["id"].to_string();
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "analytics_store_upserted",
+        "analytics_store_config",
+        &store_id,
+        json!({
+            "engine": store["engine"],
+            "status": store["status"],
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,

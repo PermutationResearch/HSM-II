@@ -39,6 +39,7 @@ use crate::skill_markdown::SkillMdCatalog;
 use crate::{
     autocontext::{AutoContextLoop, AutoContextStore, LoopConfig},
     cass::{embedding::EmbeddingEngine, ContextSnapshot},
+    company_os::host_model_binding::HostModelBinding,
     council::{
         CouncilEvidence, CouncilEvidenceKind, CouncilFactory, Decision, ModeConfig, RalphVerdict,
         StigmergicCouncilContext,
@@ -528,6 +529,10 @@ pub struct EnhancedPersonalAgent {
     pub services: RuntimeServices,
     /// LLM client
     pub llm: OllamaClient,
+    /// Immutable model authority for a Company OS-admitted turn.  Interactive
+    /// personal-agent sessions leave this unset and retain their normal local
+    /// model controls; admitted native workers set it before the first turn.
+    host_model_binding: Option<HostModelBinding>,
     /// Tool registry
     pub tool_registry: ToolRegistry,
     /// Council factory for automatic mode selection
@@ -851,6 +856,7 @@ impl EnhancedPersonalAgent {
             world,
             services,
             llm,
+            host_model_binding: None,
             tool_registry,
             council_factory,
             living_prompt,
@@ -883,6 +889,54 @@ impl EnhancedPersonalAgent {
             skill_md_catalog,
             last_skill_md_reload: Instant::now(),
         })
+    }
+
+    /// Bind this agent to the model selected at Company OS admission.
+    ///
+    /// The binding is deliberately write-once for the lifetime of the agent.
+    /// Applying it also validates that the concrete Ollama/cloud adapter can
+    /// represent the selected provider; a native worker must not receipt one
+    /// provider while silently routing through an unrelated ambient adapter.
+    pub fn bind_host_model(&mut self, binding: HostModelBinding) -> Result<()> {
+        binding
+            .validate_for_event()
+            .map_err(|error| anyhow::anyhow!("host model binding refused: {error}"))?;
+        if let Some(existing) = self.host_model_binding.as_ref() {
+            if existing != &binding {
+                anyhow::bail!(
+                    "host model binding is immutable for this agent turn; a contradictory binding was supplied"
+                );
+            }
+            return Ok(());
+        }
+        self.llm
+            .validate_host_model_binding(&binding)
+            .map_err(|error| {
+                anyhow::anyhow!("native model adapter refused host binding: {error}")
+            })?;
+        self.llm.set_model(binding.effective_model.clone());
+        self.host_model_binding = Some(binding);
+        Ok(())
+    }
+
+    /// Verify that no caller changed the model after admission.  This guard is
+    /// intentionally checked immediately before every native model request,
+    /// rather than trusting the public `OllamaClient::set_model` API.
+    fn ensure_host_model_binding(&self) -> Result<()> {
+        let Some(binding) = self.host_model_binding.as_ref() else {
+            return Ok(());
+        };
+        binding
+            .validate_for_event()
+            .map_err(|error| anyhow::anyhow!("host model binding became invalid: {error}"))?;
+        if self.llm.model() != binding.effective_model {
+            anyhow::bail!(
+                "host-bound model changed before inference (actual={:?}, bound={:?})",
+                self.llm.model(),
+                binding.effective_model
+            );
+        }
+        Ok(())
     }
 
     /// Record a multi-participant relation for stigmergy / graph-like audit (`memory/task_trail.jsonl`).
@@ -1210,6 +1264,7 @@ impl EnhancedPersonalAgent {
             self.business_prompt_addon(),
         );
         let user = format!("--- Inbound message ---\n\n{inbound}\n\n---\nDraft my reply.");
+        self.ensure_host_model_binding()?;
         let llm_result = self.llm.chat(&system, &user, &[]).await;
         if llm_result.timed_out || llm_result.text.is_empty() {
             anyhow::bail!(
@@ -1259,6 +1314,7 @@ impl EnhancedPersonalAgent {
         let mut last_text = String::new();
 
         for round in 0..MAX_ROUNDS {
+            self.ensure_host_model_binding()?;
             let llm_result = self.llm.chat(&system, &user_msg, &[]).await;
             if llm_result.timed_out || llm_result.text.is_empty() {
                 anyhow::bail!("LLM unavailable or returned empty text");
@@ -1450,11 +1506,14 @@ impl EnhancedPersonalAgent {
         }
         match EmbeddedGraphStore::load_skill_bank() {
             Ok(bank) => {
-                self.world.skill_bank = bank;
-                let mut cass = CASS::new(self.world.skill_bank.clone());
+                let mut cass = CASS::new(bank.clone());
                 if let Err(e) = cass.initialize().await {
                     warn!("CASS re-init after skill bank reload failed: {}", e);
                 } else {
+                    // Publish the bank and its initialized selector together;
+                    // selected lazy loads must never observe a new bank with a
+                    // stale CASS snapshot.
+                    self.world.skill_bank = bank;
                     self.services.cass = cass;
                     self.services.cass_initialized = true;
                     info!(
@@ -1470,8 +1529,9 @@ impl EnhancedPersonalAgent {
     /// Rescan `SKILL.md` trees under `<home>/skills` and `HSM_SKILL_EXTERNAL_DIRS`.
     fn refresh_skill_md_catalog_blocking(&mut self) {
         let roots = crate::skill_markdown::collect_skill_roots(&self.base_path);
+        let next = SkillMdCatalog::from_roots(&roots);
         if let Ok(mut w) = self.skill_md_catalog.write() {
-            *w = SkillMdCatalog::from_roots(&roots);
+            *w = next;
         }
         self.last_skill_md_reload = Instant::now();
     }
@@ -1490,8 +1550,11 @@ impl EnhancedPersonalAgent {
             return;
         }
         let roots = crate::skill_markdown::collect_skill_roots(&self.base_path);
+        // Build a complete descriptor snapshot before taking the write lock;
+        // readers see either the old first-root-wins catalog or the new one.
+        let next = SkillMdCatalog::from_roots(&roots);
         if let Ok(mut w) = self.skill_md_catalog.write() {
-            *w = SkillMdCatalog::from_roots(&roots);
+            *w = next;
             let n = w.len();
             if n > 0 {
                 info!(
@@ -1526,6 +1589,18 @@ impl EnhancedPersonalAgent {
 
     /// Process incoming message with full HSM-II pipeline
     pub async fn handle_message(&mut self, msg: Message) -> Result<String> {
+        // Check the immutable admission snapshot before any housekeeping or
+        // model-driven helper can run.  A public `/model` mutation or an
+        // ambient caller changing `llm` must fail closed on this turn.
+        self.ensure_host_model_binding()?;
+        // HTTP/worker adapters may bind a verified principal on the registry
+        // before entering this personal-agent loop. Preserve that non-secret
+        // reference when creating the per-message envelope; never reconstruct
+        // authority from the model-visible actor text.
+        let inherited_principal = self
+            .tool_registry
+            .harness_context()
+            .and_then(|context| context.principal.clone());
         self.maybe_reload_skill_bank_from_disk().await;
         self.maybe_reload_skill_md_catalog();
         self.maybe_run_heartbeat_tick().await;
@@ -1604,6 +1679,15 @@ impl EnhancedPersonalAgent {
                     high
                 ));
             }
+            if self.host_model_binding.is_some() {
+                anyhow::bail!(
+                    "model changes are refused for a Company OS turn bound to {:?}",
+                    self.host_model_binding
+                        .as_ref()
+                        .map(|binding| binding.effective_model.as_str())
+                        .unwrap_or("unknown")
+                );
+            }
             let Some(opt) = resolve_runtime_model_alias(arg) else {
                 return Ok(format!(
                     "Unknown model `{}`.\n\n{}",
@@ -1623,7 +1707,7 @@ impl EnhancedPersonalAgent {
                 opt.model_id, opt.provider, opt.context_window
             ));
         }
-        if model_routing_enabled() {
+        if self.host_model_binding.is_none() && model_routing_enabled() {
             let workflow = detect_workflow_pack(trimmed_msg);
             let risk = detect_risk_band(trimmed_msg);
             let current = self.llm.model().to_string();
@@ -1636,6 +1720,7 @@ impl EnhancedPersonalAgent {
         let start_time = Instant::now();
         let message_id = msg.id.clone();
         let mut harness_env = crate::harness::HarnessRunEnvelope::lead_thread(message_id.clone());
+        harness_env.principal = inherited_principal;
         let no_auto_corr = std::env::var("HSM_HARNESS_NO_AUTO_CORRELATION")
             .map(|v| {
                 let s = v.trim();
@@ -2572,6 +2657,22 @@ impl EnhancedPersonalAgent {
         let mut task_fields_satisfied = false;
 
         for turn in 0..max_turns {
+            // Reserve the last available provider turn for synthesis once the
+            // worker has gathered evidence. Previously the model could spend
+            // every turn on tools and fall through to a raw JSON recovery
+            // record, leaving the operator with no readable answer.
+            let finalization_turn = turn + 1 == max_turns && !tools_executed.is_empty();
+            let provider_query = if finalization_turn {
+                "FINAL RESPONSE TURN. Use the evidence already gathered in this conversation. \
+                 Do not call any research or workspace tools now. Call finalize_response exactly once \
+                 with a concise, human-readable answer to the operator's original request. Include \
+                 the concrete findings, supporting evidence or source references, key risks, and next \
+                 steps when the request asks for research or a memo. Do not return an internal artifact \
+                 wrapper or diagnostic JSON."
+                    .to_string()
+            } else {
+                current_query.clone()
+            };
             let recovered_provider_response = match self
                 .tool_registry
                 .recover_private_provider_turn(turn as u64)
@@ -2606,6 +2707,10 @@ impl EnhancedPersonalAgent {
                         text: response,
                         latency_ms: 0,
                         tokens_generated: 0,
+                        prompt_tokens: None,
+                        completion_tokens: None,
+                        total_tokens: None,
+                        cost_usd: None,
                         cached: true,
                         timed_out: false,
                         provider_finished: true,
@@ -2633,7 +2738,7 @@ impl EnhancedPersonalAgent {
                 let turn0_attempts = provider_turn_max_attempts(private_scope_active, turn);
                 let mut llm_result = self
                     .llm
-                    .chat(&system_prompt, &current_query, &conversation)
+                    .chat(&system_prompt, &provider_query, &conversation)
                     .await;
                 let mut attempt = 1u32;
                 while (llm_result.timed_out
@@ -2655,7 +2760,7 @@ impl EnhancedPersonalAgent {
                     attempt += 1;
                     llm_result = self
                         .llm
-                        .chat(&system_prompt, &current_query, &conversation)
+                        .chat(&system_prompt, &provider_query, &conversation)
                         .await;
                 }
                 (llm_result, attempt, false)
@@ -2715,6 +2820,24 @@ impl EnhancedPersonalAgent {
 
             // Try to parse a tool call from the response
             let json_candidate = Self::extract_tool_call_json(&response_text);
+            if finalization_turn {
+                let is_finalize_call = json_candidate
+                    .as_ref()
+                    .and_then(|json| json.get("tool"))
+                    .and_then(|tool| tool.as_str())
+                    .map(|tool| tool == "finalize_response")
+                    .unwrap_or(false);
+                if !is_finalize_call {
+                    // A provider that ignores the final-turn tool contract may
+                    // still return useful prose. Keep that prose; otherwise
+                    // fall through to the bounded, human-readable recovery
+                    // summary below rather than exposing a JSON tool payload.
+                    if json_candidate.is_none() && response_text.len() >= 40 {
+                        final_content = response_text;
+                    }
+                    break;
+                }
+            }
             if let Some(json) = json_candidate {
                 if let (Some(tool_name_raw), Some(params)) = (
                     json.get("tool").and_then(|v| v.as_str()),
@@ -3146,26 +3269,29 @@ impl EnhancedPersonalAgent {
         }
 
         if final_content.is_empty() && is_company_os_worker && !tools_executed.is_empty() {
-            let evidence = tools_executed
+            // This is a bounded recovery path, not a successful synthesis.  The
+            // previous implementation emitted an internal JSON diagnosis here,
+            // which leaked implementation details into the operator chat. Keep
+            // the durable tool trace as the source of truth, but return a small
+            // Markdown status that a person can understand and act on.
+            let evidence_lines = tools_executed
                 .iter()
                 .enumerate()
-                .map(|(idx, tool)| {
-                    json!({
-                        "source": "worker_tool_trace",
-                        "tool": tool,
-                        "summary": format!("Tool call {} completed during the worker evidence pass.", idx + 1),
-                    })
-                })
-                .collect::<Vec<_>>();
-            let artifact = json!({
-                "kind": "repo_diagnosis",
-                "finding": "The Company OS worker gathered tool evidence but exhausted its turn budget before producing a model-authored final artifact.",
-                "file_references": ["persisted agent_run tool trace", "Company OS evidence artifact"],
-                "evidence": evidence,
-                "fix_status": "max-turn recovery synthesized a typed artifact from completed tool evidence",
-                "terminal_outcome": "success",
-            });
-            final_content = artifact.to_string();
+                .map(|(idx, tool)| format!("- {}. `{}` completed", idx + 1, tool))
+                .collect::<Vec<_>>()
+                .join("\n");
+            final_content = format!(
+                "## Work result\n\n\
+                 ### Status\n\
+                 Evidence collection completed, but the worker did not have enough execution budget to write the final answer.\n\n\
+                 ### Evidence captured\n\
+                 {evidence_lines}\n\n\
+                 ### Trust note\n\
+                 No unsupported claims are being presented. The evidence and receipts remain attached to the governed task.\n\n\
+                 ### Next step\n\
+                 Rerun the task or ask Company OS to synthesize the recorded evidence with a larger execution budget.\n\n\
+                 **Terminal outcome:** partial — evidence captured; final synthesis pending."
+            );
         }
 
         if final_content.is_empty() {
@@ -3635,6 +3761,7 @@ impl EnhancedPersonalAgent {
         );
 
         // Use LLM to generate a natural response based on council decision
+        self.ensure_host_model_binding()?;
         let llm_result = self.llm.generate(&council_prompt).await;
         let content = if llm_result.timed_out || llm_result.text.is_empty() {
             // Fallback to structured council output
@@ -3768,11 +3895,27 @@ impl EnhancedPersonalAgent {
 
         let skill_context = if !skill_matches.is_empty() {
             let best = &skill_matches[0];
-            context.skills_accessed.push(best.skill.id.clone());
-            format!(
-                "\n\n## Matched Skill: {} (score: {:.2})\n{}",
-                best.skill.title, best.semantic_score, best.skill.principle
-            )
+            let catalog = self.world.skill_bank.lazy_catalog();
+            match self
+                .world
+                .skill_bank
+                .load_selected_skill(&catalog, &best.skill.id)
+            {
+                Ok(loaded) => {
+                    context.skills_accessed.push(loaded.descriptor.name.clone());
+                    format!(
+                        "\n\n## Matched Skill: {} (score: {:.2})\n{}",
+                        loaded.descriptor.description, best.semantic_score, loaded.prompt
+                    )
+                }
+                Err(error) => {
+                    warn!(
+                        skill_id = %best.skill.id,
+                        "selected SkillBank principle could not be loaded lazily: {error}"
+                    );
+                    String::new()
+                }
+            }
         } else {
             String::new()
         };
@@ -4547,6 +4690,10 @@ pub struct ChannelMessageHandler {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::items_after_test_module,
+    reason = "telemetry contract tests stay beside their helpers while the channel-handler implementation follows"
+)]
 mod telemetry_contract_tests {
     use super::{
         build_visible_tool_lines, provider_turn_max_attempts, stable_tool_call_identity,

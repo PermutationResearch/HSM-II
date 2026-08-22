@@ -1,3 +1,4 @@
+use super::host_model_binding::HostModelBinding;
 use super::http_ops::*;
 use super::http_worker::company_os_clarification_policy_markdown;
 use super::*;
@@ -96,6 +97,79 @@ pub(super) fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id",
             get(get_company).patch(patch_company).delete(delete_company),
         )
+}
+
+/// Append one authenticated company-surface receipt in the caller-owned
+/// transaction. The handlers below already take the canonical authority lock
+/// and revalidate the admission on this same transaction; keeping the writer
+/// local makes the DML/receipt commit boundary explicit to the receipt ratchet.
+async fn record_http_companies_receipt_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    action: &str,
+    subject_type: &str,
+    subject_id: &str,
+    payload: Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO governance_events
+             (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, $3, $4, $5, $6, 'info', 'system')"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(action)
+    .bind(subject_type)
+    .bind(subject_id)
+    .bind(SqlxJson(payload))
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
+}
+
+/// Record the company-deletion receipt in both ledgers before the tenant
+/// cascade. `governance_events` is useful while the company exists but is
+/// intentionally cascade-owned; the non-tenant deletion ledger keeps the same
+/// receipt id and survives physical erasure.
+async fn record_company_deletion_receipt_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    slug: &str,
+) -> Result<Uuid, sqlx::Error> {
+    let receipt_id = Uuid::new_v4();
+    let payload = json!({
+        "schema": "company_os.company_deleted.v1",
+        "company_id": company_id,
+        "slug": slug,
+        "durability": "non_tenant_deletion_ledger",
+    });
+    sqlx::query(
+        r#"INSERT INTO company_deletion_receipts
+               (id, company_id, actor, action, subject_id, payload)
+           VALUES ($1, $2, $3, 'company_deleted', $2, $4)"#,
+    )
+    .bind(receipt_id)
+    .bind(company_id)
+    .bind(actor)
+    .bind(SqlxJson(payload.clone()))
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO governance_events
+               (id, company_id, actor, action, subject_type, subject_id,
+                payload, severity, origin)
+           VALUES ($1, $2, $3, 'company_deleted', 'company', $4, $5, 'info', 'system')"#,
+    )
+    .bind(receipt_id)
+    .bind(company_id)
+    .bind(actor)
+    .bind(company_id.to_string())
+    .bind(SqlxJson(payload))
+    .execute(&mut **tx)
+    .await?;
+    Ok(receipt_id)
 }
 
 pub(crate) async fn company_health(State(st): State<ConsoleState>) -> Json<Value> {
@@ -234,13 +308,16 @@ async fn patch_company(
         super::work_package_governance::SCOPE_ANY,
     )
     .await?;
-    revalidate_mutation_admission_tx(
+    let (actor, _) = revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::work_package_governance::SCOPE_ANY,
     )
     .await?;
+    let display_name_changed = body.display_name.is_some();
+    let hsmii_home_changed = body.hsmii_home.is_some();
+    let context_markdown_changed = body.context_markdown.is_some();
     let current = sqlx::query_as::<_, CompanyRow>(
         r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
                   context_markdown, webhook_url, created_at::text
@@ -272,11 +349,14 @@ async fn patch_company(
         }
         c.display_name = d.to_string();
     }
-    if let Some(h) = body.hsmii_home {
-        c.hsmii_home = h.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Some(h) = &body.hsmii_home {
+        c.hsmii_home = h
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
     }
-    if let Some(cm) = body.context_markdown {
-        if let Some(ref text) = cm {
+    if let Some(cm) = &body.context_markdown {
+        if let Some(text) = cm.as_ref() {
             if text.len() > MAX_COMPANY_CONTEXT_MARKDOWN_BYTES {
                 return Err((
                     StatusCode::BAD_REQUEST,
@@ -289,7 +369,10 @@ async fn patch_company(
                 ));
             }
         }
-        c.context_markdown = cm.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        c.context_markdown = cm
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
     }
 
     let updated = sqlx::query_as::<_, CompanyRow>(
@@ -314,6 +397,23 @@ async fn patch_company(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    record_http_companies_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "company_updated",
+        "company",
+        &company_id.to_string(),
+        json!({
+            "schema": "company_os.company_updated.v1",
+            "company_id": company_id,
+            "display_name": display_name_changed,
+            "hsmii_home": hsmii_home_changed,
+            "context_markdown": context_markdown_changed,
+        }),
+    )
+    .await
+    .map_err(db_err_json)?;
     tx.commit().await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -361,7 +461,7 @@ async fn delete_company(
         super::work_package_governance::SCOPE_ANY,
     )
     .await?;
-    revalidate_mutation_admission_tx(
+    let (actor, _) = revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -393,6 +493,9 @@ async fn delete_company(
             })),
         ));
     }
+    let receipt_id = record_company_deletion_receipt_tx(&mut tx, company_id, &actor, &slug)
+        .await
+        .map_err(db_err_json)?;
     let res = sqlx::query("DELETE FROM companies WHERE id = $1")
         .bind(company_id)
         .execute(&mut *tx)
@@ -421,6 +524,7 @@ async fn delete_company(
             "ok": true,
             "deleted_id": company_id,
             "deleted_slug": slug,
+            "receipt_id": receipt_id,
         })),
     ))
 }
@@ -455,7 +559,7 @@ async fn import_paperclip_home(
         super::work_package_governance::SCOPE_CONNECTORS,
     )
     .await?;
-    revalidate_mutation_admission_tx(
+    let (actor, _) = revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -465,6 +569,21 @@ async fn import_paperclip_home(
     let imported = paperclip_import::apply_paperclip_import_tx(&mut tx, company_id, &plan)
         .await
         .map_err(import_err)?;
+    record_http_companies_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "paperclip_home_imported",
+        "company",
+        &company_id.to_string(),
+        json!({
+            "schema": "company_os.paperclip_home_imported.v1",
+            "company_id": company_id,
+            "result": imported.clone(),
+        }),
+    )
+    .await
+    .map_err(db_err_json)?;
     tx.commit().await.map_err(db_err_json)?;
     Ok(Json(imported))
 }
@@ -499,15 +618,6 @@ async fn sync_paperclip_dris_post(
         ));
     };
 
-    let report = paperclip_sync::sync_paperclip_dris(pool, company_id, entries)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
-
     let mut tx = pool.begin().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -528,6 +638,14 @@ async fn sync_paperclip_dris_post(
         super::work_package_governance::SCOPE_CONNECTORS,
     )
     .await?;
+    let report = paperclip_sync::sync_paperclip_dris_in_tx(&mut tx, company_id, entries)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
     let _ = sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, 'sync', 'paperclip_dris_synced', 'company', $2, $3, 'info')"#,
@@ -661,7 +779,7 @@ async fn create_dri_assignment(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    revalidate_mutation_admission_tx(
+    let (actor, _) = revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -702,6 +820,22 @@ async fn create_dri_assignment(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+
+    record_http_companies_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "dri_assignment_created",
+        "dri_assignment",
+        &row.id.to_string(),
+        json!({
+            "schema": "company_os.dri_assignment_created.v1",
+            "dri_key": row.dri_key.as_str(),
+            "agent_ref": row.agent_ref.as_str(),
+        }),
+    )
+    .await
+    .map_err(db_err_json)?;
 
     tx.commit().await.map_err(|error| {
         (
@@ -753,7 +887,7 @@ async fn patch_dri_assignment(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    revalidate_mutation_admission_tx(
+    let (actor, _) = revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -849,6 +983,21 @@ async fn patch_dri_assignment(
         )
     })?;
 
+    record_http_companies_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "dri_assignment_updated",
+        "dri_assignment",
+        &row.id.to_string(),
+        json!({
+            "schema": "company_os.dri_assignment_updated.v1",
+            "dri_key": row.dri_key.as_str(),
+        }),
+    )
+    .await
+    .map_err(db_err_json)?;
+
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -880,7 +1029,7 @@ async fn delete_dri_assignment(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    revalidate_mutation_admission_tx(
+    let (actor, _) = revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -904,6 +1053,20 @@ async fn delete_dri_assignment(
             Json(json!({ "error": "dri_assignment not found" })),
         ));
     }
+    record_http_companies_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "dri_assignment_deleted",
+        "dri_assignment",
+        &row_id.to_string(),
+        json!({
+            "schema": "company_os.dri_assignment_deleted.v1",
+            "dri_assignment_id": row_id,
+        }),
+    )
+    .await
+    .map_err(db_err_json)?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1660,6 +1823,28 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/issue-labels/seed-defaults", "summary": "Idempotent starter label set for the company" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/agent-runs", "summary": "List / create agent execution runs (optional external_run_id idempotency)" },
         { "scope": "company", "methods": ["GET", "PATCH"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}", "summary": "Get run + feedback timeline; patch status/summary/meta" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/host-model-binding", "summary": "Authenticated first-wins handoff of the host-selected immutable model binding" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/control", "summary": "Authenticated typed runtime control; bounded context/MCP inspection plus explicit refusals for unavailable live effects" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/execution-events", "summary": "Legacy run execution-event projection" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/execution-events/v2", "summary": "Append a validated provider-neutral runtime_event.v2 envelope" },
+        { "scope": "global", "methods": ["GET"], "path": "/api/company/operator-utilities", "summary": "Server-authored doctor/status/usage/cost/mcp/context/stats utility map" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/story", "summary": "Bounded server-authoritative run story: frames, events, spend, approvals, waits, snapshots, rewind, forks, artifacts, blockers, and legal actions" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/session", "summary": "Canonical read-only session identity, resume/checkpoint state, model binding, fork lineage, and receipt references" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/operator/{utility}", "summary": "Read-only operator utilities: doctor, status, usage, cost, mcp, context (with run_id), and stats" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/mcp/connectors", "summary": "Redacted MCP connector lifecycle, capabilities, OAuth, resources, prompts, and elicitation status" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/mcp/connectors/{connector_id}", "summary": "Redacted MCP connector status and capabilities" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/mcp/connectors/{connector_id}/resources", "summary": "Governed MCP resource projection" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/mcp/connectors/{connector_id}/prompts", "summary": "Governed MCP prompt projection" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/mcp/connectors/{connector_id}/lifecycle", "summary": "Governed MCP enable/disable/OAuth begin; reconnect refuses without a live transport executor" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/mcp/connectors/{connector_id}/elicitation", "summary": "Authenticated MCP elicitation response seam with typed refusal when no live session is attached" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/blob-artifacts", "summary": "Tenant-authorized indexed artifact list (retention-aware)" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/blob-artifacts/{artifact_id}/content", "summary": "Tenant-authorized, digest-verified artifact bytes" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/workflow-frames/timeline", "summary": "Frame-native timeline with exact checkpoint and fork lineage evidence" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/workflow-frames/diff", "summary": "Structured frame/output and broker workspace-digest diff" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/workflow-frames/{frame_id}/checkpoint", "summary": "Bind a terminal frame to exact governed rewind/snapshot evidence" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/workflow-frames/{frame_id}/successor", "summary": "Bind an admitted successor frame to an exact terminal source checkpoint" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/workflow-frames/{frame_id}/successor/prepare", "summary": "Prepare recoverable successor branches from an exact terminal frame" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/workflow-frames/{frame_id}/operations/preview", "summary": "Fail-closed rewind/fork/replay preview with typed action classifications and state effects" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/feedback", "summary": "Append human feedback on a run (optional step_index)" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/feedback/{event_id}/promote-task", "summary": "Create a task from feedback; sets spawned_task_id on the event" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/rewind-points", "summary": "List proof-bearing rewind points or checkpoint a broker-owned phase boundary" },
@@ -1884,6 +2069,19 @@ async fn create_company(
     .await;
     match row {
         Ok(c) => {
+            // The company row now exists in this transaction, so bind the
+            // signed tenant context before authority bootstrap fires any
+            // replay/event triggers.
+            sqlx::query("SELECT company_set_tenant_context($1)")
+                .bind(c.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": format!("company tenant context failed: {e}") })),
+                    )
+                })?;
             let governance = super::work_package_api::bootstrap_owner_principal_in_tx(
                 &mut tx, c.id, true,
             )
@@ -2250,7 +2448,7 @@ async fn create_project(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    revalidate_mutation_admission_tx(
+    let (actor, _) = revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -2273,6 +2471,22 @@ async fn create_project(
     .fetch_one(&mut *tx)
     .await
     .map_err(project_write_err)?;
+    record_http_companies_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "project_created",
+        "project",
+        &row.id.to_string(),
+        json!({
+            "schema": "company_os.project_created.v1",
+            "project_id": row.id,
+            "title": row.title.as_str(),
+            "kind": row.kind.as_str(),
+        }),
+    )
+    .await
+    .map_err(db_err_json)?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2325,7 +2539,7 @@ async fn patch_project(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    revalidate_mutation_admission_tx(
+    let (actor, _) = revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -2375,14 +2589,14 @@ async fn patch_project(
                 return Err((
                     StatusCode::BAD_REQUEST,
                     Json(json!({ "error": "parent_project_id must be a uuid or null" })),
-                ))
+                ));
             }
         },
         Some(_) => {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({ "error": "parent_project_id must be a uuid or null" })),
-            ))
+            ));
         }
     };
     let row = sqlx::query_as::<_, ProjectRow>(&format!(
@@ -2414,6 +2628,22 @@ async fn patch_project(
     .fetch_one(&mut *tx)
     .await
     .map_err(project_write_err)?;
+    record_http_companies_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "project_updated",
+        "project",
+        &row.id.to_string(),
+        json!({
+            "schema": "company_os.project_updated.v1",
+            "project_id": row.id,
+            "title": row.title.as_str(),
+            "kind": row.kind.as_str(),
+        }),
+    )
+    .await
+    .map_err(db_err_json)?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2525,7 +2755,7 @@ async fn create_issue_label(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    revalidate_mutation_admission_tx(
+    let (actor, _) = revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -2558,6 +2788,20 @@ async fn create_issue_label(
             )
         }
     })?;
+    record_http_companies_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "issue_label_created",
+        "issue_label",
+        &row.id.to_string(),
+        json!({
+            "schema": "company_os.issue_label_created.v1",
+            "slug": row.slug.as_str(),
+        }),
+    )
+    .await
+    .map_err(db_err_json)?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2602,7 +2846,7 @@ async fn seed_default_issue_labels(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    revalidate_mutation_admission_tx(
+    let (actor, _) = revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -2635,6 +2879,20 @@ async fn seed_default_issue_labels(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    record_http_companies_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "issue_labels_seeded",
+        "company",
+        &company_id.to_string(),
+        json!({
+            "schema": "company_os.issue_labels_seeded.v1",
+            "count": rows.len(),
+        }),
+    )
+    .await
+    .map_err(db_err_json)?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -3580,6 +3838,7 @@ async fn post_agent_chat(
     Path(company_id): Path<Uuid>,
     State(st): State<ConsoleState>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<AgentChatBody>,
 ) -> impl IntoResponse {
     let message = body.message.trim().to_string();
@@ -3615,10 +3874,22 @@ async fn post_agent_chat(
                 .into_response();
         }
     };
-    let (actor, governance) = match super::tool_catalog::require_governed_principal_tx(
+    if let Err((status, body)) = admission.require_company(company_id) {
+        return (status, body).into_response();
+    }
+    if let Err((status, body)) = super::http_api::lock_mutation_authority_tx(
         &mut auth_tx,
-        company_id,
+        admission.company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await
+    {
+        return (status, body).into_response();
+    }
+    let (actor, governance) = match super::http_api::revalidate_mutation_admission_tx(
+        &mut auth_tx,
         &headers,
+        &admission,
         super::work_package_governance::SCOPE_TOOLS,
     )
     .await
@@ -3626,6 +3897,42 @@ async fn post_agent_chat(
         Ok(authority) => authority,
         Err((status, body)) => return (status, body).into_response(),
     };
+    let delegation_enforced = match super::work_package_governance::delegation_enforced_tx(
+        &mut auth_tx,
+        company_id,
+    )
+    .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("agent-chat policy lookup failed: {error}")})),
+            )
+                .into_response();
+        }
+    };
+    let principal_required =
+        match super::work_package_governance::principal_token_required_tx(&mut auth_tx, company_id)
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(
+                    json!({"error": format!("agent-chat principal policy lookup failed: {error}")}),
+                ),
+            )
+                .into_response();
+            }
+        };
+    let turn_context = verified_turn_context_from_governance(
+        &actor,
+        &governance,
+        admission.platform_authority,
+        delegation_enforced || principal_required,
+    );
     if let Err((status, body)) = super::tool_catalog::record_governed_receipt_tx(
         &mut auth_tx,
         company_id,
@@ -3749,6 +4056,55 @@ async fn post_agent_chat(
     .await;
 
     let run_id = Uuid::new_v4();
+    // This legacy Company Console route has no Codex/Claude/Zeron host
+    // authority attached to its request.  Treat it as unattended Company OS
+    // work and bind it explicitly to the parity-gated company model; never
+    // let the ambient process default become an implicit authority.
+    let active_company_model: Option<String> =
+        match sqlx::query_scalar("SELECT model_id FROM company_active_model WHERE company_id=$1")
+            .bind(company_id)
+            .fetch_optional(pool)
+            .await
+        {
+            Ok(model) => model,
+            Err(error) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": "host_model_authority_lookup_failed",
+                        "message": error.to_string(),
+                        "thread_id": thread_id,
+                    })),
+                )
+                    .into_response();
+            }
+        };
+    let Some(active_company_model) = active_company_model else {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "host_model_authority_missing",
+                "message": "Company Console work requires an adopted Company model when no attended host binding is present",
+                "thread_id": thread_id,
+            })),
+        )
+            .into_response();
+    };
+    let host_model_binding = match HostModelBinding::company_adopted_fallback(&active_company_model)
+    {
+        Ok(binding) => binding,
+        Err(error) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "host_model_authority_invalid",
+                    "message": error,
+                    "thread_id": thread_id,
+                })),
+            )
+                .into_response();
+        }
+    };
     let bearer_sha = hash_bearer_for_audit(&headers);
     let _llm_permit = match st.llm_gateway_run_sem.clone().acquire_owned().await {
         Ok(p) => p,
@@ -3763,7 +4119,7 @@ async fn post_agent_chat(
                 .into_response();
         }
     };
-    let (_gw_guard, _) = match self::model_gateway::enter_company_llm_scope(
+    let gateway = match self::model_gateway::enter_company_llm_scope(
         pool,
         st.company_db_executor.as_ref(),
         company_id,
@@ -3771,6 +4127,8 @@ async fn post_agent_chat(
         None,
         run_id,
         bearer_sha,
+        None,
+        None,
         None,
         None,
     )
@@ -3830,27 +4188,29 @@ async fn post_agent_chat(
     .await;
 
     let pool_clone = pool.clone();
-
-    // Lazy-initialize the shared agent once per server process to avoid cold-init
-    // overhead on every request. Access is serialized by the mutex so concurrent
-    // chat messages are queued rather than each paying the full init cost.
-    // Each request resets chat_history to the real prior thread turns so the LLM
-    // sees them as first-class conversation context, not a text blob in the prompt.
-    let mut agent_guard = st.company_chat_agent.lock().await;
-    if agent_guard.is_none() {
-        match EnhancedPersonalAgent::initialize(&st.home).await {
-            Ok(a) => *agent_guard = Some(a),
-            Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": format!("agent init failed: {e}"), "thread_id": thread_id })),
-                )
-                    .into_response();
-            }
+    let _init_permit = st.worker_init_sem.acquire().await.ok();
+    let mut agent = match EnhancedPersonalAgent::initialize(&st.home).await {
+        Ok(agent) => agent,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("agent init failed: {e}"), "thread_id": thread_id })),
+            )
+                .into_response();
         }
-    }
-    let agent = agent_guard.as_mut().unwrap();
-    trace_router::apply_frontier_model_to_agent(agent, &trace_route);
+    };
+    drop(_init_permit);
+    let mut harness_context = crate::harness::HarnessRunEnvelope::lead_thread(format!(
+        "company-chat-{company_id}-{thread_id}"
+    ));
+    harness_context.principal = Some(turn_context.principal.clone());
+    agent
+        .tool_registry
+        .set_harness_context(Some(harness_context));
+    agent
+        .tool_registry
+        .set_principal_scope_enforcement(turn_context.enforce_scopes);
+    trace_router::apply_frontier_model_to_agent(&mut agent, &trace_route);
     // Pre-seed real LLM conversation turns from the thread (skip system bookkeeping entries).
     agent.chat_history = agent_history.clone();
     if let Err(error) = super::prompt_receipts::start_agent_chat_run(
@@ -3861,6 +4221,7 @@ async fn post_agent_chat(
         &actor,
         &prompt,
         &agent_history,
+        &host_model_binding,
     )
     .await
     {
@@ -3868,6 +4229,35 @@ async fn post_agent_chat(
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({
                 "error": format!("agent chat start receipt failed: {error}"),
+                "thread_id": thread_id,
+            })),
+        )
+            .into_response();
+    }
+    if let Err(error) = super::agent_transport_adapter::install_governed_spill_store(
+        &mut agent.tool_registry,
+        (*pool).clone(),
+        company_id,
+        run_id,
+        None,
+        None,
+        actor.clone(),
+        turn_context.governance.clone(),
+        format!("company-chat-{company_id}-{run_id}"),
+    ) {
+        tracing::error!(
+            target: "hsm_company_chat",
+            %company_id,
+            %run_id,
+            %error,
+            "governed tool-result spill configuration failed"
+        );
+        let _ =
+            super::prompt_receipts::settle_agent_chat_run(pool, company_id, run_id, "error").await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "governed tool-result spill configuration failed",
                 "thread_id": thread_id,
             })),
         )
@@ -3888,18 +4278,27 @@ async fn post_agent_chat(
             thread_workspace_root: None,
         };
         let agent_timeout_secs = operator_worker_timeout_secs();
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(agent_timeout_secs),
-            agent.handle_message(msg),
+        self::model_gateway::with_company_llm_scope(
+            gateway,
+            super::model_gateway::with_host_model_binding(
+                host_model_binding.clone(),
+                super::native_runtime_adapter::run_native_worker_turn(
+                    agent,
+                    super::native_runtime_adapter::NativeRuntimeTurnContext::new(
+                        hsm_agent_runtime::RuntimeSurface::Console,
+                        run_id.to_string(),
+                        format!("company-chat-{company_id}-{run_id}"),
+                        company_id.to_string(),
+                        thread_id.to_string(),
+                        std::time::Duration::from_secs(agent_timeout_secs),
+                    ),
+                    msg,
+                ),
+            ),
         )
         .await
-        {
-            Ok(Ok(reply)) => Ok(reply),
-            Ok(Err(e)) => Err(format!("agent error: {e}")),
-            Err(_) => Err(format!("agent timed out after {agent_timeout_secs}s")),
-        }
+        .map_err(|error| error.to_string())
     };
-    drop(agent_guard);
 
     match result {
         Ok(reply) => {
@@ -3935,6 +4334,7 @@ async fn post_agent_chat(
                 "actor": actor,
                 "company_id": company_id,
                 "thread_id": thread_id,
+                "host_model_binding": host_model_binding,
                 "typed_controller": {
                     "plan": "Split -> Filter -> Reduce",
                     "summary": controller_stats.summary(),

@@ -1,16 +1,12 @@
 use super::*;
 
 pub(super) async fn post_operation_status_query(
-    state: &ConsoleState,
+    tx: &mut Transaction<'_, Postgres>,
     headers: &HeaderMap,
     envelope: &QueryEnvelope,
     operation_id: Uuid,
 ) -> Result<Json<QueryResultEnvelope>, ApiError> {
-    let Some(pool) = state.company_db.as_ref() else {
-        return Err(no_db());
-    };
-    let mut tx = begin_control_tx(pool, envelope.company_id).await?;
-    precheck_company_agent_principal_tx(&mut tx, envelope.company_id, headers).await?;
+    precheck_company_agent_principal_tx(tx, envelope.company_id, headers).await?;
     let task_id: Uuid = sqlx::query_scalar(
         r#"SELECT task_id
            FROM company_bead_outbox_operations
@@ -18,16 +14,15 @@ pub(super) async fn post_operation_status_query(
     )
     .bind(envelope.company_id)
     .bind(operation_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(internal)?
     .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "operation not found"))?;
-    let work = lock_work_tx(&mut tx, envelope.company_id, task_id)
+    let work = lock_work_tx(tx, envelope.company_id, task_id)
         .await
         .map_err(internal)?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "operation work not found"))?;
-    let principal =
-        require_company_agent_principal_tx(&mut tx, envelope.company_id, headers).await?;
+    let principal = require_company_agent_principal_tx(tx, envelope.company_id, headers).await?;
     let operation: StoredOperationStatus = sqlx::query_as(
         r#"SELECT id,task_id,run_id,bead_id,operation,status,receipt_id,updated_at
            FROM company_bead_outbox_operations
@@ -37,13 +32,13 @@ pub(super) async fn post_operation_status_query(
     .bind(envelope.company_id)
     .bind(operation_id)
     .bind(task_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(internal)?
     .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "operation not found"))?;
     let evaluated_at = Utc::now();
     let projection = project_locked_work_tx(
-        &mut tx,
+        tx,
         envelope.company_id,
         task_id,
         &work,
@@ -63,7 +58,7 @@ pub(super) async fn post_operation_status_query(
     )
     .bind(envelope.company_id)
     .bind(operation.id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(internal)?;
     let control_operation = match operation.operation.as_str() {
@@ -97,7 +92,7 @@ pub(super) async fn post_operation_status_query(
         omissions: Vec::new(),
         window: None,
         allowed_action_offers: offers::reconciliation_offers_tx(
-            &mut tx,
+            tx,
             envelope,
             &work,
             &operation,
@@ -124,6 +119,5 @@ pub(super) async fn post_operation_status_query(
             "server produced invalid operation status: {error:?}"
         ))
     })?;
-    tx.commit().await.map_err(internal)?;
     Ok(Json(result))
 }

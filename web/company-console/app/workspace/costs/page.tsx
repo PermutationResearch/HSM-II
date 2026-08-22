@@ -21,13 +21,13 @@ export default function WorkspaceCostsPage() {
   }
 
   const budgetCents = agents
-    .filter((a) => a.status !== "terminated" && typeof a.budget_monthly_cents === "number")
+    .filter((a) => a.status !== "terminated" && a.budget_monthly_cents != null)
     .reduce((s, a) => s + Math.max(0, a.budget_monthly_cents ?? 0), 0);
   const budgetUsd = budgetCents / 100;
   const total = spend?.total_usd ?? 0;
-  const last7d = typeof spend?.last_7d_usd === "number" ? spend.last_7d_usd : null;
-  const projected = typeof spend?.projected_monthly_usd === "number" ? spend.projected_monthly_usd : null;
-  const costPerTask = typeof spend?.cost_per_task_usd === "number" ? spend.cost_per_task_usd : null;
+  const last7d = spend?.last_7d_usd ?? null;
+  const projected = spend?.projected_monthly_usd ?? null;
+  const costPerTask = spend?.cost_per_task_usd ?? null;
   const utilPct = budgetUsd > 0 ? Math.min(100, Math.round((total / budgetUsd) * 100)) : null;
 
   return (

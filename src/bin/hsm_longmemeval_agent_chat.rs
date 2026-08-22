@@ -587,6 +587,7 @@ async fn run_eval_hsm(entry: &LongMemEvalEntry) -> anyhow::Result<String> {
                 other => messages.push(Message {
                     role: other.to_string(),
                     content: turn.content.clone(),
+                    external_source: None,
                 }),
             }
         }

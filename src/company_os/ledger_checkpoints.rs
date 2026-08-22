@@ -41,8 +41,9 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::dialogue_store::DialogueStore;
-use super::event_signatures::{verify_signed_event, SignatureError, SignedEnvelope,
-    DOMAIN_LEDGER_CHECKPOINT};
+use super::event_signatures::{
+    verify_signed_event, SignatureError, SignedEnvelope, DOMAIN_LEDGER_CHECKPOINT,
+};
 
 #[derive(Debug)]
 pub enum CheckpointError {
@@ -255,14 +256,22 @@ pub async fn verify_stream(
     let mut expected_prev: Option<(Uuid, String)> = None;
     let mut head = None;
 
-    for (id, chain_head, event_count, prev_chain_head, prev_checkpoint_id, key_id, signature, created_at) in
-        &rows
+    for (
+        id,
+        chain_head,
+        event_count,
+        prev_chain_head,
+        prev_checkpoint_id,
+        key_id,
+        signature,
+        created_at,
+    ) in &rows
     {
         match (&expected_prev, prev_chain_head, prev_checkpoint_id) {
             (None, Some(_), _) => {
                 return Err(CheckpointError::ChainBroken(format!(
                     "checkpoint {id} claims a predecessor but is first in the stream"
-                )))
+                )));
             }
             (Some((expected_id, expected_head)), Some(claimed_head), Some(claimed_id)) => {
                 if claimed_head != expected_head || claimed_id != expected_id {
@@ -274,7 +283,7 @@ pub async fn verify_stream(
             (Some(_), _, _) => {
                 return Err(CheckpointError::ChainBroken(format!(
                     "checkpoint {id} is missing its predecessor link"
-                )))
+                )));
             }
             (None, None, _) => {}
         }

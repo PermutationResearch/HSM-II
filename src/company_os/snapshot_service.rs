@@ -211,7 +211,7 @@ async fn create_snapshot(
         super::work_package_governance::SCOPE_WORKSPACE_FILES,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -219,6 +219,30 @@ async fn create_snapshot(
     )
     .await?;
     let snapshot = snapshot_create_inner_tx(&mut tx, company_id, body).await?;
+    let hash = snapshot
+        .get("hash")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "snapshot_created",
+        "company_snapshot",
+        hash,
+        json!({
+            "hash": hash,
+            "version": snapshot.get("version"),
+            "workflow": snapshot
+                .get("snapshot")
+                .and_then(|row| row.get("workflow")),
+            "source_system": snapshot
+                .get("snapshot")
+                .and_then(|row| row.get("source_system")),
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(internal)?;
     Ok(Json(snapshot))
 }

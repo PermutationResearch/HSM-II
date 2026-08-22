@@ -35,6 +35,18 @@ use crate::console::ConsoleState;
 
 use super::http_helpers::{db_err, no_db, verify_company};
 
+mod supplemental;
+
+type SearchRow = (
+    Uuid,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    f32,
+    Option<String>,
+);
+
 /// Shortest query we will run. One character matches so much of a real ledger
 /// that the result is noise, and `plainto_tsquery` on a single letter is a
 /// full-index scan for no benefit.
@@ -90,16 +102,26 @@ pub enum SearchKind {
     Goal,
     Memory,
     AgentRun,
+    WorkspaceFile,
+    Document,
+    Activity,
+    Comment,
+    Connector,
 }
 
 impl SearchKind {
-    pub const ALL: [SearchKind; 6] = [
+    pub const ALL: [SearchKind; 11] = [
         SearchKind::Task,
         SearchKind::Agent,
         SearchKind::Project,
         SearchKind::Goal,
         SearchKind::Memory,
         SearchKind::AgentRun,
+        SearchKind::WorkspaceFile,
+        SearchKind::Document,
+        SearchKind::Activity,
+        SearchKind::Comment,
+        SearchKind::Connector,
     ];
 
     pub fn slug(self) -> &'static str {
@@ -110,6 +132,11 @@ impl SearchKind {
             SearchKind::Goal => "goal",
             SearchKind::Memory => "memory",
             SearchKind::AgentRun => "agent_run",
+            SearchKind::WorkspaceFile => "workspace_file",
+            SearchKind::Document => "document",
+            SearchKind::Activity => "activity",
+            SearchKind::Comment => "comment",
+            SearchKind::Connector => "connector",
         }
     }
 
@@ -142,16 +169,42 @@ impl SearchKind {
             SearchKind::AgentRun => {
                 "to_tsvector('english', coalesce(summary, '') || ' ' || coalesce(external_run_id, ''))"
             }
+            _ => unreachable!("supplemental sources use company-bounded literal matching"),
         }
+    }
+
+    fn is_supplemental(self) -> bool {
+        matches!(
+            self,
+            SearchKind::WorkspaceFile
+                | SearchKind::Document
+                | SearchKind::Activity
+                | SearchKind::Comment
+                | SearchKind::Connector
+        )
     }
 
     /// `(table, title_col, subtitle_col, snippet_col, updated_col)`.
     ///
     /// `updated_col` differs per table and two of them have no `updated_at` at
     /// all, which is why it is a full expression rather than a column name.
-    fn projection(self) -> (&'static str, &'static str, &'static str, &'static str, &'static str) {
+    fn projection(
+        self,
+    ) -> (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+    ) {
         match self {
-            SearchKind::Task => ("tasks", "title", "state", "specification", "updated_at::text"),
+            SearchKind::Task => (
+                "tasks",
+                "title",
+                "state",
+                "specification",
+                "updated_at::text",
+            ),
             SearchKind::Agent => (
                 "company_agents",
                 "name",
@@ -166,7 +219,13 @@ impl SearchKind {
                 "description",
                 "updated_at::text",
             ),
-            SearchKind::Goal => ("goals", "title", "status", "description", "updated_at::text"),
+            SearchKind::Goal => (
+                "goals",
+                "title",
+                "status",
+                "description",
+                "updated_at::text",
+            ),
             SearchKind::Memory => (
                 "company_memory_entries",
                 "title",
@@ -181,11 +240,12 @@ impl SearchKind {
                 "summary",
                 "NULL::text",
             ),
+            _ => unreachable!("supplemental sources own their projections"),
         }
     }
 
     /// Where the console should navigate for a hit of this kind.
-    fn href(self, id: &str) -> String {
+    fn href(self, id: &str, href_ref: Option<&str>) -> String {
         match self {
             SearchKind::Task => format!("/workspace/issues?task={id}"),
             SearchKind::Agent => format!("/workspace/agents/{id}"),
@@ -193,6 +253,17 @@ impl SearchKind {
             SearchKind::Goal => format!("/workspace/intelligence?goal={id}"),
             SearchKind::Memory => format!("/workspace/graph?memory={id}"),
             SearchKind::AgentRun => format!("/workspace/runs/{id}"),
+            SearchKind::WorkspaceFile => format!(
+                "/workspace/files?focus={}",
+                urlencoding::encode(href_ref.unwrap_or(id))
+            ),
+            SearchKind::Document => format!("/workspace/graph?artifact={id}"),
+            SearchKind::Activity => format!("/workspace/intelligence?event={id}"),
+            SearchKind::Comment => match href_ref.and_then(|value| value.strip_prefix("task:")) {
+                Some(task_id) => format!("/workspace/issues?task={task_id}"),
+                None => format!("/workspace/review?annotation={id}"),
+            },
+            SearchKind::Connector => format!("/workspace/credentials?connector={id}"),
         }
     }
 }
@@ -208,7 +279,10 @@ async fn search_one_kind(
     company_id: Uuid,
     kind: SearchKind,
     q: &str,
-) -> Result<Vec<(Uuid, String, Option<String>, Option<String>, Option<String>, f32)>, sqlx::Error> {
+) -> Result<Vec<SearchRow>, sqlx::Error> {
+    if kind.is_supplemental() {
+        return supplemental::search(pool, company_id, kind, q).await;
+    }
     let (table, title, subtitle, snippet, updated) = kind.projection();
     let vector = kind.tsvector_expr();
     let sql = format!(
@@ -224,12 +298,25 @@ async fn search_one_kind(
             ORDER BY score DESC, id
             LIMIT $3"#
     );
-    sqlx::query_as(&sql)
+    let rows: Vec<(
+        Uuid,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        f32,
+    )> = sqlx::query_as(&sql)
         .bind(company_id)
         .bind(q)
         .bind(PER_KIND_CANDIDATES)
         .fetch_all(pool)
-        .await
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, title, subtitle, snippet, updated_at, score)| {
+            (id, title, subtitle, snippet, updated_at, score, None)
+        })
+        .collect())
 }
 
 /// Merge per-kind results into one ranked list.
@@ -306,10 +393,7 @@ async fn company_search(
     verify_company(pool, company_id).await?;
 
     let q = query.q.unwrap_or_default().trim().to_string();
-    let limit = query
-        .limit
-        .unwrap_or(DEFAULT_LIMIT)
-        .clamp(1, MAX_LIMIT) as usize;
+    let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT) as usize;
 
     let kinds = requested_kinds(query.kinds.as_deref())
         .map_err(|message| (StatusCode::BAD_REQUEST, Json(json!({ "error": message }))))?;
@@ -338,17 +422,19 @@ async fn company_search(
             .map_err(|error| db_err("company search", error))?;
         per_kind.push(
             rows.into_iter()
-                .map(|(id, title, subtitle, snippet, updated_at, score)| SearchHit {
-                    href: kind.href(&id.to_string()),
-                    id: id.to_string(),
-                    kind: kind.slug(),
-                    title,
-                    subtitle,
-                    snippet,
-                    score,
-                    raw_score: score,
-                    updated_at,
-                })
+                .map(
+                    |(id, title, subtitle, snippet, updated_at, score, href_ref)| SearchHit {
+                        href: kind.href(&id.to_string(), href_ref.as_deref()),
+                        id: id.to_string(),
+                        kind: kind.slug(),
+                        title,
+                        subtitle,
+                        snippet,
+                        score,
+                        raw_score: score,
+                        updated_at,
+                    },
+                )
                 .collect::<Vec<_>>(),
         );
     }
@@ -393,8 +479,14 @@ mod tests {
     #[test]
     fn absent_or_blank_kinds_means_every_kind() {
         assert_eq!(requested_kinds(None).unwrap().len(), SearchKind::ALL.len());
-        assert_eq!(requested_kinds(Some("   ")).unwrap().len(), SearchKind::ALL.len());
-        assert_eq!(requested_kinds(Some(",,")).unwrap().len(), SearchKind::ALL.len());
+        assert_eq!(
+            requested_kinds(Some("   ")).unwrap().len(),
+            SearchKind::ALL.len()
+        );
+        assert_eq!(
+            requested_kinds(Some(",,")).unwrap().len(),
+            SearchKind::ALL.len()
+        );
     }
 
     #[test]
@@ -432,8 +524,14 @@ mod tests {
         );
         // Both leaders normalise to 1.0; raw rank breaks the tie, so the task
         // (0.9 raw) leads the agent (0.02 raw) rather than the id deciding it.
-        assert_eq!(merged[0].id, "t1", "the stronger absolute match leads the tie");
-        assert_eq!(merged[1].kind, "agent", "the agent's best hit still outranks a weak task");
+        assert_eq!(
+            merged[0].id, "t1",
+            "the stronger absolute match leads the tie"
+        );
+        assert_eq!(
+            merged[1].kind, "agent",
+            "the agent's best hit still outranks a weak task"
+        );
         assert_eq!(merged[1].id, "a1");
         assert_eq!(merged[2].id, "t2");
     }
@@ -441,7 +539,11 @@ mod tests {
     #[test]
     fn ordering_within_a_kind_is_preserved_by_the_merge() {
         let merged = merge_ranked(
-            vec![vec![hit("task", "t1", 0.9), hit("task", "t2", 0.5), hit("task", "t3", 0.1)]],
+            vec![vec![
+                hit("task", "t1", 0.9),
+                hit("task", "t2", 0.5),
+                hit("task", "t3", 0.1),
+            ]],
             10,
         );
         let ids: Vec<_> = merged.iter().map(|h| h.id.as_str()).collect();
@@ -450,7 +552,10 @@ mod tests {
 
     #[test]
     fn a_kind_with_no_positive_score_contributes_nothing_and_does_not_divide_by_zero() {
-        let merged = merge_ranked(vec![vec![hit("task", "t1", 0.0)], vec![hit("agent", "a1", 0.5)]], 10);
+        let merged = merge_ranked(
+            vec![vec![hit("task", "t1", 0.0)], vec![hit("agent", "a1", 0.5)]],
+            10,
+        );
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].id, "a1");
         assert!(merged.iter().all(|h| h.score.is_finite()));
@@ -540,7 +645,11 @@ mod tests {
         let hits = search_one_kind(&pool, mine, SearchKind::Task, "budget variance")
             .await
             .expect("search runs");
-        assert_eq!(hits.len(), 1, "the needle past row 300 is found, and only it");
+        assert_eq!(
+            hits.len(),
+            1,
+            "the needle past row 300 is found, and only it"
+        );
         assert_eq!(hits[0].1, "Quarterly budget variance");
         assert!(hits[0].5 > 0.0, "a match must carry a positive rank");
 
@@ -550,14 +659,19 @@ mod tests {
             .await
             .expect("search runs");
         assert_eq!(theirs_hits.len(), 1);
-        assert_ne!(theirs_hits[0].0, hits[0].0, "each company sees only its own row");
+        assert_ne!(
+            theirs_hits[0].0, hits[0].0,
+            "each company sees only its own row"
+        );
 
         // Every kind's SQL must at least execute against the live schema. This
         // is what catches a renamed column or a table that has become a view.
         for kind in SearchKind::ALL {
             search_one_kind(&pool, mine, kind, "budget")
                 .await
-                .unwrap_or_else(|e| panic!("{} search failed against the real schema: {e}", kind.slug()));
+                .unwrap_or_else(|e| {
+                    panic!("{} search failed against the real schema: {e}", kind.slug())
+                });
         }
     }
 
@@ -566,14 +680,16 @@ mod tests {
         // The index is only used when the query expression matches it exactly.
         // A drift here does not fail any query — it silently turns the search
         // into a sequential scan, which is invisible until the table is large.
-        let migration = include_str!(
-            "../../migrations/20260807130000__company_unified_search_indexes.sql"
-        );
+        let migration =
+            include_str!("../../migrations/20260807130000__company_unified_search_indexes.sql");
         let memory_migration =
             include_str!("../../migrations/20260407100000__memory_fts_kind_context_notes.sql");
         let normalise = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
         let haystack = format!("{} {}", normalise(migration), normalise(memory_migration));
         for kind in SearchKind::ALL {
+            if kind.is_supplemental() {
+                continue;
+            }
             let expr = normalise(kind.tsvector_expr());
             // The migration writes the expression without the `to_tsvector(` wrapper
             // spanning lines identically, so compare on the coalesce chain inside it.

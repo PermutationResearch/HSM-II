@@ -7,15 +7,15 @@
 //! status change bumps a generation epoch that invokers must present, and kill
 //! switches at global/company/extension/version/run scope veto invocation.
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::{DateTime, Duration, Utc};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use hsm_api_contract::extension::{
-    CapabilityGrant, CapabilityToken, EXTENSION_TOKEN_SCHEMA, ExtensionContractError,
-    ExtensionManifest, MAX_EXTENSION_TOKEN_LIFETIME,
+    CapabilityGrant, CapabilityToken, ExtensionContractError, ExtensionManifest,
+    EXTENSION_TOKEN_SCHEMA, MAX_EXTENSION_TOKEN_LIFETIME,
 };
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -31,6 +31,11 @@ pub enum ExtensionTrustError {
         from: String,
         to: String,
     },
+    /// The caller based a mutation on an obsolete registry projection.
+    StaleGeneration {
+        expected: i64,
+        actual: i64,
+    },
     /// Invocation refused: not trusted, stale epoch, or an active kill switch.
     InvocationRefused(String),
 }
@@ -42,6 +47,12 @@ impl std::fmt::Display for ExtensionTrustError {
             Self::ManifestRejected(reason) => write!(f, "manifest rejected: {reason}"),
             Self::InvalidTransition { from, to } => {
                 write!(f, "invalid trust transition {from} -> {to}")
+            }
+            Self::StaleGeneration { expected, actual } => {
+                write!(
+                    f,
+                    "stale extension generation: expected {expected}, actual {actual}"
+                )
             }
             Self::InvocationRefused(reason) => write!(f, "invocation refused: {reason}"),
         }
@@ -280,6 +291,25 @@ fn registry_entry(row: ExtensionRegistryDbRow) -> ExtensionRegistryEntry {
     }
 }
 
+pub(crate) async fn get_registry_entry_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    row_id: Uuid,
+) -> Result<ExtensionRegistryEntry, sqlx::Error> {
+    let row = sqlx::query_as::<_, ExtensionRegistryDbRow>(
+        r#"SELECT id, company_id, extension_id, version, publisher, manifest_hash,
+                  status, generation_epoch, requested_capabilities,
+                  granted_capabilities, manifest, created_at, updated_at
+             FROM company_extensions
+            WHERE id = $1 AND company_id = $2"#,
+    )
+    .bind(row_id)
+    .bind(company_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(registry_entry(row))
+}
+
 fn parse_universal_manifest(value: &Value) -> Result<ExtensionManifest, ExtensionTrustError> {
     let parsed: ExtensionManifest = serde_json::from_value(value.clone()).map_err(|error| {
         ExtensionTrustError::ManifestRejected(format!(
@@ -297,6 +327,88 @@ fn parse_universal_manifest(value: &Value) -> Result<ExtensionManifest, Extensio
 /// Register (stage) an extension. Never grants authority. In production mode
 /// (`require_signature=true`) unsigned artifacts are rejected. The provided
 /// expected hash must match the canonical manifest hash (tamper check).
+pub(crate) async fn register_extension_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    manifest: &Value,
+    expected_hash: &str,
+    require_signature: bool,
+    trusted_signers: &[TrustedSigner<'_>],
+) -> Result<ExtensionRow, ExtensionTrustError> {
+    let universal_manifest = if manifest.get("apiVersion").is_some() {
+        Some(parse_universal_manifest(manifest)?)
+    } else {
+        for field in REQUIRED_MANIFEST_FIELDS {
+            if manifest.get(field).is_none() {
+                return Err(ExtensionTrustError::ManifestRejected(format!(
+                    "manifest missing required field {field} (schema drift)"
+                )));
+            }
+        }
+        None
+    };
+    let actual = canonical_manifest_hash(manifest);
+    if actual != expected_hash {
+        return Err(ExtensionTrustError::ManifestRejected(format!(
+            "manifest hash mismatch: expected {expected_hash}, computed {actual}"
+        )));
+    }
+    let signer = manifest.get("signer").and_then(Value::as_str);
+    let signature = manifest.get("signature").and_then(Value::as_str);
+    if require_signature {
+        verify_manifest_signature(manifest, trusted_signers)?;
+    }
+    let (extension_id, version, publisher, requested_capabilities) =
+        if let Some(ref universal) = universal_manifest {
+            (
+                universal.metadata.id.clone(),
+                universal.metadata.version.clone(),
+                universal.metadata.publisher.clone(),
+                universal
+                    .spec
+                    .capabilities
+                    .iter()
+                    .map(|capability| capability.id.clone())
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            (
+                manifest["extension_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                manifest["version"].as_str().unwrap_or_default().to_owned(),
+                manifest["publisher"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                string_array(&manifest["capabilities"]),
+            )
+        };
+    let row = sqlx::query_as::<_, ExtensionRow>(
+        r#"INSERT INTO company_extensions
+           (company_id, extension_id, version, manifest_hash, publisher, signer, signature,
+            provenance, requested_capabilities, manifest, status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'staged')
+           RETURNING id, extension_id, version, manifest_hash, status, generation_epoch"#,
+    )
+    .bind(company_id)
+    .bind(&extension_id)
+    .bind(&version)
+    .bind(&actual)
+    .bind(&publisher)
+    .bind(signer)
+    .bind(signature)
+    .bind(SqlxJson(
+        manifest.get("provenance").cloned().unwrap_or(json!({})),
+    ))
+    .bind(SqlxJson(json!(requested_capabilities)))
+    .bind(SqlxJson(manifest.clone()))
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(row)
+}
+
 pub async fn register_extension(
     pool: &PgPool,
     company_id: Uuid,
@@ -470,14 +582,38 @@ pub async fn transition_extension(
     to: &str,
     operator_ack: Option<&str>,
 ) -> Result<ExtensionRow, ExtensionTrustError> {
+    let mut tx = pool.begin().await?;
+    let row = transition_extension_tx(&mut tx, company_id, row_id, to, operator_ack, None).await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+/// Transaction-scoped lifecycle transition used by governed HTTP commands.
+/// The row lock and optional epoch fence make validation and mutation atomic.
+pub(crate) async fn transition_extension_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    row_id: Uuid,
+    to: &str,
+    operator_ack: Option<&str>,
+    expected_generation_epoch: Option<i64>,
+) -> Result<ExtensionRow, ExtensionTrustError> {
     let current: ExtensionRow = sqlx::query_as(
         "SELECT id, extension_id, version, manifest_hash, status, generation_epoch
-         FROM company_extensions WHERE id = $1 AND company_id = $2",
+         FROM company_extensions WHERE id = $1 AND company_id = $2 FOR UPDATE",
     )
     .bind(row_id)
     .bind(company_id)
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await?;
+    if let Some(expected) = expected_generation_epoch {
+        if current.generation_epoch != expected {
+            return Err(ExtensionTrustError::StaleGeneration {
+                expected,
+                actual: current.generation_epoch,
+            });
+        }
+    }
     if !transition_allowed(&current.status, to) {
         return Err(ExtensionTrustError::InvalidTransition {
             from: current.status,
@@ -509,7 +645,7 @@ pub async fn transition_extension(
     .bind(company_id)
     .bind(to)
     .bind(operator_ack)
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await?;
     Ok(row)
 }
@@ -1736,11 +1872,9 @@ mod tests {
         ));
 
         let token_id = Uuid::parse_str(&token.token_id).expect("token uuid");
-        assert!(
-            revoke_capability_token(&pool, company, token_id)
-                .await
-                .expect("revoke token")
-        );
+        assert!(revoke_capability_token(&pool, company, token_id)
+            .await
+            .expect("revoke token"));
         assert!(matches!(
             verify_capability_token(&pool, context, &token, now).await,
             Err(ExtensionTrustError::InvocationRefused(_))

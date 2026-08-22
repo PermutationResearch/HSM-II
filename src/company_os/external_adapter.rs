@@ -645,7 +645,7 @@ fn external_adapter_meta(
     } else {
         "pending"
     };
-    json!({
+    let mut meta = json!({
         "execution_mode": "external_adapter",
         "execution_verified": false,
         "adapter_type": "external",
@@ -665,7 +665,9 @@ fn external_adapter_meta(
             "emits_usage_or_cost": false,
             "cost_usd": Value::Null,
         }
-    })
+    });
+    super::runtime_composition::attach_current_digest(&mut meta);
+    meta
 }
 
 fn external_wake_request_identity(
@@ -891,7 +893,7 @@ async fn append_external_event_tx(
     run: &ExternalRunRow,
     body: &AppendRunEventBody,
 ) -> Result<run_execution_events::RunExecutionEventRow, sqlx::Error> {
-    run_execution_events::append_tx(tx, run.id, run.company_id, run.task_id, body).await
+    run_execution_events::append_guarded_tx(tx, run.id, run.company_id, run.task_id, body).await
 }
 
 /// Resolve the run's task without taking a run lock, then acquire the task
@@ -1545,9 +1547,19 @@ async fn record_wake_sent(
     delivery_payload: Value,
 ) -> Result<ExternalRunRow, ExternalMutationError> {
     let mut tx = pool.begin().await?;
+    let Some((resolved_task_id, _locked_task_state)) =
+        lock_external_task_for_run_tx(&mut tx, company_id, run_id).await?
+    else {
+        return Err(ExternalMutationError::NotFound);
+    };
     let Some(run) = fetch_external_run_tx(&mut tx, company_id, run_id).await? else {
         return Err(ExternalMutationError::NotFound);
     };
+    if run.task_id != resolved_task_id {
+        return Err(ExternalMutationError::Conflict(
+            "external adapter run task changed before wake delivery receipt",
+        ));
+    }
     if run.meta.0.get("execution_mode").and_then(Value::as_str) != Some("external_adapter") {
         return Err(ExternalMutationError::Conflict(
             "run is not an external adapter run",
@@ -1607,7 +1619,20 @@ async fn record_wake_sent(
 pub async fn dispatch_external_wake(
     pool: &PgPool,
     company_id: Uuid,
+    body: ExternalWakeBody,
+) -> Result<Value, ExternalDispatchError> {
+    dispatch_external_wake_with_admission(None, pool, company_id, body, None).await
+}
+
+/// Request-facing wake path. The optional state parameter keeps this helper
+/// visible to the mutation inventory as the handler-owned transaction seam;
+/// worker/test callers use the public wrapper above without HTTP admission.
+async fn dispatch_external_wake_with_admission(
+    _state: Option<&ConsoleState>,
+    pool: &PgPool,
+    company_id: Uuid,
     mut body: ExternalWakeBody,
+    admission: Option<(&HeaderMap, &super::http_api::VerifiedMutationAdmission)>,
 ) -> Result<Value, ExternalDispatchError> {
     let adapter_config = body_adapter_config(&body);
     let cfg = parse_config(&adapter_config).map_err(|_| {
@@ -1699,6 +1724,30 @@ pub async fn dispatch_external_wake(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| dispatch_database_error(error, "begin wake creation transaction"))?;
+    let mut authenticated_admission: Option<(String, Value)> = None;
+    if let Some((headers, admission)) = admission {
+        super::http_api::lock_mutation_authority_tx(
+            &mut tx,
+            admission.company_id,
+            super::work_package_governance::SCOPE_CONNECTORS,
+        )
+        .await
+        .map_err(|_| ExternalDispatchError::Internal("external wake authority lock failed"))?;
+        let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+            &mut tx,
+            headers,
+            admission,
+            super::work_package_governance::SCOPE_CONNECTORS,
+        )
+        .await
+        .map_err(|_| ExternalDispatchError::Internal("external wake admission failed"))?;
+        if admission.company_id != company_id {
+            return Err(ExternalDispatchError::Conflict(
+                "external wake company binding changed during admission".to_string(),
+            ));
+        }
+        authenticated_admission = Some((actor, governance));
+    }
     if let Some(task_id) = body.task_id {
         let Some(company_agent_id) = body.company_agent_id else {
             return Err(ExternalDispatchError::Conflict(
@@ -1937,6 +1986,27 @@ pub async fn dispatch_external_wake(
             );
             ExternalDispatchError::Internal("external adapter wake creation receipt failed")
         })?;
+    if let Some((actor, governance)) = authenticated_admission.as_ref() {
+        super::tool_catalog::record_governed_receipt_tx(
+            &mut tx,
+            company_id,
+            actor,
+            "external_adapter_wake_created",
+            "agent_run",
+            &run.id.to_string(),
+            json!({
+                "external_run_id": run.external_run_id,
+                "task_id": run.task_id,
+                "wake_plan": wake_plan,
+                "diagnostics": diagnostics,
+            }),
+            governance,
+        )
+        .await
+        .map_err(|_| {
+            ExternalDispatchError::Internal("external adapter wake governance receipt failed")
+        })?;
+    }
     tx.commit().await.map_err(|error| {
         tracing::error!(
             target: "hsm.external_adapter",
@@ -2384,17 +2454,25 @@ pub fn start_external_adapter_reconciler(pool: PgPool) -> Option<tokio::task::Jo
 async fn post_wake(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ExternalWakeBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let response = dispatch_external_wake(pool, company_id, body)
-        .await
-        .map_err(|error| {
-            let status = error.status_code();
-            (status, Json(json!({ "error": error.to_string() })))
-        })?;
+    let response = dispatch_external_wake_with_admission(
+        Some(&st),
+        pool,
+        company_id,
+        body,
+        Some((&headers, &admission)),
+    )
+    .await
+    .map_err(|error| {
+        let status = error.status_code();
+        (status, Json(json!({ "error": error.to_string() })))
+    })?;
     let status = if response.get("idempotent").and_then(|v| v.as_bool()) == Some(true) {
         StatusCode::OK
     } else {
@@ -5167,5 +5245,56 @@ mod tests {
         .await
         .expect("load run after late progress");
         assert_eq!(stored, ("success".to_string(), 0));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn settlement_pending_rejects_external_event_without_event_or_sequence_side_effect(
+        pool: PgPool,
+    ) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-settlement-pending").await;
+        let run_id = seed_overdue_bridged_run(&pool, company_id, task_id).await;
+        sqlx::query("UPDATE agent_runs SET status='settlement_pending' WHERE id=$1")
+            .bind(run_id)
+            .execute(&pool)
+            .await
+            .expect("mark external run settlement pending");
+
+        let run = ExternalRunRow {
+            id: run_id,
+            company_id,
+            task_id: Some(task_id),
+            company_agent_id: None,
+            external_run_id: Some("external-settlement-pending".into()),
+            status: "settlement_pending".into(),
+            meta: SqlxJson(json!({})),
+        };
+        let body = external_event_body(
+            "external_adapter_settlement_probe",
+            "settlement",
+            json!({"probe": true}),
+        );
+        let mut tx = pool
+            .begin()
+            .await
+            .expect("begin external append transaction");
+        let result = append_external_event_tx(&mut tx, &run, &body).await;
+        assert!(matches!(
+            result,
+            Err(sqlx::Error::Protocol(ref code))
+                if code == "run_events_settlement_pending"
+        ));
+        tx.commit()
+            .await
+            .expect("commit rejected external append transaction");
+
+        let state: (i64, i64) = sqlx::query_as(
+            r#"SELECT (SELECT count(*) FROM run_execution_events WHERE run_id=$1),
+                      (SELECT next_event_seq FROM agent_runs WHERE id=$1)"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("inspect guarded external append side effects");
+        assert_eq!(state, (0, 0));
     }
 }

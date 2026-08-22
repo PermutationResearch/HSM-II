@@ -1,3 +1,5 @@
+import { isRecordValue, isStringValue } from "./runtime-value-predicates.mjs";
+
 export const WORK_MODE_SCHEMA_VERSION = "1";
 
 const DEFAULT_BUDGET = Object.freeze({
@@ -81,6 +83,15 @@ export function resolveWorkMode(text, signals = {}, skillSlug = "") {
   if (hasAny(t, ["recommend", "decision", "choose", "tradeoff", "should we", "option"])) {
     return "decision_memo";
   }
+  // Research deliverables often include a recommended next-step plan. Do not
+  // let that supporting phrase collapse the whole job into a low-budget
+  // task_plan when the primary outcome is an evidence-backed brief or memo.
+  if (
+    hasAny(t, ["research", "compare", "competitor", "market"]) &&
+    hasAny(t, ["memo", "brief", "evidence", "supporting evidence", "citations"])
+  ) {
+    return "research_brief";
+  }
   if (signals.actionable || hasAny(t, ["plan", "todo", "steps", "roadmap", "implement"])) {
     return "task_plan";
   }
@@ -95,7 +106,8 @@ export function workModePolicy(mode) {
 }
 
 export function contextBudgetForMode(mode) {
-  return { ...DEFAULT_BUDGET, ...(workModePolicy(mode).budget || {}) };
+  const budget = workModePolicy(mode).budget;
+  return budget ? { ...DEFAULT_BUDGET, ...budget } : { ...DEFAULT_BUDGET };
 }
 
 export function artifactSchemaForMode(mode) {
@@ -103,7 +115,8 @@ export function artifactSchemaForMode(mode) {
 }
 
 export function cheapGraderForMode(mode) {
-  return { mode, ...(workModePolicy(mode).cheapGrader || {}) };
+  const grader = workModePolicy(mode).cheapGrader;
+  return grader ? { mode, ...grader } : { mode };
 }
 
 /**
@@ -162,7 +175,7 @@ function parsedJsonObjects(text) {
       }
     }
   }
-  return out.filter((value) => value && typeof value === "object" && !Array.isArray(value));
+  return out.filter(isRecordValue);
 }
 
 function parseJsonArtifact(text, requiredFields = []) {
@@ -175,8 +188,8 @@ function parseJsonArtifact(text, requiredFields = []) {
     for (const field of requiredFields) {
       if (Object.prototype.hasOwnProperty.call(candidate, field)) score += 2;
     }
-    if (typeof candidate.terminal_outcome === "string") score += 4;
-    if (typeof candidate.kind === "string" || typeof candidate.artifact_kind === "string") score += 1;
+    if (isStringValue(candidate.terminal_outcome)) score += 4;
+    if (isStringValue(candidate.kind) || isStringValue(candidate.artifact_kind)) score += 1;
     if (score >= bestScore) {
       best = candidate;
       bestScore = score;
@@ -186,7 +199,7 @@ function parseJsonArtifact(text, requiredFields = []) {
 }
 
 function terminalOutcomeFrom(text, artifact) {
-  if (artifact && typeof artifact === "object" && typeof artifact.terminal_outcome === "string") {
+  if (isRecordValue(artifact) && isStringValue(artifact.terminal_outcome)) {
     return artifact.terminal_outcome;
   }
   const match = String(text || "").match(/\bterminal_outcome\s*[:=]\s*["']?(success|needs_human|blocked|tool_error|timeout)["']?/i);
@@ -195,10 +208,10 @@ function terminalOutcomeFrom(text, artifact) {
 
 function estimateEvidenceItems(text, artifact, explicitCount) {
   if (Number.isFinite(explicitCount) && explicitCount > 0) return explicitCount;
-  if (artifact && typeof artifact === "object") {
+  if (isRecordValue(artifact)) {
     const evidence = artifact.evidence;
     if (Array.isArray(evidence)) return evidence.length;
-    if (evidence && typeof evidence === "object") return Object.keys(evidence).length;
+    if (isRecordValue(evidence)) return Object.keys(evidence).length;
     const citations = artifact.citations;
     if (Array.isArray(citations)) return citations.length;
   }
@@ -207,10 +220,10 @@ function estimateEvidenceItems(text, artifact, explicitCount) {
 }
 
 function artifactHasRequiredField(text, artifact, field) {
-  if (artifact && typeof artifact === "object" && Object.prototype.hasOwnProperty.call(artifact, field)) {
+  if (isRecordValue(artifact) && Object.prototype.hasOwnProperty.call(artifact, field)) {
     const value = artifact[field];
     if (Array.isArray(value)) return value.length > 0;
-    if (value && typeof value === "object") return Object.keys(value).length > 0;
+    if (isRecordValue(value)) return Object.keys(value).length > 0;
     return value != null && String(value).trim().length > 0;
   }
   return String(text || "").toLowerCase().includes(field.toLowerCase());
@@ -256,7 +269,7 @@ export function gradeArtifactOutput({
     passed,
     score: passed ? 1 : Math.max(0, 1 - reasons.length * 0.15),
     reasons,
-    artifact_kind: artifact && typeof artifact.kind === "string" ? artifact.kind : schema.kind,
+    artifact_kind: isRecordValue(artifact) && isStringValue(artifact.kind) ? artifact.kind : schema.kind,
     terminal_outcome: terminal,
     evidence_items: estimatedEvidenceItems,
     evidence_artifact_seen: Boolean(evidenceArtifactSeen),
@@ -281,10 +294,11 @@ export function renderWorkModeWorkerContract(mode) {
     "Use company_dynamic_workflow_run only when a task needs bounded fan-out, adversarial verification, tournament ranking, triage quarantine, loop-until-done, or lightweight eval planning.",
     "Use company_workspace_session_run when the task needs an isolated ephemeral scratch/session root for reproducible tool work.",
     "When the task needs reproducible eval/training state, use company_snapshot_session_run to capture or retrieve a workflow_snapshot artifact.",
-    "Final output must follow this artifact schema:",
+    "The following schema is a verifier/receipt contract persisted by Company OS; do not print this JSON wrapper in the operator chat:",
     JSON.stringify(schema),
     "Cheap grader expectation:",
     JSON.stringify(grader),
+    "Operator-facing completion: call finalize_response exactly once with a concise, human-readable Markdown message. Put the findings, evidence/citations, risks, confidence, and next steps in that message; never return the receipt schema as the chat answer.",
     "End with exactly one terminal_outcome: success, needs_human, blocked, tool_error, or timeout.",
   ].join("\n");
 }

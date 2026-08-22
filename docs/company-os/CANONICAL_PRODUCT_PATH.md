@@ -18,7 +18,9 @@ This document labels the **supported product spine** vs legacy/research surfaces
 1. **Agent-chat task** — task row + worker execution (`agent-chat-e2e.test.mjs` live suite)
 2. **Memory roundtrip** — `memory_arbitrator` write → search/llm-context with provenance
 3. **Eval policy activation** — delta → verify → review → activate → worker policy JSON applied
-4. **Trace skill promotion** — trace flush → auto-proposal → verify → `company_skills`
+4. **Trace skill promotion** — three matching successful tasks → exact rerun →
+   attributable regression eval → verifier approval → `company_skills` (see
+   [HITL and skill-promotion moat contract](HITL_AND_SKILL_PROMOTION_MOAT_CONTRACT.md))
 5. **DB insight → task** — db-preview promote → scheduled checks → anomaly → task + governance
 
 ## Legacy / research (do not treat as product defaults)

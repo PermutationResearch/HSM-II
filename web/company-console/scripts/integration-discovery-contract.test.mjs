@@ -15,7 +15,7 @@ test("integrations.sh-style discovery is exposed as a Company OS contract", () =
   const doc = read("docs/company-os/INTEGRATIONS_DISCOVERY.md");
   const tools = read("src/tools/company_os_tools.rs");
   const mod = read("src/tools/mod.rs");
-  const registry = read("src/tools/registry.rs");
+  const _registry = read("src/tools/registry.rs");
 
   assert.match(lib, /hsm\.company_os\.integration_discovery\.v1/, "library must emit the discovery schema");
   assert.match(route, /integration_discovery_response\.v1/, "route must emit response schema");

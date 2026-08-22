@@ -9,6 +9,7 @@ import { Button } from "@/app/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
 import { Input } from "@/app/components/ui/input";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
+import { readKnownValue } from "@/app/lib/known-value";
 import type {
   HsmAdmissionDecision,
   HsmAdmissionOverrideEntry,
@@ -54,7 +55,7 @@ const STATE_ORDER: HsmAdmissionState[] = [
   "blocked",
 ];
 
-const STATE_COPY: Record<HsmAdmissionState, { title: string; description: string }> = {
+const STATE_COPY = {
   ready: { title: "Ready now", description: "All currently observed admission checks pass." },
   needs_setup: { title: "Needs setup", description: "An operator configuration or evidence refresh is required." },
   running: { title: "Running", description: "Work is already active; inspect its run and receipts." },
@@ -62,9 +63,9 @@ const STATE_COPY: Record<HsmAdmissionState, { title: string; description: string
   held: { title: "Held by you", description: "An operator override withholds this candidate. Release it or roll the override back." },
   blocked: { title: "Blocked", description: "A dependency, gate, limit, or recommendation check prevents admission." },
   reconcile: { title: "Reconcile", description: "The recorded outcome is ambiguous; do not retry blindly." },
-};
+} satisfies Record<HsmAdmissionState, { title: string; description: string }>;
 
-const REASON_COPY: Record<string, string> = {
+const REASON_COPY = {
   admission_checks_current: "Dependencies, evidence, gates, capacity, and budgets are current.",
   capacity_policy_missing: "Company concurrency and spending policy have not been confirmed.",
   autonomy_disabled: "Autonomous execution is disabled.",
@@ -79,7 +80,7 @@ const REASON_COPY: Record<string, string> = {
   run_active: "A run or in-progress task already owns this work.",
   receipt_outcome_ambiguous: "The latest governed operation needs reconciliation.",
   not_currently_recommended: "The Flywheel does not currently recommend this task for the selected agent.",
-};
+} satisfies Record<string, string>;
 
 function dollars(cents: number | null | undefined): string {
   if (cents == null) return "Not configured";
@@ -105,7 +106,7 @@ function DecisionRow({ decision }: { decision: HsmAdmissionDecision }) {
         </div>
         <p className="break-words text-sm font-medium text-foreground">{decision.title}</p>
         <p className="text-xs leading-relaxed text-muted-foreground">
-          {REASON_COPY[decision.primaryReasonCode] ?? decision.primaryReasonCode.replaceAll("_", " ")}
+          {readKnownValue(REASON_COPY, decision.primaryReasonCode) ?? decision.primaryReasonCode.replaceAll("_", " ")}
         </p>
       </div>
       <Button asChild size="sm" variant={decision.state === "ready" ? "default" : "outline"}>
@@ -262,7 +263,7 @@ export default function WorkspaceMissionControlPage() {
                     <Badge variant="outline">{nextDecision.beadId ?? nextDecision.taskId}</Badge>
                   </div>
                   <p className="text-sm leading-relaxed text-muted-foreground">
-                    {REASON_COPY[nextDecision.primaryReasonCode] ?? nextDecision.primaryReasonCode.replaceAll("_", " ")}
+                    {readKnownValue(REASON_COPY, nextDecision.primaryReasonCode) ?? nextDecision.primaryReasonCode.replaceAll("_", " ")}
                   </p>
                   <Button asChild>
                     <Link href={`/workspace/issues?focus=${encodeURIComponent(nextDecision.taskId)}`}>
@@ -379,7 +380,7 @@ export default function WorkspaceMissionControlPage() {
                     {preview.data.receiptAndGateReady} have current receipt-and-gate evidence; {preview.data.stillBlocked} would remain blocked. Live admission is checked again at handoff.
                   </p>
                   {preview.data.after.blockingReason ? (
-                    <p className="mt-2 text-sm text-amber-400">Still blocking: {REASON_COPY[preview.data.after.blockingReason] ?? preview.data.after.blockingReason.replaceAll("_", " ")}</p>
+                    <p className="mt-2 text-sm text-amber-400">Still blocking: {readKnownValue(REASON_COPY, preview.data.after.blockingReason) ?? preview.data.after.blockingReason.replaceAll("_", " ")}</p>
                   ) : null}
                 </div>
               </div>

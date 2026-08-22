@@ -22,7 +22,7 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::work_package_governance::{
-    governance_context_tx, resolve_principal_tx, with_governance, SCOPE_TASKS,
+    governance_context_tx, with_governance, SCOPE_TASKS, SCOPE_VALIDATION,
 };
 use super::{db_err, no_db, verify_company};
 
@@ -646,7 +646,7 @@ pub(crate) async fn rank_ready_tasks_with_total(
                 return Ok(RankedReadyTasks {
                     recommendations: Vec::new(),
                     eligible_candidate_count: 0,
-                })
+                });
             }
         },
         None => None,
@@ -675,13 +675,12 @@ async fn rank_ready_tasks_with_total_tx(
                 return Ok(RankedReadyTasks {
                     recommendations: Vec::new(),
                     eligible_candidate_count: 0,
-                })
+                });
             }
         },
         None => None,
     };
-    rank_ready_tasks_with_total_connection(tx, company_id, resolved_agent, returned_limit)
-        .await
+    rank_ready_tasks_with_total_connection(tx, company_id, resolved_agent, returned_limit).await
 }
 
 async fn rank_ready_tasks_with_total_connection(
@@ -1000,15 +999,31 @@ async fn record_selection(
                 Json(json!({"error":error.to_string()})),
             )
         })?;
-    let (actor, auth) = resolve_principal_tx(
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_VALIDATION).await?;
+    let (actor, admission_governance) = super::tool_catalog::require_governed_principal_tx(
         &mut tx,
         company_id,
         &headers,
-        body.actor.as_deref().unwrap_or(""),
-        "operator",
+        SCOPE_VALIDATION,
     )
     .await?;
-    let author = authenticated_selection_author_tx(&mut tx, company_id, auth.as_ref()).await?;
+    let claimed_actor = body.actor.as_deref().unwrap_or("").trim();
+    if !claimed_actor.is_empty() && claimed_actor != "operator" && claimed_actor != actor {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "actor does not match authenticated principal" })),
+        ));
+    }
+    let author =
+        authenticated_selection_author_tx(&mut tx, company_id, Some(&admission_governance)).await?;
+    let receipt_auth = json!({
+        "auth_mode": admission_governance.get("auth_mode").cloned().unwrap_or(Value::Null),
+        "principal_token_id": admission_governance
+            .get("principal_token_id")
+            .cloned()
+            .unwrap_or(Value::Null),
+        "authenticated_principal": actor,
+    });
     // Serialize equal keys before checking/recomputing. A concurrent retry
     // cannot mint another decision or governance receipt, and keys remain
     // tenant-scoped rather than globally guessable.
@@ -1215,15 +1230,20 @@ async fn record_selection(
             Json(json!({"error":error.to_string()})),
         )
     })?;
-    let mut governance =
-        governance_context_tx(&mut tx, company_id, &actor, SCOPE_TASKS, auth.as_ref())
-            .await
-            .map_err(|error| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":error.to_string()})),
-                )
-            })?;
+    let mut governance = governance_context_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        SCOPE_TASKS,
+        Some(&receipt_auth),
+    )
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
     if let Some(governance) = governance.as_object_mut() {
         governance.insert(
             "authenticated_principal_kind".to_string(),
@@ -1428,6 +1448,7 @@ async fn record_bead_evidence(
                 Json(json!({"error":error.to_string()})),
             )
         })?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_VALIDATION).await?;
     let executor =
         super::bead_outbox::authenticate_executor_tx(&mut tx, company_id, &headers).await?;
     let task_exists: Option<Uuid> =
@@ -1559,6 +1580,7 @@ async fn record_projection_reconciliation_event(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| db_err("begin projection reconciliation event", error))?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_VALIDATION).await?;
     let executor =
         super::bead_outbox::authenticate_executor_tx(&mut tx, company_id, &headers).await?;
     let inserted = sqlx::query_as::<_, ProjectionReconciliationEventRow>(
@@ -1834,12 +1856,15 @@ async fn prepare_claim_offer(
     let Some(pool) = st.company_db.as_ref() else {
         return Err(no_db());
     };
-    let mut tx = pool.begin().await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":error.to_string()})),
-        )
-    })?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":error.to_string()})),
+            )
+        })?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_VALIDATION).await?;
     super::work_package_governance::precheck_company_agent_principal_tx(
         &mut tx, company_id, &headers,
     )
@@ -1874,12 +1899,15 @@ async fn prepare_selected_claim_shared(
     let Some(pool) = st.company_db.as_ref() else {
         return Err(no_db());
     };
-    let mut tx = pool.begin().await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":error.to_string()})),
-        )
-    })?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":error.to_string()})),
+            )
+        })?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_VALIDATION).await?;
     super::work_package_governance::precheck_company_agent_principal_tx(
         &mut tx, company_id, &headers,
     )

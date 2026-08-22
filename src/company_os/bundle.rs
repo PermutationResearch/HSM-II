@@ -410,6 +410,15 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<(Uuid, V
     .await
     .context("insert company")?;
 
+    // Bundle reconstruction is still a live tenant transaction.  Establish
+    // the signed context before importing any company-owned rows or seeding
+    // the first authority events.
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .context("bind imported company tenant context")?;
+
     let mut id_map: std::collections::HashMap<Uuid, Uuid> =
         std::collections::HashMap::with_capacity(req.goals.len());
 

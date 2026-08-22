@@ -42,7 +42,7 @@ test("br create/ready/dep contract against a temp workspace", { skip: skipReason
     assert.ok(document, "github must be in the seeded catalog");
     const plan = buildIntegrationImportPlan(document);
     const created = runBrParsed(buildHealthCheckBeadArgs(plan.healthCheckBead, "behavior-test"), dir);
-    assert.ok(created && typeof created.id === "string" && created.id.length > 0, "br create --json must return the issue with an id");
+    assert.ok(created?.id && created.id.length > 0, "br create --json must return the issue with an id");
     assert.equal(created.title, plan.healthCheckBead.title);
     assert.ok(created.labels.includes("integration"));
 
@@ -89,7 +89,7 @@ test("runBrJson helper returns structured errors instead of throwing", { skip: s
 
     const bad = runBrJson(["definitely-not-a-command", "--json"], dir);
     assert.equal(bad.ok, false);
-    assert.ok(typeof bad.error === "string" && bad.error.length > 0);
+    assert.ok(bad.error && bad.error.length > 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

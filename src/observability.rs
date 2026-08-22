@@ -324,7 +324,8 @@ impl HealthCheck for DiskHealthCheck {
 
 fn parse_df_available_percent(output: &str) -> anyhow::Result<f64> {
     let row = output
-        .lines().rfind(|line| !line.trim().is_empty())
+        .lines()
+        .rfind(|line| !line.trim().is_empty())
         .ok_or_else(|| anyhow::anyhow!("disk check returned no rows"))?;
     let capacity = row
         .split_whitespace()

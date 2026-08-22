@@ -18,12 +18,31 @@ import { ISSUE_LABEL_SEED_DEFAULTS } from "@/app/lib/issue-label-defaults";
 import { useCompanyAgents, useCompanyIssueLabels, useCompanyProjects } from "@/app/lib/hsm-queries";
 import { specificationWithWorkspacePaths, truncatePath } from "@/app/lib/workspace-issue";
 import { cn } from "@/app/lib/utils";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 /** "todo" = atomic task · "plan" = design-first · "explore" = investigation (feeds Explore→Plan→Build pipeline) · "workflow" = multi-stage pipeline */
 type IssueKind = "plan" | "todo" | "explore" | "workflow";
 type Recurring = "none" | "daily" | "weekly" | "monthly";
 /** API: numeric `priority` on task (higher sorts first); `reviewer` adds `mode: priority:reviewer`. */
 type PriorityTier = "low" | "medium" | "high" | "reviewer";
+type CapabilityRef = {
+  kind: "mode" | "agent" | "label";
+  ref: string;
+  role?: "reviewer" | "approver";
+};
+type CreateTaskPayload = {
+  title: string;
+  specification: string | null;
+  workspace_attachment_paths?: string[];
+  capability_refs: CapabilityRef[];
+  priority: number;
+  project_id?: string;
+  owner_persona?: string;
+};
+
+function parseRecurring(value: string): Recurring {
+  return value === "daily" || value === "weekly" || value === "monthly" ? value : "none";
+}
 
 export type WorkspaceNewIssueFormProps = {
   apiBase: string;
@@ -152,9 +171,10 @@ export function WorkspaceNewIssueForm({
     try {
       const raw = localStorage.getItem(draftKey(companyId));
       if (raw) {
-        const j = JSON.parse(raw) as { title?: string; bodyExtra?: string };
-        setTitle(typeof j.title === "string" ? j.title : "");
-        setBodyExtra(typeof j.bodyExtra === "string" ? j.bodyExtra : "");
+        const j = JSON.parse(raw);
+        const draft = isRecordValue(j) ? j : {};
+        setTitle(isStringValue(draft.title) ? draft.title : "");
+        setBodyExtra(isStringValue(draft.bodyExtra) ? draft.bodyExtra : "");
       } else {
         setTitle("");
         setBodyExtra("");
@@ -204,8 +224,8 @@ export function WorkspaceNewIssueForm({
     }
   }
 
-  const buildCapabilityRefs = useCallback((): Record<string, unknown>[] => {
-    const caps: Record<string, unknown>[] = [];
+  const buildCapabilityRefs = useCallback((): CapabilityRef[] => {
+    const caps: CapabilityRef[] = [];
     caps.push({ kind: "mode", ref: issueKind === "todo" ? "todo" : issueKind });
     // Explore and workflow kinds carry a pipeline intent marker for the agent runtime
     if (issueKind === "explore") {
@@ -258,6 +278,7 @@ export function WorkspaceNewIssueForm({
       const r = await fetch(seedUrl, { method: "POST" });
       if (r.ok) return;
 
+      // SAFETY: label seed responses use the Company OS error envelope.
       const j = (await r.json().catch(() => ({}))) as { error?: string };
 
       // Older hsm_console without POST …/seed-defaults — create each label (same as server seed).
@@ -279,6 +300,7 @@ export function WorkspaceNewIssueForm({
             break;
           }
           if (!cr.ok && cr.status !== 409) {
+            // SAFETY: label creation responses use the Company OS error envelope.
             const cj = (await cr.json().catch(() => ({}))) as { error?: string };
             throw new Error(cj.error ?? `Could not create label ${row.slug} (${cr.status})`);
           }
@@ -292,7 +314,7 @@ export function WorkspaceNewIssueForm({
       throw new Error(j.error ?? `Load labels failed (${r.status})`);
     },
     onSuccess: (data) => {
-      if (data && typeof data === "object" && data.skipped) {
+      if (data?.skipped) {
         setLabelsCatalogSkipped(true);
         return;
       }
@@ -308,6 +330,7 @@ export function WorkspaceNewIssueForm({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(vars),
       });
+      // SAFETY: label mutation responses use the Company OS error envelope.
       const j = (await r.json().catch(() => ({}))) as { error?: string };
       if (!r.ok) {
         if (r.status === 404) {
@@ -346,7 +369,7 @@ export function WorkspaceNewIssueForm({
       }
       const priorityNum =
         priorityTier === "reviewer" ? 0 : priorityTier === "low" ? 3 : priorityTier === "medium" ? 6 : 10;
-      const payload: Record<string, unknown> = {
+      const payload: CreateTaskPayload = {
         title: t,
         specification: specification || null,
         workspace_attachment_paths: paths.length ? paths : undefined,
@@ -363,6 +386,7 @@ export function WorkspaceNewIssueForm({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      // SAFETY: task creation responses use the Company OS error envelope.
       const j = (await r.json().catch(() => ({}))) as { error?: string };
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       return j;
@@ -910,7 +934,7 @@ export function WorkspaceNewIssueForm({
             <CollapsibleContent className="mt-2 space-y-2 pl-1 data-[state=closed]:pointer-events-none">
               <select
                 value={recurring}
-                onChange={(e) => setRecurring(e.target.value as Recurring)}
+                onChange={(e) => setRecurring(parseRecurring(e.target.value))}
                 className="h-9 max-w-xs rounded-md border border-input bg-background px-3 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >
                 <option value="none">One-time (not recurring)</option>

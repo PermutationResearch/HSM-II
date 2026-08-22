@@ -5,22 +5,26 @@ import {
   type NotebookSource,
 } from "@/app/lib/notebook-sources";
 import type { NdjsonLineWriter } from "@/app/lib/agent-chat-stream-runtime";
+import { isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
+import type { JsonObject, JsonValue } from "@/app/lib/json-value";
 
 const REFERENCE_ATLAS_DEFAULT_URL = "http://127.0.0.1:7474";
 const REFERENCE_ATLAS_PROMPT_LIMIT = 6_000;
 const REFERENCE_ATLAS_RESULT_LIMIT = 8;
 
-export function logBestEffortFailure(context: string, error: unknown): void {
-  const detail = error instanceof Error ? error.message : String(error);
+export type BestEffortFailure = Error | string;
+
+export function logBestEffortFailure(context: string, error: BestEffortFailure): void {
+  const detail = error instanceof Error ? error.message : error;
   console.warn(`[agent-chat-stream] ${context}: ${detail}`);
 }
 
-export async function fetchJsonOrNull(url: string, context: string): Promise<unknown | null> {
+export async function fetchJsonOrNull(url: string, context: string): Promise<JsonValue | null> {
   try {
     const res = await fetch(url);
     return await readJsonCapped(res);
   } catch (error) {
-    logBestEffortFailure(context, error);
+    logBestEffortFailure(context, error instanceof Error ? error : String(error));
     return null;
   }
 }
@@ -39,7 +43,7 @@ export async function emitNotebookContextForTurn(
     await write({ type: "notebook_sources", query: query.slice(0, 500), sources });
     return { sources, block };
   } catch (error) {
-    logBestEffortFailure("notebook source retrieval", error);
+    logBestEffortFailure("notebook source retrieval", error instanceof Error ? error : String(error));
     return { sources: [], block: "" };
   }
 }
@@ -91,18 +95,18 @@ function referenceAtlasUrl(path: string, query: string, companyId?: string): str
   return url.toString();
 }
 
-function pickString(obj: Record<string, unknown>, keys: string[]): string | undefined {
+function pickString(obj: JsonObject, keys: string[]): string | undefined {
   for (const key of keys) {
     const val = obj[key];
-    if (typeof val === "string" && val.trim()) return val.trim();
+    if (isStringValue(val) && val.trim()) return val.trim();
   }
   return undefined;
 }
 
-function pickNumber(obj: Record<string, unknown>, keys: string[]): number | undefined {
+function pickNumber(obj: JsonObject, keys: string[]): number | undefined {
   for (const key of keys) {
     const val = obj[key];
-    if (typeof val === "number" && Number.isFinite(val)) return val;
+    if (isNumberValue(val) && Number.isFinite(val)) return val;
   }
   return undefined;
 }
@@ -113,14 +117,14 @@ function compactText(text: string, max = 520): string {
   return `${clean.slice(0, max - 3)}...`;
 }
 
-function normalizeReferenceAtlasItem(raw: unknown, index: number): ReferenceAtlasContextItem | null {
-  if (!raw || typeof raw !== "object") {
-    if (typeof raw === "string" && raw.trim()) {
+function normalizeReferenceAtlasItem(raw: JsonValue, index: number): ReferenceAtlasContextItem | null {
+  if (!isRecordValue(raw)) {
+    if (isStringValue(raw) && raw.trim()) {
       return { title: `Reference ${index + 1}`, excerpt: compactText(raw) };
     }
     return null;
   }
-  const obj = raw as Record<string, unknown>;
+  const obj = raw;
   const path = pickString(obj, ["path", "file", "file_path", "uri", "source_uri"]);
   const title =
     pickString(obj, ["title", "name", "label", "symbol", "id"]) ??
@@ -137,21 +141,21 @@ function normalizeReferenceAtlasItem(raw: unknown, index: number): ReferenceAtla
   };
 }
 
-function collectReferenceAtlasItems(payload: unknown): ReferenceAtlasContextItem[] {
-  const arrays: unknown[] = [];
+function collectReferenceAtlasItems(payload: JsonValue | null): ReferenceAtlasContextItem[] {
+  const arrays: JsonValue[][] = [];
   if (Array.isArray(payload)) arrays.push(payload);
-  if (payload && typeof payload === "object") {
-    const obj = payload as Record<string, unknown>;
+  if (isRecordValue(payload)) {
+    const obj = payload;
     for (const key of ["items", "results", "matches", "files", "nodes", "edges", "references", "context"]) {
       const val = obj[key];
       if (Array.isArray(val)) arrays.push(val);
-      if (typeof val === "string" && val.trim()) arrays.push([val]);
+      if (isStringValue(val) && val.trim()) arrays.push([val]);
     }
   }
   const seen = new Set<string>();
   const out: ReferenceAtlasContextItem[] = [];
   for (const arr of arrays) {
-    for (const raw of arr as unknown[]) {
+    for (const raw of arr) {
       const item = normalizeReferenceAtlasItem(raw, out.length);
       if (!item) continue;
       const key = `${item.path ?? ""}:${item.title}:${item.excerpt ?? ""}`;
@@ -204,7 +208,7 @@ export async function emitReferenceAtlasContextForTurn(
       });
       return { items, block };
     } catch (error) {
-      logBestEffortFailure(`ReferenceAtlas ${endpoint}`, error);
+      logBestEffortFailure(`ReferenceAtlas ${endpoint}`, error instanceof Error ? error : String(error));
     }
   }
   return { items: [], block: "" };
@@ -214,11 +218,11 @@ export async function postStigmergicNoteWithRetry(params: {
   taskId: string;
   actor: string;
   text: string;
-}): Promise<Record<string, unknown> | null> {
+}): Promise<JsonObject | null> {
   const res = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(params.taskId)}/stigmergic-note`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ actor: params.actor, text: params.text }),
   });
-  return await readJsonCapped<Record<string, unknown>>(res).catch(() => null);
+  return await readJsonCapped<JsonObject>(res).catch(() => null);
 }

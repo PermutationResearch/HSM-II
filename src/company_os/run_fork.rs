@@ -30,6 +30,7 @@ use super::vcs_broker::{
 };
 
 mod flywheel_gate;
+pub(crate) use flywheel_gate::select_winner_authenticated_tx;
 pub use flywheel_gate::{select_winner_authenticated, SelectionOutcome};
 
 /// One branch to create at fork time.
@@ -62,24 +63,183 @@ pub async fn fork_run(
     created_by: &str,
     branches: &[ForkBranchSpec],
 ) -> Result<ForkOutcome, String> {
+    fork_run_inner(
+        pool,
+        company_id,
+        parent_run_id,
+        fork_point_sequence,
+        created_by,
+        branches,
+        None,
+    )
+    .await
+}
+
+/// Creates or recovers the fork identified by one frame-targeted successor
+/// preparation key.  The key is persisted on the fork row so a response-loss
+/// retry cannot create a second branch set; the ordinary `fork_run` API keeps
+/// its historical non-keyed behavior for callers that are authoring a fresh
+/// fork directly.
+pub(crate) async fn fork_run_with_successor_preparation_key(
+    pool: &PgPool,
+    company_id: Uuid,
+    parent_run_id: Uuid,
+    fork_point_sequence: i64,
+    created_by: &str,
+    branches: &[ForkBranchSpec],
+    successor_preparation_key: &str,
+) -> Result<ForkOutcome, String> {
+    let key = successor_preparation_key.trim();
+    if !valid_successor_preparation_key(key) {
+        return Err("successor preparation key must be a lowercase sha256 digest".to_owned());
+    }
+    fork_run_inner(
+        pool,
+        company_id,
+        parent_run_id,
+        fork_point_sequence,
+        created_by,
+        branches,
+        Some(key),
+    )
+    .await
+}
+
+pub(crate) fn valid_successor_preparation_key(key: &str) -> bool {
+    key.len() == 71
+        && key.starts_with("sha256:")
+        && key[7..]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+async fn fork_run_inner(
+    pool: &PgPool,
+    company_id: Uuid,
+    parent_run_id: Uuid,
+    fork_point_sequence: i64,
+    created_by: &str,
+    branches: &[ForkBranchSpec],
+    successor_preparation_key: Option<&str>,
+) -> Result<ForkOutcome, String> {
     if branches.len() < 2 {
         return Err("a fork requires at least two branches".to_owned());
     }
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
-        .map_err(|error| format!("fork transaction failed: {error}"))?;
+        .map_err(|error| format!("fork tenant transaction failed: {error}"))?;
+    if fork_point_sequence < 0 {
+        return Err("fork point sequence must be non-negative".to_owned());
+    }
+
+    // Lock and recover the exact prior fork before attempting a new insert.
+    // The branch tuple check turns a digest collision or a programming error
+    // into a refusal instead of silently returning the wrong lineage.
+    if let Some(key) = successor_preparation_key {
+        // Serialize concurrent retries for the same key before the unique
+        // index is consulted.  The lock is transaction-scoped and carries no
+        // execution authority; it only closes the response-loss race.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(key)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| format!("successor fork idempotency lock failed: {error}"))?;
+        let existing: Option<(Uuid, Uuid, i64)> = sqlx::query_as(
+            "SELECT id,parent_run_id,fork_point_sequence
+               FROM company_os_run_forks
+              WHERE company_id=$1 AND successor_preparation_key=$2
+              FOR UPDATE",
+        )
+        .bind(company_id)
+        .bind(key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| format!("successor fork idempotency lookup failed: {error}"))?;
+        if let Some((fork_id, existing_parent_run_id, existing_fork_point_sequence)) = existing {
+            if existing_parent_run_id != parent_run_id
+                || existing_fork_point_sequence != fork_point_sequence
+            {
+                return Err("successor preparation key does not match fork lineage".to_owned());
+            }
+            let existing_branches: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+                "SELECT id,label,workspace_slug,budget_scope
+                   FROM company_os_run_fork_branches
+                  WHERE company_id=$1 AND fork_id=$2
+                  ORDER BY created_at ASC,id ASC",
+            )
+            .bind(company_id)
+            .bind(fork_id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|error| format!("successor fork branch recovery lookup failed: {error}"))?;
+            if existing_branches.len() != branches.len() {
+                return Err("successor preparation key does not match branch specs".to_owned());
+            }
+            // UUID ordering is not insertion ordering, and two branch rows
+            // can share the same timestamp. Recover by the immutable branch
+            // tuple, then return IDs in the caller's requested order so a
+            // response-loss retry has the same observable identity as the
+            // original preparation.
+            let mut recovered_branch_ids = Vec::with_capacity(branches.len());
+            for requested in branches {
+                let Some((branch_id, _, _, _)) =
+                    existing_branches
+                        .iter()
+                        .find(|(_, label, workspace_slug, budget_scope)| {
+                            label == &requested.label
+                                && workspace_slug == &requested.workspace_slug
+                                && budget_scope == &requested.budget_scope
+                        })
+                else {
+                    return Err("successor preparation key does not match branch specs".to_owned());
+                };
+                recovered_branch_ids.push(*branch_id);
+            }
+            tx.commit()
+                .await
+                .map_err(|error| format!("successor fork recovery commit failed: {error}"))?;
+            return Ok(ForkOutcome {
+                fork_id,
+                branch_ids: recovered_branch_ids,
+            });
+        }
+    }
+
+    // Lock the physical parent only when this call will create a new fork.
+    // Keyed retries already have a committed parent relationship, and this
+    // ordering avoids a parent -> advisory lock versus fork -> parent cycle.
     flywheel_gate::ensure_parent_company(&mut tx, company_id, parent_run_id).await?;
+    if fork_point_sequence > 0 {
+        let prefix: (i64, Option<i64>, Option<i64>) = sqlx::query_as(
+            "SELECT COUNT(*)::BIGINT, MIN(event_seq), MAX(event_seq)
+               FROM run_execution_events
+              WHERE company_id = $1 AND run_id = $2 AND event_seq <= $3",
+        )
+        .bind(company_id)
+        .bind(parent_run_id)
+        .bind(fork_point_sequence)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| format!("fork point prefix validation failed: {error}"))?;
+        if prefix != (fork_point_sequence, Some(1), Some(fork_point_sequence)) {
+            return Err(format!(
+                "fork point sequence {fork_point_sequence} is not an exact contiguous parent event prefix"
+            ));
+        }
+    }
+
     let fork_id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO company_os_run_forks
-             (company_id, parent_run_id, fork_point_sequence, created_by)
-         VALUES ($1, $2, $3, $4)
+             (company_id, parent_run_id, fork_point_sequence, created_by,
+              successor_preparation_key)
+         VALUES ($1, $2, $3, $4, $5)
          RETURNING id",
     )
     .bind(company_id)
     .bind(parent_run_id)
     .bind(fork_point_sequence)
     .bind(created_by)
+    .bind(successor_preparation_key)
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| format!("fork creation refused: {error}"))?;
@@ -115,6 +275,7 @@ pub async fn fork_run(
         "schema": "company_os.run_fork.v1",
         "parent_run_id": parent_run_id,
         "fork_point_sequence": fork_point_sequence,
+        "successor_preparation_key": successor_preparation_key,
         "branches": branches.iter().map(|branch| json!({
             "label": branch.label,
             "workspace_slug": branch.workspace_slug,
@@ -142,6 +303,7 @@ pub async fn fork_run(
 ///
 /// An already-selected fork, a winner that does not belong to the fork, an
 /// empty rationale, or database failures.
+#[cfg(test)]
 pub async fn select_winner(
     pool: &PgPool,
     company_id: Uuid,
@@ -154,10 +316,9 @@ pub async fn select_winner(
     if rationale.is_empty() {
         return Err("gate selection requires a non-empty rationale".to_owned());
     }
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
-        .map_err(|error| format!("selection transaction failed: {error}"))?;
+        .map_err(|error| format!("selection tenant transaction failed: {error}"))?;
     // Serialize on the fork row and enforce at-most-once selection.
     let existing_winner: Option<Option<Uuid>> = sqlx::query_scalar(
         "SELECT winner_branch_id FROM company_os_run_forks
@@ -268,10 +429,28 @@ pub async fn bind_branch_run(
     branch_run_id: Uuid,
     bound_by: &str,
 ) -> Result<BranchRunBinding, String> {
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| format!("branch run binding transaction failed: {error}"))?;
+    let binding =
+        bind_branch_run_tx(&mut tx, company_id, branch_id, branch_run_id, bound_by).await?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("branch run binding commit failed: {error}"))?;
+    Ok(binding)
+}
+
+/// Transaction-bound branch/run binding used by the canonical worker admission
+/// transaction. Keeping the branch row, run row, and execution intent in one
+/// transaction means a worker cannot commit an unbound canonical run or a
+/// branch ledger row that points at a run whose admission later rolls back.
+pub(crate) async fn bind_branch_run_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    branch_id: Uuid,
+    branch_run_id: Uuid,
+    bound_by: &str,
+) -> Result<BranchRunBinding, String> {
     // Serialize on the branch row.
     let branch: Option<(String, Option<Uuid>)> = sqlx::query_as(
         "SELECT state, branch_run_id FROM company_os_run_fork_branches
@@ -280,7 +459,7 @@ pub async fn bind_branch_run(
     )
     .bind(company_id)
     .bind(branch_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|error| format!("branch lookup failed: {error}"))?;
     let (state, existing_run) = match branch {
@@ -301,7 +480,7 @@ pub async fn bind_branch_run(
     let run_company: Option<Uuid> =
         sqlx::query_scalar("SELECT company_id FROM agent_runs WHERE id = $1")
             .bind(branch_run_id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(|error| format!("branch run lookup failed: {error}"))?;
     match run_company {
@@ -320,13 +499,26 @@ pub async fn bind_branch_run(
     .bind(company_id)
     .bind(branch_id)
     .bind(branch_run_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|error| format!("branch run binding failed: {error}"))?
     .rows_affected();
     if bound_rows != 1 {
         return Err("fork branch run binding raced with another writer".to_owned());
     }
+    // Newer branches have a durable execution intent.  Keep the legacy
+    // branch-only path above for historical rows, but when an intent exists
+    // advance it in this same transaction and require the canonical run's
+    // exact task/generation identity.  Any refusal rolls the branch update
+    // back with the intent, so a crash cannot leave a false binding.
+    let execution_intent_id = super::run_fork_execution::bind_branch_execution_intent_tx(
+        tx,
+        company_id,
+        branch_id,
+        branch_run_id,
+        bound_by,
+    )
+    .await?;
     sqlx::query(
         "INSERT INTO governance_events
              (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
@@ -339,13 +531,11 @@ pub async fn bind_branch_run(
         "schema": "company_os.run_fork_branch_run.v1",
         "branch_id": branch_id,
         "branch_run_id": branch_run_id,
+        "execution_intent_id": execution_intent_id,
     })))
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|error| format!("branch run binding receipt failed: {error}"))?;
-    tx.commit()
-        .await
-        .map_err(|error| format!("branch run binding commit failed: {error}"))?;
     Ok(BranchRunBinding { bound: true })
 }
 
@@ -377,15 +567,22 @@ pub async fn provision_branch_workspace(
     if clone_request.company_id != company_id {
         return Err("clone request company does not match the branch".to_owned());
     }
+    let mut branch_tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| format!("branch workspace tenant transaction failed: {error}"))?;
     let branch: Option<(String, String)> = sqlx::query_as(
         "SELECT state, workspace_slug FROM company_os_run_fork_branches
           WHERE company_id = $1 AND id = $2",
     )
     .bind(company_id)
     .bind(branch_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *branch_tx)
     .await
     .map_err(|error| format!("branch lookup failed: {error}"))?;
+    branch_tx
+        .commit()
+        .await
+        .map_err(|error| format!("branch workspace tenant transaction commit failed: {error}"))?;
     let (state, workspace_slug) = branch.ok_or("unknown fork branch for this company")?;
     if state != "executing" {
         return Err("only an executing branch can provision its workspace".to_owned());
@@ -397,6 +594,9 @@ pub async fn provision_branch_workspace(
     // under the clone's own capability and teardown-safe.
     let receipt = provision_governed_workspace_clone(vault, pool, clone_request).await?;
     // Record the branch -> provisioned-clone link.
+    let mut receipt_tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| format!("branch workspace receipt transaction failed: {error}"))?;
     sqlx::query(
         "INSERT INTO governance_events
              (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
@@ -411,9 +611,13 @@ pub async fn provision_branch_workspace(
         "clone_backend": receipt.backend().slug(),
         "content_digest": receipt.content_digest(),
     })))
-    .execute(pool)
+    .execute(&mut *receipt_tx)
     .await
     .map_err(|error| format!("branch workspace receipt failed: {error}"))?;
+    receipt_tx
+        .commit()
+        .await
+        .map_err(|error| format!("branch workspace receipt commit failed: {error}"))?;
     Ok(receipt)
 }
 
@@ -518,13 +722,16 @@ async fn selected_promotion_target(
     company_id: Uuid,
     fork_id: Uuid,
 ) -> Result<PromotionTarget, String> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| format!("promotion target tenant transaction failed: {error}"))?;
     let fork: Option<(Uuid, i64, Option<Uuid>)> = sqlx::query_as(
         "SELECT parent_run_id, fork_point_sequence, winner_branch_id
            FROM company_os_run_forks WHERE company_id = $1 AND id = $2",
     )
     .bind(company_id)
     .bind(fork_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|error| format!("promotion fork lookup failed: {error}"))?;
     let (parent_run_id, fork_point_sequence, winner_branch_id) =
@@ -539,7 +746,7 @@ async fn selected_promotion_target(
     .bind(company_id)
     .bind(fork_id)
     .bind(winner_branch_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|error| format!("promotion winner lookup failed: {error}"))?;
     let (winner_workspace_slug, state, winner_run_id) =
@@ -554,7 +761,7 @@ async fn selected_promotion_target(
     .bind(company_id)
     .bind(fork_id)
     .bind(winner_branch_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|error| format!("promotion loser-state lookup failed: {error}"))?;
     if unsettled_losers != 0 {
@@ -562,6 +769,9 @@ async fn selected_promotion_target(
             "run-fork promotion requires every losing branch to remain archived".to_owned(),
         );
     }
+    tx.commit()
+        .await
+        .map_err(|error| format!("promotion target tenant transaction commit failed: {error}"))?;
     Ok(PromotionTarget {
         parent_run_id,
         winner_branch_id,
@@ -595,7 +805,10 @@ async fn load_promotion_intent(
     company_id: Uuid,
     fork_id: Uuid,
 ) -> Result<Option<RunForkPromotionIntent>, String> {
-    sqlx::query_as(
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| format!("promotion intent tenant transaction failed: {error}"))?;
+    let intent = sqlx::query_as(
         "SELECT id, parent_run_id, winner_branch_id, fork_point_sequence,
                 fork_point_fingerprint, parent_workspace_slug,
                 winner_workspace_slug, backend, parent_fingerprint,
@@ -605,9 +818,13 @@ async fn load_promotion_intent(
     )
     .bind(company_id)
     .bind(fork_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| format!("promotion intent lookup failed: {error}"))
+    .map_err(|error| format!("promotion intent lookup failed: {error}"))?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("promotion intent tenant transaction commit failed: {error}"))?;
+    Ok(intent)
 }
 
 async fn clone_fork_point_digest(
@@ -615,7 +832,10 @@ async fn clone_fork_point_digest(
     company_id: Uuid,
     request: &VcsBrokerCloneRequest,
 ) -> Result<String, String> {
-    sqlx::query_scalar(
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| format!("promotion clone tenant transaction failed: {error}"))?;
+    let digest = sqlx::query_scalar(
         "SELECT content_digest FROM company_vcs_broker_workspace_clones
           WHERE company_id = $1
             AND clone_workspace_slug = $2
@@ -627,12 +847,16 @@ async fn clone_fork_point_digest(
     .bind(&request.clone_slug)
     .bind(&request.parent_slug)
     .bind(backend_slug(request.backend))
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|error| format!("promotion clone fork-point lookup failed: {error}"))?
     .ok_or_else(|| {
         "run-fork promotion clone has no live immutable provisioning fingerprint".to_owned()
-    })
+    })?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("promotion clone tenant transaction commit failed: {error}"))?;
+    Ok(digest)
 }
 
 fn validate_existing_intent(
@@ -672,10 +896,9 @@ async fn prepare_promotion_intent(
             "run-fork promotion requires a non-empty structural file-tree delta".to_owned(),
         );
     }
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
-        .map_err(|error| format!("promotion prepare transaction failed: {error}"))?;
+        .map_err(|error| format!("promotion prepare tenant transaction failed: {error}"))?;
     // Serialize preparation against the immutable, set-once selection row.
     let locked_winner: Option<Option<Uuid>> = sqlx::query_scalar(
         "SELECT winner_branch_id FROM company_os_run_forks
@@ -777,10 +1000,9 @@ async fn settle_promotion_intent(
     intent: &RunForkPromotionIntent,
     actor: &str,
 ) -> Result<bool, String> {
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
-        .map_err(|error| format!("promotion settlement transaction failed: {error}"))?;
+        .map_err(|error| format!("promotion settlement tenant transaction failed: {error}"))?;
     let state: Option<String> = sqlx::query_scalar(
         "SELECT state FROM company_os_run_fork_workspace_promotions
           WHERE company_id = $1 AND id = $2 FOR UPDATE",
@@ -982,7 +1204,7 @@ mod tests {
     async fn a_fork_records_lineage_isolation_scopes_and_a_receipt(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
-        let outcome = fork_run(&pool, company_id, parent, 41, "operator-1", &branches())
+        let outcome = fork_run(&pool, company_id, parent, 0, "operator-1", &branches())
             .await
             .expect("fork");
         assert_eq!(outcome.branch_ids.len(), 2);
@@ -1016,7 +1238,7 @@ mod tests {
         let parent = run(&pool, company_id).await;
         let mut shared = branches();
         shared[1].workspace_slug = shared[0].workspace_slug.clone();
-        let error = fork_run(&pool, company_id, parent, 1, "operator-1", &shared)
+        let error = fork_run(&pool, company_id, parent, 0, "operator-1", &shared)
             .await
             .expect_err("shared workspace must be refused");
         assert!(error.contains("refused"), "{error}");
@@ -1030,7 +1252,7 @@ mod tests {
         assert_eq!(forks, 0);
 
         assert!(
-            fork_run(&pool, company_id, parent, 1, "operator-1", &branches()[..1])
+            fork_run(&pool, company_id, parent, 0, "operator-1", &branches()[..1])
                 .await
                 .is_err(),
             "one branch is not a fork"
@@ -1041,7 +1263,7 @@ mod tests {
     async fn gate_selection_archives_losers_with_rationale_and_is_at_most_once(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
-        let fork = fork_run(&pool, company_id, parent, 7, "operator-1", &branches())
+        let fork = fork_run(&pool, company_id, parent, 0, "operator-1", &branches())
             .await
             .expect("fork");
         let winner = fork.branch_ids[0];
@@ -1106,7 +1328,7 @@ mod tests {
     async fn a_foreign_branch_cannot_win_and_empty_rationale_is_refused(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
-        let fork_a = fork_run(&pool, company_id, parent, 1, "operator-1", &branches())
+        let fork_a = fork_run(&pool, company_id, parent, 0, "operator-1", &branches())
             .await
             .expect("fork a");
         let mut other = branches();
@@ -1114,7 +1336,7 @@ mod tests {
         other[1].workspace_slug = "ws-other-2".into();
         other[0].budget_scope = "fork/other-1".into();
         other[1].budget_scope = "fork/other-2".into();
-        let fork_b = fork_run(&pool, company_id, parent, 2, "operator-1", &other)
+        let fork_b = fork_run(&pool, company_id, parent, 0, "operator-1", &other)
             .await
             .expect("fork b");
 
@@ -1157,7 +1379,7 @@ mod tests {
     async fn binding_a_run_to_a_branch_records_it_with_a_receipt(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
-        let fork = fork_run(&pool, company_id, parent, 1, "operator-1", &branches())
+        let fork = fork_run(&pool, company_id, parent, 0, "operator-1", &branches())
             .await
             .expect("fork");
         let branch_run = run(&pool, company_id).await;
@@ -1182,7 +1404,7 @@ mod tests {
     async fn rebinding_is_idempotent_and_a_different_run_is_refused(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
-        let fork = fork_run(&pool, company_id, parent, 1, "operator-1", &branches())
+        let fork = fork_run(&pool, company_id, parent, 0, "operator-1", &branches())
             .await
             .expect("fork");
         let branch = fork.branch_ids[0];
@@ -1214,7 +1436,7 @@ mod tests {
     async fn only_an_executing_same_company_branch_can_bind(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
-        let fork = fork_run(&pool, company_id, parent, 1, "operator-1", &branches())
+        let fork = fork_run(&pool, company_id, parent, 0, "operator-1", &branches())
             .await
             .expect("fork");
 
@@ -1257,7 +1479,7 @@ mod tests {
             other[1].workspace_slug = "ws-x2".into();
             other[0].budget_scope = "fork/x1".into();
             other[1].budget_scope = "fork/x2".into();
-            fork_run(&pool, company_id, parent, 2, "operator-1", &other)
+            fork_run(&pool, company_id, parent, 0, "operator-1", &other)
                 .await
                 .expect("fork2")
         };
@@ -1277,7 +1499,7 @@ mod tests {
     async fn concurrent_binds_to_one_branch_yield_exactly_one_run(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
-        let fork = fork_run(&pool, company_id, parent, 1, "operator-1", &branches())
+        let fork = fork_run(&pool, company_id, parent, 0, "operator-1", &branches())
             .await
             .expect("fork");
         let branch = fork.branch_ids[0];
@@ -1389,7 +1611,7 @@ mod tests {
     async fn provision_branch_workspace_requires_a_matching_slug(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
-        let fork = fork_run(&pool, company_id, parent, 1, "operator", &branches())
+        let fork = fork_run(&pool, company_id, parent, 0, "operator", &branches())
             .await
             .expect("fork");
         let (_root, vault) = broker_vault();
@@ -1530,7 +1752,7 @@ mod tests {
                 budget_scope: "fork/alt".into(),
             },
         ];
-        let fork = fork_run(&pool, company_id, parent_run, 1, "operator", &specs)
+        let fork = fork_run(&pool, company_id, parent_run, 0, "operator", &specs)
             .await
             .expect("fork");
 
@@ -1798,7 +2020,7 @@ mod tests {
                 budget_scope: "fork/clean-alt".into(),
             },
         ];
-        let clean_fork = fork_run(&pool, company_id, parent_run, 2, "operator", &clean_specs)
+        let clean_fork = fork_run(&pool, company_id, parent_run, 0, "operator", &clean_specs)
             .await
             .expect("clean fork");
         let mut clean_request = branch_clone_request(

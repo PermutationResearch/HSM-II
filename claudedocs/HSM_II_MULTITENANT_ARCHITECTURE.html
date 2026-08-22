@@ -1,0 +1,1615 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HSM-II — Multi-Tenant SaaS Architecture &amp; Dream-Driven Routing</title>
+<meta name="description" content="Complete reference for the multi-tenant autonomous business team layer: tenant isolation, dream-driven task routing, the bid formula, auth, and usage tracking.">
+<style>
+/* ══════════════════════════════════════════════════════════════
+   TOKENS
+   ══════════════════════════════════════════════════════════════ */
+:root {
+  --paper:   #f7f8fa;
+  --card:    #ffffff;
+  --sunk:    #eef0f4;
+  --ink:     #12151c;
+  --ink-soft:#2e3440;
+  --muted:   #5c6472;
+  --faint:   #858d9c;
+  --rule:    #dde1e8;
+  --rule-soft:#e9ecf1;
+
+  --violet:  #5b4ad9;
+  --violet-bg:#eeecfb;
+  --violet-edge:#cdc6f2;
+
+  --get:  #0f766e;  --get-bg:  #e2f1ef;
+  --post: #5b4ad9;  --post-bg: #eeecfb;
+  --put:  #a15c07;  --put-bg:  #f8efe0;
+
+  --boost:   #0f766e;  --boost-bg:  #e2f1ef;  --boost-edge: #b6d8d2;
+  --penalty: #9c4221;  --penalty-bg:#f8e9e3;  --penalty-edge:#e5c4b6;
+  --neutral-bg: #eceef2; --neutral-edge: #d8dce3;
+
+  --c1: #5b4ad9;  --c2: #0f766e;  --c3: #2563a5;
+  --c4: #a83a7a;  --c5: #a15c07;  --c6: #7a8290;
+
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+  --toc: 15rem;
+  --content: 60rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper:   #0e1116;
+    --card:    #151a21;
+    --sunk:    #11161c;
+    --ink:     #e3e6ec;
+    --ink-soft:#c4cad4;
+    --muted:   #8b94a3;
+    --faint:   #6d7684;
+    --rule:    #232a34;
+    --rule-soft:#1b212a;
+
+    --violet:  #9d8ff5;
+    --violet-bg:#1e1b33;
+    --violet-edge:#3a3363;
+
+    --get:  #4db6ac;  --get-bg:  #12262a;
+    --post: #9d8ff5;  --post-bg: #1e1b33;
+    --put:  #d9a441;  --put-bg:  #2a2318;
+
+    --boost:   #4db6ac;  --boost-bg:  #12262a;  --boost-edge: #244a4a;
+    --penalty: #d98060;  --penalty-bg:#2b1b16;  --penalty-edge:#4d2f24;
+    --neutral-bg: #1a2027; --neutral-edge: #2b333d;
+
+    --c1: #9d8ff5;  --c2: #4db6ac;  --c3: #6ba3e0;
+    --c4: #e07ab0;  --c5: #d9a441;  --c6: #99a0ad;
+  }
+}
+
+:root[data-theme="dark"] {
+  --paper:#0e1116; --card:#151a21; --sunk:#11161c;
+  --ink:#e3e6ec; --ink-soft:#c4cad4; --muted:#8b94a3; --faint:#6d7684;
+  --rule:#232a34; --rule-soft:#1b212a;
+  --violet:#9d8ff5; --violet-bg:#1e1b33; --violet-edge:#3a3363;
+  --get:#4db6ac; --get-bg:#12262a;
+  --post:#9d8ff5; --post-bg:#1e1b33;
+  --put:#d9a441; --put-bg:#2a2318;
+  --boost:#4db6ac; --boost-bg:#12262a; --boost-edge:#244a4a;
+  --penalty:#d98060; --penalty-bg:#2b1b16; --penalty-edge:#4d2f24;
+  --neutral-bg:#1a2027; --neutral-edge:#2b333d;
+  --c1:#9d8ff5; --c2:#4db6ac; --c3:#6ba3e0; --c4:#e07ab0; --c5:#d9a441; --c6:#99a0ad;
+}
+
+:root[data-theme="light"] {
+  --paper:#f7f8fa; --card:#ffffff; --sunk:#eef0f4;
+  --ink:#12151c; --ink-soft:#2e3440; --muted:#5c6472; --faint:#858d9c;
+  --rule:#dde1e8; --rule-soft:#e9ecf1;
+  --violet:#5b4ad9; --violet-bg:#eeecfb; --violet-edge:#cdc6f2;
+  --get:#0f766e; --get-bg:#e2f1ef;
+  --post:#5b4ad9; --post-bg:#eeecfb;
+  --put:#a15c07; --put-bg:#f8efe0;
+  --boost:#0f766e; --boost-bg:#e2f1ef; --boost-edge:#b6d8d2;
+  --penalty:#9c4221; --penalty-bg:#f8e9e3; --penalty-edge:#e5c4b6;
+  --neutral-bg:#eceef2; --neutral-edge:#d8dce3;
+  --c1:#5b4ad9; --c2:#0f766e; --c3:#2563a5; --c4:#a83a7a; --c5:#a15c07; --c6:#7a8290;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   BASE
+   ══════════════════════════════════════════════════════════════ */
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  * { animation: none !important; transition: none !important; }
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 15.5px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible { outline: 2px solid var(--violet); outline-offset: 3px; border-radius: 3px; }
+
+a { color: var(--violet); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+
+/* ══════════════════════════════════════════════════════════════
+   SHELL
+   ══════════════════════════════════════════════════════════════ */
+.shell {
+  display: grid;
+  grid-template-columns: var(--toc) minmax(0, var(--content));
+  gap: 3.5rem;
+  max-width: calc(var(--toc) + var(--content) + 3.5rem + 5rem);
+  margin: 0 auto;
+  padding: 0 2.5rem 8rem;
+  align-items: start;
+}
+
+/* ── Sidebar ─────────────────────────────────────────────────── */
+.side {
+  position: sticky;
+  top: 0;
+  max-height: 100vh;
+  overflow-y: auto;
+  padding: 2rem 0 3rem;
+  grid-column: 1;
+}
+
+.sidehead {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+  margin: 0 0 0.15rem;
+}
+
+.sidesub {
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+  margin: 0 0 1.5rem;
+}
+
+.toc { list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--rule); }
+.toc li { margin: 0; }
+.toc a {
+  display: block;
+  padding: 0.3rem 0 0.3rem 0.85rem;
+  margin-left: -1px;
+  border-left: 2px solid transparent;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  color: var(--muted);
+  text-decoration: none;
+}
+.toc a:hover { color: var(--ink); }
+.toc a.on { color: var(--violet); border-left-color: var(--violet); font-weight: 600; }
+.toc .num {
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  color: var(--faint);
+  margin-right: 0.4rem;
+}
+.toc a.on .num { color: var(--violet); }
+
+.themebtn {
+  display: block;
+  width: 100%;
+  margin-top: 1.5rem;
+  font-family: var(--mono);
+  font-size: 0.64rem;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  padding: 0.45rem 0.7rem;
+  cursor: pointer;
+}
+.themebtn:hover { color: var(--ink); border-color: var(--faint); }
+
+/* ── Main ────────────────────────────────────────────────────── */
+.main { grid-column: 2; min-width: 0; }
+
+/* ══════════════════════════════════════════════════════════════
+   MASTHEAD
+   ══════════════════════════════════════════════════════════════ */
+.masthead { padding: 3.5rem 0 2rem; border-bottom: 1px solid var(--rule); }
+
+.kicker {
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--violet);
+  margin: 0 0 1.1rem;
+}
+
+.masthead h1 {
+  font-family: var(--mono);
+  font-size: clamp(1.9rem, 4.4vw, 2.85rem);
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.032em;
+  text-wrap: balance;
+  margin: 0 0 1rem;
+}
+
+.masthead .lede {
+  font-size: 1.05rem;
+  line-height: 1.6;
+  color: var(--muted);
+  max-width: 62ch;
+  margin: 0 0 2rem;
+  text-wrap: pretty;
+}
+
+.masthead .lede code { font-size: 0.88em; }
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr));
+  gap: 1px;
+  background: var(--rule);
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  overflow: hidden;
+}
+.stat { background: var(--card); padding: 0.85rem 0.9rem 0.95rem; }
+.stat b {
+  display: block;
+  font-family: var(--mono);
+  font-size: 1.22rem;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  line-height: 1.15;
+}
+.stat span {
+  display: block;
+  font-size: 0.7rem;
+  line-height: 1.3;
+  color: var(--faint);
+  margin-top: 0.3rem;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   SECTIONS
+   ══════════════════════════════════════════════════════════════ */
+.sec { padding-top: 3.5rem; scroll-margin-top: 1.5rem; }
+
+.secnum {
+  display: block;
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--violet);
+  margin-bottom: 0.55rem;
+}
+
+.sec > h2 {
+  font-size: clamp(1.42rem, 3vw, 1.72rem);
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.021em;
+  text-wrap: balance;
+  margin: 0 0 0.9rem;
+  padding-bottom: 0.85rem;
+  border-bottom: 1px solid var(--rule);
+}
+
+.sec h3 {
+  font-size: 1.02rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  margin: 2.4rem 0 0.8rem;
+  color: var(--ink);
+}
+
+.sec h4 {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 1.8rem 0 0.7rem;
+}
+
+.sec p { margin: 0 0 1rem; max-width: 74ch; text-wrap: pretty; }
+.sec > p:last-child { margin-bottom: 0; }
+
+.lead { font-size: 1.02rem; color: var(--ink-soft); }
+
+strong { font-weight: 650; color: var(--ink); }
+
+/* Inline code wraps only when it must — short identifiers stay intact,
+   long strings break instead of forcing the page to scroll sideways. */
+code {
+  font-family: var(--mono);
+  font-size: 0.855em;
+  background: var(--sunk);
+  border: 1px solid var(--rule-soft);
+  border-radius: 3px;
+  padding: 0.09em 0.34em;
+  color: var(--ink-soft);
+  overflow-wrap: break-word;
+}
+
+.sec ul { margin: 0 0 1rem; padding-left: 1.3rem; max-width: 74ch; }
+.sec li { margin-bottom: 0.4rem; }
+.sec li::marker { color: var(--faint); }
+
+/* ══════════════════════════════════════════════════════════════
+   TABLES
+   ══════════════════════════════════════════════════════════════ */
+.tw {
+  overflow-x: auto;
+  margin: 1.3rem 0 1.5rem;
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  background: var(--card);
+}
+
+table { width: 100%; border-collapse: collapse; font-size: 0.855rem; font-variant-numeric: tabular-nums; }
+
+thead th {
+  text-align: left;
+  font-family: var(--mono);
+  font-size: 0.63rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--faint);
+  padding: 0.65rem 0.8rem;
+  background: var(--sunk);
+  border-bottom: 1px solid var(--rule);
+  white-space: nowrap;
+}
+
+tbody td, tbody th {
+  padding: 0.6rem 0.8rem;
+  border-bottom: 1px solid var(--rule-soft);
+  vertical-align: top;
+  line-height: 1.5;
+}
+tbody td { color: var(--ink-soft); }
+tbody th { text-align: left; font-weight: 600; color: var(--ink); white-space: nowrap; }
+tbody tr:last-child td, tbody tr:last-child th { border-bottom: none; }
+
+td.mono, th.mono, .m { font-family: var(--mono); font-size: 0.8rem; white-space: nowrap; }
+td.num { font-family: var(--mono); font-size: 0.82rem; text-align: right; white-space: nowrap; }
+td.dim { color: var(--faint); }
+td.wrap, th.wrap { white-space: normal; min-width: 12rem; }
+
+/* Group header rows inside a table */
+tr.grouprow td {
+  background: var(--sunk);
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 0.45rem 0.8rem;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   CHIPS
+   ══════════════════════════════════════════════════════════════ */
+/* HTTP methods — solid fill, mono, squared */
+.mth {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 0.63rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 0.16rem 0.42rem;
+  border-radius: 3px;
+  border: 1px solid transparent;
+}
+.mth.get  { color: var(--get);  background: var(--get-bg);  border-color: var(--get); }
+.mth.post { color: var(--post); background: var(--post-bg); border-color: var(--post); }
+.mth.put  { color: var(--put);  background: var(--put-bg);  border-color: var(--put); }
+
+/* Intent — outline pill, rounded */
+.pill {
+  display: inline-block;
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  padding: 0.12rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--neutral-edge);
+  background: transparent;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.pill.strategy  { color: var(--violet); border-color: var(--violet-edge); background: var(--violet-bg); }
+.pill.execution { color: var(--get);    border-color: var(--boost-edge);  background: var(--boost-bg); }
+.pill.support   { color: var(--muted);  border-color: var(--neutral-edge); background: var(--neutral-bg); }
+
+/* Permissions */
+.perm {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* Tag codes for roles */
+.tag {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: var(--violet);
+  background: var(--violet-bg);
+  border: 1px solid var(--violet-edge);
+  border-radius: 3px;
+  padding: 0.05rem 0.34rem;
+}
+
+/* Boost / penalty cells */
+.fit {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 0.12rem 0.48rem;
+  border-radius: 3px;
+  border: 1px solid;
+}
+.fit.up   { color: var(--boost);   background: var(--boost-bg);   border-color: var(--boost-edge); }
+.fit.down { color: var(--penalty); background: var(--penalty-bg); border-color: var(--penalty-edge); }
+.fit.mid  { color: var(--muted);   background: var(--neutral-bg); border-color: var(--neutral-edge); }
+
+/* ══════════════════════════════════════════════════════════════
+   CALLOUT
+   ══════════════════════════════════════════════════════════════ */
+.note {
+  background: var(--card);
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--violet);
+  border-radius: 4px;
+  padding: 1rem 1.2rem;
+  margin: 1.4rem 0;
+  max-width: 74ch;
+}
+.note-l {
+  display: block;
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--violet);
+  margin-bottom: 0.5rem;
+}
+.note p { margin: 0 0 0.65rem; }
+.note p:last-child { margin-bottom: 0; }
+
+/* ══════════════════════════════════════════════════════════════
+   DIAGRAM
+   ══════════════════════════════════════════════════════════════ */
+.dgm {
+  overflow-x: auto;
+  margin: 1.4rem 0 1.2rem;
+  padding: 1.3rem 1.2rem;
+  background: var(--card);
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+}
+.dgm svg { display: block; width: 100%; min-width: 700px; height: auto; }
+
+.d-shell   { fill: none; stroke: var(--rule); stroke-width: 1.5; }
+.d-band    { fill: var(--sunk); stroke: none; }
+.d-box     { fill: var(--paper); stroke: var(--rule); stroke-width: 1.25; }
+.d-box-a   { fill: var(--violet-bg); stroke: var(--violet-edge); stroke-width: 1.25; }
+.d-box-b   { fill: var(--boost-bg); stroke: var(--boost-edge); stroke-width: 1.25; }
+.d-t       { font-family: var(--mono); fill: var(--ink); }
+.d-t-mut   { font-family: var(--mono); fill: var(--muted); }
+.d-t-acc   { font-family: var(--mono); fill: var(--violet); font-weight: 700; }
+.d-t-b     { font-family: var(--mono); fill: var(--get); font-weight: 700; }
+.d-arrow   { stroke: var(--faint); stroke-width: 1.4; fill: none; }
+
+/* ══════════════════════════════════════════════════════════════
+   SEQUENCE FLOWS
+   ══════════════════════════════════════════════════════════════ */
+.flow {
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  background: var(--card);
+  overflow: hidden;
+  margin: 1.2rem 0 1.6rem;
+}
+
+.flow-actors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding: 0.75rem 1rem;
+  background: var(--sunk);
+  border-bottom: 1px solid var(--rule);
+}
+.actor {
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 0.16rem 0.5rem;
+  border-radius: 3px;
+  border: 1px solid var(--rule);
+  background: var(--card);
+  color: var(--muted);
+}
+.actor.a1 { color: var(--c3); border-color: var(--c3); }
+.actor.a2 { color: var(--c1); border-color: var(--c1); }
+.actor.a3 { color: var(--c4); border-color: var(--c4); }
+
+.steps { list-style: none; margin: 0; padding: 0.35rem 0; counter-reset: st; }
+
+.step {
+  counter-increment: st;
+  position: relative;
+  display: grid;
+  grid-template-columns: 2.1rem 11rem minmax(0, 1fr);
+  gap: 0.9rem;
+  align-items: baseline;
+  padding: 0.5rem 1rem 0.5rem 0.85rem;
+}
+.step::before {
+  content: counter(st);
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+  text-align: right;
+}
+.step + .step { border-top: 1px solid var(--rule-soft); }
+
+.hop {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.hop .ar { color: var(--faint); padding: 0 0.15rem; }
+
+.msg { font-family: var(--mono); font-size: 0.775rem; line-height: 1.5; color: var(--ink); word-break: break-word; }
+.msg .pl { display: block; color: var(--muted); font-size: 0.94em; margin-top: 0.15rem; }
+
+.step.ret { background: var(--sunk); }
+.step.ret .msg { color: var(--muted); }
+.step.selfc .hop { color: var(--faint); }
+
+.flow-aside {
+  padding: 0.55rem 1rem;
+  background: var(--sunk);
+  border-top: 1px solid var(--rule-soft);
+  border-bottom: 1px solid var(--rule-soft);
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.04em;
+  color: var(--faint);
+  text-align: center;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   WEIGHT BARS
+   ══════════════════════════════════════════════════════════════ */
+.weights { margin: 1.4rem 0 1.2rem; }
+
+.wrow { margin-bottom: 1.35rem; }
+.wrow:last-child { margin-bottom: 0; }
+
+.wlabel {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+  margin-bottom: 0.42rem;
+}
+.wlabel b { font-family: var(--mono); font-size: 0.76rem; font-weight: 700; letter-spacing: 0.02em; color: var(--ink); }
+.wlabel span { font-size: 0.73rem; color: var(--faint); }
+
+.bar {
+  display: flex;
+  height: 2.15rem;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+}
+.seg {
+  display: grid;
+  place-items: center;
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: #fff;
+  overflow: hidden;
+  white-space: nowrap;
+  min-width: 0;
+}
+.s1 { background: var(--c1); } .s2 { background: var(--c2); } .s3 { background: var(--c3); }
+.s4 { background: var(--c4); } .s5 { background: var(--c5); } .s6 { background: var(--c6); }
+
+.legend { display: flex; flex-wrap: wrap; gap: 0.55rem 1.1rem; margin-top: 0.95rem; }
+.lg { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.735rem; color: var(--muted); }
+.sw { width: 0.68rem; height: 0.68rem; border-radius: 2px; flex: none; }
+
+.formula {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  line-height: 1.7;
+  background: var(--sunk);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  padding: 0.75rem 0.95rem;
+  margin: 1.1rem 0 1.3rem;
+  overflow-x: auto;
+  color: var(--ink-soft);
+}
+
+/* ══════════════════════════════════════════════════════════════
+   KEYWORD CLOUD
+   ══════════════════════════════════════════════════════════════ */
+.kws { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.6rem 0 1.3rem; max-width: 74ch; }
+.kw {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  padding: 0.15rem 0.45rem;
+  border-radius: 3px;
+  border: 1px solid var(--rule);
+  background: var(--card);
+  color: var(--ink-soft);
+}
+.kws.exec .kw { color: var(--get); border-color: var(--boost-edge); background: var(--boost-bg); }
+.kws.strat .kw { color: var(--violet); border-color: var(--violet-edge); background: var(--violet-bg); }
+
+/* ══════════════════════════════════════════════════════════════
+   CODE / TREE
+   ══════════════════════════════════════════════════════════════ */
+pre {
+  font-family: var(--mono);
+  font-size: 0.775rem;
+  line-height: 1.62;
+  background: var(--card);
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  padding: 1rem 1.15rem;
+  overflow-x: auto;
+  margin: 1.1rem 0 1.4rem;
+  color: var(--ink-soft);
+  tab-size: 2;
+}
+pre code { background: none; border: none; padding: 0; font-size: 1em; white-space: pre; color: inherit; }
+
+.cmt { color: var(--faint); }
+.out { color: var(--get); }
+.flg { color: var(--violet); }
+.dir { color: var(--c3); font-weight: 600; }
+
+/* ══════════════════════════════════════════════════════════════
+   RESPONSIVE
+   ══════════════════════════════════════════════════════════════ */
+@media (max-width: 1080px) {
+  .shell { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0 1.5rem 5rem; }
+  .side {
+    position: static;
+    grid-column: 1;
+    max-height: none;
+    padding: 1.75rem 0 1.25rem;
+    border-bottom: 1px solid var(--rule);
+    margin-bottom: 0.5rem;
+  }
+  .main { grid-column: 1; }
+  .toc { display: flex; flex-wrap: wrap; gap: 0.15rem 0.4rem; border-left: none; }
+  .toc a { padding: 0.22rem 0.5rem; border: 1px solid var(--rule); border-radius: 999px; font-size: 0.72rem; margin-left: 0; }
+  .toc a.on { border-color: var(--violet); }
+  .themebtn { width: auto; }
+  .masthead { padding-top: 1.5rem; }
+}
+
+@media (max-width: 720px) {
+  body { font-size: 15px; }
+  .shell { padding: 0 1rem 4rem; }
+  .step { grid-template-columns: 1.6rem minmax(0, 1fr); gap: 0.5rem 0.6rem; }
+  .step .hop { grid-column: 2; }
+  .step .msg { grid-column: 2; }
+  .step::before { grid-row: 1 / span 2; }
+}
+
+/* ══════════════════════════════════════════════════════════════
+   PRINT
+   ══════════════════════════════════════════════════════════════ */
+@media print {
+  :root {
+    --paper:#fff; --card:#fff; --sunk:#f2f4f7;
+    --ink:#000; --ink-soft:#1c1c1c; --muted:#3f4650; --faint:#6b7280;
+    --rule:#c9ced6; --rule-soft:#e3e6eb;
+  }
+  .side { display: none; }
+  .shell { display: block; max-width: none; padding: 0; }
+  body { font-size: 9.8pt; line-height: 1.5; }
+  .sec { padding-top: 1.5rem; }
+  .tw, .note, .dgm, .flow, .weights, pre, .stats { break-inside: avoid; }
+  h1, h2, h3, h4 { break-after: avoid; }
+  .masthead { padding-top: 0; }
+}
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <!-- ══════════════════ SIDEBAR ══════════════════ -->
+  <aside class="side">
+    <p class="sidehead">HSM-II</p>
+    <p class="sidesub">Multi-Tenant Reference</p>
+    <nav aria-label="Table of contents">
+      <ul class="toc" id="toc">
+        <li><a href="#architecture"><span class="num">01</span>Architecture</a></li>
+        <li><a href="#modules"><span class="num">02</span>Module inventory</a></li>
+        <li><a href="#flows"><span class="num">03</span>End-to-end flows</a></li>
+        <li><a href="#api"><span class="num">04</span>API endpoints</a></li>
+        <li><a href="#plans"><span class="num">05</span>Plan tiers</a></li>
+        <li><a href="#roles"><span class="num">06</span>The 14 agents</a></li>
+        <li><a href="#intent"><span class="num">07</span>RoleIntent</a></li>
+        <li><a href="#bid"><span class="num">08</span>Bid formula</a></li>
+        <li><a href="#dream"><span class="num">09</span>DreamAdvisor</a></li>
+        <li><a href="#isolation"><span class="num">10</span>Tenant isolation</a></li>
+        <li><a href="#auth"><span class="num">11</span>Auth system</a></li>
+        <li><a href="#usage"><span class="num">12</span>Usage tracking</a></li>
+        <li><a href="#capabilities"><span class="num">13</span>What you can do</a></li>
+        <li><a href="#leverage"><span class="num">14</span>Leverage points</a></li>
+        <li><a href="#persistence"><span class="num">15</span>Persistence layout</a></li>
+        <li><a href="#quickstart"><span class="num">16</span>Quick start</a></li>
+        <li><a href="#tests"><span class="num">17</span>Test coverage</a></li>
+      </ul>
+    </nav>
+    <button class="themebtn" id="themeBtn" type="button">Theme</button>
+  </aside>
+
+  <!-- ══════════════════ MAIN ══════════════════ -->
+  <main class="main">
+
+    <header class="masthead">
+      <p class="kicker">Architecture Reference</p>
+      <h1>Multi-Tenant SaaS &amp; Dream-Driven Routing</h1>
+      <p class="lede">Complete reference for the multi-tenant autonomous business team layer introduced in <code>feat: Multi-tenant SaaS layer with dream-driven task routing</code>. Every tenant gets an isolated 14-agent team whose task routing is continuously reshaped by dream-consolidated patterns from its own campaign history.</p>
+      <div class="stats">
+        <div class="stat"><b>5</b><span>new modules</span></div>
+        <div class="stat"><b>3,077</b><span>lines added</span></div>
+        <div class="stat"><b>15</b><span>REST endpoints</span></div>
+        <div class="stat"><b>14</b><span>role agents</span></div>
+        <div class="stat"><b>4</b><span>plan tiers</span></div>
+        <div class="stat"><b>31</b><span>new tests</span></div>
+      </div>
+    </header>
+
+    <!-- ═════════ 01 ARCHITECTURE ═════════ -->
+    <section class="sec" id="architecture">
+      <span class="secnum">01</span>
+      <h2>System architecture overview</h2>
+      <p class="lead">A single Axum server on port <code>8788</code> fronts a per-tenant orchestrator cache, a persistent auth manager, and a usage tracker — all writing through to a file-based store under <code>~/.hsmii/</code>.</p>
+
+      <div class="dgm">
+        <svg viewBox="0 0 880 500" role="img" aria-label="Architecture diagram. The teamd Axum server on port 8788 splits into public routes and protected routes guarded by require_tenant_auth. Below sits TeamAppState containing TenantRegistry with an LRU cache, PersistentAuthManager using Argon2 and JWT, and UsageTracker keeping per-tenant daily counters. All three write through to file-based persistence under the hsmii home directory.">
+          <rect class="d-shell" x="6" y="6" width="868" height="488" rx="7"/>
+
+          <rect class="d-band" x="7" y="7" width="866" height="40" rx="6"/>
+          <text class="d-t-acc" x="24" y="32" font-size="14">teamd</text>
+          <text class="d-t-mut" x="88" y="32" font-size="12.5">Axum Server · port 8788 (default)</text>
+
+          <!-- Route lanes -->
+          <rect class="d-box" x="24" y="62" width="238" height="128" rx="5"/>
+          <text class="d-t-mut" x="40" y="84" font-size="10.5" letter-spacing="1.1">PUBLIC ROUTES</text>
+          <text class="d-t" x="40" y="110" font-size="12">POST /auth/register</text>
+          <text class="d-t" x="40" y="132" font-size="12">POST /auth/token</text>
+          <text class="d-t" x="40" y="154" font-size="12">GET  /health</text>
+          <text class="d-t-mut" x="40" y="176" font-size="10.5">no authentication</text>
+
+          <rect class="d-box-a" x="278" y="62" width="578" height="128" rx="5"/>
+          <text class="d-t-acc" x="294" y="84" font-size="10.5" letter-spacing="1.1">PROTECTED ROUTES · require_tenant_auth</text>
+          <text class="d-t" x="294" y="110" font-size="12">GET/PUT  brand</text>
+          <text class="d-t" x="474" y="110" font-size="12">POST tasks</text>
+          <text class="d-t" x="654" y="110" font-size="12">GET  usage</text>
+          <text class="d-t" x="294" y="132" font-size="12">GET/PUT  team/:role</text>
+          <text class="d-t" x="474" y="132" font-size="12">POST campaigns</text>
+          <text class="d-t" x="654" y="132" font-size="12">GET  campaigns</text>
+          <text class="d-t" x="294" y="154" font-size="12">POST tasks/:id/outcome</text>
+          <text class="d-t" x="474" y="154" font-size="12">GET  campaigns/:id/patterns</text>
+          <text class="d-t-mut" x="294" y="176" font-size="10.5">Bearer &lt;JWT&gt; carrying tenant_id</text>
+
+          <!-- State band -->
+          <text class="d-t-mut" x="24" y="222" font-size="10.5" letter-spacing="1.1">TeamAppState</text>
+
+          <rect class="d-box-b" x="24" y="234" width="268" height="76" rx="5"/>
+          <text class="d-t-b" x="42" y="262" font-size="12.5">TenantRegistry</text>
+          <text class="d-t-mut" x="42" y="284" font-size="11">LRU cache · 100 orchestrators</text>
+
+          <rect class="d-box-b" x="306" y="234" width="268" height="76" rx="5"/>
+          <text class="d-t-b" x="324" y="262" font-size="12.5">PersistentAuthManager</text>
+          <text class="d-t-mut" x="324" y="284" font-size="11">Argon2 + JWT · 24h expiry</text>
+
+          <rect class="d-box-b" x="588" y="234" width="268" height="76" rx="5"/>
+          <text class="d-t-b" x="606" y="262" font-size="12.5">UsageTracker</text>
+          <text class="d-t-mut" x="606" y="284" font-size="11">per tenant, per day</text>
+
+          <!-- Arrows -->
+          <g class="d-arrow">
+            <path d="M158 310 V 346" marker-end="url(#a2)"/>
+            <path d="M440 310 V 346" marker-end="url(#a2)"/>
+            <path d="M722 310 V 346" marker-end="url(#a2)"/>
+          </g>
+          <defs>
+            <marker id="a2" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+              <path d="M0,0 L7,3.5 L0,7 z" fill="currentColor"/>
+            </marker>
+          </defs>
+
+          <!-- Persistence -->
+          <rect class="d-box" x="24" y="352" width="832" height="122" rx="5"/>
+          <text class="d-t-mut" x="42" y="376" font-size="10.5" letter-spacing="1.1">FILE-BASED PERSISTENCE · write-through on every mutation</text>
+          <text class="d-t" x="42" y="404" font-size="12">~/.hsmii/tenants/{id}/</text>
+          <text class="d-t-mut" x="300" y="404" font-size="12">tenant state + orchestrator</text>
+          <text class="d-t" x="42" y="428" font-size="12">~/.hsmii/auth/</text>
+          <text class="d-t-mut" x="300" y="428" font-size="12">api_keys.json, tenants.json</text>
+          <text class="d-t" x="42" y="452" font-size="12">~/.hsmii/usage/</text>
+          <text class="d-t-mut" x="300" y="452" font-size="12">{tenant_id}.json per tenant</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- ═════════ 02 MODULES ═════════ -->
+    <section class="sec" id="modules">
+      <span class="secnum">02</span>
+      <h2>Module inventory</h2>
+
+      <div class="tw">
+        <table>
+          <thead><tr><th>Module</th><th>File</th><th style="text-align:right">Lines</th><th class="wrap">Purpose</th></tr></thead>
+          <tbody>
+            <tr><th>Tenant</th><td class="mono">src/tenant.rs</td><td class="num">598</td><td class="wrap">Tenant model, registry, LRU cache for orchestrators</td></tr>
+            <tr><th>Team API</th><td class="mono">src/team_api.rs</td><td class="num">923</td><td class="wrap">Axum handlers for all REST endpoints</td></tr>
+            <tr><th>Dream Advisor</th><td class="mono">src/dream_advisor.rs</td><td class="num">546</td><td class="wrap">Converts dream/campaign patterns into routing adjustments</td></tr>
+            <tr><th>Usage Tracker</th><td class="mono">src/usage_tracker.rs</td><td class="num">324</td><td class="wrap">Per-tenant daily counters (API calls, tokens, publishes)</td></tr>
+            <tr><th>teamd binary</th><td class="mono">src/bin/teamd.rs</td><td class="num">196</td><td class="wrap">Server entrypoint — wires everything together</td></tr>
+            <tr class="grouprow"><td colspan="4">Extensions to existing modules</td></tr>
+            <tr><th>Auth extensions</th><td class="mono">src/auth.rs</td><td class="num">+290</td><td class="wrap"><code>PersistentAuthManager</code>, <code>TenantContext</code>, <code>require_tenant_auth</code></td></tr>
+            <tr><th>Routing extensions</th><td class="mono">src/autonomous_team.rs</td><td class="num">+200</td><td class="wrap"><code>RoleIntent</code>, <code>bid_with_context()</code>, dream advisor integration</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ═════════ 03 FLOWS ═════════ -->
+    <section class="sec" id="flows">
+      <span class="secnum">03</span>
+      <h2>How it works: end-to-end flows</h2>
+
+      <h3>1 · Tenant onboarding</h3>
+      <div class="flow">
+        <div class="flow-actors">
+          <span class="actor a1">Client</span>
+          <span class="actor a2">teamd</span>
+          <span class="actor a3">Disk</span>
+        </div>
+        <ol class="steps">
+          <li class="step">
+            <span class="hop">Client <span class="ar">→</span> teamd</span>
+            <span class="msg">POST /auth/register<span class="pl">{ name: "Acme Corp", plan: "pro" }</span></span>
+          </li>
+          <li class="step">
+            <span class="hop">teamd <span class="ar">→</span> Disk</span>
+            <span class="msg">create_tenant()</span>
+          </li>
+          <li class="step">
+            <span class="hop">teamd <span class="ar">→</span> Disk</span>
+            <span class="msg">create_tenant_key()</span>
+          </li>
+          <li class="step ret">
+            <span class="hop">Disk <span class="ar">→</span> teamd</span>
+            <span class="msg">persist (tenants.json)</span>
+          </li>
+          <li class="step ret">
+            <span class="hop">teamd <span class="ar">→</span> Client</span>
+            <span class="msg">{ tenant_id, api_key }</span>
+          </li>
+          <li class="step">
+            <span class="hop">Client <span class="ar">→</span> teamd</span>
+            <span class="msg">POST /auth/token<span class="pl">{ api_key: "hsk_..." }</span></span>
+          </li>
+          <li class="step selfc">
+            <span class="hop">teamd <span class="ar">↻</span></span>
+            <span class="msg">validate_key() — Argon2 verify</span>
+          </li>
+          <li class="step selfc">
+            <span class="hop">teamd <span class="ar">↻</span></span>
+            <span class="msg">generate_jwt(tenant_id)</span>
+          </li>
+          <li class="step ret">
+            <span class="hop">teamd <span class="ar">→</span> Client</span>
+            <span class="msg">{ token: "eyJ...", expires_in: 86400 }</span>
+          </li>
+        </ol>
+      </div>
+
+      <h3>2 · Task routing with dream feedback</h3>
+      <div class="flow">
+        <div class="flow-actors">
+          <span class="actor a1">Client</span>
+          <span class="actor a2">teamd</span>
+          <span class="actor a3">DreamAdvisor</span>
+        </div>
+        <ol class="steps">
+          <li class="step">
+            <span class="hop">Client <span class="ar">→</span> teamd</span>
+            <span class="msg">POST /tasks<span class="pl">{ description: "write a blog post" }</span></span>
+          </li>
+          <li class="step selfc">
+            <span class="hop">teamd <span class="ar">↻</span></span>
+            <span class="msg">get_orchestrator()</span>
+          </li>
+          <li class="step selfc">
+            <span class="hop">teamd <span class="ar">↻</span></span>
+            <span class="msg">route_task(desc)</span>
+          </li>
+          <li class="step">
+            <span class="hop">teamd <span class="ar">→</span> DreamAdvisor</span>
+            <span class="msg">bid_with_context() — for each of 14 members</span>
+          </li>
+          <li class="step ret">
+            <span class="hop">DreamAdvisor <span class="ar">→</span> teamd</span>
+            <span class="msg">keyword + dream + intent score</span>
+          </li>
+          <li class="step ret">
+            <span class="hop">teamd <span class="ar">→</span> Client</span>
+            <span class="msg">{ assigned_to: "Writer", bid_score: 0.82, system_prompt: "..." }</span>
+          </li>
+        </ol>
+        <p class="flow-aside">… task executed externally by the caller's LLM …</p>
+        <ol class="steps" start="7">
+          <li class="step" style="counter-increment:st 7">
+            <span class="hop">Client <span class="ar">→</span> teamd</span>
+            <span class="msg">POST /tasks/:id/outcome<span class="pl">{ success: true, quality: 0.9, role: "writer" }</span></span>
+          </li>
+          <li class="step selfc">
+            <span class="hop">teamd <span class="ar">↻</span></span>
+            <span class="msg">record_outcome()</span>
+          </li>
+          <li class="step">
+            <span class="hop">teamd <span class="ar">→</span> DreamAdvisor</span>
+            <span class="msg">refresh_dream_advisor()<span class="pl">campaign_patterns → ingest + recompute</span></span>
+          </li>
+          <li class="step ret">
+            <span class="hop">teamd <span class="ar">→</span> Client</span>
+            <span class="msg">{ dream_advisor_generation: 3 }</span>
+          </li>
+        </ol>
+      </div>
+
+      <h3>3 · Dream consolidation integration</h3>
+      <div class="flow">
+        <div class="flow-actors">
+          <span class="actor a1">Dream Engine</span>
+          <span class="actor a2">TeamOrchestrator</span>
+          <span class="actor a3">DreamAdvisor</span>
+        </div>
+        <ol class="steps">
+          <li class="step">
+            <span class="hop">Dream Engine <span class="ar">→</span> Orch</span>
+            <span class="msg">CrystallizedPatterns<span class="pl">with role_affinity map</span></span>
+          </li>
+          <li class="step">
+            <span class="hop">Orch <span class="ar">→</span> DreamAdvisor</span>
+            <span class="msg">ingest_dream_patterns()</span>
+          </li>
+          <li class="step selfc">
+            <span class="hop">DreamAdvisor <span class="ar">↻</span></span>
+            <span class="msg">affinity × valence × confidence × persistence<span class="pl">→ EMA update per (role, domain)</span></span>
+          </li>
+          <li class="step selfc">
+            <span class="hop">DreamAdvisor <span class="ar">↻</span></span>
+            <span class="msg">expand keywords</span>
+          </li>
+          <li class="step selfc">
+            <span class="hop">DreamAdvisor <span class="ar">↻</span></span>
+            <span class="msg">recompute aggregates</span>
+          </li>
+          <li class="step ret">
+            <span class="hop">DreamAdvisor <span class="ar">→</span> Orch</span>
+            <span class="msg">generation++</span>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- ═════════ 04 API ═════════ -->
+    <section class="sec" id="api">
+      <span class="secnum">04</span>
+      <h2>API endpoints reference</h2>
+
+      <h4>Public — no authentication</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Method</th><th>Path</th><th class="wrap">Request body</th><th class="wrap">Response</th><th class="wrap">Purpose</th></tr></thead>
+          <tbody>
+            <tr><td><span class="mth post">POST</span></td><td class="mono">/api/v1/auth/register</td><td class="mono wrap">{ name, plan? }</td><td class="mono wrap">{ tenant_id, api_key, plan }</td><td class="wrap">Create tenant + admin key</td></tr>
+            <tr><td><span class="mth post">POST</span></td><td class="mono">/api/v1/auth/token</td><td class="mono wrap">{ api_key }</td><td class="mono wrap">{ token, expires_in: 86400 }</td><td class="wrap">Exchange API key for JWT</td></tr>
+            <tr><td><span class="mth get">GET</span></td><td class="mono">/health</td><td class="dim">—</td><td class="mono wrap">{ status: "ok", version }</td><td class="wrap">Health check</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>Protected — require Bearer &lt;JWT&gt; with tenant_id</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Method</th><th>Path</th><th class="wrap">Request body</th><th class="wrap">Response</th><th>Perm</th><th class="wrap">Purpose</th></tr></thead>
+          <tbody>
+            <tr><td><span class="mth get">GET</span></td><td class="mono">/api/v1/team</td><td class="dim">—</td><td class="mono wrap">{ members[] }</td><td><span class="perm">Read</span></td><td class="wrap">List all 14 role agents</td></tr>
+            <tr><td><span class="mth get">GET</span></td><td class="mono">/api/v1/team/:role</td><td class="dim">—</td><td class="mono wrap">{ role, persona, stats, prompt }</td><td><span class="perm">Read</span></td><td class="wrap">Inspect a specific agent</td></tr>
+            <tr><td><span class="mth put">PUT</span></td><td class="mono">/api/v1/team/:role/status</td><td class="mono wrap">{ status }</td><td class="mono wrap">{ message }</td><td><span class="perm">Write / Admin</span></td><td class="wrap">Enable or disable an agent</td></tr>
+            <tr><td><span class="mth get">GET</span></td><td class="mono">/api/v1/brand</td><td class="dim">—</td><td class="mono wrap">{ name, positioning, voice, … }</td><td><span class="perm">Read</span></td><td class="wrap">Get brand context</td></tr>
+            <tr><td><span class="mth put">PUT</span></td><td class="mono">/api/v1/brand</td><td class="mono wrap">{ name?, positioning?, … }</td><td class="mono wrap">{ message }</td><td><span class="perm">Write / Admin</span></td><td class="wrap">Update brand (partial)</td></tr>
+            <tr><td><span class="mth post">POST</span></td><td class="mono">/api/v1/tasks</td><td class="mono wrap">{ description, priority?, domain? }</td><td class="mono wrap">{ task_id, assigned_to, bid_score, system_prompt }</td><td><span class="perm">Write / Admin</span></td><td class="wrap">Route task to best agent</td></tr>
+            <tr><td><span class="mth post">POST</span></td><td class="mono">/api/v1/tasks/:id/outcome</td><td class="mono wrap">{ domain, success, quality, role }</td><td class="mono wrap">{ status, dream_advisor_gen }</td><td><span class="perm">Write / Admin</span></td><td class="wrap">Record outcome, refresh dream</td></tr>
+            <tr><td><span class="mth post">POST</span></td><td class="mono">/api/v1/campaigns</td><td class="mono wrap">{ name, goal, channels[] }</td><td class="mono wrap">{ campaign_id, status }</td><td><span class="perm">Write / Admin</span></td><td class="wrap">Create marketing campaign</td></tr>
+            <tr><td><span class="mth get">GET</span></td><td class="mono">/api/v1/campaigns</td><td class="dim">—</td><td class="mono wrap">{ campaigns[] }</td><td><span class="perm">Read</span></td><td class="wrap">List all campaigns</td></tr>
+            <tr><td><span class="mth get">GET</span></td><td class="mono">/api/v1/campaigns/:id</td><td class="dim">—</td><td class="mono wrap">{ campaign, snapshot }</td><td><span class="perm">Read</span></td><td class="wrap">Campaign detail + metrics</td></tr>
+            <tr><td><span class="mth get">GET</span></td><td class="mono">/api/v1/campaigns/:id/patterns</td><td class="dim">—</td><td class="mono wrap">{ patterns[] }</td><td><span class="perm">Read</span></td><td class="wrap">Extract dream patterns</td></tr>
+            <tr><td><span class="mth get">GET</span></td><td class="mono">/api/v1/usage</td><td class="dim">—</td><td class="mono wrap">{ api_calls_today, llm_tokens, … }</td><td><span class="perm">Read</span></td><td class="wrap">Usage &amp; billing data</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ═════════ 05 PLANS ═════════ -->
+    <section class="sec" id="plans">
+      <span class="secnum">05</span>
+      <h2>Tenant plan tiers</h2>
+
+      <div class="tw">
+        <table>
+          <thead><tr><th>Capability</th><th style="text-align:right">Free</th><th style="text-align:right">Starter</th><th style="text-align:right">Pro</th><th style="text-align:right">Enterprise</th></tr></thead>
+          <tbody>
+            <tr><th>Team members</th><td class="num">5</td><td class="num">10</td><td class="num">14 <span style="color:var(--faint)">all</span></td><td class="num">14 <span style="color:var(--faint)">all</span></td></tr>
+            <tr><th>Concurrent campaigns</th><td class="num">2</td><td class="num">10</td><td class="num">50</td><td class="num">500</td></tr>
+            <tr><th>API calls / day</th><td class="num">100</td><td class="num">1,000</td><td class="num">10,000</td><td class="num">100,000</td></tr>
+            <tr><th>LLM provider override</th><td class="num dim">No</td><td class="num dim">No</td><td class="num dim">No</td><td class="num" style="color:var(--boost)">Yes</td></tr>
+            <tr><th>Dream Advisor</th><td class="num" style="color:var(--boost)">Yes</td><td class="num" style="color:var(--boost)">Yes</td><td class="num" style="color:var(--boost)">Yes</td><td class="num" style="color:var(--boost)">Yes</td></tr>
+            <tr><th>Brand context</th><td class="num" style="color:var(--boost)">Yes</td><td class="num" style="color:var(--boost)">Yes</td><td class="num" style="color:var(--boost)">Yes</td><td class="num" style="color:var(--boost)">Yes</td></tr>
+            <tr><th>Usage analytics</th><td class="num" style="color:var(--boost)">Yes</td><td class="num" style="color:var(--boost)">Yes</td><td class="num" style="color:var(--boost)">Yes</td><td class="num" style="color:var(--boost)">Yes</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note">
+        <span class="note-l">Note</span>
+        <p>Dream Advisor, brand context, and usage analytics are available on every tier including Free — the tiers gate <em>scale</em> (agents, campaigns, calls) and provider control, not the routing intelligence itself.</p>
+      </div>
+    </section>
+
+    <!-- ═════════ 06 ROLES ═════════ -->
+    <section class="sec" id="roles">
+      <span class="secnum">06</span>
+      <h2>The 14 business role agents</h2>
+
+      <div class="tw">
+        <table>
+          <thead><tr><th>Role</th><th class="wrap">Label</th><th>Tag</th><th>Intent</th><th style="text-align:right">Proactivity</th><th class="wrap">Activation keywords (sample)</th></tr></thead>
+          <tbody>
+            <tr class="grouprow"><td colspan="6">Strategy · 5 roles</td></tr>
+            <tr><th>CEO</th><td class="wrap">Chief Executive Officer</td><td><span class="tag">[CEO]</span></td><td><span class="pill strategy">Strategy</span></td><td class="num">0.9</td><td class="mono wrap">vision, strategy, leadership, direction</td></tr>
+            <tr><th>CTO</th><td class="wrap">Chief Technology Officer</td><td><span class="tag">[CTO]</span></td><td><span class="pill strategy">Strategy</span></td><td class="num">0.8</td><td class="mono wrap">tech, architecture, infrastructure, scale</td></tr>
+            <tr><th>CFO</th><td class="wrap">Chief Financial Officer</td><td><span class="tag">[CFO]</span></td><td><span class="pill strategy">Strategy</span></td><td class="num">0.7</td><td class="mono wrap">budget, revenue, cost, financial, ROI</td></tr>
+            <tr><th>CMO</th><td class="wrap">Chief Marketing Officer</td><td><span class="tag">[CMO]</span></td><td><span class="pill strategy">Strategy</span></td><td class="num">0.8</td><td class="mono wrap">brand, marketing, campaign, growth, audience</td></tr>
+            <tr><th>COO</th><td class="wrap">Chief Operations Officer</td><td><span class="tag">[COO]</span></td><td><span class="pill strategy">Strategy</span></td><td class="num">0.7</td><td class="mono wrap">operations, process, efficiency, workflow</td></tr>
+            <tr class="grouprow"><td colspan="6">Execution · 4 roles</td></tr>
+            <tr><th>Developer</th><td class="wrap">Developer</td><td><span class="tag">[DEV]</span></td><td><span class="pill execution">Execution</span></td><td class="num">0.6</td><td class="mono wrap">code, implement, build, debug, API, feature</td></tr>
+            <tr><th>Designer</th><td class="wrap">Designer</td><td><span class="tag">[DSG]</span></td><td><span class="pill execution">Execution</span></td><td class="num">0.6</td><td class="mono wrap">design, UI, UX, visual, mockup, wireframe</td></tr>
+            <tr><th>Writer</th><td class="wrap">Content Writer</td><td><span class="tag">[WRT]</span></td><td><span class="pill execution">Execution</span></td><td class="num">0.5</td><td class="mono wrap">write, blog, copy, content, docs, article</td></tr>
+            <tr><th>Marketer</th><td class="wrap">Marketer</td><td><span class="tag">[MKT]</span></td><td><span class="pill execution">Execution</span></td><td class="num">0.6</td><td class="mono wrap">social, campaign, ads, SEO, growth, content</td></tr>
+            <tr class="grouprow"><td colspan="6">Support · 5 roles</td></tr>
+            <tr><th>Analyst</th><td class="wrap">Business Analyst</td><td><span class="tag">[ANL]</span></td><td><span class="pill support">Support</span></td><td class="num">0.5</td><td class="mono wrap">data, analysis, metrics, report, insight</td></tr>
+            <tr><th>Support</th><td class="wrap">Customer Support</td><td><span class="tag">[SUP]</span></td><td><span class="pill support">Support</span></td><td class="num">0.4</td><td class="mono wrap">support, help, ticket, customer, issue</td></tr>
+            <tr><th>HR</th><td class="wrap">Human Resources</td><td><span class="tag">[HR]</span></td><td><span class="pill support">Support</span></td><td class="num">0.3</td><td class="mono wrap">hiring, culture, team, onboarding, policy</td></tr>
+            <tr><th>Sales</th><td class="wrap">Sales</td><td><span class="tag">[SAL]</span></td><td><span class="pill support">Support</span></td><td class="num">0.5</td><td class="mono wrap">sales, deal, pipeline, prospect, close</td></tr>
+            <tr><th>Legal</th><td class="wrap">Legal Counsel</td><td><span class="tag">[LGL]</span></td><td><span class="pill support">Support</span></td><td class="num">0.3</td><td class="mono wrap">legal, compliance, contract, terms, risk</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ═════════ 07 INTENT ═════════ -->
+    <section class="sec" id="intent">
+      <span class="secnum">07</span>
+      <h2>RoleIntent: strategy vs execution routing</h2>
+
+      <div class="note">
+        <span class="note-l">The problem it solves</span>
+        <p><code>RoleIntent</code> classification prevents misrouted tasks — a CEO should not win a bid for <em>"write a blog post"</em> even when marketing keywords match its activation vocabulary.</p>
+      </div>
+
+      <h4>Intent classification matrix</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Intent</th><th class="wrap">Roles</th><th style="text-align:center">Execution task</th><th style="text-align:center">Strategy task</th><th style="text-align:center">Neutral task</th></tr></thead>
+          <tbody>
+            <tr>
+              <th><span class="pill strategy">Strategy</span></th>
+              <td class="wrap">CEO, CMO, CFO, COO, CTO</td>
+              <td style="text-align:center"><span class="fit down">0.2</span></td>
+              <td style="text-align:center"><span class="fit up">0.9</span></td>
+              <td style="text-align:center"><span class="fit mid">0.5</span></td>
+            </tr>
+            <tr>
+              <th><span class="pill execution">Execution</span></th>
+              <td class="wrap">Developer, Designer, Writer, Marketer</td>
+              <td style="text-align:center"><span class="fit up">0.9</span></td>
+              <td style="text-align:center"><span class="fit down">0.2</span></td>
+              <td style="text-align:center"><span class="fit mid">0.5</span></td>
+            </tr>
+            <tr>
+              <th><span class="pill support">Support</span></th>
+              <td class="wrap">Analyst, Support, HR, Sales, Legal</td>
+              <td style="text-align:center"><span class="fit mid">0.5</span></td>
+              <td style="text-align:center"><span class="fit mid">0.5</span></td>
+              <td style="text-align:center"><span class="fit mid">0.5</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>Execution task detectors</h4>
+      <div class="kws exec">
+        <span class="kw">write</span><span class="kw">build</span><span class="kw">create</span><span class="kw">implement</span><span class="kw">code</span><span class="kw">design</span><span class="kw">draft</span><span class="kw">publish</span><span class="kw">ship</span><span class="kw">fix</span><span class="kw">deploy</span><span class="kw">develop</span><span class="kw">produce</span><span class="kw">make</span><span class="kw">configure</span><span class="kw">test</span><span class="kw">debug</span>
+      </div>
+
+      <h4>Strategy task detectors</h4>
+      <div class="kws strat">
+        <span class="kw">strategy</span><span class="kw">plan</span><span class="kw">decide</span><span class="kw">evaluate</span><span class="kw">assess</span><span class="kw">review</span><span class="kw">prioritize</span><span class="kw">vision</span><span class="kw">roadmap</span><span class="kw">direction</span><span class="kw">allocate</span><span class="kw">approve</span><span class="kw">budget</span>
+      </div>
+    </section>
+
+    <!-- ═════════ 08 BID ═════════ -->
+    <section class="sec" id="bid">
+      <span class="secnum">08</span>
+      <h2>Bid formula: how routing decides</h2>
+      <p class="lead">Adding the DreamAdvisor did not bolt a signal on top — it <strong>redistributed the weight</strong>. Static keyword matching drops from 0.50 to 0.35 to make room for learned dream signal (0.15) and intent correction (0.10).</p>
+
+      <div class="weights">
+        <div class="wrow">
+          <div class="wlabel"><b>Enhanced — DreamAdvisor active</b><span>6 signals</span></div>
+          <div class="bar" role="img" aria-label="Enhanced bid formula weights: keyword 0.35, proactivity 0.15, domain 0.15, dream 0.15, intent 0.10, noise 0.10.">
+            <div class="seg s1" style="width:35%">0.35</div>
+            <div class="seg s2" style="width:15%">0.15</div>
+            <div class="seg s3" style="width:15%">0.15</div>
+            <div class="seg s4" style="width:15%">0.15</div>
+            <div class="seg s5" style="width:10%">0.10</div>
+            <div class="seg s6" style="width:10%">0.10</div>
+          </div>
+        </div>
+        <div class="wrow">
+          <div class="wlabel"><b>Original — no DreamAdvisor, backward compatible</b><span>4 signals</span></div>
+          <div class="bar" role="img" aria-label="Original bid formula weights: keyword 0.50, proactivity 0.20, domain 0.20, noise 0.10.">
+            <div class="seg s1" style="width:50%">0.50</div>
+            <div class="seg s2" style="width:20%">0.20</div>
+            <div class="seg s3" style="width:20%">0.20</div>
+            <div class="seg s6" style="width:10%">0.10</div>
+          </div>
+        </div>
+        <div class="legend">
+          <span class="lg"><span class="sw" style="background:var(--c1)"></span>keyword_score</span>
+          <span class="lg"><span class="sw" style="background:var(--c2)"></span>proactivity</span>
+          <span class="lg"><span class="sw" style="background:var(--c3)"></span>domain_bonus</span>
+          <span class="lg"><span class="sw" style="background:var(--c4)"></span>dream_signal</span>
+          <span class="lg"><span class="sw" style="background:var(--c5)"></span>intent_modifier</span>
+          <span class="lg"><span class="sw" style="background:var(--c6)"></span>noise</span>
+        </div>
+      </div>
+
+      <div class="formula">(kw × 0.35 + pro × 0.15 + dom × 0.15 + dream × 0.15 + intent × 0.10 + noise × 0.10).clamp(0, 1)</div>
+
+      <h4>Enhanced formula signals</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Signal</th><th style="text-align:right">Weight</th><th class="wrap">Source</th><th>Range</th></tr></thead>
+          <tbody>
+            <tr><th class="mono">keyword_score</th><td class="num">0.35</td><td class="wrap">Static activation keywords + dream-expanded keywords</td><td class="mono">[0, 1]</td></tr>
+            <tr><th class="mono">proactivity</th><td class="num">0.15</td><td class="wrap">Role's default proactivity level</td><td class="mono">[0, 1]</td></tr>
+            <tr><th class="mono">domain_bonus</th><td class="num">0.15</td><td class="wrap">Historical performance in this domain</td><td class="mono">[0, 1]</td></tr>
+            <tr><th class="mono">dream_signal</th><td class="num">0.15</td><td class="wrap">DreamAdvisor lookup: (role, domain) → adjustment</td><td class="mono">[0, 1]</td></tr>
+            <tr><th class="mono">intent_modifier</th><td class="num">0.10</td><td class="wrap"><code>RoleIntent.task_fit(is_execution, is_strategy)</code></td><td class="mono">[0, 1]</td></tr>
+            <tr><th class="mono">noise</th><td class="num">0.10</td><td class="wrap">Random tiebreaker</td><td class="mono">[0, 0.1]</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>Original formula signals</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Signal</th><th style="text-align:right">Weight</th><th class="wrap">Source</th><th>Range</th></tr></thead>
+          <tbody>
+            <tr><th class="mono">keyword_score</th><td class="num">0.50</td><td class="wrap">Static activation keywords only</td><td class="mono">[0, 1]</td></tr>
+            <tr><th class="mono">proactivity</th><td class="num">0.20</td><td class="wrap">Role's default proactivity level</td><td class="mono">[0, 1]</td></tr>
+            <tr><th class="mono">domain_bonus</th><td class="num">0.20</td><td class="wrap">Historical performance</td><td class="mono">[0, 1]</td></tr>
+            <tr><th class="mono">noise</th><td class="num">0.10</td><td class="wrap">Random tiebreaker</td><td class="mono">[0, 0.1]</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ═════════ 09 DREAM ═════════ -->
+    <section class="sec" id="dream">
+      <span class="secnum">09</span>
+      <h2>DreamAdvisor: how dream patterns improve routing</h2>
+
+      <h4>Data flow</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Stage</th><th class="wrap">Input</th><th class="wrap">Transform</th><th class="wrap">Output</th></tr></thead>
+          <tbody>
+            <tr><th>Campaign feedback</th><td class="wrap mono">(domain, narrative, valence) from CampaignStore</td><td class="wrap">Keyword relevance × valence × 0.5 dampening</td><td class="wrap">Per-(role, domain) adjustment via EMA</td></tr>
+            <tr><th>Crystallized dreams</th><td class="wrap mono">CrystallizedPattern with role_affinity</td><td class="wrap">affinity × valence × confidence × persistence</td><td class="wrap">Per-(role, domain) adjustment via EMA</td></tr>
+            <tr><th>Keyword expansion</th><td class="wrap mono">associated_task_keys from dream motifs</td><td class="wrap">Append to role's keyword vocabulary</td><td class="wrap">More keyword hits in bid calculation</td></tr>
+            <tr><th>Aggregation</th><td class="wrap">All per-(role, domain) entries</td><td class="wrap">Average per role</td><td class="wrap">Fallback when domain key doesn't match</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note">
+        <span class="note-l">Exponential moving average</span>
+        <p>All adjustments use <code>entry = old × 0.7 + new × 0.3</code> — adapting over time while refusing to swing on a single data point.</p>
+      </div>
+
+      <h4>Quality gates</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Filter</th><th>Threshold</th><th class="wrap">Effect</th></tr></thead>
+          <tbody>
+            <tr><th>Pattern confidence</th><td class="mono">&lt; 0.3</td><td class="wrap" style="color:var(--penalty)">Rejected entirely</td></tr>
+            <tr><th>Persistence score</th><td class="mono">&lt; 0.1</td><td class="wrap" style="color:var(--penalty)">Rejected entirely</td></tr>
+            <tr><th>Affinity magnitude</th><td class="mono">&lt; 0.01</td><td class="wrap">Skipped for that role</td></tr>
+            <tr><th>Adjustment range</th><td class="mono">[-1.0, 1.0]</td><td class="wrap">Clamped after EMA</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>Query performance</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Operation</th><th class="wrap">Complexity</th><th class="wrap">Benchmark</th></tr></thead>
+          <tbody>
+            <tr><th class="mono">advise(role, task_keys)</th><td class="wrap mono">O(task_keys.len()) HashMap lookups</td><td class="wrap"><strong>14 calls &lt; 5 ms</strong> with 100 patterns loaded</td></tr>
+            <tr><th class="mono">expanded_keyword_hits()</th><td class="wrap mono">O(expanded_keywords.len())</td><td class="wrap">Negligible</td></tr>
+            <tr><th class="mono">ingest_campaign_patterns()</th><td class="wrap mono">O(patterns × 14 roles × keywords)</td><td class="wrap">Background — not in the hot path</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ═════════ 10 ISOLATION ═════════ -->
+    <section class="sec" id="isolation">
+      <span class="secnum">10</span>
+      <h2>Multi-tenant isolation</h2>
+
+      <h4>What is isolated per tenant</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Resource</th><th class="wrap">Isolation level</th><th class="wrap">Storage</th></tr></thead>
+          <tbody>
+            <tr><th>TeamOrchestrator</th><td class="wrap"><strong>Full</strong> — separate instance per tenant</td><td class="mono wrap">~/.hsmii/tenants/{id}/</td></tr>
+            <tr><th>14 role agents</th><td class="wrap"><strong>Full</strong> — separate state, personas, history</td><td class="wrap">In orchestrator</td></tr>
+            <tr><th>Brand context</th><td class="wrap"><strong>Full</strong> — name, voice, positioning, values</td><td class="mono wrap">brand.json per tenant</td></tr>
+            <tr><th>Campaign store</th><td class="wrap"><strong>Full</strong> — campaigns, metrics, snapshots</td><td class="mono wrap">campaigns.json per tenant</td></tr>
+            <tr><th>DreamAdvisor</th><td class="wrap"><strong>Full</strong> — routing adjustments, keywords</td><td class="mono wrap">dream_advisor.json per tenant</td></tr>
+            <tr><th>Social memory</th><td class="wrap"><strong>Full</strong> — in-memory per orchestrator</td><td class="wrap">Per tenant lifecycle</td></tr>
+            <tr><th>API keys</th><td class="wrap"><span style="color:var(--put)">Scoped</span> — JWT contains tenant_id</td><td class="mono wrap">api_keys.json (shared store)</td></tr>
+            <tr><th>Usage counters</th><td class="wrap"><strong>Full</strong> — per-tenant daily counters</td><td class="mono wrap">~/.hsmii/usage/{tenant_id}.json</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>LRU cache strategy</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Parameter</th><th>Value</th><th class="wrap">Purpose</th></tr></thead>
+          <tbody>
+            <tr><th>Default capacity</th><td class="mono">100 orchestrators</td><td class="wrap">Memory-bound tenant count</td></tr>
+            <tr><th>Eviction</th><td class="mono">LRU</td><td class="wrap">Hot tenants stay resident</td></tr>
+            <tr><th>Miss penalty</th><td class="mono">~5 ms</td><td class="wrap">Transparent reload from disk</td></tr>
+            <tr><th>Write-through</th><td class="mono">every mutation</td><td class="wrap">Makes eviction safe at any moment</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ═════════ 11 AUTH ═════════ -->
+    <section class="sec" id="auth">
+      <span class="secnum">11</span>
+      <h2>Auth system architecture</h2>
+
+      <h4>Key lifecycle</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Step</th><th class="wrap">Component</th><th class="wrap">Detail</th></tr></thead>
+          <tbody>
+            <tr><th>1 · Create</th><td class="mono wrap">PersistentAuthManager::create_tenant_key()</td><td class="wrap">Generates <code>hsk_&lt;uuid&gt;</code>, hashes with Argon2</td></tr>
+            <tr><th>2 · Exchange</th><td class="mono wrap">validate_key()</td><td class="wrap">Verifies Argon2 hash, returns JWT with <code>tenant_id</code></td></tr>
+            <tr><th>3 · Authorize</th><td class="mono wrap">require_tenant_auth</td><td class="wrap">Validates JWT, extracts <code>TenantContext</code>, checks rate limit</td></tr>
+            <tr><th>4 · Revoke</th><td class="mono wrap">revoke_key()</td><td class="wrap">Marks inactive, persists to disk</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>JWT claims</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Field</th><th>Type</th><th class="wrap">Purpose</th></tr></thead>
+          <tbody>
+            <tr><th class="mono">sub</th><td class="mono">String</td><td class="wrap">Key ID</td></tr>
+            <tr><th class="mono">key_id</th><td class="mono">String</td><td class="wrap">Key ID — redundant, kept for compatibility</td></tr>
+            <tr><th class="mono">permissions</th><td class="mono">Vec&lt;Permission&gt;</td><td class="wrap">Read, Write, Admin</td></tr>
+            <tr><th class="mono">tenant_id</th><td class="mono">Option&lt;String&gt;</td><td class="wrap">Tenant scope — <code>None</code> for legacy tokens</td></tr>
+            <tr><th class="mono">iat</th><td class="mono">i64</td><td class="wrap">Issued at (Unix timestamp)</td></tr>
+            <tr><th class="mono">exp</th><td class="mono">i64</td><td class="wrap">Expires at — 24 h from issue</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>Backward compatibility</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th class="wrap">Scenario</th><th class="wrap">Behavior</th></tr></thead>
+          <tbody>
+            <tr><th class="wrap">Legacy JWT without <code>tenant_id</code></th><td class="wrap"><code>#[serde(default)]</code> → deserializes as <code>None</code></td></tr>
+            <tr><th class="wrap">Legacy <code>ApiKey</code> without <code>tenant_id</code></th><td class="wrap"><code>#[serde(default)]</code> → <code>None</code></td></tr>
+            <tr><th class="wrap"><code>require_auth</code> middleware</th><td class="wrap">Works unchanged — <code>tenant_id</code> is optional</td></tr>
+            <tr><th class="wrap"><code>require_tenant_auth</code> middleware</th><td class="wrap" style="color:var(--penalty)">Rejects tokens without <code>tenant_id</code> — 403 Forbidden</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ═════════ 12 USAGE ═════════ -->
+    <section class="sec" id="usage">
+      <span class="secnum">12</span>
+      <h2>Usage tracking</h2>
+
+      <h4>Tracked metrics</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Metric</th><th class="wrap">Granularity</th><th class="wrap">Aggregation available</th></tr></thead>
+          <tbody>
+            <tr><th>API calls</th><td class="wrap">Per day (<code>YYYY-MM-DD</code>)</td><td class="wrap">Today · This month</td></tr>
+            <tr><th>LLM tokens</th><td class="wrap">Per day</td><td class="wrap">This month</td></tr>
+            <tr><th>Channel publishes</th><td class="wrap">Per day</td><td class="wrap">This month</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>Lifecycle</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Operation</th><th class="wrap">Trigger</th><th class="wrap">Detail</th></tr></thead>
+          <tbody>
+            <tr><th>Record</th><td class="wrap">Every API handler call</td><td class="wrap"><code>record_api_call()</code> increments an in-memory counter</td></tr>
+            <tr><th>Flush</th><td class="wrap">Background loop, default 300 s</td><td class="wrap">Writes all counters to <code>~/.hsmii/usage/</code></td></tr>
+            <tr><th>Load</th><td class="wrap">Server startup</td><td class="wrap">Reads existing JSON files</td></tr>
+            <tr><th>Prune</th><td class="wrap">Manual call</td><td class="wrap">Removes entries older than N days</td></tr>
+            <tr><th>Check limit</th><td class="wrap mono">check_daily_limit(tenant_id, max)</td><td class="wrap">Returns <code>bool</code> — within quota</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ═════════ 13 CAPABILITIES ═════════ -->
+    <section class="sec" id="capabilities">
+      <span class="secnum">13</span>
+      <h2>What you can do with this</h2>
+
+      <h4>For SaaS operators</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th class="wrap">Capability</th><th class="wrap">How</th><th class="wrap">API</th></tr></thead>
+          <tbody>
+            <tr><th class="wrap">Onboard new customers</th><td class="wrap">Register tenant, distribute API key</td><td class="mono wrap"><span class="mth post">POST</span> /auth/register</td></tr>
+            <tr><th class="wrap">Tier customers by plan</th><td class="wrap">Free / Starter / Pro / Enterprise limits</td><td class="mono wrap"><code>plan</code> field at registration</td></tr>
+            <tr><th class="wrap">Upgrade or downgrade plans</th><td class="wrap mono">TenantRegistry::update_plan()</td><td class="wrap dim">Programmatic — no API yet</td></tr>
+            <tr><th class="wrap">Monitor usage</th><td class="wrap">Daily and monthly counters per tenant</td><td class="mono wrap"><span class="mth get">GET</span> /usage</td></tr>
+            <tr><th class="wrap">Enforce rate limits</th><td class="wrap mono">check_daily_limit()</td><td class="wrap">Automatic — built into middleware</td></tr>
+            <tr><th class="wrap">Delete tenants</th><td class="wrap">Full cleanup: cache + disk + registry</td><td class="mono wrap">TenantRegistry::delete_tenant()</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>For end users — tenant API consumers</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th class="wrap">Capability</th><th class="wrap">How</th><th class="wrap">API</th></tr></thead>
+          <tbody>
+            <tr><th class="wrap">Get an AI team instantly</th><td class="wrap">Register → 14 role agents ready</td><td class="mono wrap"><span class="mth post">POST</span> /auth/register</td></tr>
+            <tr><th class="wrap">Route tasks to the best agent</th><td class="wrap">Describe the task, get agent + system prompt</td><td class="mono wrap"><span class="mth post">POST</span> /tasks</td></tr>
+            <tr><th class="wrap">Configure brand identity</th><td class="wrap">Name, voice, positioning, forbidden words</td><td class="mono wrap"><span class="mth put">PUT</span> /brand</td></tr>
+            <tr><th class="wrap">Run marketing campaigns</th><td class="wrap">Create campaign, set channels, track metrics</td><td class="mono wrap"><span class="mth post">POST</span> /campaigns</td></tr>
+            <tr><th class="wrap">Enable or disable agents</th><td class="wrap">Toggle roles on and off as needed</td><td class="mono wrap"><span class="mth put">PUT</span> /team/:role/status</td></tr>
+            <tr><th class="wrap">Inspect agent capabilities</th><td class="wrap">Keywords, persona, reliability, prompt</td><td class="mono wrap"><span class="mth get">GET</span> /team/:role</td></tr>
+            <tr><th class="wrap">Report task outcomes</th><td class="wrap">Close the feedback loop for smarter routing</td><td class="mono wrap"><span class="mth post">POST</span> /tasks/:id/outcome</td></tr>
+            <tr><th class="wrap">View campaign analytics</th><td class="wrap">Snapshot with CTR, CAC, sentiment</td><td class="mono wrap"><span class="mth get">GET</span> /campaigns/:id</td></tr>
+            <tr><th class="wrap">Extract dream patterns</th><td class="wrap">See what the dream engine learned</td><td class="mono wrap"><span class="mth get">GET</span> /campaigns/:id/patterns</td></tr>
+            <tr><th class="wrap">Check billing and usage</th><td class="wrap">Calls, tokens, publishes for the month</td><td class="mono wrap"><span class="mth get">GET</span> /usage</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>For developers building on top</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th class="wrap">Capability</th><th class="wrap">How</th><th class="wrap">Leverage point</th></tr></thead>
+          <tbody>
+            <tr><th class="wrap">LLM-agnostic task execution</th><td class="wrap">Use the routing response's system prompt as LLM input</td><td class="mono wrap">TaskResponse.system_prompt</td></tr>
+            <tr><th class="wrap">Custom routing</th><td class="wrap">Feed a custom DreamAdvisor</td><td class="mono wrap">TeamMember::bid_with_context()</td></tr>
+            <tr><th class="wrap">Dream engine integration</th><td class="wrap">Pipe CrystallizedPatterns in to improve routing</td><td class="mono wrap">ingest_dream_patterns()</td></tr>
+            <tr><th class="wrap">Custom channels</th><td class="wrap">Implement the connector trait</td><td class="mono wrap">ChannelConnector</td></tr>
+            <tr><th class="wrap">Programmatic tenant management</th><td class="wrap">Use the registry directly in Rust</td><td class="mono wrap">TenantRegistry</td></tr>
+            <tr><th class="wrap">Webhook on task outcome</th><td class="wrap">Extend the outcome handler</td><td class="mono wrap">record_task_outcome</td></tr>
+            <tr><th class="wrap">Custom evaluators</th><td class="wrap">Add middleware after routing</td><td class="wrap">Standard Axum patterns</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ═════════ 14 LEVERAGE ═════════ -->
+    <section class="sec" id="leverage">
+      <span class="secnum">14</span>
+      <h2>How this leverages existing HSM-II systems</h2>
+
+      <div class="tw">
+        <table>
+          <thead><tr><th class="wrap">HSM-II component</th><th class="wrap">What this layer uses</th><th class="wrap">How it is leveraged</th></tr></thead>
+          <tbody>
+            <tr><th class="wrap">TeamOrchestrator</th><td class="wrap">Full orchestrator per tenant</td><td class="wrap">Each tenant gets an isolated 14-agent team with brand, campaigns, social memory</td></tr>
+            <tr><th class="wrap">BusinessRole (14 roles)</th><td class="wrap">Role personas, keywords, proactivity</td><td class="wrap">Drives routing via keyword matching and bid calculation</td></tr>
+            <tr><th class="wrap">BrandContext</th><td class="wrap">Per-tenant brand identity</td><td class="wrap">System prompts incorporate voice, positioning, values, forbidden words</td></tr>
+            <tr><th class="wrap">CampaignStore</th><td class="wrap">Per-tenant campaign lifecycle</td><td class="wrap">Metrics feed <code>extract_dream_patterns()</code> → the dream loop</td></tr>
+            <tr><th class="wrap">SocialMemory</th><td class="wrap">Community signal tracking</td><td class="wrap">Isolated social memory per orchestrator instance</td></tr>
+            <tr><th class="wrap">Dream Engine</th><td class="wrap">Offline dream consolidation</td><td class="wrap">Patterns with <code>role_affinity</code> feed the DreamAdvisor routing table directly</td></tr>
+            <tr><th class="wrap">Auth system</th><td class="wrap">Argon2 + JWT, extended with <code>tenant_id</code></td><td class="wrap">Multi-tenant tokens, persistent key storage, rate limiting</td></tr>
+            <tr><th class="wrap">ChannelConnector trait</th><td class="wrap">Per-tenant publish channels</td><td class="wrap">Blog, Twitter, Reddit, HackerNews, Email, LinkedIn, ProductHunt</td></tr>
+            <tr><th class="wrap">Persona system</th><td class="wrap">Per-role persona configuration</td><td class="wrap">Name, capabilities, voice → system prompt generation</td></tr>
+            <tr><th class="wrap">system_prompt_for()</th><td class="wrap">Per-role + brand context prompt</td><td class="wrap">API returns a ready-to-use LLM system prompt for the winning agent</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ═════════ 15 PERSISTENCE ═════════ -->
+    <section class="sec" id="persistence">
+      <span class="secnum">15</span>
+      <h2>File persistence layout</h2>
+
+<pre><code><span class="dir">~/.hsmii/</span>
+├── <span class="dir">auth/</span>
+│   ├── api_keys.json          <span class="cmt"># All API keys (hashed) across tenants</span>
+│   └── tenants.json           <span class="cmt"># Tenant registry — id, name, plan, settings</span>
+├── <span class="dir">tenants/</span>
+│   ├── <span class="dir">{tenant-uuid-1}/</span>
+│   │   ├── brand.json         <span class="cmt"># Brand context</span>
+│   │   ├── campaigns.json     <span class="cmt"># Campaign store</span>
+│   │   ├── team_members.json  <span class="cmt"># Agent state, history, reliability</span>
+│   │   └── dream_advisor.json <span class="cmt"># Dream routing adjustments</span>
+│   └── <span class="dir">{tenant-uuid-2}/</span>
+│       └── ...
+└── <span class="dir">usage/</span>
+    ├── {tenant-uuid-1}.json   <span class="cmt"># Daily API / token / publish counters</span>
+    └── {tenant-uuid-2}.json</code></pre>
+    </section>
+
+    <!-- ═════════ 16 QUICKSTART ═════════ -->
+    <section class="sec" id="quickstart">
+      <span class="secnum">16</span>
+      <h2>Quick start</h2>
+
+<pre><code><span class="cmt"># 1. Start the server</span>
+cargo run --bin teamd
+
+<span class="cmt"># 2. Register a tenant</span>
+curl -X POST http://localhost:8788/api/v1/auth/register \
+  <span class="flg">-H</span> 'Content-Type: application/json' \
+  <span class="flg">-d</span> '{"name": "Acme Corp", "plan": "pro"}'
+<span class="out"># → { "tenant_id": "abc-123", "api_key": "hsk_...", ... }</span>
+
+<span class="cmt"># 3. Get a JWT</span>
+curl -X POST http://localhost:8788/api/v1/auth/token \
+  <span class="flg">-H</span> 'Content-Type: application/json' \
+  <span class="flg">-d</span> '{"api_key": "hsk_..."}'
+<span class="out"># → { "token": "eyJ...", "expires_in": 86400 }</span>
+
+<span class="cmt"># 4. Route a task</span>
+curl -X POST http://localhost:8788/api/v1/tasks \
+  <span class="flg">-H</span> 'Authorization: Bearer eyJ...' \
+  <span class="flg">-H</span> 'Content-Type: application/json' \
+  <span class="flg">-d</span> '{"description": "Write a blog post about our new AI feature"}'
+<span class="out"># → { "assigned_to": "Content Writer", "bid_score": 0.82, "system_prompt": "..." }</span>
+
+<span class="cmt"># 5. Report the outcome — this is what feeds the dream loop</span>
+curl -X POST http://localhost:8788/api/v1/tasks/task-id/outcome \
+  <span class="flg">-H</span> 'Authorization: Bearer eyJ...' \
+  <span class="flg">-H</span> 'Content-Type: application/json' \
+  <span class="flg">-d</span> '{"domain": "blog", "success": true, "quality": 0.9, "role": "writer"}'
+<span class="out"># → { "status": "recorded", "dream_advisor_generation": 1 }</span></code></pre>
+
+      <div class="note">
+        <span class="note-l">Step 5 is not optional</span>
+        <p>Skipping the outcome report leaves the DreamAdvisor at generation 0 forever. Routing still works — it just falls back to static keyword matching and never learns this tenant's actual patterns.</p>
+      </div>
+    </section>
+
+    <!-- ═════════ 17 TESTS ═════════ -->
+    <section class="sec" id="tests">
+      <span class="secnum">17</span>
+      <h2>Test coverage</h2>
+
+      <div class="tw">
+        <table>
+          <thead><tr><th>Module</th><th style="text-align:right">Tests</th><th class="wrap">Coverage areas</th></tr></thead>
+          <tbody>
+            <tr><th class="mono">tenant.rs</th><td class="num">8</td><td class="wrap">Plan defaults, LRU cache, CRUD, persistence roundtrip, plan updates</td></tr>
+            <tr><th class="mono">team_api.rs</th><td class="num">5</td><td class="wrap">Role parsing, status parsing, channel parsing, task routing, brand roundtrip</td></tr>
+            <tr><th class="mono">dream_advisor.rs</th><td class="num">8</td><td class="wrap">Empty advisor, positive/negative campaigns, crystallized patterns, quality gates, aggregation fallback, performance (&lt; 5 ms), serde roundtrip, disk persistence</td></tr>
+            <tr><th class="mono">usage_tracker.rs</th><td class="num">7</td><td class="wrap">API calls, LLM tokens, publishes, daily limits, flush/reload, unknown tenant, pruning</td></tr>
+            <tr><th class="mono">auth.rs</th><td class="num">3</td><td class="wrap">Tenant key creation and validation, key listing, backward-compatible claims deserialization</td></tr>
+            <tr class="grouprow"><td>Total</td><td class="num" style="text-align:right">31</td><td class="wrap">across 5 modules</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<script>
+(function () {
+  var root = document.documentElement;
+
+  // Theme toggle — flips relative to whatever is currently showing.
+  document.getElementById('themeBtn').addEventListener('click', function () {
+    var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var current = root.getAttribute('data-theme') || (prefersDark ? 'dark' : 'light');
+    root.setAttribute('data-theme', current === 'dark' ? 'light' : 'dark');
+  });
+
+  // Scroll-spy: highlight the section currently in view.
+  var links = Array.prototype.slice.call(document.querySelectorAll('#toc a'));
+  var byId = {};
+  links.forEach(function (a) { byId[a.getAttribute('href').slice(1)] = a; });
+
+  var sections = Array.prototype.slice.call(document.querySelectorAll('section.sec'));
+  var visible = {};
+
+  function refresh() {
+    var best = null;
+    sections.forEach(function (s) {
+      if (visible[s.id] && (best === null || s.offsetTop < best.offsetTop)) best = s;
+    });
+    links.forEach(function (a) { a.classList.remove('on'); });
+    if (best && byId[best.id]) byId[best.id].classList.add('on');
+  }
+
+  if ('IntersectionObserver' in window) {
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) { visible[e.target.id] = e.isIntersecting; });
+      refresh();
+    }, { rootMargin: '-10% 0px -70% 0px', threshold: 0 });
+    sections.forEach(function (s) { io.observe(s); });
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,711 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HSM-II Company OS — Investor Presentation</title>
+<meta name="description" content="The operating system for AI agents that stay in production. Investor presentation.">
+<style>
+/* ══════════════════════════════════════════════════════════════
+   A committed single-theme object: a deck projected in a room.
+   Deep blue-black ground, warm projected-light type, amber
+   instrument accent, teal reserved for verified data only.
+   ══════════════════════════════════════════════════════════════ */
+:root {
+  --ground:  #0a0e14;
+  --ground-2:#0d121a;
+  --light:   #f2efe9;
+  --dim:     #8b93a1;
+  --faint:   #4e5663;
+  --rule:    #1c232e;
+
+  --amber:   #e8b64c;
+  --amber-dk:#8a6a1f;
+  --teal:    #4fb3a5;
+  --rust:    #d1735a;
+
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+  --pad: clamp(2rem, 6vw, 6.5rem);
+}
+
+* { box-sizing: border-box; }
+
+html, body { margin: 0; padding: 0; height: 100%; }
+
+body {
+  background: var(--ground);
+  color: var(--light);
+  font-family: var(--sans);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+:focus-visible { outline: 2px solid var(--amber); outline-offset: 4px; }
+
+/* ══════════════════════════════════════════════════════════════
+   DECK MECHANICS
+   ══════════════════════════════════════════════════════════════ */
+.deck {
+  height: 100dvh;
+  overflow-y: scroll;
+  scroll-snap-type: y mandatory;
+  scroll-behavior: smooth;
+  scrollbar-width: none;
+}
+.deck::-webkit-scrollbar { display: none; }
+
+@media (prefers-reduced-motion: reduce) { .deck { scroll-behavior: auto; } }
+
+.slide {
+  position: relative;
+  height: 100dvh;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: var(--pad);
+  overflow: hidden;
+}
+
+/* Faint instrument grid — stat slides only, very low contrast */
+.slide.grid::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, var(--rule) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--rule) 1px, transparent 1px);
+  background-size: 4.5rem 4.5rem;
+  opacity: 0.4;
+  pointer-events: none;
+}
+.slide.grid > * { position: relative; z-index: 1; }
+
+/* Vignette on hero slides */
+.slide.hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 70% 60% at 50% 45%, transparent 40%, rgba(4,6,10,0.75) 100%);
+  pointer-events: none;
+}
+.slide.hero > * { position: relative; z-index: 1; }
+
+/* ══════════════════════════════════════════════════════════════
+   CHROME — progress, counter, hint
+   ══════════════════════════════════════════════════════════════ */
+.progress {
+  position: fixed; top: 0; left: 0; height: 2px;
+  background: var(--amber);
+  width: 0%;
+  z-index: 50;
+  transition: width 0.25s ease;
+}
+@media (prefers-reduced-motion: reduce) { .progress { transition: none; } }
+
+.counter {
+  position: fixed;
+  bottom: 1.5rem; right: 1.75rem;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.14em;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  z-index: 50;
+}
+.counter b { color: var(--dim); font-weight: 500; }
+
+.hint {
+  position: fixed;
+  bottom: 1.5rem; left: 1.75rem;
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.1em;
+  color: var(--faint);
+  z-index: 50;
+}
+.hint kbd {
+  font-family: var(--mono);
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  padding: 0.05rem 0.3rem;
+  color: var(--dim);
+}
+.hint.gone { opacity: 0; transition: opacity 0.6s ease; pointer-events: none; }
+
+/* ══════════════════════════════════════════════════════════════
+   TYPE SYSTEM
+   ══════════════════════════════════════════════════════════════ */
+.eyebrow {
+  font-family: var(--mono);
+  font-size: clamp(0.62rem, 1vw, 0.76rem);
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--amber);
+  margin: 0 0 clamp(1.2rem, 3vh, 2.4rem);
+}
+.eyebrow.dim { color: var(--faint); }
+
+/* Statement — the assertive voice */
+.say {
+  font-size: clamp(2.1rem, 5.6vw, 4.6rem);
+  font-weight: 700;
+  line-height: 1.06;
+  letter-spacing: -0.035em;
+  margin: 0;
+  max-width: 20ch;
+  text-wrap: balance;
+}
+.say.wide { max-width: 26ch; }
+.say em { font-style: normal; color: var(--amber); }
+.say .off { color: var(--faint); }
+
+/* Sub-line under a statement */
+.sub {
+  font-size: clamp(1rem, 1.8vw, 1.45rem);
+  line-height: 1.45;
+  color: var(--dim);
+  max-width: 48ch;
+  margin: clamp(1.4rem, 3.5vh, 2.4rem) 0 0;
+  text-wrap: pretty;
+}
+.sub strong { color: var(--light); font-weight: 600; }
+
+/* Hero number — the readout voice */
+.figure {
+  font-family: var(--mono);
+  font-size: clamp(4rem, 15vw, 13rem);
+  font-weight: 700;
+  line-height: 0.9;
+  letter-spacing: -0.05em;
+  font-variant-numeric: tabular-nums;
+  margin: 0;
+  color: var(--amber);
+}
+.figure.teal { color: var(--teal); }
+.figure .arrow { color: var(--faint); padding: 0 0.12em; }
+.figure .from { color: var(--faint); }
+
+.figcap {
+  font-size: clamp(1rem, 1.9vw, 1.5rem);
+  line-height: 1.4;
+  color: var(--light);
+  max-width: 42ch;
+  margin: clamp(1.5rem, 3.5vh, 2.6rem) 0 0;
+  font-weight: 500;
+  text-wrap: pretty;
+}
+
+.src {
+  font-family: var(--mono);
+  font-size: clamp(0.6rem, 1vw, 0.72rem);
+  letter-spacing: 0.06em;
+  color: var(--faint);
+  margin: clamp(1rem, 2.5vh, 1.8rem) 0 0;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   ENUMERATED POINTS
+   ══════════════════════════════════════════════════════════════ */
+.points { list-style: none; margin: 0; padding: 0; counter-reset: pt; max-width: 34ch; }
+.points li {
+  counter-increment: pt;
+  display: grid;
+  grid-template-columns: 2.4rem minmax(0, 1fr);
+  gap: 1.2rem;
+  align-items: baseline;
+  padding: clamp(0.6rem, 1.6vh, 1.15rem) 0;
+  border-top: 1px solid var(--rule);
+  font-size: clamp(1.1rem, 2.4vw, 2rem);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+.points li:last-child { border-bottom: 1px solid var(--rule); }
+.points li::before {
+  content: counter(pt, decimal-leading-zero);
+  font-family: var(--mono);
+  font-size: clamp(0.66rem, 1.1vw, 0.85rem);
+  font-weight: 600;
+  color: var(--amber);
+  letter-spacing: 0.06em;
+}
+
+/* Plain emphatic list (no numbers) */
+.plain { list-style: none; margin: 0; padding: 0; max-width: 40ch; }
+.plain li {
+  padding: clamp(0.55rem, 1.5vh, 1rem) 0;
+  border-top: 1px solid var(--rule);
+  font-size: clamp(1rem, 2vw, 1.6rem);
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--light);
+}
+.plain li:last-child { border-bottom: 1px solid var(--rule); }
+.plain li span { color: var(--dim); font-weight: 400; display: block; font-size: 0.72em; margin-top: 0.2rem; }
+.plain.miss li { color: var(--faint); }
+.plain.miss li b { color: var(--rust); font-weight: 600; }
+
+/* ══════════════════════════════════════════════════════════════
+   TIMELINE (earned autonomy)
+   ══════════════════════════════════════════════════════════════ */
+.weeks { display: grid; gap: 0; max-width: 46ch; }
+.wk {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr);
+  gap: 1.4rem;
+  align-items: baseline;
+  padding: clamp(0.6rem, 1.7vh, 1.15rem) 0;
+  border-top: 1px solid var(--rule);
+}
+.wk:last-child { border-bottom: 1px solid var(--rule); }
+.wk b {
+  font-family: var(--mono);
+  font-size: clamp(0.66rem, 1.1vw, 0.82rem);
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.wk p { margin: 0; font-size: clamp(1rem, 2.1vw, 1.65rem); font-weight: 500; line-height: 1.3; letter-spacing: -0.015em; }
+.wk.turn b { color: var(--amber); }
+.wk.turn p { color: var(--amber); }
+
+/* ══════════════════════════════════════════════════════════════
+   METRIC ROW
+   ══════════════════════════════════════════════════════════════ */
+.row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: clamp(1.2rem, 4vw, 3.5rem);
+  max-width: 62rem;
+}
+.cell b {
+  display: block;
+  font-family: var(--mono);
+  font-size: clamp(1.7rem, 4.6vw, 3.4rem);
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+  color: var(--light);
+  line-height: 1;
+}
+.cell b.acc { color: var(--amber); }
+.cell b.ver { color: var(--teal); }
+.cell span {
+  display: block;
+  font-size: clamp(0.72rem, 1.15vw, 0.92rem);
+  line-height: 1.35;
+  color: var(--dim);
+  margin-top: 0.6rem;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   LOOP DIAGRAM
+   ══════════════════════════════════════════════════════════════ */
+.loop { width: 100%; max-width: 74rem; margin: clamp(1rem, 3vh, 2.5rem) 0 0; }
+.loop svg { display: block; width: 100%; height: auto; }
+.lp-node { fill: none; stroke: var(--amber-dk); stroke-width: 1.5; }
+.lp-txt  { fill: var(--light); font-family: var(--sans); font-weight: 700; letter-spacing: -0.02em; }
+.lp-sub  { fill: var(--faint); font-family: var(--mono); letter-spacing: 0.08em; }
+.lp-arw  { stroke: var(--faint); stroke-width: 1.5; fill: none; }
+.lp-rep  { stroke: var(--rust); stroke-width: 1.5; fill: none; stroke-dasharray: 6 5; }
+.lp-rept { fill: var(--rust); font-family: var(--mono); letter-spacing: 0.14em; }
+
+/* ══════════════════════════════════════════════════════════════
+   TITLE + CLOSE
+   ══════════════════════════════════════════════════════════════ */
+.wordmark {
+  font-family: var(--mono);
+  font-size: clamp(0.7rem, 1.2vw, 0.9rem);
+  font-weight: 700;
+  letter-spacing: 0.32em;
+  text-transform: uppercase;
+  color: var(--amber);
+  margin: 0 0 clamp(1.5rem, 4vh, 3rem);
+}
+.title {
+  font-size: clamp(2.6rem, 8.4vw, 7.5rem);
+  font-weight: 800;
+  line-height: 0.98;
+  letter-spacing: -0.045em;
+  margin: 0;
+  max-width: 16ch;
+  text-wrap: balance;
+}
+.tagline {
+  font-size: clamp(1.05rem, 2.3vw, 1.85rem);
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--dim);
+  max-width: 40ch;
+  margin: clamp(1.5rem, 3.5vh, 2.6rem) 0 0;
+}
+.tagline b { color: var(--light); font-weight: 600; }
+
+.stamp {
+  position: absolute;
+  bottom: var(--pad);
+  left: var(--pad);
+  font-family: var(--mono);
+  font-size: clamp(0.6rem, 1vw, 0.72rem);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+/* ══════════════════════════════════════════════════════════════
+   SPEAKER NOTES
+   ══════════════════════════════════════════════════════════════ */
+.notes {
+  position: fixed;
+  left: 0; right: 0; bottom: 0;
+  background: #060910;
+  border-top: 1px solid var(--rule);
+  padding: 1rem 1.75rem 1.15rem;
+  z-index: 60;
+  transform: translateY(101%);
+  transition: transform 0.22s ease;
+  max-height: 34vh;
+  overflow-y: auto;
+}
+.notes.open { transform: translateY(0); }
+@media (prefers-reduced-motion: reduce) { .notes { transition: none; } }
+.notes .nl {
+  font-family: var(--mono);
+  font-size: 0.6rem;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--amber);
+  margin: 0 0 0.5rem;
+}
+.notes p { margin: 0; font-size: 0.92rem; line-height: 1.55; color: var(--dim); max-width: 76ch; }
+
+/* ══════════════════════════════════════════════════════════════
+   NARROW
+   ══════════════════════════════════════════════════════════════ */
+@media (max-width: 640px) {
+  .hint { display: none; }
+  .points li { grid-template-columns: 1.7rem minmax(0, 1fr); gap: 0.8rem; }
+  .wk { grid-template-columns: 4rem minmax(0, 1fr); gap: 0.9rem; }
+  .slide.grid::before { background-size: 3rem 3rem; }
+}
+
+/* ══════════════════════════════════════════════════════════════
+   PRINT — one slide per landscape page
+   ══════════════════════════════════════════════════════════════ */
+@media print {
+  @page { size: landscape; margin: 0; }
+  html, body { overflow: visible; height: auto; background: var(--ground); }
+  .deck { height: auto; overflow: visible; }
+  .slide {
+    height: 100vh;
+    break-after: page;
+    page-break-after: always;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .progress, .counter, .hint, .notes { display: none; }
+}
+</style>
+</head>
+<body>
+
+<div class="progress" id="bar"></div>
+<div class="counter"><b id="cur">01</b> / 17</div>
+<div class="hint" id="hint"><kbd>→</kbd> next &nbsp; <kbd>F</kbd> fullscreen &nbsp; <kbd>N</kbd> notes</div>
+
+<div class="deck" id="deck" tabindex="0">
+
+  <!-- 01 ─────────────────────────────────────────── TITLE -->
+  <section class="slide hero" data-note="Open cold, no preamble. Say the tagline out loud before the first slide change — it is the whole thesis compressed. Do not explain the architecture yet.">
+    <p class="wordmark">HSM-II Company OS</p>
+    <h1 class="title">Agents that earn trust.</h1>
+    <p class="tagline">The operating system for AI agents that <b>actually stay in production</b>.</p>
+    <p class="stamp">Permutation Research</p>
+  </section>
+
+  <!-- 02 ─────────────────────────────────────────── THE FRAME -->
+  <section class="slide" data-note="Two sentences, then stop. This is the whole category thesis: the race everyone is running is the model race, and the infrastructure underneath it is unclaimed.">
+    <p class="eyebrow">The frame</p>
+    <p class="say wide">Everyone is building better agents.<br><span class="off">Almost nobody is building the thing agents run on.</span></p>
+  </section>
+
+  <!-- 03 ─────────────────────────────────────────── THE WALL -->
+  <section class="slide grid" data-note="This is the market's own admission. 62 percent tried. 23 percent got it to work. That gap is the entire business.">
+    <p class="eyebrow">The wall</p>
+    <p class="figure"><span class="from">62%</span><span class="arrow">→</span>23%</p>
+    <p class="figcap">Organizations piloting AI agents, versus organizations actually scaling them.</p>
+    <p class="src">McKinsey · State of AI · Nov 2025 · n=1,993 across 105 countries</p>
+  </section>
+
+  <!-- 04 ─────────────────────────────────────────── WRONG DIAGNOSIS -->
+  <section class="slide" data-note="Every investor in the room has watched a portfolio company respond to this failure by buying a bigger model. Name that pattern out loud — it earns the next slide.">
+    <p class="eyebrow">The wrong diagnosis</p>
+    <p class="say">Every team blames the model.<br><em>The model is not the problem.</em></p>
+    <p class="sub">Teams that hit the wall respond by upgrading to a bigger model. It does not work, because the failure was never about intelligence. It was about everything around the intelligence.</p>
+  </section>
+
+  <!-- 05 ─────────────────────────────────────────── HERO: YC-BENCH -->
+  <section class="slide hero grid" data-note="This is the most important slide in the deck. Slow down. 186 runs of a full-year business simulation. Same model, same seeds, same starting capital. The only thing that changed was the operating context we loaded. Let the number sit before you explain it.">
+    <p class="eyebrow">The proof</p>
+    <p class="figure">$354K</p>
+    <p class="figcap">The spread between the best and worst outcome across <strong>186 runs</strong> of a full-year business simulation on $200K of starting capital.</p>
+    <p class="src">Same model · Same seeds · Same simulation engine · Only the operating context differed · $0 compute</p>
+  </section>
+
+  <!-- 06 ─────────────────────────────────────────── THE READ -->
+  <section class="slide" data-note="Close the logic explicitly. If the model is constant and the outcome varies by 354K, the variance came from somewhere else — and that somewhere else is the product we sell.">
+    <p class="eyebrow">What that means</p>
+    <p class="say wide">The model was identical in all 186 runs.<br><em>So the intelligence wasn't in the model.</em></p>
+    <p class="sub">It was in the system around it — what the agent could see, what it was allowed to decide alone, and what it remembered. Every one of those 18 configurations returned a positive average. The best returned <strong>5.9×</strong>.</p>
+  </section>
+
+  <!-- 07 ─────────────────────────────────────────── FIRST PRINCIPLES -->
+  <section class="slide" data-note="Four things. Nobody ships all four together. Frameworks give you composition, catalogs give you connectors, hyperscalers give you primitives. Nobody sells the operating model.">
+    <p class="eyebrow">First principles</p>
+    <p class="say" style="font-size:clamp(1.5rem,3.2vw,2.5rem);max-width:30ch;margin-bottom:clamp(1.2rem,3vh,2.2rem)">An agent in production needs four things nobody ships.</p>
+    <ol class="points">
+      <li>A policy for what it sees</li>
+      <li>A model of when it may act alone</li>
+      <li>A record of why it decided</li>
+      <li>A way to improve instead of repeating</li>
+    </ol>
+  </section>
+
+  <!-- 08 ─────────────────────────────────────────── THE LOOP -->
+  <section class="slide" data-note="Every unit of work runs this. The critical detail: Gate is enforced by a DIFFERENT agent than the one that did the work. Nothing ships with an open approval. That is what makes the audit trail defensible.">
+    <p class="eyebrow">What we built</p>
+    <p class="say" style="font-size:clamp(1.5rem,3.2vw,2.5rem);max-width:32ch">One loop. Every unit of work. Every time.</p>
+    <div class="loop">
+      <svg viewBox="0 0 1180 210" role="img" aria-label="The five-phase control loop: Signal, Frame, Execute, Gate, Compound, with a dashed Repair path returning from the end back to the start.">
+        <defs>
+          <marker id="ar" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+            <path d="M0,0 L8,4 L0,8 z" fill="currentColor"/>
+          </marker>
+        </defs>
+
+        <g class="lp-node">
+          <rect x="4"   y="10" width="206" height="86" rx="5"/>
+          <rect x="242" y="10" width="206" height="86" rx="5"/>
+          <rect x="480" y="10" width="206" height="86" rx="5"/>
+          <rect x="718" y="10" width="206" height="86" rx="5"/>
+          <rect x="956" y="10" width="206" height="86" rx="5"/>
+        </g>
+
+        <g class="lp-txt" text-anchor="middle" font-size="27">
+          <text x="107"  y="52">Signal</text>
+          <text x="345"  y="52">Frame</text>
+          <text x="583"  y="52">Execute</text>
+          <text x="821"  y="52">Gate</text>
+          <text x="1059" y="52">Compound</text>
+        </g>
+        <g class="lp-sub" text-anchor="middle" font-size="12">
+          <text x="107"  y="76">OWNER ASSIGNED</text>
+          <text x="345"  y="76">COUNCIL CHALLENGES</text>
+          <text x="583"  y="76">SPEND CAPPED</text>
+          <text x="821"  y="76">ANOTHER AGENT SIGNS</text>
+          <text x="1059" y="76">SKILL DISTILLED</text>
+        </g>
+
+        <g class="lp-arw" color="#4e5663">
+          <line x1="214" y1="53" x2="234" y2="53" marker-end="url(#ar)"/>
+          <line x1="452" y1="53" x2="472" y2="53" marker-end="url(#ar)"/>
+          <line x1="690" y1="53" x2="710" y2="53" marker-end="url(#ar)"/>
+          <line x1="928" y1="53" x2="948" y2="53" marker-end="url(#ar)"/>
+        </g>
+
+        <path class="lp-rep" d="M1059 96 V 160 H 107 V 104" marker-end="url(#ar)" color="#d1735a"/>
+        <text class="lp-rept" x="583" y="152" text-anchor="middle" font-size="13">REPAIR</text>
+        <text class="lp-sub" x="583" y="192" text-anchor="middle" font-size="12">TWO CONSECUTIVE FAILURES ESCALATE TO GOVERNANCE AUTOMATICALLY</text>
+      </svg>
+    </div>
+  </section>
+
+  <!-- 09 ─────────────────────────────────────────── EARNED AUTONOMY -->
+  <section class="slide" data-note="This is the emotional beat of the pitch. Tell it as a story about a real approval queue. The punchline is week four — it stops asking, and you can prove exactly why it was allowed to.">
+    <p class="eyebrow">What it feels like</p>
+    <div class="weeks">
+      <div class="wk"><b>Week 1</b><p>A $50,000 transfer. It asks. You approve.</p></div>
+      <div class="wk"><b>Week 2</b><p>Same decision shape. It asks again. You approve.</p></div>
+      <div class="wk turn"><b>Week 4</b><p>It stops asking.</p></div>
+    </div>
+    <p class="sub">Not because you disabled the check — because it <strong>earned</strong> the autonomy, and the ledger shows exactly how. The edge case it has never seen still pauses.</p>
+  </section>
+
+  <!-- 10 ─────────────────────────────────────────── COMPOUNDING -->
+  <section class="slide" data-note="This is the economic argument. Stateless stacks pay full price on run 500. Ours does not, because the successful trace becomes a versioned skill the next agent inherits.">
+    <p class="eyebrow">The economics</p>
+    <p class="say wide">Every task makes the next one cheaper.<br><em>The system compounds. It does not reset.</em></p>
+    <p class="sub">Execute <span style="color:var(--faint)">→</span> Gate <span style="color:var(--faint)">→</span> Distill <span style="color:var(--faint)">→</span> Inherit. A successful trace becomes a versioned, hash-locked skill. The next agent that hits the same problem uses it instead of reasoning from scratch.</p>
+  </section>
+
+  <!-- 11 ─────────────────────────────────────────── HERO: MEMORY BENCH -->
+  <section class="slide hero grid" data-note="Second hard number. 25-task long-memory suite, committed report, dated. This is what the context and memory layer buys measured directly rather than argued.">
+    <p class="eyebrow">Measured</p>
+    <p class="figure teal"><span class="from">0.56</span><span class="arrow">→</span>1.00</p>
+    <p class="figcap">Answer accuracy on a 25-task long-memory suite. Baseline versus the full stack.</p>
+    <div class="row" style="margin-top:clamp(1.5rem,4vh,2.6rem)">
+      <div class="cell"><b class="ver">0.92 → 1.00</b><span>Stale-fact suppression</span></div>
+      <div class="cell"><b class="ver">0.76 → 1.00</b><span>Explanation grounding</span></div>
+      <div class="cell"><b class="ver">0.96 → 1.00</b><span>Handoff success</span></div>
+    </div>
+    <p class="src">Committed report · 2026-04-06 · runs/hsm_native/report_gpt54_v5.json</p>
+  </section>
+
+  <!-- 12 ─────────────────────────────────────────── MODEL AGNOSTIC -->
+  <section class="slide" data-note="This is the answer to the biggest investor fear: model risk. We are not a wrapper. A provider change is a config line, and everything accumulated carries over.">
+    <p class="eyebrow">Model risk</p>
+    <p class="say wide">The intelligence lives in the OS.<br><em>The model is a dial.</em></p>
+    <p class="sub">Local Llama, Claude, GPT, Bedrock — one configuration line. The skill library, governance log, and learned approval patterns are stored in the OS, not in any model. Switch providers and <strong>everything the system learned carries over</strong>. Every open-source model release is a free product upgrade for every customer.</p>
+  </section>
+
+  <!-- 13 ─────────────────────────────────────────── MOAT -->
+  <section class="slide" data-note="Anticipate the AWS question here before they ask it. Hyperscalers sell primitives. We are a running system with opinions, and the opinions are the product.">
+    <p class="eyebrow">Why this can't be copied</p>
+    <ul class="plain">
+      <li>Your skill library is generated from <em style="font-style:normal;color:var(--amber)">your</em> workload
+        <span>It cannot be reproduced without running your operation. Migration cost rises with every completed task.</span></li>
+      <li>Governance data does two jobs at once
+        <span>The same ledger that satisfies the audit feeds the loop that sharpens the skills. No competitor has that loop closed.</span></li>
+      <li>A competitor can copy the architecture tomorrow
+        <span>They cannot copy what is inside a live deployment.</span></li>
+    </ul>
+  </section>
+
+  <!-- 14 ─────────────────────────────────────────── WHY NOW -->
+  <section class="slide grid" data-note="Do not linger. One breath per number. The point is only that the category is arriving whether or not the infrastructure exists.">
+    <p class="eyebrow">Why now</p>
+    <div class="row">
+      <div class="cell"><b class="acc">40%</b><span>of enterprise apps ship task-specific agents by 2026, from under 5% today — Gartner</span></div>
+      <div class="cell"><b class="acc">$52.6B</b><span>AI agents market by 2030, from $7.8B today — MarketsandMarkets</span></div>
+      <div class="cell"><b class="acc">$1.3T</b><span>agentic AI exceeds 26% of world IT spend by 2029 — IDC</span></div>
+    </div>
+    <p class="sub" style="max-width:52ch">Every one of those deployments needs an operational layer. Most will hit the wall without one.</p>
+  </section>
+
+  <!-- 15 ─────────────────────────────────────────── WHAT'S REAL -->
+  <section class="slide" data-note="Shift register here — from vision to evidence. These are measured counts from the repository, not estimates. Offer to show the ledger live.">
+    <p class="eyebrow">What is real today</p>
+    <div class="row" style="margin-bottom:clamp(1.4rem,3.5vh,2.4rem)">
+      <div class="cell"><b>530K</b><span>lines of Rust</span></div>
+      <div class="cell"><b>2,407</b><span>tests</span></div>
+      <div class="cell"><b>221</b><span>migrations</span></div>
+      <div class="cell"><b>16</b><span>crates</span></div>
+    </div>
+    <ul class="plain">
+      <li>The full loop runs, with separate-verifier enforcement</li>
+      <li>Human-in-the-loop learning, spend hard-stops, append-only ledger</li>
+      <li>Trace → distillation → consensus gate → promotion, on a timer</li>
+    </ul>
+  </section>
+
+  <!-- 16 ─────────────────────────────────────────── WHAT'S NOT -->
+  <section class="slide" data-note="Say this slide without flinching. Volunteering the gap list is what makes every number on the previous slides believable. We claim TRL 6 and nothing more.">
+    <p class="eyebrow dim">What is not</p>
+    <ul class="plain miss">
+      <li><b>No hosted environment.</b> Self-hosted only today.</li>
+      <li><b>No billing, no self-serve signup.</b></li>
+      <li><b>No SOC 2.</b> Production-readiness contract written, not certified.</li>
+      <li><b>No paying customers.</b> Zero.</li>
+    </ul>
+    <p class="sub">We track four open rows in a machine-enforced ledger of code that has never been run against the real system it targets. <strong>We claim TRL 6 and deliberately nothing more.</strong></p>
+  </section>
+
+  <!-- 17 ─────────────────────────────────────────── CLOSE -->
+  <section class="slide hero" data-note="Land on the tagline. Then make the ask concrete and stop talking. Insert the raise amount and the milestone it buys before you present.">
+    <p class="eyebrow">The ask</p>
+    <h2 class="title" style="max-width:14ch">Agents that earn trust. Not demand it.</h2>
+    <p class="tagline">We are raising to build the hosted environment, convert the design-partner cohort, and turn TRL 6 into <b>pilot KPI evidence</b>.</p>
+    <p class="stamp">Permutation Research · HSM-II Company OS</p>
+  </section>
+
+</div>
+
+<div class="notes" id="notes" aria-live="polite">
+  <p class="nl">Speaker note</p>
+  <p id="noteText">—</p>
+</div>
+
+<script>
+(function () {
+  var deck   = document.getElementById('deck');
+  var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+  var bar    = document.getElementById('bar');
+  var cur    = document.getElementById('cur');
+  var hint   = document.getElementById('hint');
+  var notes  = document.getElementById('notes');
+  var noteText = document.getElementById('noteText');
+  var index  = 0;
+
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+
+  function render() {
+    cur.textContent = pad(index + 1);
+    bar.style.width = ((index + 1) / slides.length * 100) + '%';
+    noteText.textContent = slides[index].getAttribute('data-note') || '—';
+  }
+
+  function go(i) {
+    index = Math.max(0, Math.min(slides.length - 1, i));
+    slides[index].scrollIntoView({ block: 'start' });
+    render();
+  }
+
+  // Track the slide the user lands on, however they got there.
+  if ('IntersectionObserver' in window) {
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        if (e.isIntersecting && e.intersectionRatio > 0.55) {
+          var i = slides.indexOf(e.target);
+          if (i !== -1 && i !== index) { index = i; render(); }
+        }
+      });
+    }, { threshold: [0.55] });
+    slides.forEach(function (s) { io.observe(s); });
+  }
+
+  var hidHint = false;
+  function dropHint() {
+    if (hidHint) return;
+    hidHint = true;
+    hint.classList.add('gone');
+  }
+
+  document.addEventListener('keydown', function (e) {
+    var k = e.key;
+    if (k === 'ArrowRight' || k === 'ArrowDown' || k === 'PageDown' || k === ' ') {
+      e.preventDefault(); dropHint(); go(index + 1);
+    } else if (k === 'ArrowLeft' || k === 'ArrowUp' || k === 'PageUp') {
+      e.preventDefault(); dropHint(); go(index - 1);
+    } else if (k === 'Home') {
+      e.preventDefault(); go(0);
+    } else if (k === 'End') {
+      e.preventDefault(); go(slides.length - 1);
+    } else if (k === 'f' || k === 'F') {
+      e.preventDefault();
+      if (document.fullscreenElement) { document.exitFullscreen(); }
+      else if (document.documentElement.requestFullscreen) { document.documentElement.requestFullscreen(); }
+    } else if (k === 'n' || k === 'N') {
+      e.preventDefault(); notes.classList.toggle('open');
+    }
+  });
+
+  // Click the right two-thirds to advance, left third to go back.
+  deck.addEventListener('click', function (e) {
+    if (e.target.closest('a, button')) return;
+    dropHint();
+    go(e.clientX < window.innerWidth / 3 ? index - 1 : index + 1);
+  });
+
+  render();
+  deck.focus();
+})();
+</script>
+</body>
+</html>

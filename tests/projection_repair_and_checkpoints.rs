@@ -179,35 +179,32 @@ async fn goal_repair_recreates_missing_projection_without_synthetic_baseline(poo
         .expect("append goal history");
 
     let mut corrupt_tx = pool.begin().await.expect("begin projection removal");
-    sqlx::query(
-        "ALTER TABLE goals DISABLE TRIGGER company_goals_event_tombstone_before_delete",
-    )
-    .execute(&mut *corrupt_tx)
-    .await
-    .expect("disable only goal tombstone trigger");
+    sqlx::query("ALTER TABLE goals DISABLE TRIGGER company_goals_event_tombstone_before_delete")
+        .execute(&mut *corrupt_tx)
+        .await
+        .expect("disable only goal tombstone trigger");
     sqlx::query("DELETE FROM goals WHERE company_id=$1 AND id=$2")
         .bind(company_id)
         .bind(goal_id)
         .execute(&mut *corrupt_tx)
         .await
         .expect("remove projection cache");
-    sqlx::query(
-        "ALTER TABLE goals ENABLE TRIGGER company_goals_event_tombstone_before_delete",
-    )
-    .execute(&mut *corrupt_tx)
-    .await
-    .expect("restore goal tombstone trigger");
-    corrupt_tx.commit().await.expect("commit projection removal");
+    sqlx::query("ALTER TABLE goals ENABLE TRIGGER company_goals_event_tombstone_before_delete")
+        .execute(&mut *corrupt_tx)
+        .await
+        .expect("restore goal tombstone trigger");
+    corrupt_tx
+        .commit()
+        .await
+        .expect("commit projection removal");
 
-    sqlx::query_scalar::<_, SqlxJson<Value>>(
-        "SELECT company_rebuild_projection($1,'goal',$2,$3)",
-    )
-    .bind(company_id)
-    .bind(goal_id)
-    .bind(Uuid::new_v4())
-    .fetch_one(&pool)
-    .await
-    .expect("recreate goal projection");
+    sqlx::query_scalar::<_, SqlxJson<Value>>("SELECT company_rebuild_projection($1,'goal',$2,$3)")
+        .bind(company_id)
+        .bind(goal_id)
+        .bind(Uuid::new_v4())
+        .fetch_one(&pool)
+        .await
+        .expect("recreate goal projection");
 
     let title: String = sqlx::query_scalar("SELECT title FROM goals WHERE id=$1")
         .bind(goal_id)
@@ -222,13 +219,12 @@ async fn goal_repair_recreates_missing_projection_without_synthetic_baseline(poo
     .fetch_one(&pool)
     .await
     .expect("count canonical goal events");
-    let drift_count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM company_goal_projection_drift($1)",
-    )
-    .bind(goal_id)
-    .fetch_one(&pool)
-    .await
-    .expect("check recreated goal drift");
+    let drift_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM company_goal_projection_drift($1)")
+            .bind(goal_id)
+            .fetch_one(&pool)
+            .await
+            .expect("check recreated goal drift");
 
     assert_eq!(title, "canonical-v2");
     assert_eq!(event_count, 2, "repair must not append a new baseline");

@@ -3,6 +3,7 @@ import path from "path";
 
 import { NextRequest, NextResponse } from "next/server";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
+import { isBooleanValue, isJsonValue, isNumberValue, isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 
 export const dynamic = "force-dynamic";
 
@@ -12,18 +13,15 @@ export const dynamic = "force-dynamic";
 
 type ExternalBenchmarkResult = {
   name?: string;
-  labels?: Record<string, unknown>;
+  labels?: JsonObject;
   passed?: boolean;
   timed_out?: boolean;
   score?: number;
 };
 
-type ExternalBenchmarkBatchResult = {
-  results?: ExternalBenchmarkResult[];
-};
-
 type HsmTimeSeries = {
   funds?: Array<{ funds_cents: number }>;
+  config?: { initial_funds_cents?: number };
 };
 
 type HsmMarketResult = {
@@ -43,7 +41,7 @@ type AggregatedCompanyScore = {
   tier: "elite" | "strong" | "promising" | "weak";
 };
 
-function normalizePackSlug(value: unknown): string {
+function normalizePackSlug(value: JsonValue | undefined): string {
   const raw = String(value ?? "").trim().toLowerCase().replace(/\\/g, "/");
   if (!raw) return "";
   const pieces = raw.split("/").filter(Boolean);
@@ -110,11 +108,41 @@ function scoreFunds(finalCents: number, initialCents: number): number {
   return finalCents / initialCents;
 }
 
-function asResultArray(parsed: unknown): ExternalBenchmarkResult[] {
-  if (!parsed || typeof parsed !== "object") return [];
-  const maybeBatch = parsed as ExternalBenchmarkBatchResult;
-  if (Array.isArray(maybeBatch.results)) return maybeBatch.results;
-  return [parsed as ExternalBenchmarkResult];
+function parseExternalBenchmarkResult(value: JsonValue): ExternalBenchmarkResult {
+  const object = isRecordValue(value) ? value : {};
+  const labels = isRecordValue(object.labels) ? object.labels : undefined;
+  return {
+    name: isStringValue(object.name) ? object.name : undefined,
+    labels,
+    passed: isBooleanValue(object.passed) ? object.passed : undefined,
+    timed_out: isBooleanValue(object.timed_out) ? object.timed_out : undefined,
+    score: isNumberValue(object.score) ? object.score : undefined,
+  };
+}
+
+function asResultArray(parsed: JsonValue): ExternalBenchmarkResult[] {
+  if (Array.isArray(parsed)) return parsed.map(parseExternalBenchmarkResult);
+  const maybeBatch = isRecordValue(parsed) ? parsed : {};
+  if (Array.isArray(maybeBatch.results)) return maybeBatch.results.map(parseExternalBenchmarkResult);
+  return [parseExternalBenchmarkResult(parsed)];
+}
+
+function parseHsmMarketResult(value: JsonValue): HsmMarketResult {
+  const object = isRecordValue(value) ? value : {};
+  const series = isRecordValue(object.time_series) ? object.time_series : null;
+  const funds = series && Array.isArray(series.funds)
+    ? series.funds.flatMap((item) => {
+        const row = isRecordValue(item) ? item : null;
+        return isNumberValue(row?.funds_cents) ? [{ funds_cents: row.funds_cents }] : [];
+      })
+    : undefined;
+  const config = series && isRecordValue(series.config) && isNumberValue(series.config.initial_funds_cents)
+    ? { initial_funds_cents: series.config.initial_funds_cents }
+    : undefined;
+  return {
+    terminal_reason: isStringValue(object.terminal_reason) ? object.terminal_reason : undefined,
+    time_series: series ? { funds, config } : undefined,
+  };
 }
 
 // Tiers calibrated to the growth-ratio scale (1.0 = break-even).
@@ -182,9 +210,10 @@ export async function GET(req: NextRequest) {
     const resultsBySeed = new Map<string, number>();
 
     for (const file of files) {
-      let parsed: unknown;
+      let parsed: JsonValue | null = null;
       try {
-        parsed = JSON.parse(await fs.readFile(file, "utf8")) as unknown;
+        const raw = JSON.parse(await fs.readFile(file, "utf8"));
+        parsed = isJsonValue(raw) ? raw : null;
       } catch {
         continue;
       }
@@ -196,13 +225,12 @@ export async function GET(req: NextRequest) {
       if (/^yc_bench_result_hsm_market_/i.test(basename)) {
         const meta = parseHsmMarketFilename(basename);
         if (!meta) continue;
-        const hsmResult = parsed as HsmMarketResult;
+        if (parsed === null) continue;
+        const hsmResult = parseHsmMarketResult(parsed);
         const funds = hsmResult?.time_series?.funds;
         if (!funds || funds.length === 0) continue; // still running
         const finalCents = funds[funds.length - 1]?.funds_cents ?? 0;
-        const initialCents = (hsmResult?.time_series as Record<string, unknown>)?.config
-          ? ((hsmResult.time_series as Record<string, unknown>).config as Record<string, number>).initial_funds_cents ?? 20_000_000
-          : 20_000_000;
+        const initialCents = hsmResult.time_series?.config?.initial_funds_cents ?? 20_000_000;
         const score = scoreFunds(finalCents, initialCents);
         const passed = finalCents > 0;
         upsertAgg(aggregate, meta.company, score, passed, fileMs, `seed-${meta.seed}`);
@@ -218,8 +246,8 @@ export async function GET(req: NextRequest) {
           labels.marketplace_slug ?? labels.company_pack ?? labels.workspace_slug
         );
         if (benchmark !== "yc_bench" || !companyPack) continue;
-        const score = typeof result.score === "number" && Number.isFinite(result.score) ? result.score : 0;
-        const passed = !!result.passed;
+        const score = isNumberValue(result.score) && Number.isFinite(result.score) ? result.score : 0;
+        const passed = result.passed === true;
         upsertAgg(aggregate, companyPack, score, passed, fileMs, result.name ?? null);
         const rawSeed = labels.seed;
         const seedKey =

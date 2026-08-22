@@ -101,6 +101,7 @@ export function useCompaniesShCatalog() {
       setError(null);
       try {
         const r = await fetch("/api/companies-sh");
+        // SAFETY: the companies-sh route owns this collection/error envelope; this hook reads only its optional item list and error text.
         const j = (await r.json()) as { items?: CompaniesShItem[]; error?: string };
         if (!r.ok) {
           throw new Error(j.error ?? `HTTP ${r.status}`);

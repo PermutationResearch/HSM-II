@@ -21,6 +21,8 @@
  *    drawing a plausible-looking picture.
  */
 
+import { isNumberValue, isStringValue } from "@/app/lib/json-value";
+
 // ── Shared primitives ────────────────────────────────────────────────────────
 
 /** Floor so a short-but-real span stays visible and clickable at any zoom. */
@@ -56,11 +58,11 @@ export type TimeWindow = { startMs: number; endMs: number };
  * epoch numbers. Returns null for anything unusable so callers can count the
  * event as dropped instead of laying it out at epoch zero.
  */
-export function parseEpochMs(input: unknown): number | null {
-  if (typeof input === "number") {
+export function parseEpochMs<T>(input: T): number | null {
+  if (isNumberValue(input)) {
     return Number.isFinite(input) ? input : null;
   }
-  if (typeof input !== "string") return null;
+  if (!isStringValue(input)) return null;
   const trimmed = input.trim();
   if (!trimmed) return null;
   const parsed = Date.parse(trimmed);
@@ -68,9 +70,9 @@ export function parseEpochMs(input: unknown): number | null {
 }
 
 /** Positive, finite duration in ms, or null. Zero counts as unmeasured. */
-export function parseDurationMs(input: unknown): number | null {
-  const value = typeof input === "string" ? Number(input) : input;
-  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+export function parseDurationMs<T>(input: T): number | null {
+  const value = isStringValue(input) ? Number(input) : input;
+  if (!isNumberValue(value) || !Number.isFinite(value)) return null;
   if (value <= 0) return null;
   return value;
 }
@@ -162,6 +164,9 @@ export type RunTimelineEventInput = {
   error_code?: string | null;
   ts?: string | number | null;
   duration_ms?: number | string | null;
+  workflow_frame_id?: string | null;
+  workflow_node_id?: string | null;
+  workflow_attempt?: number | null;
 };
 
 export type TimelineSpanKind = "span" | "instant" | "bucket";
@@ -173,6 +178,9 @@ export type TimelineSpan = {
   eventType: string;
   toolName: string | null;
   errorCode: string | null;
+  workflowFrameId: string | null;
+  workflowNodeId: string | null;
+  workflowAttempt: number | null;
   startMs: number;
   endMs: number;
   /** Measured duration; null for instants (never inferred from layout). */
@@ -230,8 +238,8 @@ function rowLabel(phase: string | null, lane: string | null): string {
   return phase ?? lane ?? "ungrouped";
 }
 
-function text(value: unknown): string | null {
-  if (typeof value !== "string") return null;
+function text<T>(value: T): string | null {
+  if (!isStringValue(value)) return null;
   const trimmed = value.trim();
   return trimmed ? trimmed : null;
 }
@@ -243,6 +251,9 @@ type StagedEvent = {
   lane: string | null;
   toolName: string | null;
   errorCode: string | null;
+  workflowFrameId: string | null;
+  workflowNodeId: string | null;
+  workflowAttempt: number | null;
   startMs: number;
   endMs: number;
   durationMs: number | null;
@@ -268,19 +279,24 @@ export function buildRunTimeline(
       return;
     }
     const rawDuration = event?.duration_ms;
-    const numericDuration =
-      typeof rawDuration === "string" ? Number(rawDuration) : rawDuration;
-    if (typeof numericDuration === "number" && Number.isFinite(numericDuration) && numericDuration < 0) {
+    const numericDuration = isStringValue(rawDuration) ? Number(rawDuration) : rawDuration;
+    if (isNumberValue(numericDuration) && Number.isFinite(numericDuration) && numericDuration < 0) {
       negativeDurations += 1;
     }
     const durationMs = parseDurationMs(rawDuration);
     staged.push({
-      seq: typeof event?.event_seq === "number" ? event.event_seq : null,
+      seq: isNumberValue(event?.event_seq) ? event.event_seq : null,
       eventType: text(event?.event_type) ?? "event",
       phase: text(event?.phase),
       lane: text(event?.lane),
       toolName: text(event?.tool_name),
       errorCode: text(event?.error_code),
+      workflowFrameId: text(event?.workflow_frame_id),
+      workflowNodeId: text(event?.workflow_node_id),
+      workflowAttempt:
+        isNumberValue(event?.workflow_attempt) && Number.isInteger(event.workflow_attempt)
+          ? event.workflow_attempt
+          : null,
       startMs,
       endMs: startMs + (durationMs ?? 0),
       durationMs,
@@ -479,6 +495,9 @@ function toSpan(
     eventType: item.eventType,
     toolName: item.toolName,
     errorCode: item.errorCode,
+    workflowFrameId: item.workflowFrameId,
+    workflowNodeId: item.workflowNodeId,
+    workflowAttempt: item.workflowAttempt,
     startMs: item.startMs,
     endMs: item.endMs,
     durationMs: item.durationMs,
@@ -514,6 +533,9 @@ function bucketSpans(
       const anyMeasured = members.some((item) => item.durationMs != null);
       const startMs = domainStartMs + index * bucketMs;
       const errored = members.find((item) => item.errorCode);
+      const frameIds = new Set(members.map((item) => item.workflowFrameId).filter(Boolean));
+      const nodeIds = new Set(members.map((item) => item.workflowNodeId).filter(Boolean));
+      const attempts = new Set(members.map((item) => item.workflowAttempt).filter((value) => value != null));
       return {
         key: `bucket-${index}`,
         kind: "bucket" as const,
@@ -521,6 +543,9 @@ function bucketSpans(
         eventType: `${members.length} events`,
         toolName: null,
         errorCode: errored?.errorCode ?? null,
+        workflowFrameId: frameIds.size === 1 ? [...frameIds][0] ?? null : null,
+        workflowNodeId: nodeIds.size === 1 ? [...nodeIds][0] ?? null : null,
+        workflowAttempt: attempts.size === 1 ? [...attempts][0] ?? null : null,
         startMs,
         endMs: startMs + bucketMs,
         durationMs: anyMeasured ? measured : null,

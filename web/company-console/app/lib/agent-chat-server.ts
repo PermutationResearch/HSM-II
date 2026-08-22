@@ -26,20 +26,43 @@ import type { PowerModeState } from "@/app/lib/power-mode";
 import { patchRunTurnPlan, runCanonicalWorker } from "@/app/lib/canonical-worker-dispatch";
 import { buildOperatorTurnPlan } from "@/app/lib/build-turn-plan";
 import { resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
+import type { HostModelBinding } from "@/app/lib/host-model-binding";
 import { attachRunId, turnPlanToLegacyRoute, turnPlanWorkerLane, withFallback, type TurnPlanV1 } from "@/app/lib/turn-plan";
 import {
   gradeArtifactOutput,
   renderWorkModeWorkerContract,
   repeatedSuccessPromotionGate,
 } from "@/app/lib/work-mode-policy.mjs";
-import { logTurnPlanCommitted, logOperatorStreamEvent } from "@/app/lib/run-events-client";
+import { logTurnPlanCommitted } from "@/app/lib/run-events-client";
 import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
 import {
   planWorkflowEconomicsConversation,
   planWorkflowEconomicsFromNotes,
   renderWorkflowEconomicsReply,
 } from "@/app/lib/agent-chat-workflow-economics.mjs";
+import {
+  isBooleanValue,
+  isJsonValue,
+  isNumberValue,
+  isRecordValue,
+  isStringValue,
+  type JsonObject,
+  type JsonValue,
+} from "@/app/lib/json-value";
+import {
+  contextSectionUsage,
+  type ContextSectionUsage,
+} from "@/app/lib/hsm-api-types";
 export { planWorkflowEconomicsConversation, planWorkflowEconomicsFromNotes };
+export {
+  buildContextWindowUsage,
+  contextSectionUsage,
+  mergeContextSections,
+  CONTEXT_COMPACTION_THRESHOLD_PERCENT,
+  CONTEXT_WINDOW_TOKENS,
+  type ContextSectionUsage,
+  type ContextWindowUsage,
+} from "@/app/lib/hsm-api-types";
 export {
   classifyAgentChatOutcome,
   workerLoopStateForStatus,
@@ -47,6 +70,68 @@ export {
 } from "@/app/lib/agent-chat-outcome";
 
 const fetch = companyOsServerFetch;
+
+/** JSON metadata accepted from Company OS; field access is guarded at the JSON boundary. */
+type RuntimeMetadata = JsonObject;
+
+/** Adapter configuration is owned by the agent registry; policy derivation parses its fields below. */
+export type AgentAdapterConfig = JsonObject;
+
+type BestEffortFailure = Error | string;
+
+type WorkflowEconomicsExecutionPlan = {
+  parameters?: {
+    prompt?: string;
+    create_tasks?: boolean;
+    workflow_economics?: WorkflowEconomicsParameters;
+  };
+};
+
+type WorkflowEconomicsParameters = {
+  workflow_key?: string;
+  workflow_version?: string;
+  evidence_snapshot_id?: string;
+  pricing_basis?: string;
+  assumptions?: object;
+  sensitivity?: object | null;
+  confirmation_nonce?: string;
+};
+
+type AgentRunCreatePayload = {
+  task_id: string;
+  company_agent_id: string | null;
+  external_system: string;
+  summary: string;
+  meta: RuntimeMetadata;
+  external_run_id?: string;
+};
+
+type CreateTaskPayload = {
+  title: string;
+  owner_persona: string;
+  priority: number;
+  specification?: string;
+};
+
+type ScenarioRunPayload = {
+  prompt: string;
+  scenario_type: string;
+  source_task_id: string;
+  created_by: string;
+  create_tasks: boolean;
+  workflow_economics?: JsonObject;
+  confirmation_nonce?: string;
+};
+
+type ExecuteWorkerPayload = {
+  actor: string;
+  skill_slug: string;
+  prompt: string;
+  backend: string;
+  worker_lane: string;
+  ralph_iterations?: number;
+  host_model_binding?: HostModelBinding;
+};
 
 export const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
 export function normalizeModel(m: string): string {
@@ -58,8 +143,8 @@ export function normalizeModel(m: string): string {
   return rest.includes("/") ? rest : t;
 }
 
-function logBestEffortFailure(context: string, error: unknown): void {
-  const detail = error instanceof Error ? error.message : String(error);
+function logBestEffortFailure(context: string, error: BestEffortFailure): void {
+  const detail = error instanceof Error ? error.message : error;
   console.warn(`[agent-chat-server] ${context}: ${detail}`);
 }
 
@@ -85,7 +170,7 @@ export async function readTextCapped(res: Response, maxChars = 8_000): Promise<s
   return out.slice(0, maxChars);
 }
 
-export async function readJsonCapped<T = unknown>(res: Response, maxChars = 200_000): Promise<T> {
+export async function readJsonCapped<T = JsonValue>(res: Response, maxChars = 200_000): Promise<T> {
   if (!res.body) throw new Error("JSON response had no body");
   const contentLength = Number.parseInt(res.headers.get("content-length") ?? "", 10);
   if (Number.isFinite(contentLength) && contentLength > maxChars) {
@@ -108,15 +193,20 @@ export async function readJsonCapped<T = unknown>(res: Response, maxChars = 200_
   } finally {
     reader.releaseLock();
   }
-  return JSON.parse(out) as T;
+  return JSON.parse(out);
 }
 
-async function fetchOptionalJson(url: string, context: string): Promise<unknown | null> {
+async function readResponseObject(res: Response): Promise<JsonObject> {
+  const value: unknown = await res.json().catch(() => null);
+  return isRecordValue(value) ? value : {};
+}
+
+async function fetchOptionalJson(url: string, context: string): Promise<JsonValue | null> {
   try {
     const res = await fetch(url);
     return await readJsonCapped(res);
   } catch (error) {
-    logBestEffortFailure(context, error);
+    logBestEffortFailure(context, error instanceof Error ? error : String(error));
     return null;
   }
 }
@@ -154,15 +244,21 @@ export type OptimizeCommand =
   | { kind: "task" };
 
 export type AgentChatBackend =
-  | { provider: "openrouter"; label: "openrouter"; model: string; baseUrl: string; apiKey: string }
-  | { provider: "sglang"; label: "sglang"; model: string; baseUrl: string; apiKey: string }
-  | { provider: "company_os"; label: "company_os_runtime"; model: string; baseUrl: string; apiKey: string }
-  | { provider: "ollama"; label: "ollama"; model: string; baseUrl: string };
+  | { provider: "openrouter"; label: "openrouter"; model: string; baseUrl: string; apiKey: string; hostModelBinding?: HostModelBinding }
+  | { provider: "sglang"; label: "sglang"; model: string; baseUrl: string; apiKey: string; hostModelBinding?: HostModelBinding }
+  | { provider: "company_os"; label: "company_os_runtime"; model: string; baseUrl: string; apiKey: string; hostModelBinding?: HostModelBinding }
+  | { provider: "ollama"; label: "ollama"; model: string; baseUrl: string; hostModelBinding?: HostModelBinding };
 
 /** Canonical Company Console model boundary: authenticated API client into Rust RuntimeSession. */
-export function readCompanyRuntimeChatBackend(companyId: string): AgentChatBackend {
+export function readCompanyRuntimeChatBackend(
+  companyId: string,
+  hostModelBinding?: HostModelBinding,
+): AgentChatBackend {
   const model = normalizeModel(
-    process.env.HSM_AGENT_CHAT_MODEL ?? process.env.DEFAULT_LLM_MODEL ?? DEFAULT_MODEL,
+    hostModelBinding?.effective_model ??
+      process.env.HSM_AGENT_CHAT_MODEL ??
+      process.env.DEFAULT_LLM_MODEL ??
+      DEFAULT_MODEL,
   );
   return {
     provider: "company_os",
@@ -171,6 +267,7 @@ export function readCompanyRuntimeChatBackend(companyId: string): AgentChatBacke
     baseUrl: `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/runtime/v1`,
     // companyOsServerFetch replaces this placeholder with the server-held Company OS bearer.
     apiKey: "company-os-runtime",
+    hostModelBinding,
   };
 }
 
@@ -416,7 +513,8 @@ export function looksLikeRepoInfoQuestion(text: string): boolean {
   if (!t || t.length > 800) return false;
   if (looksPurelyConversationalChitChat(text)) return false;
   if (looksLikeCapabilityQuestion(text)) return false;
-  const asksForInfo = /\b(what(?:'s| is| are)?|which|show|list|enumerate|where)\b/i.test(t) || /\?$/.test(t);
+  const asksForInfo =
+    /\b(what(?:'s| is| are)?|which|show|list|enumerate|where)\b/i.test(t) || t.endsWith("?");
   if (!asksForInfo) return false;
   const mentionsWorkObject =
     /\b(file|files|repo|repository|workspace|codebase|directory|directories|folder|folders|tree|skill|skills)\b/i.test(
@@ -691,7 +789,7 @@ export async function executeTaskAction(params: {
   switch (action.kind) {
     case "create_task": {
       const title = action.title ?? action.raw.slice(0, 120);
-      const body: Record<string, unknown> = {
+      const body: CreateTaskPayload = {
         title,
         owner_persona: persona,
         priority: 0,
@@ -705,12 +803,17 @@ export async function executeTaskAction(params: {
           body: JSON.stringify(body),
         },
       );
-      const j = (await res.json().catch(() => ({}))) as { task?: { id?: string; display_number?: number } };
+      const j = await readResponseObject(res);
+      const task = toObject(j.task);
+      const newId = isStringValue(task?.id) ? task.id : undefined;
+      const num = isNumberValue(task?.display_number) ? task.display_number : undefined;
       if (!res.ok) {
-        return { ok: false, kind: "create_task", message: (j as { error?: string }).error ?? `API error ${res.status}` };
+        return {
+          ok: false,
+          kind: "create_task",
+          message: isStringValue(j.error) ? j.error : `API error ${res.status}`,
+        };
       }
-      const newId = j.task?.id;
-      const num = j.task?.display_number;
       // Post a stigmergic note on the source task linking to the new one
       await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
         method: "POST",
@@ -725,7 +828,7 @@ export async function executeTaskAction(params: {
         kind: "create_task",
         taskId: newId,
         message: `Created task${num ? ` #${num}` : ""}${newId ? ` \`${newId.slice(0, 8)}\`` : ""}: **${title}**`,
-        data: j.task,
+        data: task,
       };
     }
 
@@ -792,23 +895,67 @@ export async function executeTaskAction(params: {
     }
 
     case "mark_done": {
-      const patchRes = await fetch(
-        `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks/${encodeURIComponent(taskId)}`,
+      // AgentChat is a collaboration projection, never task authority. A
+      // completion utterance becomes durable, reviewable channel evidence;
+      // only the governed human-decision route may settle the task.
+      const channelRes = await fetch(
+        `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-channels`,
         {
-          method: "PATCH",
+          method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ state: "done" }),
+          body: JSON.stringify({ kind: "named", name: "agent-chat", actor: persona }),
         },
       );
-      const msg = patchRes.ok
-        ? "Task marked as done."
-        : `State update noted (PATCH returned ${patchRes.status}); adding completion note.`;
-      await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
+      const channelBody = await readResponseObject(channelRes);
+      const channel = toObject(channelBody.channel);
+      const channelId = isStringValue(channel?.id) ? channel.id : undefined;
+      if (!channelRes.ok || !channelId) {
+        return {
+          ok: false,
+          kind: "mark_done",
+          taskId,
+          message:
+            (isStringValue(channelBody.error) ? channelBody.error : undefined) ??
+            `Completion request channel failed (${channelRes.status}).`,
+        };
+      }
+      const requestNonce = globalThis.crypto.randomUUID();
+      const requestRes = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/channel-decision-request`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: `Marked done by ${persona}. ${action.raw}`, actor: persona }),
-      }).catch((error) => logBestEffortFailure("mark-done note", error));
-      return { ok: true, kind: "mark_done", taskId, message: msg };
+        body: JSON.stringify({
+          actor: persona,
+          proposed_state: "done",
+          reason: action.raw,
+          source_channel_id: channelId,
+          idempotency_key: `agent-chat-task-decision:${requestNonce}`,
+          body: `Completion proposed by ${persona}: ${action.raw}`,
+        }),
+      });
+      const requestBody = await readResponseObject(requestRes);
+      if (!requestRes.ok) {
+        return {
+          ok: false,
+          kind: "mark_done",
+          taskId,
+          message:
+            (isStringValue(requestBody.error) ? requestBody.error : undefined) ??
+            `Completion review request failed (${requestRes.status}).`,
+        };
+      }
+      return {
+        ok: true,
+        kind: "mark_done",
+        taskId,
+        message: "Completion requested for human review. The task remains unchanged until approval.",
+        data: {
+          channel_id: channelId,
+          message_id: isStringValue(requestBody.source_message_id)
+            ? requestBody.source_message_id
+            : undefined,
+          proposed_state: "done",
+        },
+      };
     }
 
     case "requires_human": {
@@ -1009,7 +1156,7 @@ function scenarioToolRetrievalScore(text: string): number {
   if (/\b(should we|can we|would it|what happens|how would|compare|option)\b/.test(t)) score += 0.16;
   if (/\b(increase|decrease|spike|drop|double|halve|30%|50%|2x|3x)\b/.test(t)) score += 0.14;
   if (/\b(customer|support|sales|finance|orders|inventory|supplier|invoice|cash|revenue)\b/.test(t)) score += 0.12;
-  if (/\?$/.test(t.trim())) score += 0.04;
+  if (t.trim().endsWith("?")) score += 0.04;
   return Math.min(0.98, score);
 }
 
@@ -1076,13 +1223,13 @@ function scenarioTypeForCommand(kind: ScenarioCommandKind): string {
   return "decision";
 }
 
-function scenarioIdFromPayload(payload: unknown, path: "scenario" | "run" | "report" | "task"): string | undefined {
+function scenarioIdFromPayload(payload: JsonValue | null, path: "scenario" | "run" | "report" | "task"): string | undefined {
   const obj = toObject(payload);
   const target =
     path === "task"
       ? toObject(obj?.proof)?.ledger_task_id
       : toObject(obj?.[path])?.id;
-  return typeof target === "string" && target.trim() ? target.trim() : undefined;
+  return isStringValue(target) && target.trim() ? target.trim() : undefined;
 }
 
 async function executeScenarioRunApi(params: {
@@ -1092,7 +1239,7 @@ async function executeScenarioRunApi(params: {
   prompt: string;
   scenarioType: string;
   createTasks: boolean;
-  workflowEconomics?: unknown;
+  workflowEconomics?: JsonObject;
   confirmationNonce?: string;
 }): Promise<ScenarioCommandResult> {
   const {
@@ -1105,20 +1252,21 @@ async function executeScenarioRunApi(params: {
     workflowEconomics,
     confirmationNonce,
   } = params;
+  const scenarioBody: ScenarioRunPayload = {
+    prompt,
+    scenario_type: scenarioType,
+    source_task_id: taskId,
+    created_by: persona,
+    create_tasks: createTasks,
+  };
+  if (workflowEconomics) scenarioBody.workflow_economics = workflowEconomics;
+  if (confirmationNonce) scenarioBody.confirmation_nonce = confirmationNonce;
   const res = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/scenarios/run`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      prompt,
-      scenario_type: scenarioType,
-      source_task_id: taskId,
-      created_by: persona,
-      create_tasks: createTasks,
-      ...(workflowEconomics ? { workflow_economics: workflowEconomics } : {}),
-      ...(confirmationNonce ? { confirmation_nonce: confirmationNonce } : {}),
-    }),
+    body: JSON.stringify(scenarioBody),
   });
-  const payload = await readJsonCapped<unknown>(res).catch(() => ({}));
+  const payload = await readJsonCapped<JsonValue>(res).catch(() => null);
   const payloadObj = toObject(payload);
   if (!res.ok) {
     return {
@@ -1133,7 +1281,7 @@ async function executeScenarioRunApi(params: {
   const reportId = scenarioIdFromPayload(payload, "report");
   const ledgerTaskId = scenarioIdFromPayload(payload, "task");
   const report = toObject(payloadObj?.report);
-  const summary = typeof report?.summary === "string" ? report.summary : "Scenario run completed.";
+  const summary = isStringValue(report?.summary) ? report.summary : "Scenario run completed.";
   const taskCount = Array.isArray(payloadObj?.tasks_created) ? payloadObj.tasks_created.length : 0;
   await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
     method: "POST",
@@ -1156,13 +1304,14 @@ async function executeScenarioRunApi(params: {
 }
 
 export async function executeWorkflowEconomicsConversation(params: {
-  plan: Record<string, any>;
+  plan: WorkflowEconomicsExecutionPlan;
   companyId: string;
   taskId: string;
   persona: string;
 }): Promise<ScenarioCommandResult> {
-  const economics = params.plan?.parameters?.workflow_economics;
-  if (!economics || typeof economics !== "object") {
+  const planParameters = params.plan.parameters ?? {};
+  const economics = planParameters.workflow_economics;
+  if (!isRecordValue(economics)) {
     return {
       ok: false,
       status: 400,
@@ -1189,7 +1338,7 @@ export async function executeWorkflowEconomicsConversation(params: {
       }),
     },
   );
-  const resolved = await readJsonCapped<unknown>(resolveResponse).catch(() => ({}));
+  const resolved = await readJsonCapped<JsonValue>(resolveResponse).catch(() => null);
   const resolvedObject = toObject(resolved);
   if (!resolveResponse.ok) {
     return {
@@ -1204,7 +1353,7 @@ export async function executeWorkflowEconomicsConversation(params: {
   }
   const renderedDraft = renderWorkflowEconomicsReply(resolved);
   const suppliedNonce =
-    typeof economics.confirmation_nonce === "string" ? economics.confirmation_nonce.trim() : "";
+    isStringValue(economics.confirmation_nonce) ? economics.confirmation_nonce.trim() : "";
   if (resolvedObject?.status !== "ready" || !suppliedNonce) {
     return {
       ok: renderedDraft.status !== "integrity_error",
@@ -1217,7 +1366,7 @@ export async function executeWorkflowEconomicsConversation(params: {
     };
   }
   const issuedNonce = toObject(resolvedObject?.confirmation)?.nonce;
-  if (typeof issuedNonce !== "string" || !issuedNonce.trim()) {
+  if (!isStringValue(issuedNonce) || !issuedNonce.trim()) {
     return {
       ok: false,
       status: 502,
@@ -1235,7 +1384,7 @@ export async function executeWorkflowEconomicsConversation(params: {
     };
   }
   const specification = resolvedObject?.workflow_economics;
-  if (!specification || typeof specification !== "object") {
+  if (!isRecordValue(specification)) {
     return {
       ok: false,
       status: 502,
@@ -1247,9 +1396,9 @@ export async function executeWorkflowEconomicsConversation(params: {
     companyId: params.companyId,
     taskId: params.taskId,
     persona: params.persona,
-    prompt: String(params.plan.parameters.prompt ?? "Run workflow economics stress test."),
+    prompt: String(planParameters.prompt ?? "Run workflow economics stress test."),
     scenarioType: "workflow_economics",
-    createTasks: params.plan.parameters.create_tasks === true,
+    createTasks: planParameters.create_tasks === true,
     workflowEconomics: specification,
     confirmationNonce: suppliedNonce,
   });
@@ -1336,7 +1485,7 @@ function sentinelReputationBaseUrl(): string {
 export async function querySentinelReputation(params: {
   query: string;
   timeoutMs?: number;
-}): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> {
+}): Promise<{ ok: boolean; status: number; data?: JsonValue; error?: string }> {
   const timeoutMs = params.timeoutMs ?? 12000;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -1352,10 +1501,16 @@ export async function querySentinelReputation(params: {
       headers: { Accept: "application/json" },
       signal: ctrl.signal,
     });
-    const data = await res.json().catch(() => ({}));
+    const raw = await res.json().catch(() => ({}));
+    const data = isJsonValue(raw) ? raw : {};
     if (!res.ok) {
-      const errObj = data && typeof data === "object" ? (data as { error?: string }) : {};
-      return { ok: false, status: res.status, error: errObj.error ?? `Sentinel API ${res.status}`, data };
+      const errObj = isRecordValue(data) ? data : {};
+      return {
+        ok: false,
+        status: res.status,
+        error: isStringValue(errObj.error) ? errObj.error : `Sentinel API ${res.status}`,
+        data,
+      };
     }
     return { ok: true, status: res.status, data };
   } catch (e) {
@@ -1389,6 +1544,98 @@ interface MemoryRecord {
   kind?: string;
 }
 
+type TaskContextNote = { actor?: string; text?: string };
+
+type TaskContextPayload = {
+  combined_system_addon?: string;
+  context_notes: TaskContextNote[];
+};
+
+function parseAgentRecord(value: JsonValue): AgentRecord | null {
+  const obj = toObject(value);
+  if (!obj) return null;
+  const adapterConfig = toObject(obj.adapter_config);
+  const paperclip = toObject(adapterConfig?.paperclip);
+  const skills = asStringArray(paperclip?.skills);
+  const agentDir = isStringValue(paperclip?.agent_dir) ? paperclip.agent_dir : undefined;
+  return {
+    id: isStringValue(obj.id) ? obj.id : undefined,
+    agent_ref: isStringValue(obj.agent_ref) ? obj.agent_ref : undefined,
+    title: isStringValue(obj.title) ? obj.title : undefined,
+    role: isStringValue(obj.role) ? obj.role : undefined,
+    briefing: isStringValue(obj.briefing) ? obj.briefing : undefined,
+    adapter_config:
+      paperclip || skills.length > 0 || agentDir
+        ? { paperclip: { skills, agent_dir: agentDir } }
+        : undefined,
+  };
+}
+
+function parseAgentRecords(value: JsonValue | null): AgentRecord[] {
+  const raw = toObject(value)?.agents;
+  return Array.isArray(raw)
+    ? raw.map(parseAgentRecord).filter((agent): agent is AgentRecord => agent !== null)
+    : [];
+}
+
+function parseSkillRecord(value: JsonValue): SkillRecord | null {
+  const obj = toObject(value);
+  const slug = isStringValue(obj?.slug) ? obj.slug.trim() : "";
+  if (!slug) return null;
+  return {
+    slug,
+    description: isStringValue(obj?.description) ? obj.description : undefined,
+  };
+}
+
+function parseSkillRecords(value: JsonValue | null): SkillRecord[] {
+  const raw = toObject(value)?.skills;
+  return Array.isArray(raw)
+    ? raw.map(parseSkillRecord).filter((skill): skill is SkillRecord => skill !== null)
+    : [];
+}
+
+function parseMemoryRecord(value: JsonValue): MemoryRecord | null {
+  const obj = toObject(value);
+  if (!obj) return null;
+  return {
+    title: isStringValue(obj.title) ? obj.title : undefined,
+    content: isStringValue(obj.content) ? obj.content : undefined,
+    body: isStringValue(obj.body) ? obj.body : undefined,
+    summary_l1: isStringValue(obj.summary_l1) ? obj.summary_l1 : undefined,
+    kind: isStringValue(obj.kind) ? obj.kind : undefined,
+  };
+}
+
+function parseMemoryRecords(value: JsonValue | null): MemoryRecord[] {
+  const raw = toObject(value)?.memories;
+  return Array.isArray(raw)
+    ? raw.map(parseMemoryRecord).filter((memory): memory is MemoryRecord => memory !== null)
+    : [];
+}
+
+function parseTaskContext(value: JsonValue | null): TaskContextPayload | null {
+  const obj = toObject(value);
+  if (!obj) return null;
+  const rawNotes = Array.isArray(obj.context_notes) ? obj.context_notes : [];
+  const contextNotes = rawNotes
+    .map((raw): TaskContextNote | null => {
+      const note = toObject(raw);
+      if (!note) return null;
+      return {
+        actor: isStringValue(note.actor) ? note.actor : undefined,
+        text: isStringValue(note.text) ? note.text : undefined,
+      };
+    })
+    .filter((note): note is TaskContextNote => note !== null);
+  return {
+    combined_system_addon: isStringValue(obj.combined_system_addon)
+      ? obj.combined_system_addon
+      : undefined,
+    context_notes: contextNotes,
+  };
+}
+
 export type ToolExecutionPolicySnapshot = {
   sandbox_mode: "observe" | "workspace_write" | "capability_wasm";
   allowed_tools: string[];
@@ -1404,7 +1651,7 @@ export type CompactedContextBundle = {
 
 
 /** Fetch with a timeout; returns null on any error. */
-export async function safeFetch(url: string, timeoutMs = 3000): Promise<unknown | null> {
+export async function safeFetch(url: string, timeoutMs = 3000): Promise<JsonValue | null> {
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -1420,10 +1667,10 @@ export async function safeFetch(url: string, timeoutMs = 3000): Promise<unknown 
 export async function patchRunLoopState(params: {
   companyId: string;
   runId: string;
-  currentMeta?: Record<string, unknown> | null;
+  currentMeta?: object | null;
   from: RunLoopState;
   to: RunLoopState;
-  extraMeta?: Record<string, unknown>;
+  extraMeta?: object;
 }): Promise<boolean> {
   const { companyId, runId, currentMeta, from, to, extraMeta } = params;
   if (!canTransitionRunLoopState(from, to)) return false;
@@ -1432,7 +1679,7 @@ export async function patchRunLoopState(params: {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        meta: { ...(currentMeta ?? {}), loop_state: to, ...(extraMeta ?? {}) },
+        meta: { ...currentMeta, loop_state: to, ...extraMeta },
       }),
     });
     return true;
@@ -1495,14 +1742,12 @@ export async function buildStrictToolFlowTrace(
         }),
       },
     );
-    const callJson = await readJsonCapped<{ execution?: { id?: string } }>(callRes).catch(
-      (): { execution?: { id?: string } } => ({}),
-    );
+    const callJson = await readJsonCapped<{ execution?: { id?: string } }>(callRes).catch(() => null);
     return {
       query: q,
       discovered_tool_keys: discovered,
       described_tool_key: describedTool,
-      dry_run_execution_id: callRes.ok ? (callJson.execution?.id ?? null) : null,
+      dry_run_execution_id: callRes.ok ? (callJson?.execution?.id ?? null) : null,
     };
   } catch {
     return null;
@@ -1515,9 +1760,9 @@ export async function fetchWorkspaceFile(companyId: string, path: string): Promi
     `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/workspace/file?path=${encodeURIComponent(path)}`,
     4000,
   );
-  if (!data || typeof data !== "object") return null;
-  const content = (data as Record<string, unknown>).content;
-  return typeof content === "string" ? content : null;
+  if (!isRecordValue(data)) return null;
+  const content = data.content;
+  return isStringValue(content) ? content : null;
 }
 
 async function writeWorkspaceFile(companyId: string, path: string, content: string): Promise<boolean> {
@@ -1701,7 +1946,7 @@ export function detectSkillDispatchFromText(text: string, mySkillSlugs: string[]
     if (resolved) return resolved;
   }
 
-  const runToken = /^\s*run\s+([^\s\[\]]+)/i.exec(raw);
+  const runToken = /^\s*run\s+([^\s[\]]+)/i.exec(raw);
   if (runToken) {
     const resolved = resolveSkillSlugHint(runToken[1], mySkillSlugs);
     if (resolved) return resolved;
@@ -1734,6 +1979,7 @@ export type CreateAgentRunOptions = {
   externalRunId?: string;
   summary?: string;
   executionMode?: ExecutionMode;
+  hostModelBinding?: HostModelBinding;
 };
 
 /** POST to agent-runs and return the run id, or null on failure. */
@@ -1757,12 +2003,28 @@ export async function createAgentRun(
       (external_system === "operator-chat"
         ? undefined
         : `${external_system}:${taskId}:${Date.now()}`);
-    const body: Record<string, unknown> = {
+    const body: AgentRunCreatePayload = {
       task_id: taskId,
       company_agent_id: agentId ?? null,
       external_system,
       summary: opts?.summary ?? `Skill dispatched: ${skillSlug}`,
-      meta: { skill: skillSlug, triggered_by: external_system, ...executionMeta, execution_verified: false },
+      meta: {
+        skill: skillSlug,
+        triggered_by: external_system,
+        ...executionMeta,
+        execution_verified: false,
+        ...(opts?.hostModelBinding
+          ? {
+              host_model_binding: opts.hostModelBinding,
+              provider: opts.hostModelBinding.provider,
+              requested_model: opts.hostModelBinding.requested_model ?? null,
+              effective_model: opts.hostModelBinding.effective_model,
+              model: opts.hostModelBinding.effective_model,
+              model_source: opts.hostModelBinding.source,
+              fallback_reason: opts.hostModelBinding.fallback_reason ?? null,
+            }
+          : {}),
+      },
     };
     if (computedExternalRunId) {
       body.external_run_id = computedExternalRunId;
@@ -1773,8 +2035,9 @@ export async function createAgentRun(
       body: JSON.stringify(body),
     });
     if (!res.ok) return null;
-    const j = (await res.json()) as { run?: { id?: string } };
-    return j.run?.id ?? null;
+    const j = await readResponseObject(res);
+    const run = toObject(j.run);
+    return isStringValue(run?.id) ? run.id : null;
   } catch {
     return null;
   }
@@ -1857,7 +2120,16 @@ export async function loadCompanyOsHarnessPolicy(): Promise<CompanyOsHarnessPoli
       return harnessPolicyCache.policy;
     }
     const fileText = await readFile(resolved, "utf8");
-    const policy = JSON.parse(fileText) as CompanyOsHarnessPolicyV1;
+    const parsed: unknown = JSON.parse(fileText);
+    const policyObject = isRecordValue(parsed) ? parsed : null;
+    const policy = policyObject
+      ? {
+          schema: isStringValue(policyObject.schema) ? policyObject.schema : undefined,
+          prompt_addendum: isStringValue(policyObject.prompt_addendum)
+            ? policyObject.prompt_addendum
+            : undefined,
+        }
+      : null;
     harnessPolicyCache = { path: resolved, mtimeMs: st.mtimeMs, policy };
     return policy;
   } catch {
@@ -1865,12 +2137,6 @@ export async function loadCompanyOsHarnessPolicy(): Promise<CompanyOsHarnessPoli
     return null;
   }
 }
-
-type ActiveRuntimePolicyRow = {
-  version?: string;
-  title?: string;
-  policy?: { prompt_addendum?: string };
-};
 
 export type RuntimePolicyAddendumSource = "db" | "file" | "none";
 
@@ -1885,16 +2151,21 @@ export async function loadActiveRuntimePolicyAddendum(companyId?: string): Promi
       `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/runtime-policy/active`,
       5000,
     );
-    const row = (data as { active_runtime_policy?: ActiveRuntimePolicyRow | null } | null)?.active_runtime_policy;
-    const raw = row?.policy?.prompt_addendum;
-    if (typeof raw === "string" && raw.trim()) {
-      return { addendum: raw.trim(), source: "db", version: row?.version };
+    const row = toObject(toObject(data)?.active_runtime_policy);
+    const policy = toObject(row?.policy);
+    const raw = policy?.prompt_addendum;
+    if (isStringValue(raw) && raw.trim()) {
+      return {
+        addendum: raw.trim(),
+        source: "db",
+        version: isStringValue(row?.version) ? row.version : undefined,
+      };
     }
     return { source: "none" };
   }
   const filePolicy = await loadCompanyOsHarnessPolicy();
   const fileRaw = filePolicy?.prompt_addendum;
-  if (typeof fileRaw === "string" && fileRaw.trim()) {
+  if (isStringValue(fileRaw) && fileRaw.trim()) {
     return { addendum: fileRaw.trim(), source: "file" };
   }
   return { source: "none" };
@@ -1908,6 +2179,8 @@ export async function buildSystemPrompt(
   audience: PromptAudience = "operator_chat",
   /** When true, caps every section to stay under ~1 K tokens total for free/small models. */
   thin = false,
+  /** Optional out-param: receives one accounting row per prompt section pushed. */
+  sections?: ContextSectionUsage[],
 ): Promise<string> {
   const now = new Date().toLocaleString("en-US", {
     weekday: "long",
@@ -1920,13 +2193,19 @@ export async function buildSystemPrompt(
   });
 
   if (!companyId) {
-    const base = [
-      `You are ${persona}, a Company OS agent. Today is ${now}.`,
+    const identity = `You are ${persona}, a Company OS agent. Today is ${now}.`;
+    const stance =
       audience === "operator_chat"
         ? renderAudienceModeSection("operator_chat", thin)
-        : `Execute the requested skill and report results clearly.`,
-    ];
-    if (strictSecurityEnabled()) base.push(strictUntrustedContentInstruction());
+        : `Execute the requested skill and report results clearly.`;
+    const base = [identity, stance];
+    sections?.push(contextSectionUsage("identity", "Identity", identity));
+    sections?.push(contextSectionUsage("policy", "Harness policy", stance));
+    if (strictSecurityEnabled()) {
+      const guardrails = strictUntrustedContentInstruction();
+      base.push(guardrails);
+      sections?.push(contextSectionUsage("security", "Security guardrails", guardrails));
+    }
     return base.join("\n");
   }
 
@@ -1942,7 +2221,7 @@ export async function buildSystemPrompt(
     fetchTaskCtx,
   ]);
 
-  const agents: AgentRecord[] = (agentsData as { agents?: AgentRecord[] })?.agents ?? [];
+  const agents = parseAgentRecords(agentsData);
   const me =
     agents.find(
       (a) =>
@@ -1951,13 +2230,14 @@ export async function buildSystemPrompt(
         (a.adapter_config?.paperclip?.agent_dir ?? "").includes(persona),
     ) ?? agents.find((a) => a.title?.toLowerCase().includes(persona.toLowerCase()));
 
-  const skills: SkillRecord[] = (skillsData as { skills?: SkillRecord[] })?.skills ?? [];
-  const memories: MemoryRecord[] = (memoryData as { memories?: MemoryRecord[] })?.memories ?? [];
-  const contextMaps: MemoryRecord[] =
-    ((await safeFetch(
+  const skills = parseSkillRecords(skillsData);
+  const memories = parseMemoryRecords(memoryData);
+  const contextMaps = parseMemoryRecords(
+    await safeFetch(
       `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/memory?scope=shared&artifact_type=context_map&latest_only=true`,
       3000,
-    )) as { memories?: MemoryRecord[] } | null)?.memories ?? [];
+    ),
+  );
 
   const mySkillSlugs = me?.adapter_config?.paperclip?.skills ?? [];
   const mySkills =
@@ -1977,29 +2257,33 @@ export async function buildSystemPrompt(
   const teamMax    = thin ? 3    : Infinity;
 
   const parts: string[] = [];
+  const push = (section: string, label: string, text: string) => {
+    parts.push(text);
+    sections?.push(contextSectionUsage(section, label, text));
+  };
 
   if (me?.briefing) {
     // Thin: cap briefing at 300 chars so it doesn't crowd everything else
     const briefing = thin ? me.briefing.trim().slice(0, 300) : me.briefing.trim();
-    parts.push(briefing);
+    push("identity", "Identity", briefing);
   } else {
     const label = me?.title ?? persona;
     const roleStr = me?.role ? ` — ${me.role}` : "";
-    parts.push(`You are ${label}${roleStr} at this company.`);
+    push("identity", "Identity", `You are ${label}${roleStr} at this company.`);
   }
 
-  parts.push(`\nToday is ${now}.`);
+  push("date", "Date", `\nToday is ${now}.`);
 
   if (visionContent) {
     const snippet =
       visionContent.length > visionMax
         ? visionContent.slice(0, visionMax) + "\n…[truncated]"
         : visionContent;
-    parts.push(`\n## Company Vision\n${snippet}`);
+    push("vision", "Company vision", `\n## Company Vision\n${snippet}`);
   }
 
   if (audience === "operator_chat") {
-    parts.push(`\n${renderAudienceModeSection("operator_chat", thin)}`);
+    push("policy", "Harness policy", `\n${renderAudienceModeSection("operator_chat", thin)}`);
     const policy = await loadActiveRuntimePolicyAddendum(companyId);
     const addendum = policy.addendum?.trim() || null;
     if (addendum) {
@@ -2007,10 +2291,12 @@ export async function buildSystemPrompt(
         policy.source === "db"
           ? `active runtime policy${policy.version ? ` (${policy.version})` : ""}`
           : "Company OS runtime policy";
-      parts.push(`\n## Company OS harness policy (${label})\n${addendum}`);
+      push("policy", "Harness policy", `\n## Company OS harness policy (${label})\n${addendum}`);
     }
   } else {
-    parts.push(
+    push(
+      "policy",
+      "Harness policy",
       `\nThis run was triggered by automation (API or cron), not live chat. Produce a complete, self-contained skill report.`,
     );
   }
@@ -2027,40 +2313,54 @@ export async function buildSystemPrompt(
       .filter((line) => line.trim().length > 0)
       .join("\n\n");
     if (mapLines) {
-      parts.push(`\n${renderPeekContextMapPolicy(thin)}\n\n## Context map (orientation cache)\n${mapLines}`);
+      push(
+        "context_map",
+        "Context map",
+        `\n${renderPeekContextMapPolicy(thin)}\n\n## Context map (orientation cache)\n${mapLines}`,
+      );
     }
   }
 
   if (skillSlug) {
     const skillDef = mySkills.find((s) => s.slug === skillSlug);
-    parts.push(`\n## SKILL EXECUTION MODE`);
-    parts.push(`Dispatched skill: **${skillSlug}**.`);
+    push("skill", "Skill execution", `\n## SKILL EXECUTION MODE`);
+    push("skill", "Skill execution", `Dispatched skill: **${skillSlug}**.`);
     if (skillDef?.description) {
-      parts.push(`Skill purpose: ${skillDef.description}`);
+      push("skill", "Skill execution", `Skill purpose: ${skillDef.description}`);
     }
 
-    const ctxData = taskCtx as { combined_system_addon?: string; context_notes?: unknown[] } | null;
+    const ctxData = parseTaskContext(taskCtx);
     if (ctxData?.combined_system_addon) {
-      parts.push(`\n### Task Context\n${ctxData.combined_system_addon.slice(0, ctxMax)}`);
+      push(
+        "skill",
+        "Skill execution",
+        `\n### Task Context\n${ctxData.combined_system_addon.slice(0, ctxMax)}`,
+      );
     }
     if (Array.isArray(ctxData?.context_notes) && ctxData.context_notes.length > 0) {
-      const noteLines = (ctxData.context_notes as Array<{ actor?: string; text?: string }>)
+      const noteLines = ctxData.context_notes
         .slice(-noteMax)
         .map((n) => `[${n.actor ?? "?"}] ${(n.text ?? "").slice(0, noteChars)}`);
-      parts.push(`\n### Recent context\n${noteLines.join("\n")}`);
+      push("skill", "Skill execution", `\n### Recent context\n${noteLines.join("\n")}`);
     }
 
-    parts.push(
+    push(
+      "skill",
+      "Skill execution",
       `\nExecute this skill now. Return a complete, structured output — as if you just ran the skill and are reporting the result. Be substantive, not conversational.`,
     );
   } else if (audience === "operator_chat") {
-    parts.push(`Be direct, opinionated, and in-character. Refer to yourself by your role. No markdown headers.`);
+    push(
+      "policy",
+      "Harness policy",
+      `Be direct, opinionated, and in-character. Refer to yourself by your role. No markdown headers.`,
+    );
   }
 
   if (teammates.length > 0) {
     const team = teammates.slice(0, teamMax);
     const suffix = thin && teammates.length > teamMax ? ` (+${teammates.length - teamMax} more)` : "";
-    parts.push(`\n## Your team\n${team.join("\n")}${suffix}`);
+    push("team", "Team", `\n## Your team\n${team.join("\n")}${suffix}`);
   }
 
   if (mySkills.length > 0) {
@@ -2068,7 +2368,7 @@ export async function buildSystemPrompt(
       ? mySkills.map((s) => `- ${s.slug}`).join(", ")                    // thin: names only
       : mySkills.map((s) => `- **${s.slug}**: ${s.description ?? ""}`).join("\n");
     const header = thin ? `\nYour skills: ` : `\n## Your skills\n`;
-    parts.push(`${header}${skillLines}`);
+    push("skills", "Skill catalog", `${header}${skillLines}`);
   }
 
   if (memories.length > 0) {
@@ -2076,11 +2376,11 @@ export async function buildSystemPrompt(
       .slice(0, memMax)
       .map((m) => `- [${m.kind ?? "note"}] ${m.title ?? ""}: ${(m.content ?? "").slice(0, memChars)}`)
       .join("\n");
-    parts.push(`\n## Company memory (recent)\n${memLines}`);
+    push("memory", "Company memory", `\n## Company memory (recent)\n${memLines}`);
   }
 
   if (strictSecurityEnabled()) {
-    parts.push(`\n## Security Guardrails\n${strictUntrustedContentInstruction()}`);
+    push("security", "Security guardrails", `\n## Security Guardrails\n${strictUntrustedContentInstruction()}`);
   }
 
   return parts.join("\n");
@@ -2093,13 +2393,13 @@ export async function resolveAgentForPersona(
   agentRegistryId: string | undefined;
   mySkillSlugs: string[];
   allKnownSlugs: string[];
-  agentAdapterConfig: Record<string, unknown> | null;
+  agentAdapterConfig: AgentAdapterConfig | null;
 }> {
   const [agentsData, skillsData] = await Promise.all([
     safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agents`, 2000),
     safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/skills`, 2000),
   ]);
-  const agents: AgentRecord[] = (agentsData as { agents?: AgentRecord[] })?.agents ?? [];
+  const agents = parseAgentRecords(agentsData);
   const me =
     agents.find(
       (a) =>
@@ -2108,14 +2408,21 @@ export async function resolveAgentForPersona(
         (a.adapter_config?.paperclip?.agent_dir ?? "").includes(persona),
     ) ?? agents.find((a) => a.title?.toLowerCase().includes(persona.toLowerCase()));
 
-  const skills: SkillRecord[] = (skillsData as { skills?: SkillRecord[] })?.skills ?? [];
+  const skills = parseSkillRecords(skillsData);
   const mySkillSlugs = me?.adapter_config?.paperclip?.skills ?? [];
   const allKnownSlugs = mySkillSlugs.length > 0 ? mySkillSlugs : skills.map((s) => s.slug);
   return {
     agentRegistryId: me?.id,
     mySkillSlugs,
     allKnownSlugs,
-    agentAdapterConfig: (me?.adapter_config ?? null) as Record<string, unknown> | null,
+    agentAdapterConfig: (() => {
+      const source = me?.adapter_config?.paperclip;
+      if (!source) return null;
+      const paperclip: JsonObject = {};
+      if (source.skills) paperclip.skills = source.skills;
+      if (source.agent_dir) paperclip.agent_dir = source.agent_dir;
+      return { paperclip };
+    })(),
   };
 }
 
@@ -2143,21 +2450,71 @@ export type WorkerDispatchResult =
       highValueEvidencePending?: boolean;
     };
 
-function toObject(v: unknown): Record<string, unknown> | null {
-  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+type AgentRunSnapshot = {
+  status?: string;
+  summary?: string | null;
+  meta?: RuntimeMetadata;
+};
+
+type TaskRunSnapshot = {
+  status?: string;
+  tool_calls?: number;
+  log_tail?: string;
+};
+
+type TaskSnapshot = {
+  id: string;
+  run?: TaskRunSnapshot | null;
+};
+
+function parseAgentRunSnapshot(value: JsonValue | RuntimeMetadata | null | undefined): AgentRunSnapshot | null {
+  const obj = toObject(value);
+  if (!obj) return null;
+  return {
+    status: isStringValue(obj.status) ? obj.status : undefined,
+    summary: obj.summary === null ? null : isStringValue(obj.summary) ? obj.summary : undefined,
+    meta: toObject(obj.meta) ?? undefined,
+  };
 }
 
-function asStringArray(v: unknown): string[] {
+function parseTaskRunSnapshot(value: JsonValue | null | undefined): TaskRunSnapshot | null {
+  const obj = toObject(value);
+  if (!obj) return null;
+  return {
+    status: isStringValue(obj.status) ? obj.status : undefined,
+    tool_calls: isNumberValue(obj.tool_calls) ? obj.tool_calls : undefined,
+    log_tail: isStringValue(obj.log_tail) ? obj.log_tail : undefined,
+  };
+}
+
+function parseTaskSnapshots(value: JsonValue | null): TaskSnapshot[] {
+  const rawTasks = toObject(value)?.tasks;
+  if (!Array.isArray(rawTasks)) return [];
+  return rawTasks.flatMap((raw) => {
+    const task = toObject(raw);
+    const id = isStringValue(task?.id) ? task.id : "";
+    return id ? [{ id, run: parseTaskRunSnapshot(task?.run) }] : [];
+  });
+}
+
+function toObject<T>(v: T): JsonObject | null {
+  return isRecordValue(v) ? v : null;
+}
+
+function asStringArray(v: JsonValue | undefined): string[] {
   if (!Array.isArray(v)) return [];
-  return v.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean);
+  return v.filter((x): x is string => isStringValue(x)).map((x) => x.trim()).filter(Boolean);
 }
 
-export function deriveToolExecutionPolicy(
-  adapterConfig: Record<string, unknown> | null | undefined,
+export function deriveToolExecutionPolicy<T extends object>(
+  adapterConfig: T | null | undefined,
 ): ToolExecutionPolicySnapshot {
-  const cfg = adapterConfig ?? {};
-  const paperclip = toObject(cfg.paperclip);
-  const toolPolicy = toObject(cfg.tool_policy) ?? toObject(cfg.policy) ?? {};
+  const cfg = toObject(adapterConfig) ?? {};
+  const paperclip = isRecordValue(cfg.paperclip) ? cfg.paperclip : null;
+  const toolPolicy =
+    (isRecordValue(cfg.tool_policy) ? cfg.tool_policy : null) ??
+    (isRecordValue(cfg.policy) ? cfg.policy : null) ??
+    {};
   const network = toObject(toolPolicy.network_boundary) ?? {};
   const exfil = toObject(toolPolicy.exfiltration) ?? {};
 
@@ -2167,13 +2524,15 @@ export function deriveToolExecutionPolicy(
   ];
   const sandboxRaw = String(toolPolicy.sandbox_mode ?? "workspace_write").toLowerCase();
   const sandbox_mode: ToolExecutionPolicySnapshot["sandbox_mode"] =
-    sandboxRaw === "observe" || sandboxRaw === "capability_wasm" || sandboxRaw === "workspace_write"
-      ? (sandboxRaw as ToolExecutionPolicySnapshot["sandbox_mode"])
-      : "workspace_write";
+    sandboxRaw === "observe"
+      ? "observe"
+      : sandboxRaw === "capability_wasm"
+        ? "capability_wasm"
+        : "workspace_write";
 
   const blockNetRaw = network.block_network_for_bash;
   const block_network_for_bash =
-    typeof blockNetRaw === "boolean"
+    isBooleanValue(blockNetRaw)
       ? blockNetRaw
       : String(toolPolicy.network_mode ?? "").toLowerCase() === "deny";
 
@@ -2187,7 +2546,7 @@ export function deriveToolExecutionPolicy(
     exfiltration: {
       enabled: exfil.enabled !== false,
       max_output_chars:
-        typeof exfil.max_output_chars === "number" && Number.isFinite(exfil.max_output_chars)
+        isNumberValue(exfil.max_output_chars) && Number.isFinite(exfil.max_output_chars)
           ? Math.max(256, Math.floor(exfil.max_output_chars))
           : 10_000,
     },
@@ -2212,8 +2571,10 @@ export async function buildCompactedContextBundle(params: {
   taskId: string;
   agentRegistryId?: string;
   budgetBytes?: number;
+  /** Optional out-param: receives one accounting row for the assembled bundle text. */
+  usageSections?: ContextSectionUsage[];
 }): Promise<CompactedContextBundle> {
-  const { companyId, taskId, agentRegistryId, budgetBytes = 5200 } = params;
+  const { companyId, taskId, agentRegistryId, budgetBytes = 5200, usageSections } = params;
   const [taskCtxData, threadData, memoryData] = await Promise.all([
     safeFetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/llm-context`, 5000),
     agentRegistryId
@@ -2222,9 +2583,12 @@ export async function buildCompactedContextBundle(params: {
     safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/memory`, 5000),
   ]);
 
-  const compactDigest = (threadData as { compact_digest?: string } | null)?.compact_digest?.trim() ?? "";
-  const llmAddon = (taskCtxData as { combined_system_addon?: string } | null)?.combined_system_addon?.trim() ?? "";
-  const memoryLines = ((memoryData as { memories?: Array<{ title?: string; content?: string; kind?: string }> } | null)?.memories ?? [])
+  const threadObject = toObject(threadData);
+  const compactDigest = isStringValue(threadObject?.compact_digest)
+    ? threadObject.compact_digest.trim()
+    : "";
+  const llmAddon = parseTaskContext(taskCtxData)?.combined_system_addon?.trim() ?? "";
+  const memoryLines = parseMemoryRecords(memoryData)
     .slice(0, 6)
     .map((m) => `- [${m.kind ?? "note"}] ${m.title ?? ""}: ${(m.content ?? "").slice(0, 180)}`)
     .filter((s) => s.trim().length > 0)
@@ -2248,8 +2612,10 @@ export async function buildCompactedContextBundle(params: {
     used += block.length;
     stats.push({ name: s.name, bytes: block.length, tier: s.tier });
   }
+  const compactText = out.join("\n");
+  usageSections?.push(contextSectionUsage("bundle", "Context bundle", compactText));
   return {
-    compactText: out.join("\n"),
+    compactText,
     bytes: used,
     sections: stats,
   };
@@ -2260,7 +2626,7 @@ export async function upsertThreadSessionState(params: {
   persona: string;
   taskId: string;
   runId?: string | null;
-  state: Record<string, unknown>;
+  state: RuntimeMetadata;
 }): Promise<void> {
   const { companyId, persona, taskId, runId, state } = params;
   const sessionKey = `${persona}:${taskId}`.toLowerCase();
@@ -2286,19 +2652,24 @@ export async function upsertThreadSessionState(params: {
 async function patchRunMetaExecutionMode(
   companyId: string,
   runId: string,
-  meta: Record<string, unknown> | undefined,
+  meta: RuntimeMetadata | undefined,
   executionMode: ExecutionMode,
   executionVerified?: boolean,
 ): Promise<void> {
   const exec = { ...backendPhaseFromMode(executionMode), mode: executionMode };
+  const metaPayload = {
+    ...meta,
+    ...formatRunExecutionMeta(exec),
+  };
+  if (isBooleanValue(executionVerified)) {
+    Object.assign(metaPayload, { execution_verified: executionVerified });
+  }
   await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       meta: {
-        ...(meta ?? {}),
-        ...formatRunExecutionMeta(exec),
-        ...(typeof executionVerified === "boolean" ? { execution_verified: executionVerified } : {}),
+        ...metaPayload,
       },
     }),
   });
@@ -2310,11 +2681,11 @@ async function checkoutTaskForWorker(taskId: string, persona: string): Promise<{
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ agent_ref: persona, ttl_sec: 3600 }),
   });
-  const checkoutJ = (await checkoutRes.json().catch(() => ({}))) as { error?: string };
+  const checkoutJ = await readResponseObject(checkoutRes);
   if (!checkoutRes.ok) {
     return {
       ok: false,
-      error: checkoutJ.error ?? checkoutRes.statusText,
+      error: isStringValue(checkoutJ.error) ? checkoutJ.error : checkoutRes.statusText,
       status: checkoutRes.status,
     };
   }
@@ -2347,35 +2718,39 @@ async function createFallbackDispatchTask(params: {
     }),
   });
   if (!res.ok) return null;
-  const j = (await res.json().catch(() => ({}))) as { task?: { id?: string } };
-  return typeof j.task?.id === "string" ? j.task.id : null;
+  const j = await readResponseObject(res);
+  const task = toObject(j.task);
+  return isStringValue(task?.id) ? task.id : null;
 }
 
-function normalizeTaskWorkspacePaths(raw: unknown): string[] {
+function normalizeTaskWorkspacePaths(raw: JsonValue | undefined): string[] {
   if (!raw) return [];
   if (!Array.isArray(raw)) return [];
-  return (raw as unknown[])
-    .filter((x) => typeof x === "string" && (x as string).trim().length > 0)
-    .map((x) => (x as string).trim());
+  return raw
+    .filter((x): x is string => isStringValue(x) && x.trim().length > 0)
+    .map((x) => x.trim());
 }
 
 export async function ensureTaskWorkspaceFromCompanyDefaults(params: {
   companyId: string;
   taskId: string;
 }): Promise<{ patched: boolean; root?: string }> {
-  const tasksJson = (await safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/tasks`, 8000)) as {
-    tasks?: Array<{ id: string; workspace_attachment_paths?: unknown }>;
-  } | null;
-  const task = tasksJson?.tasks?.find((x) => x.id === params.taskId);
+  const tasksJson = toObject(
+    await safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/tasks`, 8000),
+  );
+  const task = (Array.isArray(tasksJson?.tasks) ? tasksJson.tasks : [])
+    .map((value) => toObject(value))
+    .find((value) => isStringValue(value?.id) && value.id === params.taskId);
   if (!task) return { patched: false };
   const paths = normalizeTaskWorkspacePaths(task.workspace_attachment_paths);
   if (paths.length > 0) return { patched: false };
-  const companyJson = (await safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}`, 5000)) as {
-    company?: { default_workspace_root?: string | null; hsmii_home?: string | null };
-  } | null;
+  const companyJson = toObject(
+    await safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}`, 5000),
+  );
+  const company = toObject(companyJson?.company);
   let root =
-    (companyJson?.company?.default_workspace_root ?? "").trim() ||
-    (companyJson?.company?.hsmii_home ?? "").trim();
+    (isStringValue(company?.default_workspace_root) ? company.default_workspace_root.trim() : "") ||
+    (isStringValue(company?.hsmii_home) ? company.hsmii_home.trim() : "");
   if (!root) return { patched: false };
   try {
     const res = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(params.taskId)}/context`, {
@@ -2462,9 +2837,15 @@ const HIGH_VALUE_WORKER_TOOLS = new Set([
 function extractHighValueToolSignalsFromSummary(summary: string): Set<string> {
   const out = new Set<string>();
   const s = summary.toLowerCase();
-  const loopMatch = s.match(/agentic tool loop:\s*\d+\s*tool calls\s*\(([^)]+)\)/i);
-  if (loopMatch?.[1]) {
-    for (const raw of loopMatch[1].split(",")) {
+  // Native Hermes receipts use `Hermes: N tool calls (...)`, while older
+  // worker lanes use `agentic tool loop: N tool calls (...)`. Both are
+  // authoritative evidence summaries and must count for the worker gate.
+  const loopMatches = [
+    ...s.matchAll(/(?:agentic tool loop|hermes):\s*\d+\s*tool calls?\s*\(([^)]+)\)/gi),
+    ...s.matchAll(/\btool calls?\s*\(([^)]+)\)/gi),
+  ];
+  for (const match of loopMatches) {
+    for (const raw of (match[1] ?? "").split(",")) {
       const t = raw.trim().toLowerCase();
       if (HIGH_VALUE_WORKER_TOOLS.has(t)) out.add(t);
     }
@@ -2480,16 +2861,17 @@ function extractHighValueToolSignalsFromSummary(summary: string): Set<string> {
   return out;
 }
 
-function extractHighValueToolSignalsFromRunMeta(meta: Record<string, unknown> | null | undefined): Set<string> {
+function extractHighValueToolSignalsFromRunMeta(meta: RuntimeMetadata | null | undefined): Set<string> {
   const out = new Set<string>();
-  if (!meta) return out;
-  const artifacts = toObject(meta.run_artifacts);
+  const metaObject = toObject(meta);
+  if (!metaObject) return out;
+  const artifacts = isRecordValue(metaObject.run_artifacts) ? metaObject.run_artifacts : null;
   const touched = Array.isArray(artifacts?.touched_files) ? artifacts?.touched_files : [];
   for (const row of touched) {
     const rec = toObject(row);
     const tools = Array.isArray(rec?.tools) ? rec?.tools : [];
     for (const tool of tools) {
-      if (typeof tool !== "string") continue;
+      if (!isStringValue(tool)) continue;
       const t = tool.trim().toLowerCase();
       if (HIGH_VALUE_WORKER_TOOLS.has(t)) out.add(t);
     }
@@ -2515,16 +2897,18 @@ async function countRecentCheapGradedSuccesses(params: {
       `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs?limit=50`,
     );
     if (!res.ok) return 0;
-    const json = (await res.json().catch(() => ({}))) as {
-      runs?: Array<{ id?: string; status?: string; meta?: Record<string, unknown> }>;
-    };
+    const json = await readResponseObject(res);
     let count = 0;
-    for (const run of json.runs ?? []) {
-      if (run.id === params.runId) continue;
+    const runs = Array.isArray(json.runs) ? json.runs : [];
+    for (const rawRun of runs) {
+      const run = parseAgentRunSnapshot(rawRun);
+      if (!run) continue;
+      const runObject = toObject(rawRun);
+      if (runObject?.id === params.runId) continue;
       if (run.status !== "success") continue;
       const meta = run.meta ?? {};
-      const grade = toObject(meta.artifact_grade);
-      const plan = toObject(meta.turn_plan);
+      const grade = isRecordValue(meta.artifact_grade) ? meta.artifact_grade : null;
+      const plan = isRecordValue(meta.turn_plan) ? meta.turn_plan : null;
       if (grade?.passed === true && (grade.mode === params.workMode || plan?.work_mode === params.workMode)) {
         count += 1;
       }
@@ -2543,10 +2927,12 @@ async function buildArtifactGradeMeta(params: {
   status: string;
   sawHighValueToolEvidence: boolean;
   evidenceItemCount: number;
-  runMeta?: Record<string, unknown> | null;
-}): Promise<{ artifact_grade: Record<string, unknown>; promotion_gate: Record<string, unknown> }> {
+  runMeta?: RuntimeMetadata | null;
+}): Promise<{ artifact_grade: RuntimeMetadata; promotion_gate: RuntimeMetadata }> {
   const workMode = params.turnPlan.work_mode;
   const summary = params.summary ?? "";
+  const cheapGradeHint = toObject(params.runMeta)?.cheap_grade_hint;
+  const cheapGradeHintObject = toObject(cheapGradeHint);
   const artifactGrade = gradeArtifactOutput({
     mode: workMode,
     outputText: summary,
@@ -2554,7 +2940,7 @@ async function buildArtifactGradeMeta(params: {
     evidenceItemCount: params.evidenceItemCount,
     evidenceArtifactSeen:
       outputMentionsEvidenceArtifact(summary) ||
-      toObject(params.runMeta?.cheap_grade_hint)?.evidence_artifact === true,
+      cheapGradeHintObject?.evidence_artifact === true,
     fileReferencesSeen:
       outputMentionsFileReference(summary) ||
       extractHighValueToolSignalsFromRunMeta(params.runMeta ?? null).size > 0 ||
@@ -2735,10 +3121,11 @@ export async function dispatchSkillToWorker(params: {
   terminalOnTelemetryTimeout?: boolean;
   forceWorkerDispatch?: boolean;
   runSummary?: string;
-  extraMeta?: Record<string, unknown>;
+  extraMeta?: RuntimeMetadata;
   dispatchNoteText?: string;
   powerMode?: PowerModeState | null;
   cookieHeader?: string | null;
+  hostModelBinding?: HostModelBinding;
 }): Promise<WorkerDispatchResult> {
   const {
     companyId,
@@ -2757,6 +3144,7 @@ export async function dispatchSkillToWorker(params: {
     dispatchNoteText,
     powerMode,
     cookieHeader,
+    hostModelBinding,
   } = params;
   const effectiveForceWorkerDispatch =
     forceWorkerDispatch || externalSystem.startsWith("worker-dispatch");
@@ -2806,6 +3194,7 @@ export async function dispatchSkillToWorker(params: {
     externalRunId,
     summary: runSummary ?? `Skill dispatched to worker (${externalSystem}): ${skillSlug}`,
     executionMode: "pending",
+    hostModelBinding,
   });
   if (!runId) {
     return { ok: false, error: "Failed to create agent run", httpStatus: 502 };
@@ -2814,8 +3203,9 @@ export async function dispatchSkillToWorker(params: {
   // Runtime dependency evidence is owned by Company OS and its worker-visible
   // `company_persona_sidecar_status` tool. Console must not probe local processes.
   const sidecarRunEvidence = null;
+  const extraMetaObject = toObject(extraMeta);
 
-  if ((extraMeta && Object.keys(extraMeta).length > 0) || sidecarRunEvidence) {
+  if ((extraMetaObject && Object.keys(extraMetaObject).length > 0) || sidecarRunEvidence) {
     await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -2826,8 +3216,18 @@ export async function dispatchSkillToWorker(params: {
           execution_mode: "pending",
           checkout_fallback_task: checkoutFallbackUsed ? activeTaskId : null,
           checkout_source_task: checkoutFallbackUsed ? taskId : null,
-          ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
-          ...extraMeta,
+          ...extraMetaObject,
+          ...(hostModelBinding
+            ? {
+                host_model_binding: hostModelBinding,
+                provider: hostModelBinding.provider,
+                requested_model: hostModelBinding.requested_model ?? null,
+                effective_model: hostModelBinding.effective_model,
+                model: hostModelBinding.effective_model,
+                model_source: hostModelBinding.source,
+                fallback_reason: hostModelBinding.fallback_reason ?? null,
+              }
+            : {}),
         },
       }),
     }).catch((error) => logBestEffortFailure("initial agent-run metadata patch", error));
@@ -2840,15 +3240,18 @@ export async function dispatchSkillToWorker(params: {
     skillSlug,
     taskId: activeTaskId,
     userPrompt:
-      (typeof extraMeta?.operator_message === "string" ? extraMeta.operator_message : runSummary) ??
+      (isStringValue(extraMetaObject?.operator_message)
+        ? extraMetaObject.operator_message
+        : runSummary) ??
       "",
   });
   if (recursiveScaffold) {
-    let currentMeta: Record<string, unknown> = {};
+    let currentMeta: RuntimeMetadata = {};
     try {
       const runRes = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`);
-      const runJson = (await runRes.json().catch(() => ({}))) as { run?: { meta?: Record<string, unknown> } };
-      currentMeta = toObject(runJson.run?.meta) ?? {};
+      const runJson = await readResponseObject(runRes);
+      const run = toObject(runJson.run);
+      currentMeta = isRecordValue(run?.meta) ? run.meta : {};
     } catch {
       currentMeta = {};
     }
@@ -2888,8 +3291,8 @@ export async function dispatchSkillToWorker(params: {
   }).catch((error) => logBestEffortFailure("spawn subagents hint", error));
 
   const opMsg =
-    (typeof extraMeta?.operator_message === "string" && extraMeta.operator_message.trim().length > 0
-      ? extraMeta.operator_message.trim()
+    (isStringValue(extraMetaObject?.operator_message) && extraMetaObject.operator_message.trim().length > 0
+      ? extraMetaObject.operator_message.trim()
       : runSummary?.trim()) ??
     `Run skill ${skillSlug} for task ${activeTaskId}`;
   const shouldPrimeWorkspaceTools =
@@ -2936,12 +3339,12 @@ export async function dispatchSkillToWorker(params: {
   // Company OS worker/tool boundary; Console no longer spawns its Python host.
   const intelPrefix = "";
   const notebookBlock =
-    typeof extraMeta?.notebook_context === "string" && extraMeta.notebook_context.trim().length > 0
-      ? extraMeta.notebook_context.trim()
+    isStringValue(extraMetaObject?.notebook_context) && extraMetaObject.notebook_context.trim().length > 0
+      ? extraMetaObject.notebook_context.trim()
       : "";
   const referenceAtlasBlock =
-    typeof extraMeta?.reference_atlas_context === "string" && extraMeta.reference_atlas_context.trim().length > 0
-      ? extraMeta.reference_atlas_context.trim()
+    isStringValue(extraMetaObject?.reference_atlas_context) && extraMetaObject.reference_atlas_context.trim().length > 0
+      ? extraMetaObject.reference_atlas_context.trim()
       : "";
   const contextBlocks = [notebookBlock, referenceAtlasBlock].filter(Boolean);
   const promptCore = contextBlocks.length > 0
@@ -2957,7 +3360,7 @@ export async function dispatchSkillToWorker(params: {
     fallbackBackend: workerBackend,
     powerMode: powerMode ?? null,
   });
-  const executeBackend: "rlm_repl" | "native_hermes" = profileDispatch.useAutoRouting
+  const executeBackend: "rlm_repl" | "hsm_native_worker" = profileDispatch.useAutoRouting
     ? workerBackend
     : profileDispatch.workerBackend;
   const profileReceipt = executionProfileReceiptMeta(
@@ -3041,7 +3444,6 @@ export async function dispatchSkillToWorker(params: {
             execution_mode: "worker",
             execution_verified: false,
             needs_human: true,
-            ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
           },
         }),
       }).catch((error) => logBestEffortFailure("canonical harness evidence rejection", error));
@@ -3079,7 +3481,6 @@ export async function dispatchSkillToWorker(params: {
             execution_mode: "worker",
             execution_verified: sawEvidence && sawHighValue,
             canonical_run: true,
-            ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
             artifact_grade: gradeMeta.artifact_grade,
             promotion_gate: gradeMeta.promotion_gate,
           },
@@ -3119,12 +3520,13 @@ export async function dispatchSkillToWorker(params: {
     fallback_reason: turnPlan.fallback_reason ?? "canonical_run_incomplete",
     ...profileReceipt,
   });
-  const executePayload: Record<string, unknown> = {
+  const executePayload: ExecuteWorkerPayload = {
     actor: persona,
     skill_slug: skillSlug,
     prompt: promptWithWorkModeContract,
     backend: powerModeExecuteBackend(powerMode ?? null) ?? executeBackend,
     worker_lane: turnPlanWorkerLane(turnPlan),
+    ...(hostModelBinding ? { host_model_binding: hostModelBinding } : {}),
   };
   if (profileDispatch.ralphIterations > 0) {
     executePayload.ralph_iterations = Math.min(5, profileDispatch.ralphIterations);
@@ -3144,6 +3546,20 @@ export async function dispatchSkillToWorker(params: {
     };
   }
 
+  // `execute-worker` admits a canonical native run and returns its durable
+  // identity immediately. The dispatch run created above is only the console
+  // handoff record; polling that placeholder is incorrect because the task
+  // snapshot is intentionally hidden once the task reaches `done`. Follow the
+  // admitted run directly so a completed worker answer is never turned into a
+  // telemetry timeout.
+  const executeJson = await readResponseObject(executeRes);
+  const canonicalRunId =
+    isStringValue(executeJson.run_id) && executeJson.run_id.trim().length > 0
+      ? executeJson.run_id.trim()
+      : null;
+  const observedRunId = canonicalRunId ?? runId;
+  const canonicalRunMeta = canonicalRunId ? { canonical_run_id: canonicalRunId } : undefined;
+
   const endAt = Date.now() + Math.max(0, waitForTelemetryMs);
   // Evidence-budget short-circuit: if a worker run is dispatched but never
   // emits *any* tool evidence, fail fast (default 30s) rather than burning the
@@ -3161,22 +3577,7 @@ export async function dispatchSkillToWorker(params: {
   let sawWorkerEvidence = false;
   let sawHighValueToolEvidence = false;
   const dispatchStartedAt = Date.now();
-  let baselineActivityMs = 0;
-  let latestRunMeta: Record<string, unknown> = {};
-  try {
-    const activityRes = await fetch(`${UPSTREAM}/api/company/runtime/activity`);
-    if (activityRes.ok) {
-      const activityJson = (await activityRes.json().catch(() => ({}))) as {
-        activity?: { last_activity_ms?: number };
-      };
-      baselineActivityMs =
-        typeof activityJson.activity?.last_activity_ms === "number"
-          ? activityJson.activity.last_activity_ms
-          : 0;
-    }
-  } catch {
-    baselineActivityMs = 0;
-  }
+  let latestRunMeta: RuntimeMetadata = {};
 
   while (Date.now() < endAt) {
     // Evidence-budget short-circuit: fail fast when a worker run produced no
@@ -3203,13 +3604,12 @@ export async function dispatchSkillToWorker(params: {
           finished_at: true,
           meta: {
             execution_mode: "pending",
-            execution_backend: "native",
+            execution_backend: "hsm_native_worker",
             execution_phase: "done",
             execution_verified: false,
             needs_human: true,
             no_evidence_short_circuit: true,
             no_evidence_timeout_ms: noEvidenceTimeoutMs,
-            ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
           },
         }),
       }).catch((error) => logBestEffortFailure("worker no-evidence short-circuit patch", error));
@@ -3217,7 +3617,7 @@ export async function dispatchSkillToWorker(params: {
     }
 
     const [runRes, tasksRes, activityRes] = await Promise.all([
-      fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`),
+      fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(observedRunId)}`),
       fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks`),
       fetchOptionalJson(`${UPSTREAM}/api/company/runtime/activity`, "runtime activity fetch"),
     ]);
@@ -3226,45 +3626,30 @@ export async function dispatchSkillToWorker(params: {
       continue;
     }
 
-    const runJson = (await runRes.json()) as {
-      run?: { status?: string; summary?: string | null; meta?: Record<string, unknown> };
-    };
+    const runJsonObject = await readResponseObject(runRes);
+    const runJson = { run: parseAgentRunSnapshot(runJsonObject.run) };
     latestRunMeta = runJson.run?.meta ?? latestRunMeta;
-    const tasksJson = (await tasksRes.json()) as {
-      tasks?: Array<{ id: string; run?: { status?: string; tool_calls?: number; log_tail?: string } | null }>;
-    };
-    const task = (tasksJson.tasks ?? []).find((t) => t.id === activeTaskId);
-    const taskRunStatus = (task?.run?.status ?? "").toLowerCase();
-    const taskToolCalls = task?.run?.tool_calls ?? 0;
+    const tasksJson = await readResponseObject(tasksRes);
+    const task = parseTaskSnapshots(tasksJson).find((item) => item.id === activeTaskId);
+    // Prefer the canonical run status. A completed task may no longer expose
+    // its snapshot through the list endpoint, but the run detail remains the
+    // authoritative terminal record.
+    const taskRunStatus = (runJson.run?.status ?? task?.run?.status ?? "").toLowerCase();
+    const summaryToolCount = (runJson.run?.summary ?? "").match(/\b(\d+)\s+tool calls?\b/i)?.[1];
+    const taskToolCalls = Math.max(
+      task?.run?.tool_calls ?? 0,
+      summaryToolCount ? Number.parseInt(summaryToolCount, 10) || 0 : 0,
+    );
     // Runtime snapshot tool_calls already reflects real tool completions (dispatch is excluded).
     // Treat any successful tool completion as execution evidence.
     const observedFromTask = taskToolCalls > 0;
-    let observedFromRuntime = false;
     let runtimeToolName = "";
     if (activityRes) {
-      const activityJson = activityRes as {
-        activity?: {
-          last_activity_ms?: number;
-          phase?: string;
-          tool_name?: string | null;
-        };
-      };
-      const lastActivityMs =
-        typeof activityJson.activity?.last_activity_ms === "number"
-          ? activityJson.activity.last_activity_ms
-          : 0;
-      const activityAdvanced =
-        lastActivityMs > Math.max(baselineActivityMs, dispatchStartedAt - 1_000);
+      const activityJson = toObject(activityRes);
+      const activity = toObject(activityJson?.activity);
       const toolName =
-        typeof activityJson.activity?.tool_name === "string" ? activityJson.activity.tool_name.trim().toLowerCase() : "";
+        isStringValue(activity?.tool_name) ? activity.tool_name.trim().toLowerCase() : "";
       runtimeToolName = toolName;
-      const hasNonDispatchToolName =
-        toolName.length > 0 && toolName !== "worker_dispatch" && toolName !== "claude_harness";
-      const phase = typeof activityJson.activity?.phase === "string" ? activityJson.activity.phase : "";
-      observedFromRuntime =
-        activityAdvanced &&
-        (hasNonDispatchToolName ||
-          ((phase === "start" || phase === "finish") && hasNonDispatchToolName));
     }
     const highValueFromRuntime =
       runtimeToolName.length > 0 &&
@@ -3290,12 +3675,18 @@ export async function dispatchSkillToWorker(params: {
       // it does not prove terminal completion. Keep `execution_verified=false`
       // until the task snapshot reaches success/error and the finalization
       // branch below patches a terminal run status.
-      await patchRunMetaExecutionMode(companyId, runId, runJson.run?.meta, "worker", false);
+      await patchRunMetaExecutionMode(
+        companyId,
+        runId,
+        { ...runJson.run?.meta, ...canonicalRunMeta },
+        "worker",
+        false,
+      );
     }
 
     if (taskRunStatus === "waiting") {
       const logTail =
-        typeof task?.run?.log_tail === "string" && task.run.log_tail.trim() ? task.run.log_tail : "";
+        isStringValue(task?.run?.log_tail) && task.run.log_tail.trim() ? task.run.log_tail : "";
       latestSummary = pickWorkerFinalizeSummary({
         runSummaryInitial: runSummary,
         storedSummary: (runJson.run?.summary ?? "").trim(),
@@ -3320,18 +3711,15 @@ export async function dispatchSkillToWorker(params: {
       // log_tail populated — re-fetch once before rejecting so we do not 409 a run that did tools.
       if (requireWorkerEvidence) {
         const [lateRunRes, lateTasksRes, lateActivityRes] = await Promise.all([
-          fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`),
+          fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(observedRunId)}`),
           fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks`),
           fetchOptionalJson(`${UPSTREAM}/api/company/runtime/activity`, "late runtime activity fetch"),
         ]);
         if (lateRunRes.ok && lateTasksRes.ok) {
-          const lateRunJson = (await lateRunRes.json()) as {
-            run?: { summary?: string | null; meta?: Record<string, unknown> };
-          };
-          const lateTasksJson = (await lateTasksRes.json()) as {
-            tasks?: Array<{ id: string; run?: { tool_calls?: number; log_tail?: string } | null }>;
-          };
-          const lateTask = (lateTasksJson.tasks ?? []).find((t) => t.id === activeTaskId);
+          const lateRunPayload = await readResponseObject(lateRunRes);
+          const lateRunJson = { run: parseAgentRunSnapshot(lateRunPayload.run) };
+          const lateTasksPayload = await readResponseObject(lateTasksRes);
+          const lateTask = parseTaskSnapshots(lateTasksPayload).find((item) => item.id === activeTaskId);
           if ((lateTask?.run?.tool_calls ?? 0) > 0) {
             sawWorkerEvidence = true;
           }
@@ -3343,11 +3731,10 @@ export async function dispatchSkillToWorker(params: {
             sawWorkerEvidence = true;
           }
           if (lateActivityRes) {
-            const aj = lateActivityRes as {
-              activity?: { tool_name?: string | null };
-            };
+            const aj = toObject(lateActivityRes);
+            const activity = toObject(aj?.activity);
             const tn =
-              typeof aj.activity?.tool_name === "string" ? aj.activity.tool_name.trim().toLowerCase() : "";
+              isStringValue(activity?.tool_name) ? activity.tool_name.trim().toLowerCase() : "";
             if (tn.length > 0 && tn !== "worker_dispatch" && tn !== "claude_harness") {
               sawWorkerEvidence = true;
               if (HIGH_VALUE_WORKER_TOOLS.has(tn)) sawHighValueToolEvidence = true;
@@ -3366,13 +3753,13 @@ export async function dispatchSkillToWorker(params: {
             summary,
             finished_at: true,
             meta: {
-              ...(runJson.run?.meta ?? {}),
+              ...runJson.run?.meta,
+              ...canonicalRunMeta,
               execution_mode: "worker",
-              execution_backend: "native",
+              execution_backend: "hsm_native_worker",
               execution_phase: "done",
               execution_verified: false,
               needs_human: true,
-              ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
             },
           }),
         }).catch((error) => logBestEffortFailure("worker evidence rejection patch", error));
@@ -3385,9 +3772,10 @@ export async function dispatchSkillToWorker(params: {
           runId,
         };
       }
+      const terminalStatus: "success" | "error" = taskRunStatus === "success" ? "success" : "error";
       const finalMode = sawWorkerEvidence ? "worker" : "llm_simulated";
       const logTail =
-        typeof task?.run?.log_tail === "string" && task.run.log_tail.trim() ? task.run.log_tail : "";
+        isStringValue(task?.run?.log_tail) && task.run.log_tail.trim() ? task.run.log_tail : "";
       latestSummary = pickWorkerFinalizeSummary({
         runSummaryInitial: runSummary,
         storedSummary: (runJson.run?.summary ?? "").trim(),
@@ -3411,13 +3799,13 @@ export async function dispatchSkillToWorker(params: {
             summary,
             finished_at: true,
             meta: {
-              ...(runJson.run?.meta ?? {}),
+              ...runJson.run?.meta,
+              ...canonicalRunMeta,
               execution_mode: "worker",
-              execution_backend: "native",
+              execution_backend: "hsm_native_worker",
               execution_phase: "done",
               execution_verified: false,
               needs_human: true,
-              ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
             },
           }),
         }).catch((error) => logBestEffortFailure("worker optimistic-completion rejection patch", error));
@@ -3445,11 +3833,11 @@ export async function dispatchSkillToWorker(params: {
               summary,
               finished_at: true,
               meta: {
-                ...(runJson.run?.meta ?? {}),
+                ...runJson.run?.meta,
+                ...canonicalRunMeta,
                 execution_mode: "worker",
                 execution_verified: false,
                 needs_human: true,
-                ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
               },
             }),
           }).catch((error) => logBestEffortFailure("validate-delivery rejection patch", error));
@@ -3474,10 +3862,10 @@ export async function dispatchSkillToWorker(params: {
           summary: latestSummary,
           finished_at: true,
           meta: {
-            ...(runJson.run?.meta ?? {}),
+            ...runJson.run?.meta,
+            ...canonicalRunMeta,
             execution_mode: finalMode,
             execution_verified: sawWorkerEvidence && sawHighValueToolEvidence,
-            ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
             artifact_grade: gradeMeta.artifact_grade,
             promotion_gate: gradeMeta.promotion_gate,
           },
@@ -3489,7 +3877,7 @@ export async function dispatchSkillToWorker(params: {
         taskRunStatus === "success" &&
         sawWorkerEvidence &&
         (externalSystem === "worker-dispatch-chat" || externalSystem === "worker-dispatch") &&
-        typeof latestSummary === "string"
+        isStringValue(latestSummary)
       ) {
         const mirrorText = sanitizeWorkerMirrorText(latestSummary);
         if (mirrorText) {
@@ -3503,7 +3891,7 @@ export async function dispatchSkillToWorker(params: {
       return {
         ok: true,
         runId,
-        status: taskRunStatus as "success" | "error",
+        status: terminalStatus,
         executionMode: finalMode,
         workerEvidence: sawWorkerEvidence,
         executionVerified: sawWorkerEvidence && sawHighValueToolEvidence,
@@ -3537,6 +3925,7 @@ export async function dispatchSkillToWorker(params: {
         finished_at: true,
         meta: {
           ...latestRunMeta,
+          ...canonicalRunMeta,
           execution_mode: latestMode,
           execution_verified: false,
           needs_human: true,
@@ -3545,7 +3934,6 @@ export async function dispatchSkillToWorker(params: {
           evidence_pending: !sawWorkerEvidence,
           high_value_evidence_pending: !sawHighValueToolEvidence,
           evidence_timeout_ms: waitForTelemetryMs,
-          ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
         },
       }),
     }).catch((error) => logBestEffortFailure("worker terminal telemetry-timeout patch", error));
@@ -3577,12 +3965,12 @@ export async function dispatchSkillToWorker(params: {
         summary: pendingSummary,
         meta: {
           ...latestRunMeta,
+          ...canonicalRunMeta,
           execution_mode: latestMode,
           execution_verified: false,
           evidence_pending: true,
           high_value_evidence_pending: !sawHighValueToolEvidence,
           evidence_timeout_ms: waitForTelemetryMs,
-          ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
         },
       }),
     }).catch((error) => logBestEffortFailure("worker pending-state patch", error));
@@ -3633,6 +4021,10 @@ const COMPACT_CHAR_THRESHOLD = 7_000;
 /** How many recent notes to keep verbatim as LLM messages after compaction. */
 const COMPACT_KEEP_RECENT = 8;
 
+function conversationMessageRole(actor: string): "user" | "assistant" {
+  return actor === "operator" ? "user" : "assistant";
+}
+
 export type ArchivedNote = {
   /** 1-based index in the original thread (stable across compactions). */
   index: number;
@@ -3678,7 +4070,7 @@ export function compactNotesForLlm(notes: StigNote[]): CompactionResult {
       compactedCount: 0,
       archivedNotes: [],
       messageHistory: filtered.map((n) => ({
-        role: (n.actor === "operator" ? "user" : "assistant") as "user" | "assistant",
+        role: conversationMessageRole(n.actor),
         content: n.text,
       })),
     };
@@ -3722,7 +4114,7 @@ export function compactNotesForLlm(notes: StigNote[]): CompactionResult {
     compactedCount: olderNotes.length,
     archivedNotes,
     messageHistory: recentNotes.map((n) => ({
-      role: (n.actor === "operator" ? "user" : "assistant") as "user" | "assistant",
+      role: conversationMessageRole(n.actor),
       content: n.text,
     })),
   };
@@ -3858,7 +4250,7 @@ export async function persistConversationMessage(params: {
   taskId: string;
   role: "operator" | "assistant";
   content: string;
-  metadata?: Record<string, unknown>;
+  metadata?: RuntimeMetadata;
 }): Promise<void> {
   const content = params.content.trim();
   if (!content) return;

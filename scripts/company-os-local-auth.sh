@@ -54,6 +54,42 @@ if [[ -z "$HSM_COMPANY_API_BEARER_TOKEN" ]]; then
 fi
 export HSM_COMPANY_API_BEARER_TOKEN
 
+# Local development still uses the same AES-256-GCM credential envelopes as
+# production. Production injects this key from KMS/Vault; the local launcher
+# keeps one stable, private key outside the repository so provider dispatch
+# checkpoints and connector credentials do not silently fall back to plaintext
+# or fail after every restart.
+if [[ -z "${HSM_COMPANY_CREDENTIALS_KEY:-}" ]]; then
+  export HSM_COMPANY_CREDENTIALS_KEY_FILE="${HSM_COMPANY_CREDENTIALS_KEY_FILE:-$_company_auth_home/company-credentials.key}"
+  _company_credentials_dir="$(dirname "$HSM_COMPANY_CREDENTIALS_KEY_FILE")"
+  (umask 077; mkdir -p "$_company_credentials_dir")
+  if [[ -L "$HSM_COMPANY_CREDENTIALS_KEY_FILE" ]]; then
+    echo "error: refusing symlink Company OS credentials key file: $HSM_COMPANY_CREDENTIALS_KEY_FILE" >&2
+    return 1 2>/dev/null || exit 1
+  fi
+  if [[ ! -f "$HSM_COMPANY_CREDENTIALS_KEY_FILE" ]]; then
+    _company_credentials_tmp="${HSM_COMPANY_CREDENTIALS_KEY_FILE}.tmp.$$"
+    if command -v openssl >/dev/null 2>&1; then
+      (umask 077; { printf 'base64:'; openssl rand -base64 32 | tr -d '\n'; printf '\n'; } >"$_company_credentials_tmp")
+    elif command -v python3 >/dev/null 2>&1; then
+      (umask 077; python3 -c 'import base64,secrets; print("base64:" + base64.b64encode(secrets.token_bytes(32)).decode())' >"$_company_credentials_tmp")
+    else
+      echo "error: cannot generate local Company OS credentials key (openssl or python3 required)." >&2
+      return 1 2>/dev/null || exit 1
+    fi
+    chmod 600 "$_company_credentials_tmp"
+    mv "$_company_credentials_tmp" "$HSM_COMPANY_CREDENTIALS_KEY_FILE"
+  fi
+  chmod 600 "$HSM_COMPANY_CREDENTIALS_KEY_FILE"
+  IFS= read -r HSM_COMPANY_CREDENTIALS_KEY <"$HSM_COMPANY_CREDENTIALS_KEY_FILE"
+  if [[ "$HSM_COMPANY_CREDENTIALS_KEY" != base64:* ]] || (( ${#HSM_COMPANY_CREDENTIALS_KEY} < 50 )); then
+    echo "error: Company OS credentials key file is missing valid 32-byte base64 material" >&2
+    return 1 2>/dev/null || exit 1
+  fi
+  export HSM_COMPANY_CREDENTIALS_KEY
+  export HSM_COMPANY_CREDENTIALS_KEY_ID="${HSM_COMPANY_CREDENTIALS_KEY_ID:-local-v1}"
+fi
+
 # Global control-plane mutations are intentionally unavailable unless the
 # operator names a separate platform principal. When enabled, keep its token
 # in a second private file so tenant owner credentials never inherit global
@@ -105,4 +141,5 @@ if [[ -n "${HSM_COMPANY_OS_PLATFORM_PRINCIPAL:-}" ]]; then
 fi
 
 unset _company_auth_dir _company_auth_home _company_auth_seed _company_auth_tmp
+unset _company_credentials_dir _company_credentials_tmp
 unset _company_platform_auth_dir _company_platform_auth_tmp

@@ -11,6 +11,24 @@ dashboard, tasks, task audit events, memory, tool catalog discovery/calls, run
 events, approvals/HITL, and evidence-backed phone-call intake from Voice
 Commander.
 
+## Operator contract
+
+The server publishes this mandatory control-plane loop in its MCP initialization
+instructions so clients receive it with the tool surface:
+
+```text
+identify → understand → govern → simulate → authorize
+  → execute → verify → record
+```
+
+Read-only questions resolve company identity, gather relevant company/task
+context, cite the evidence used, and stop without creating ledger noise.
+Mutations must complete the full loop: consult approval policy, dry-run catalog
+tools, obtain required authorization, independently re-read the resulting state
+or immutable events, and use `company_os_append_task_evidence` to record the
+outcome plus verification evidence in the canonical task trail. A successful
+tool response alone is not completion evidence.
+
 ## Local stdio server
 
 ```bash
@@ -21,6 +39,15 @@ HSM_COMPANY_API_BASE=http://127.0.0.1:3847 HSM_COMPANY_ID=<company-uuid> npm run
 ```
 
 Set `HSM_COMPANY_API_BEARER` when the Company OS API requires bearer auth.
+
+For unattended bidirectional Beads settlement, the normal launcher also starts
+`scripts/company-os-beads-outbox-worker.mjs` when `.env.br-bv.local` contains a
+company id, active company principal token, and the server-only
+`HSM_BEADS_OUTBOX_EXECUTOR_TOKEN`. The launcher binds the executor credential to
+that exact company with `HSM_BEADS_OUTBOX_EXECUTOR_COMPANY_ID`. Set
+`HSM_BEADS_OUTBOX_WORKER=0` only for diagnostics. The worker uses governed Beads
+commands, stable canonical readback, durable outbox receipts, and crash
+reconciliation; it does not retry an unknown external outcome.
 
 ## Approval behavior
 

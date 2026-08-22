@@ -1,0 +1,764 @@
+/* Integrated board: the root is pinned to Codex's measured main content rect. */
+[data-attune-root="codex-thread-kanban"] {
+  --ctk-bg: var(--color-token-main-surface-primary, #171817);
+  --ctk-card: color-mix(in srgb, var(--ctk-bg) 82%, #ffffff 8%);
+  --ctk-card-hover: color-mix(in srgb, var(--ctk-bg) 76%, #ffffff 12%);
+  --ctk-text: var(--color-token-foreground, #e8e9e7);
+  --ctk-muted: var(--color-token-description-foreground, #888c88);
+  --ctk-line: color-mix(in srgb, var(--ctk-text) 8%, transparent);
+  position: fixed;
+  left: var(--ctk-left, 275px);
+  top: var(--ctk-top, 0px);
+  width: var(--ctk-width, calc(100vw - 275px));
+  height: var(--ctk-height, 100vh);
+  z-index: 50;
+  pointer-events: none;
+  color: var(--ctk-text);
+  font-family: inherit;
+}
+
+[data-attune-root="codex-thread-kanban"] * {
+  box-sizing: border-box;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-board {
+  pointer-events: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 46px minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--ctk-bg);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-viewbar {
+  grid-row: 1;
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--ctk-line);
+  background: var(--ctk-bg);
+  /* Codex's frameless macOS titlebar treats the top strip as a native drag
+     region. CDP-dispatched input bypasses that native hit test, while a real
+     mouse does not, so every toolbar control must explicitly opt out. */
+  -webkit-app-region: no-drag;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-project-picker,
+[data-attune-root="codex-thread-kanban"] .ctk-project-name,
+[data-attune-root="codex-thread-kanban"] .ctk-project-menu,
+[data-attune-root="codex-thread-kanban"] .ctk-project-option,
+[data-attune-root="codex-thread-kanban"] .ctk-tabs,
+[data-attune-root="codex-thread-kanban"] .ctk-tab,
+[data-attune-root="codex-thread-kanban"] .ctk-refresh {
+  -webkit-app-region: no-drag;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-project-name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: min(240px, 24vw);
+  max-width: 240px;
+  min-height: 26px;
+  padding: 3px 10px 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ctk-text) 5%, transparent);
+  color: var(--ctk-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-project-name:hover,
+[data-attune-root="codex-thread-kanban"] .ctk-project-name:focus-visible {
+  border-color: var(--ctk-line);
+  outline: none;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-project-picker {
+  position: relative;
+  flex: none;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-project-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-project-chevron {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  color: var(--ctk-muted);
+  transform: translateY(-2px) rotate(45deg);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-project-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  width: min(300px, 34vw);
+  max-height: min(460px, calc(var(--ctk-height) - 72px));
+  padding: 6px;
+  overflow-y: auto;
+  border: 1px solid color-mix(in srgb, var(--ctk-text) 13%, transparent);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--ctk-bg) 94%, #ffffff 3%);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.34);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-project-menu[hidden] {
+  display: none;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-project-option {
+  display: block;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 9px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ctk-text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-project-option:hover,
+[data-attune-root="codex-thread-kanban"] .ctk-project-option[data-active="true"] {
+  background: color-mix(in srgb, var(--ctk-text) 9%, transparent);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--ctk-text) 5%, transparent);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-tab,
+[data-attune-root="codex-thread-kanban"] .ctk-refresh {
+  border: 0;
+  background: transparent;
+  color: var(--ctk-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-tab {
+  padding: 4px 9px;
+  border-radius: 5px;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-tab[data-active="true"] {
+  background: color-mix(in srgb, var(--ctk-text) 9%, transparent);
+  color: var(--ctk-text);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-summary {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--ctk-muted);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-refresh {
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  font-size: 15px;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-refresh:hover {
+  background: color-mix(in srgb, var(--ctk-text) 7%, transparent);
+  color: var(--ctk-text);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-board[hidden] {
+  display: none;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-panel {
+  grid-row: 2;
+  grid-column: 2;
+  width: clamp(300px, 30vw, 390px);
+  min-height: 0;
+  overflow: hidden;
+  border-left: 1px solid var(--ctk-line);
+  background: color-mix(in srgb, var(--ctk-bg) 96%, var(--ctk-text) 2%);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-panel[hidden] {
+  display: none;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  min-height: 74px;
+  padding: 16px 16px 13px 18px;
+  border-bottom: 1px solid var(--ctk-line);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-identity {
+  min-width: 0;
+  flex: 1;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-eyebrow,
+[data-attune-root="codex-thread-kanban"] .ctk-detail-section-title {
+  color: var(--ctk-muted);
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.085em;
+  text-transform: uppercase;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-title {
+  margin: 5px 0 0;
+  color: var(--ctk-text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 630;
+  line-height: 1.32;
+  overflow-wrap: anywhere;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ctk-muted);
+  font: inherit;
+  font-size: 19px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-close:hover,
+[data-attune-root="codex-thread-kanban"] .ctk-detail-close:focus-visible {
+  outline: none;
+  background: color-mix(in srgb, var(--ctk-text) 7%, transparent);
+  color: var(--ctk-text);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-body {
+  height: calc(100% - 74px);
+  padding: 0 18px 28px;
+  overflow-y: auto;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 12px 0 2px;
+  color: var(--ctk-muted);
+  font-size: 9px;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-id {
+  color: var(--ctk-text);
+  font-weight: 590;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-status {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--ctk-text) 7%, transparent);
+  color: var(--ctk-text);
+  text-transform: capitalize;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-section {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--ctk-line);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-section-title {
+  margin: 0 0 9px;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 650;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-next {
+  margin-top: 10px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--ctk-text) 12%, transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--ctk-text) 5%, transparent);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-next .ctk-detail-section-title {
+  color: color-mix(in srgb, var(--ctk-text) 68%, var(--ctk-muted));
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-copy {
+  color: color-mix(in srgb, var(--ctk-text) 90%, var(--ctk-bg));
+  font-size: 11px;
+  line-height: 1.52;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-event-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+  color: var(--ctk-muted);
+  font-size: 9px;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-event-meta span {
+  color: color-mix(in srgb, var(--ctk-text) 76%, var(--ctk-muted));
+  font-weight: 570;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-history {
+  position: relative;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-event {
+  position: relative;
+  padding: 0 0 18px 15px;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-event::before {
+  position: absolute;
+  top: 4px;
+  bottom: -2px;
+  left: 2px;
+  width: 1px;
+  background: var(--ctk-line);
+  content: "";
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-event::after {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ctk-text) 48%, var(--ctk-bg));
+  content: "";
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-event:last-child {
+  padding-bottom: 0;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-event:last-child::before {
+  display: none;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-blockers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-blocker {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: baseline;
+  color: var(--ctk-muted);
+  font-size: 9px;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-blocker-id,
+[data-attune-root="codex-thread-kanban"] .ctk-detail-blocker-title {
+  color: var(--ctk-text);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-blocker-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-empty,
+[data-attune-root="codex-thread-kanban"] .ctk-detail-loading,
+[data-attune-root="codex-thread-kanban"] .ctk-detail-error {
+  padding: 18px 0;
+  color: var(--ctk-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-detail-error {
+  color: color-mix(in srgb, #ff8d78 76%, var(--ctk-text));
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-columns {
+  grid-row: 2;
+  grid-column: 1;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(196px, 1fr));
+  width: 100%;
+  min-height: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-columns[hidden] {
+  display: none;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-column {
+  min-width: 196px;
+  height: 100%;
+  padding: 0 12px 28px;
+  overflow-y: auto;
+  background: var(--ctk-bg);
+  transition: background 120ms ease-out;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-column[data-dragover="true"] {
+  background: color-mix(in srgb, var(--ctk-bg) 92%, var(--ctk-text) 4%);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-column-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  height: 52px;
+  margin: 0 -2px 2px;
+  padding: 0 6px;
+  background: color-mix(in srgb, var(--ctk-bg) 96%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-column-identity {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-column-identity h2 {
+  margin: 0;
+  color: var(--ctk-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 590;
+  letter-spacing: -0.01em;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-column-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--ctk-muted);
+  font-size: 15px;
+  line-height: 1;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-glyph-in_progress {
+  width: 19px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-glyph-waiting {
+  border: 1px solid var(--ctk-muted);
+  border-radius: 50%;
+  font-size: 7px;
+  letter-spacing: -1px;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-glyph-done {
+  border: 1px solid var(--ctk-muted);
+  border-radius: 50%;
+  font-size: 9px;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-column-count {
+  color: var(--ctk-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-height: 104px;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-card {
+  position: relative;
+  min-height: 86px;
+  padding: 15px 14px 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--ctk-card);
+  cursor: pointer;
+  transition: transform 110ms ease-out, background 110ms ease-out, border-color 110ms ease-out;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--ctk-line);
+  background: var(--ctk-card-hover);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-card[data-dragging="true"] {
+  opacity: 0.45;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-card[data-selected="true"] {
+  border-color: color-mix(in srgb, var(--ctk-text) 24%, transparent);
+  background: var(--ctk-card-hover);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-card:focus-visible {
+  border-color: color-mix(in srgb, var(--ctk-text) 38%, transparent);
+  outline: 2px solid color-mix(in srgb, var(--ctk-text) 18%, transparent);
+  outline-offset: 2px;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-card-title {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ctk-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 560;
+  line-height: 1.36;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: default;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  color: var(--ctk-muted);
+  font-size: 10px;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-project {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-task-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-assignee {
+  margin-left: auto;
+  color: color-mix(in srgb, var(--ctk-muted) 84%, var(--ctk-text));
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-now {
+  margin-left: auto;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-card-facts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 9px;
+  color: var(--ctk-muted);
+  font-size: 9px;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-status-select {
+  max-width: 88px;
+  margin-left: auto;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  outline: none;
+  background: var(--ctk-card-hover);
+  color: var(--ctk-muted);
+  font: inherit;
+  font-size: 9px;
+  cursor: pointer;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-files-view {
+  grid-row: 2;
+  grid-column: 1;
+  display: grid;
+  grid-template-columns: minmax(230px, 30%) minmax(0, 1fr);
+  min-height: 0;
+  background: var(--ctk-bg);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-files-view[hidden] {
+  display: none;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-file-list {
+  min-height: 0;
+  padding: 8px;
+  overflow: auto;
+  border-right: 1px solid var(--ctk-line);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-file-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 27px;
+  padding: 3px 8px 3px calc(8px + var(--ctk-depth, 0) * 13px);
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ctk-muted);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-file-row:not(:disabled) {
+  color: var(--ctk-text);
+  cursor: pointer;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-file-row:not(:disabled):hover {
+  background: color-mix(in srgb, var(--ctk-text) 6%, transparent);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-file-glyph {
+  width: 10px;
+  flex: none;
+  color: var(--ctk-muted);
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-file-preview {
+  display: grid;
+  grid-template-rows: 38px minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-file-preview-head {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0 14px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--ctk-line);
+  color: var(--ctk-muted);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-file-preview-code {
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 16px 18px 40px;
+  overflow: auto;
+  color: color-mix(in srgb, var(--ctk-text) 90%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.55;
+  tab-size: 2;
+  white-space: pre;
+}
+
+[data-attune-root="codex-thread-kanban"] .ctk-empty {
+  display: grid;
+  place-items: center;
+  min-height: 74px;
+  border: 1px dashed var(--ctk-line);
+  border-radius: 8px;
+  color: color-mix(in srgb, var(--ctk-muted) 72%, transparent);
+  font-size: 10px;
+}
+
+/* The nav row is a clone of Codex's own New chat row, outside the root portal. */
+[data-attune-kanban-nav="true"] {
+  cursor: pointer;
+}
+
+[data-attune-kanban-nav="true"][data-attune-kanban-active="true"] {
+  background: var(--color-token-list-hover-background, rgba(255, 255, 255, 0.09));
+  border-radius: 6px;
+}
+
+[data-attune-kanban-nav="true"] svg {
+  flex: none;
+  color: currentColor;
+}
+
+@media (max-width: 900px) {
+  [data-attune-root="codex-thread-kanban"] .ctk-columns {
+    grid-template-columns: repeat(4, minmax(220px, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-attune-root="codex-thread-kanban"] .ctk-card,
+  [data-attune-root="codex-thread-kanban"] .ctk-card-controls {
+    transition: none;
+  }
+}

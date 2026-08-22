@@ -1,0 +1,51 @@
+[package]
+name = "anti-rust-slop"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.84"
+description = "Evidence-backed Rust quality gates for coding agents and CI"
+license = "MIT"
+documentation = "https://docs.rs/anti-rust-slop"
+keywords = ["cargo", "clippy", "lint", "quality", "agents"]
+categories = ["development-tools", "development-tools::cargo-plugins"]
+include = [
+    "/AGENTS.md",
+    "/Cargo.lock",
+    "/Cargo.toml",
+    "/LICENSE",
+    "/README.md",
+    "/policy.toml",
+    "/schemas/**",
+    "/scripts/**",
+    "/skills/**",
+    "/src/**",
+    "/tests/**",
+    "/skills/install-anti-rust-slop/assets/anti-rust-slop/.gitignore",
+]
+
+[workspace]
+
+[lib]
+name = "anti_rust_slop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cargo-anti-rust-slop"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"

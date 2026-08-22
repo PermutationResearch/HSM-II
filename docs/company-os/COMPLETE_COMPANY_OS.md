@@ -6,6 +6,8 @@ Machine-readable source: [`config/company-os-truth.json`](../../config/company-o
 
 Native harness contract: [`native-snapshot-gepa-harness.md`](./native-snapshot-gepa-harness.md).
 
+Native spine contract: [`HSM_NATIVE_SPINE.md`](./HSM_NATIVE_SPINE.md).
+
 Market-facing positioning: [`AGENTCHAT_BRANDING_AND_MARKETING.md`](./AGENTCHAT_BRANDING_AND_MARKETING.md).
 
 ## Product Definition
@@ -16,7 +18,7 @@ Company OS is the local-first operating spine for HSM-II:
 - `hsm_console` is the API and execution service.
 - Postgres is the world model and ledger.
 - Agent-chat is the conversation surface into the same system.
-- The native ReAct worker is the default brain loop.
+- The HSM native worker is the default brain loop.
 - `company_*` tools are the capability boundary.
 - Memory, workspace, connectors, policy, traces, and eval/promotion are part of the same loop.
 
@@ -42,8 +44,8 @@ Default profile:
 | --- | --- | --- |
 | Chat provider | `openrouter` | Canonical free-model provider |
 | Model | `openai/gpt-oss-120b:free` | Canonical OpenRouter-free chat/worker model |
-| Execution backend | `native` | HSM-II native execution path |
-| Worker backend | `native_hermes` | Historical token for the native ReAct worker, not external Hermes |
+| Execution backend | `hsm_native_worker` | HSM-II native execution path |
+| Worker backend | `hsm_native_worker` | HSM-II native ReAct worker |
 | Claude/Ax harness | off | Enable explicitly with `HSM_CLAUDE_HARNESS=1` |
 | Executor/RLM | off | Enable explicitly with `HSM_EXECUTOR=1` and `HSM_CONSOLE_CODE_AGENT=rlm_repl` |
 | OpenRouter | on | Uses `OPENROUTER_API_KEY`; missing credentials degrade visibly |
@@ -65,7 +67,7 @@ flowchart TB
 
   Ui --> Chat["agent-chat"]
   Chat --> Worker["execute-worker"]
-  Worker --> Native["HSM-II native ReAct\n(native_hermes token)"]
+  Worker --> Native["HSM native worker\n(hsm_native_worker)"]
   Native --> Tools["company_* tools"]
   Native --> Model
 

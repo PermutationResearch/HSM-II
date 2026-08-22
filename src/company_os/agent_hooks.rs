@@ -1,0 +1,734 @@
+//! Governed admission and immutable receipts for agent-harness tool hooks.
+//!
+//! The harness reports deterministic effect metadata; authority remains here:
+//! the central mutation middleware authenticates the principal/delegation, and
+//! these handlers revalidate that authority alongside the task lease, budget,
+//! verifier evidence, and append-only governance event.
+
+use axum::{
+    extract::{Extension, Path, State},
+    http::{HeaderMap, StatusCode},
+    routing::post,
+    Json, Router,
+};
+use chrono::{Duration, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::Row;
+use uuid::Uuid;
+
+use crate::console::ConsoleState;
+
+use super::http_api::{
+    lock_mutation_authority_tx, revalidate_mutation_admission_tx, VerifiedMutationAdmission,
+};
+use super::no_db;
+use super::work_package_governance::SCOPE_TOOLS;
+
+type ApiError = (StatusCode, Json<Value>);
+
+const ADMISSION_SCHEMA: &str = "hsm.company_os.agent_hook.admission.v1";
+const RECEIPT_SCHEMA: &str = "hsm.company_os.agent_hook.receipt.v1";
+const ADMISSION_TTL_SECONDS: i64 = 30;
+const MAX_CALL_ID: usize = 256;
+const MAX_TOOL_NAME: usize = 128;
+const MAX_OPAQUE_ID: usize = 256;
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct ToolEffect {
+    mutating: bool,
+    cost_incurring: bool,
+    vcs: bool,
+    high_stakes: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdmissionBody {
+    schema: String,
+    company_id: Uuid,
+    task_id: Uuid,
+    #[serde(default)]
+    task_lease_id: Option<String>,
+    call_id: String,
+    tool_name: String,
+    effect: ToolEffect,
+    input_digest: String,
+    #[serde(default)]
+    input_summary: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReceiptBody {
+    schema: String,
+    company_id: Uuid,
+    task_id: Uuid,
+    #[serde(default)]
+    task_lease_id: Option<String>,
+    call_id: String,
+    tool_name: String,
+    effect: ToolEffect,
+    input_digest: String,
+    outcome: String,
+    result_digest: String,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+#[derive(Debug)]
+struct LiveTaskLease {
+    state: String,
+    requires_human: bool,
+    checked_out_by: Option<String>,
+    checked_out_until: Option<chrono::DateTime<Utc>>,
+}
+
+fn bad_request(message: impl Into<String>) -> ApiError {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({"error": message.into()})),
+    )
+}
+
+fn conflict(message: impl Into<String>) -> ApiError {
+    (StatusCode::CONFLICT, Json(json!({"error": message.into()})))
+}
+
+fn internal(context: &'static str, error: impl std::fmt::Display) -> ApiError {
+    tracing::error!(target: "hsm.company_os.agent_hooks", context, error = %error);
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error": "agent hook governance unavailable"})),
+    )
+}
+
+fn bounded(value: &str, max: usize) -> bool {
+    let len = value.len();
+    len > 0 && len <= max && !value.chars().any(char::is_control)
+}
+
+fn valid_digest(value: &str) -> bool {
+    value.len() == 71
+        && value.starts_with("sha256:")
+        && value[7..].bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn validate_common(
+    schema: &str,
+    expected_schema: &str,
+    company_id: Uuid,
+    path_company_id: Uuid,
+    task_lease_id: Option<&str>,
+    call_id: &str,
+    tool_name: &str,
+    input_digest: &str,
+    session_id: Option<&str>,
+) -> Result<(), ApiError> {
+    if schema != expected_schema {
+        return Err(bad_request("unsupported agent-hook schema"));
+    }
+    if company_id != path_company_id {
+        return Err(bad_request("body company_id must match path"));
+    }
+    if !bounded(call_id, MAX_CALL_ID) {
+        return Err(bad_request("call_id must contain 1 to 256 safe characters"));
+    }
+    if !bounded(tool_name, MAX_TOOL_NAME) {
+        return Err(bad_request(
+            "tool_name must contain 1 to 128 safe characters",
+        ));
+    }
+    if !valid_digest(input_digest) {
+        return Err(bad_request("input_digest must be sha256:<64 hex>"));
+    }
+    for (name, value) in [("task_lease_id", task_lease_id), ("session_id", session_id)] {
+        if value.is_some_and(|item| !bounded(item, MAX_OPAQUE_ID)) {
+            return Err(bad_request(format!(
+                "{name} must contain at most 256 safe characters"
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn insert_agent_hook_event(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    action: &str,
+    task_id: Uuid,
+    payload: Value,
+    decision: &str,
+    severity: &str,
+) -> Result<Uuid, ApiError> {
+    sqlx::query_scalar(
+        r#"INSERT INTO governance_events
+              (company_id,actor,action,subject_type,subject_id,payload,decision,severity,origin)
+           VALUES($1,$2,$3,'task',$4,$5,$6,$7,'external')
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(action)
+    .bind(task_id.to_string())
+    .bind(payload)
+    .bind(decision)
+    .bind(severity)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| internal("insert agent hook governance event", error))
+}
+
+async fn refused(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+    actor: &str,
+    call_id: &str,
+    tool_name: &str,
+    effect: &ToolEffect,
+    input_digest: &str,
+    governance: &Value,
+    reason: &str,
+) -> Result<Json<Value>, ApiError> {
+    let receipt_id = insert_agent_hook_event(
+        &mut tx,
+        company_id,
+        actor,
+        "agent_tool_admission_refused",
+        task_id,
+        json!({
+            "schema": ADMISSION_SCHEMA,
+            "call_id": call_id,
+            "tool_name": tool_name,
+            "effect": effect,
+            "input_digest": input_digest,
+            "reason": reason,
+            "governance": governance,
+        }),
+        "denied",
+        "warning",
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| internal("commit refused agent hook admission", error))?;
+    Ok(Json(json!({
+        "allowed": false,
+        "reason": reason,
+        "refusal_receipt_id": receipt_id,
+        "execution_lane": if effect.vcs { "vcs_broker" } else { "company_os" },
+    })))
+}
+
+async fn post_admission(
+    State(state): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<AdmissionBody>,
+) -> Result<Json<Value>, ApiError> {
+    validate_common(
+        &body.schema,
+        ADMISSION_SCHEMA,
+        body.company_id,
+        company_id,
+        body.task_lease_id.as_deref(),
+        &body.call_id,
+        &body.tool_name,
+        &body.input_digest,
+        body.session_id.as_deref(),
+    )?;
+    if body
+        .input_summary
+        .as_ref()
+        .is_some_and(|value| value.len() > 2_048)
+    {
+        return Err(bad_request("input_summary exceeds 2048 bytes"));
+    }
+    if !body.effect.mutating && !body.effect.cost_incurring && !body.effect.high_stakes {
+        return Err(bad_request("admission endpoint requires a governed effect"));
+    }
+    admission.require_company(company_id)?;
+    let pool = state.company_db.as_ref().ok_or_else(no_db)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| internal("begin agent hook admission", error))?;
+    lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TOOLS).await?;
+    let (actor, governance) =
+        revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TOOLS).await?;
+
+    let prior_receipt: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT id FROM governance_events
+           WHERE company_id=$1 AND action='agent_tool_receipt'
+             AND subject_type='task' AND subject_id=$2
+             AND payload->>'call_id'=$3
+           ORDER BY created_at DESC,id DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(body.task_id.to_string())
+    .bind(&body.call_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| internal("check prior agent tool receipt", error))?;
+    if prior_receipt.is_some() {
+        return Err(conflict("tool call already has a terminal receipt"));
+    }
+
+    let lease_row = sqlx::query(
+        r#"SELECT state,requires_human,checked_out_by,checked_out_until
+           FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(body.task_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| internal("load agent hook task lease", error))?;
+    let Some(lease_row) = lease_row else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "task not found"})),
+        ));
+    };
+    let lease = LiveTaskLease {
+        state: lease_row.get("state"),
+        requires_human: lease_row.get("requires_human"),
+        checked_out_by: lease_row.get("checked_out_by"),
+        checked_out_until: lease_row.get("checked_out_until"),
+    };
+    let lease_live = lease.state == "in_progress"
+        && !lease.requires_human
+        && lease
+            .checked_out_by
+            .as_deref()
+            .is_some_and(|owner| owner.trim().eq_ignore_ascii_case(actor.trim()))
+        && lease
+            .checked_out_until
+            .is_some_and(|expires_at| expires_at > Utc::now());
+    if !lease_live {
+        return refused(
+            tx,
+            company_id,
+            body.task_id,
+            &actor,
+            &body.call_id,
+            &body.tool_name,
+            &body.effect,
+            &body.input_digest,
+            &governance,
+            "active_task_lease_required",
+        )
+        .await;
+    }
+
+    if body.effect.vcs {
+        return refused(
+            tx,
+            company_id,
+            body.task_id,
+            &actor,
+            &body.call_id,
+            &body.tool_name,
+            &body.effect,
+            &body.input_digest,
+            &governance,
+            "direct_vcs_forbidden_use_broker",
+        )
+        .await;
+    }
+
+    let mut budget = json!({"allowed": true, "reason": "not_cost_incurring"});
+    if body.effect.cost_incurring {
+        let agent =
+            super::spend_identity::resolve_active_spend_agent_tx(&mut tx, company_id, &actor)
+                .await
+                .map_err(|error| internal("resolve hook budget identity", error))?;
+        let Some(agent) = agent else {
+            return refused(
+                tx,
+                company_id,
+                body.task_id,
+                &actor,
+                &body.call_id,
+                &body.tool_name,
+                &body.effect,
+                &body.input_digest,
+                &governance,
+                "cost_agent_identity_unresolved",
+            )
+            .await;
+        };
+        let cap = i64::from(agent.budget_monthly_cents.unwrap_or(0).max(0));
+        let spend = super::spend_identity::monthly_agent_spend_tx(&mut tx, company_id, agent.id)
+            .await
+            .map_err(|error| internal("load hook budget usage", error))?;
+        if cap > 0 && spend.unresolved_events > 0 {
+            return refused(
+                tx,
+                company_id,
+                body.task_id,
+                &actor,
+                &body.call_id,
+                &body.tool_name,
+                &body.effect,
+                &body.input_digest,
+                &governance,
+                "agent_spend_identity_unresolved",
+            )
+            .await;
+        }
+        if cap > 0 && spend.spend_cents >= cap {
+            return refused(
+                tx,
+                company_id,
+                body.task_id,
+                &actor,
+                &body.call_id,
+                &body.tool_name,
+                &body.effect,
+                &body.input_digest,
+                &governance,
+                "agent_monthly_budget_exhausted",
+            )
+            .await;
+        }
+        budget = json!({
+            "allowed": true,
+            "company_agent_id": agent.id,
+            "spend_cents": spend.spend_cents,
+            "budget_cents": if cap > 0 { Some(cap) } else { None },
+            "remaining_cents": if cap > 0 { Some(cap - spend.spend_cents) } else { None },
+        });
+    }
+
+    let verifier = if body.effect.high_stakes {
+        let row = sqlx::query(
+            r#"SELECT id,decided_by FROM company_approval_requests
+               WHERE company_id=$1 AND action_type='agent_tool_call'
+                 AND subject_type='task' AND subject_id=$2
+                 AND request_payload->>'call_id'=$3
+                 AND status='approved' AND decided_at IS NOT NULL
+                 AND (expires_at IS NULL OR expires_at>clock_timestamp())
+                 AND decided_by IS NOT NULL AND lower(btrim(decided_by))<>lower(btrim($4))
+               ORDER BY decided_at DESC,id DESC LIMIT 1"#,
+        )
+        .bind(company_id)
+        .bind(body.task_id.to_string())
+        .bind(&body.call_id)
+        .bind(&actor)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| internal("load separate hook verifier", error))?;
+        let Some(row) = row else {
+            return refused(
+                tx,
+                company_id,
+                body.task_id,
+                &actor,
+                &body.call_id,
+                &body.tool_name,
+                &body.effect,
+                &body.input_digest,
+                &governance,
+                "separate_verifier_receipt_required",
+            )
+            .await;
+        };
+        json!({
+            "separate": true,
+            "receipt_id": row.get::<Uuid, _>("id"),
+            "verifier": row.get::<String, _>("decided_by"),
+        })
+    } else {
+        json!({"separate": false, "reason": "not_high_stakes"})
+    };
+
+    let expires_at = Utc::now() + Duration::seconds(ADMISSION_TTL_SECONDS);
+    let admission_id = insert_agent_hook_event(
+        &mut tx,
+        company_id,
+        &actor,
+        "agent_tool_admitted",
+        body.task_id,
+        json!({
+            "schema": ADMISSION_SCHEMA,
+            "call_id": body.call_id,
+            "tool_name": body.tool_name,
+            "effect": body.effect,
+            "input_digest": body.input_digest,
+            "expires_at": expires_at,
+            "lease": {
+                "source": "tasks.checked_out_by+checked_out_until",
+                "checked_out_until": lease.checked_out_until,
+                "opaque_claim_present": body.task_lease_id.is_some(),
+            },
+            "budget": budget.clone(),
+            "verifier": verifier.clone(),
+            "governance": governance,
+        }),
+        "allowed",
+        "info",
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| internal("commit agent hook admission", error))?;
+
+    Ok(Json(json!({
+        "allowed": true,
+        "admission_id": admission_id,
+        "expires_at": expires_at,
+        "budget": budget,
+        "verifier": verifier,
+        "execution_lane": "company_os",
+        "lease": {"source": "tasks.checked_out_by+checked_out_until"},
+    })))
+}
+
+async fn post_receipt(
+    State(state): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<ReceiptBody>,
+) -> Result<Json<Value>, ApiError> {
+    validate_common(
+        &body.schema,
+        RECEIPT_SCHEMA,
+        body.company_id,
+        company_id,
+        body.task_lease_id.as_deref(),
+        &body.call_id,
+        &body.tool_name,
+        &body.input_digest,
+        body.session_id.as_deref(),
+    )?;
+    if !matches!(body.outcome.as_str(), "success" | "failure") {
+        return Err(bad_request("outcome must be success or failure"));
+    }
+    if !valid_digest(&body.result_digest) {
+        return Err(bad_request("result_digest must be sha256:<64 hex>"));
+    }
+    admission.require_company(company_id)?;
+    let pool = state.company_db.as_ref().ok_or_else(no_db)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| internal("begin agent hook receipt", error))?;
+    lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TOOLS).await?;
+    let (actor, governance) =
+        revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TOOLS).await?;
+
+    let existing = sqlx::query(
+        r#"SELECT id,payload FROM governance_events
+           WHERE company_id=$1 AND action='agent_tool_receipt'
+             AND subject_type='task' AND subject_id=$2
+             AND payload->>'call_id'=$3
+           ORDER BY created_at DESC,id DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(body.task_id.to_string())
+    .bind(&body.call_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| internal("load existing agent hook receipt", error))?;
+    if let Some(existing) = existing {
+        let payload: Value = existing.get("payload");
+        let exact = payload.get("tool_name").and_then(Value::as_str)
+            == Some(body.tool_name.as_str())
+            && payload.get("input_digest").and_then(Value::as_str)
+                == Some(body.input_digest.as_str())
+            && payload.get("result_digest").and_then(Value::as_str)
+                == Some(body.result_digest.as_str())
+            && payload.get("outcome").and_then(Value::as_str) == Some(body.outcome.as_str());
+        if !exact {
+            return Err(conflict(
+                "call_id already has a different immutable receipt",
+            ));
+        }
+        tx.commit()
+            .await
+            .map_err(|error| internal("commit idempotent hook receipt", error))?;
+        return Ok(Json(json!({
+            "recorded": true,
+            "receipt_id": existing.get::<Uuid, _>("id"),
+            "idempotent_replay": true,
+            "repair": body.outcome == "failure",
+            "context_recovery_path": if body.outcome == "failure" {
+                Some(format!("/api/company/companies/{company_id}/ops/overview"))
+            } else {
+                None
+            },
+        })));
+    }
+
+    let admitted = sqlx::query(
+        r#"SELECT id,payload FROM governance_events
+           WHERE company_id=$1 AND action='agent_tool_admitted'
+             AND subject_type='task' AND subject_id=$2
+             AND payload->>'call_id'=$3
+             AND created_at>clock_timestamp()-($4::bigint*interval '1 second')
+           ORDER BY created_at DESC,id DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(body.task_id.to_string())
+    .bind(&body.call_id)
+    .bind(ADMISSION_TTL_SECONDS + 30)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| internal("load agent tool admission", error))?;
+    let Some(admitted) = admitted else {
+        let evidence_id = insert_agent_hook_event(
+            &mut tx,
+            company_id,
+            &actor,
+            "agent_tool_unadmitted_result_refused",
+            body.task_id,
+            json!({
+                "schema": RECEIPT_SCHEMA,
+                "call_id": body.call_id,
+                "tool_name": body.tool_name,
+                "input_digest": body.input_digest,
+                "result_digest": body.result_digest,
+                "outcome": body.outcome,
+                "governance": governance,
+            }),
+            "denied",
+            "error",
+        )
+        .await?;
+        tx.commit()
+            .await
+            .map_err(|error| internal("commit unadmitted tool evidence", error))?;
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "matching live tool admission required",
+                "refusal_receipt_id": evidence_id,
+            })),
+        ));
+    };
+    let admitted_payload: Value = admitted.get("payload");
+    let expected_effect = serde_json::to_value(&body.effect)
+        .map_err(|error| internal("serialize hook effect", error))?;
+    let exact_admission = admitted_payload.get("tool_name").and_then(Value::as_str)
+        == Some(body.tool_name.as_str())
+        && admitted_payload.get("input_digest").and_then(Value::as_str)
+            == Some(body.input_digest.as_str())
+        && admitted_payload.get("effect") == Some(&expected_effect);
+    if !exact_admission {
+        return Err(conflict(
+            "tool result does not match its immutable admission",
+        ));
+    }
+
+    let receipt_id = insert_agent_hook_event(
+        &mut tx,
+        company_id,
+        &actor,
+        "agent_tool_receipt",
+        body.task_id,
+        json!({
+            "schema": RECEIPT_SCHEMA,
+            "call_id": body.call_id,
+            "admission_id": admitted.get::<Uuid, _>("id"),
+            "tool_name": body.tool_name,
+            "effect": body.effect,
+            "input_digest": body.input_digest,
+            "result_digest": body.result_digest,
+            "outcome": body.outcome,
+            "repair": body.outcome == "failure",
+            "governance": governance,
+        }),
+        if body.outcome == "success" {
+            "succeeded"
+        } else {
+            "failed"
+        },
+        if body.outcome == "success" {
+            "info"
+        } else {
+            "error"
+        },
+    )
+    .await?;
+
+    let recent_outcomes: Vec<String> = sqlx::query_scalar(
+        r#"SELECT payload->>'outcome' FROM governance_events
+           WHERE company_id=$1 AND action='agent_tool_receipt'
+             AND subject_type='task' AND subject_id=$2 AND actor=$3
+           ORDER BY created_at DESC,id DESC LIMIT 20"#,
+    )
+    .bind(company_id)
+    .bind(body.task_id.to_string())
+    .bind(&actor)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| internal("count consecutive hook failures", error))?;
+    let consecutive_failures = recent_outcomes
+        .iter()
+        .take_while(|outcome| outcome.as_str() == "failure")
+        .count();
+    tx.commit()
+        .await
+        .map_err(|error| internal("commit agent tool receipt", error))?;
+
+    Ok(Json(json!({
+        "recorded": true,
+        "receipt_id": receipt_id,
+        "repair": body.outcome == "failure",
+        "consecutive_failures": consecutive_failures,
+        "escalation_reason": if consecutive_failures >= 2 {
+            Some("two_or_more_consecutive_tool_failures")
+        } else {
+            None
+        },
+        "context_recovery_path": if body.outcome == "failure" {
+            Some(format!("/api/company/companies/{company_id}/ops/overview"))
+        } else {
+            None
+        },
+    })))
+}
+
+pub fn router() -> Router<ConsoleState> {
+    Router::new()
+        .route(
+            "/api/company/companies/:company_id/agent-hooks/admission",
+            post(post_admission),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-hooks/receipts",
+            post(post_receipt),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn digests_and_bounded_identifiers_fail_closed() {
+        assert!(valid_digest(&format!("sha256:{}", "a".repeat(64))));
+        assert!(!valid_digest("sha256:abc"));
+        assert!(bounded("call-1", MAX_CALL_ID));
+        assert!(!bounded("bad\ncall", MAX_CALL_ID));
+        assert!(!bounded(&"x".repeat(MAX_CALL_ID + 1), MAX_CALL_ID));
+    }
+
+    #[test]
+    fn effect_round_trip_is_exact() {
+        let effect = ToolEffect {
+            mutating: true,
+            cost_incurring: false,
+            vcs: true,
+            high_stakes: true,
+        };
+        let value = serde_json::to_value(&effect).unwrap();
+        let decoded: ToolEffect = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, effect);
+    }
+}

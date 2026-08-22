@@ -23,16 +23,16 @@ import {
   Circle,
   Clock,
   Loader2,
-  Plus,
   RefreshCw,
   Timer,
   User,
 } from "lucide-react";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { getConsoleApiBase } from "@/app/lib/console-api-base";
-import type { HsmTaskRow, HsmCompanyAgentRow } from "@/app/lib/hsm-api-types";
+import type { HsmTaskRow } from "@/app/lib/hsm-api-types";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 import { cn } from "@/app/lib/utils";
 
 // ── Column config (mirrors board.rs COLUMNS) ──────────────────────────────────
@@ -44,8 +44,6 @@ const COLUMNS = [
   { id: "blocked", label: "Blocked", state: "blocked", color: "#ef4444" },
   { id: "done", label: "Done", state: "done", color: "#10b981" },
 ] as const;
-
-type ColumnState = (typeof COLUMNS)[number]["state"];
 
 // ── Board data types ──────────────────────────────────────────────────────────
 
@@ -85,6 +83,7 @@ function useBoardData(apiBase: string, companyId: string | null) {
     queryFn: async () => {
       const r = await fetch(`${apiBase}/api/company/companies/${companyId}/board`);
       if (!r.ok) throw new Error(`board ${r.status}`);
+      // SAFETY: this endpoint owns the BoardData envelope consumed by the column renderer.
       return r.json() as Promise<BoardData>;
     },
     enabled: !!companyId,
@@ -102,8 +101,9 @@ function useMoveTask(apiBase: string) {
         body: JSON.stringify({ state: toState, actor: "operator" }),
       });
       if (!r.ok) {
-        const body = await r.json().catch(() => ({}));
-        throw new Error((body as { error?: string }).error ?? `state ${r.status}`);
+        const raw = await r.json().catch(() => ({}));
+        const body = isRecordValue(raw) ? raw : {};
+        throw new Error((isStringValue(body.error) ? body.error : undefined) ?? `state ${r.status}`);
       }
       return r.json();
     },
@@ -303,6 +303,7 @@ function KanbanColumn({
   onDragStart: (e: React.DragEvent, taskId: string) => void;
   onCardClick: (task: BoardTask) => void;
 }) {
+  const columnStyle: React.CSSProperties & { "--col-color": string } = { "--col-color": col.color };
   return (
     <div
       className={cn(
@@ -310,7 +311,7 @@ function KanbanColumn({
         "bg-[#141414] border",
         isDropTarget ? "border-[color:var(--col-color)] shadow-[0_0_0_1px_var(--col-color)]" : "border-[#222]",
       )}
-      style={{ "--col-color": col.color } as React.CSSProperties}
+      style={columnStyle}
       onDragOver={(e) => onDragOver(e, col.state)}
       onDragLeave={onDragLeave}
       onDrop={(e) => onDrop(e, col.state)}
@@ -338,7 +339,7 @@ function KanbanColumn({
           "flex-1 overflow-y-auto p-2 space-y-2 min-h-[120px]",
           isDropTarget && "bg-[color:var(--col-color)]/5 rounded-b-xl",
         )}
-        style={{ "--col-color": col.color } as React.CSSProperties}
+        style={columnStyle}
       >
         {tasks.map((task) => (
           <TaskCard
@@ -597,7 +598,7 @@ export function KanbanBoardPanel() {
         <div className="flex items-center gap-2">
           {moveTask.isError && (
             <span className="text-[11px] text-red-400">
-              {(moveTask.error as Error)?.message ?? "Move failed"}
+              {moveTask.error?.message ?? "Move failed"}
             </span>
           )}
           <button
@@ -616,7 +617,7 @@ export function KanbanBoardPanel() {
         <div className="flex gap-3 p-4 h-full">
           {COLUMNS.map((col) => {
             const colData = data.columns.find((c) => c.state === col.state);
-            const tasks = (colData?.tasks ?? []) as BoardTask[];
+            const tasks = colData?.tasks ?? [];
             return (
               <KanbanColumn
                 key={col.id}

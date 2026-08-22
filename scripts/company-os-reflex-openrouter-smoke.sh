@@ -29,7 +29,7 @@ PORT="${HSM_CONSOLE_PORT:-3847}"
 FREE_MODEL="${HSM_OPENROUTER_FREE_MODEL:-openrouter/openai/gpt-oss-120b:free}"
 export HSM_AGENT_CHAT_PROVIDER=openrouter
 export HSM_EXECUTION_BACKEND=openrouter
-export HSM_EXECUTE_WORKER_BACKEND=native_hermes
+export HSM_EXECUTE_WORKER_BACKEND=hsm_native_worker
 export HSM_LLM_PROVIDER_ORDER=openrouter
 export DEFAULT_LLM_MODEL="$FREE_MODEL"
 export HSM_AGENT_CHAT_MODEL="$FREE_MODEL"
@@ -65,7 +65,7 @@ restart_console_openrouter() {
     OPENROUTER_API_BASE="${OPENROUTER_API_BASE:-https://openrouter.ai/api/v1}" \
     HSM_AGENT_CHAT_PROVIDER=openrouter \
     HSM_EXECUTION_BACKEND=openrouter \
-    HSM_EXECUTE_WORKER_BACKEND=native_hermes \
+    HSM_EXECUTE_WORKER_BACKEND=hsm_native_worker \
     HSM_LLM_PROVIDER_ORDER=openrouter \
     DEFAULT_LLM_MODEL="$FREE_MODEL" \
     HSM_AGENT_CHAT_MODEL="$FREE_MODEL" \

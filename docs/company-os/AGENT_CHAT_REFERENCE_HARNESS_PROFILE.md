@@ -30,8 +30,8 @@ Set these on the **Company Console** process (the Next app), not only in the she
 | **`OPENROUTER_API_KEY`** | Conversational path + many smoke configs |
 | **`HSM_OPENROUTER_API_KEY`** | Alternate name picked up by Next |
 | **`OPENROUTER_API_BASE`** | Optional override |
-| **`HSM_AGENT_CHAT_MODEL`** / **`DEFAULT_LLM_MODEL`** | Chat model id (e.g. Opus-class routing via OpenRouter id) |
-| **`HSM_AGENT_CHAT_PROVIDER`** | `openrouter` vs `ollama` |
+| **`HSM_AGENT_CHAT_MODEL`** / **`DEFAULT_LLM_MODEL`** | Process configuration only; never host authority. Headless runs must send `host_model_binding`. |
+| **`HSM_AGENT_CHAT_PROVIDER`** | Process transport hint only; the binding's provider/source is authoritative. |
 
 ## Meta-harness worker routing
 
@@ -57,7 +57,7 @@ These apply to **`web/company-console`** conversational LLM — **not** `service
 |---------|------|
 | **`services/claude-harness`** | Runs **Claude Code** CLI → **`CompletionEvent`** NDJSON; session files under **`HSM_CLAUDE_HARNESS_SESSION_DIR`**. **Does not** implement Console temporal two-pass. |
 | **`POST /api/agent-chat-reply/stream`** | **Operator chat** — worker + OpenRouter/Ollama + optional temporal passes. This is what **meta-harness** drives for Company OS scoring. |
-| **`services/agent-chat-harness`** | Thin **HTTP driver** on port **3849** → proxies **`/api/agent-chat-reply/stream`** and logs sessions. **Automation only**; quality = Next + Rust + model. |
+| **`services/agent-chat-harness`** | Thin **HTTP driver** on port **3849** → proxies **`/api/agent-chat-reply/stream`** and logs sessions. Every run requires an immutable `host_model_binding`; automation may use only an explicit Company-adopted fallback. |
 
 **LongMemEval / temporal reasoning benchmarks** line up with **OpenRouter + task memory + prompts** (and Rust **`hsm-longmemeval`**). **Claude harness** line up with **tool telemetry + execution shape** for meta-harness-style gates when execution backend is Claude — not the same code path as Console temporal env flags.
 

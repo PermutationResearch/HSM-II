@@ -521,7 +521,8 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn full_router_requires_transport_plus_bound_daemon_identity(pool: sqlx::PgPool) {
-        let env_guard = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        let env_guard =
+            crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", TRANSPORT_TOKEN);
         std::env::remove_var("HSM_COMPANY_API_ALLOW_NO_AUTH");
 
@@ -669,7 +670,8 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn receipt_failure_rolls_back_daemon_dml_and_credential_stamp(pool: sqlx::PgPool) {
-        let env_guard = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        let env_guard =
+            crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", TRANSPORT_TOKEN);
         std::env::remove_var("HSM_COMPANY_API_ALLOW_NO_AUTH");
 

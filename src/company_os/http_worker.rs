@@ -1,8 +1,11 @@
-//! Task worker execution — `execute-worker`, run telemetry, Ralph / Hermes loop.
+//! Task worker execution — `execute-worker`, run telemetry, Ralph / native loop.
 //!
 //! NIF contract: `run_skill/2` → `native_api::run_skill` → `execute_worker_inner`
 //! `#[rustler::nif(schedule = "DirtyCpu")]`
 
+use super::adapter_protocol::{canonical_execution_backend, HSM_NATIVE_WORKER_ID};
+use super::host_model_binding::HostModelBinding;
+use super::http_ops::{verified_turn_context_from_governance, VerifiedTurnContext};
 use super::run_status::RunStatus;
 use super::*;
 use crate::console::ConsoleState;
@@ -134,7 +137,10 @@ const NATIVE_WORKER_START_INSERT_SQL: &str = r#"INSERT INTO agent_runs
                   'dispatch_generation', $4::text,
                   'execution_backend', $5::text,
                   'execution_envelope', $7::jsonb,
-                  'execution_envelope_digest', $8::text
+                  'execution_envelope_digest', $8::text,
+                  'runtime_composition_schema', $9::text,
+                  'runtime_composition_digest', $10::text,
+                  'host_model_binding', $11::jsonb
               ),
               $6, $4, NOW() + INTERVAL '5 minutes', NOW()
        FROM tasks
@@ -171,7 +177,7 @@ const NATIVE_WORKER_TERMINAL_UPDATE_SQL: &str = r#"UPDATE agent_runs
          AND worker_lease_expires_at > NOW()
        RETURNING id"#;
 
-const NATIVE_WORKER_TERMINAL_RUN_LOCK_SQL: &str = r#"SELECT status, summary, finished_at IS NOT NULL
+const NATIVE_WORKER_TERMINAL_RUN_LOCK_SQL: &str = r#"SELECT status, summary, finished_at IS NOT NULL, meta
        FROM agent_runs
        WHERE id=$1
          AND task_id=$2
@@ -189,7 +195,8 @@ const NATIVE_WORKER_TERMINAL_TASK_LOCK_SQL: &str = r#"SELECT task.state,
            WHERE correlation.company_id=task.company_id
              AND correlation.task_id=task.id
              AND correlation.phase='linked'
-       ) AS has_linked_bead
+       ) AS has_linked_bead,
+       task.requires_human
        FROM tasks task
        WHERE task.id=$1 AND task.company_id=$2
        FOR UPDATE OF task"#;
@@ -226,6 +233,20 @@ const NATIVE_WORKER_ERROR_TASK_SQL: &str = r#"WITH target AS (
    WHERE task.id=target.id
    RETURNING target.release_checkout"#;
 
+const NATIVE_WORKER_WAITING_TASK_SQL: &str = r#"WITH target AS (
+       SELECT id, COALESCE(checked_out_by=$3, FALSE) AS release_checkout
+       FROM tasks
+       WHERE id=$1 AND company_id=$2 AND state='in_progress' AND requires_human=true
+       FOR UPDATE
+   )
+   UPDATE tasks AS task
+   SET checked_out_by=CASE WHEN target.release_checkout THEN NULL ELSE task.checked_out_by END,
+       checked_out_until=CASE WHEN target.release_checkout THEN NULL ELSE task.checked_out_until END,
+       updated_at=now()
+   FROM target
+   WHERE task.id=target.id
+   RETURNING target.release_checkout"#;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct NativeWorkerDispatchIdentity {
     pub(crate) run_id: Uuid,
@@ -254,6 +275,147 @@ struct NativeWorkerDispatch {
     execution_envelope_digest: String,
 }
 
+const NATIVE_CONTEXT_ACCOUNTING_SCHEMA_V1: &str = "hsm.company_os.context_accounting.v1";
+const MAX_CONTEXT_ACCOUNTING_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_CONTEXT_ACCOUNTING_TOKENS: u64 = 2 * 1024 * 1024;
+
+/// Bounded accounting for one context component.  This is deliberately a
+/// digest/count snapshot, never the prompt, tool schema, memory body, or
+/// attachment content itself.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+struct NativeContextComponentAccounting {
+    digest: String,
+    bytes: u64,
+    chars: u64,
+    item_count: u64,
+    token_count: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+struct NativeContextAccounting {
+    schema: String,
+    system_prompt: NativeContextComponentAccounting,
+    tools: NativeContextComponentAccounting,
+    deferred_tools: NativeContextComponentAccounting,
+    memory: NativeContextComponentAccounting,
+    messages: NativeContextComponentAccounting,
+    attachments: NativeContextComponentAccounting,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reserved_output_budget: Option<u64>,
+    compaction: Value,
+}
+
+impl NativeContextAccounting {
+    fn validate(&self) -> Result<(), String> {
+        if self.schema != NATIVE_CONTEXT_ACCOUNTING_SCHEMA_V1 {
+            return Err("native context accounting schema is unsupported".into());
+        }
+        for (name, component) in [
+            ("system_prompt", &self.system_prompt),
+            ("tools", &self.tools),
+            ("deferred_tools", &self.deferred_tools),
+            ("memory", &self.memory),
+            ("messages", &self.messages),
+            ("attachments", &self.attachments),
+        ] {
+            if !component.digest.starts_with("sha256:") {
+                return Err(format!(
+                    "native context accounting {name} digest is not sha256"
+                ));
+            }
+            if component.bytes > MAX_CONTEXT_ACCOUNTING_BYTES
+                || component.chars > MAX_CONTEXT_ACCOUNTING_BYTES
+                || component.token_count > MAX_CONTEXT_ACCOUNTING_TOKENS
+                || component.item_count > MAX_CONTEXT_ACCOUNTING_TOKENS
+            {
+                return Err(format!(
+                    "native context accounting {name} exceeds bounded limits"
+                ));
+            }
+        }
+        if self
+            .model_window
+            .is_some_and(|value| value > MAX_CONTEXT_ACCOUNTING_TOKENS)
+            || self
+                .reserved_output_budget
+                .is_some_and(|value| value > MAX_CONTEXT_ACCOUNTING_TOKENS)
+        {
+            return Err("native context accounting token budgets exceed bounded limits".into());
+        }
+        let Some(compaction) = self.compaction.as_object() else {
+            return Err("native context accounting compaction must be an object".into());
+        };
+        let state = compaction
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if state.is_empty() || state.len() > 64 {
+            return Err("native context accounting compaction state is missing or too long".into());
+        }
+        Ok(())
+    }
+}
+
+fn context_component_from_bytes(bytes: &[u8], item_count: u64) -> NativeContextComponentAccounting {
+    let bounded_bytes = bytes.len().min(MAX_CONTEXT_ACCOUNTING_BYTES as usize) as u64;
+    let chars = String::from_utf8_lossy(bytes)
+        .chars()
+        .count()
+        .min(MAX_CONTEXT_ACCOUNTING_BYTES as usize) as u64;
+    NativeContextComponentAccounting {
+        digest: format!("sha256:{:x}", Sha256::digest(bytes)),
+        bytes: bounded_bytes,
+        chars,
+        item_count: item_count.min(MAX_CONTEXT_ACCOUNTING_TOKENS),
+        token_count: ((bounded_bytes.saturating_add(3)) / 4).min(MAX_CONTEXT_ACCOUNTING_TOKENS),
+    }
+}
+
+fn context_component_from_value(
+    value: &Value,
+    item_count: u64,
+) -> NativeContextComponentAccounting {
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    context_component_from_bytes(&bytes, item_count)
+}
+
+fn native_context_accounting(
+    prompt_raw: &str,
+    context_prefix: &str,
+    capability_resolution: &Value,
+    base_task: &str,
+) -> NativeContextAccounting {
+    let tool_count = capability_resolution
+        .get("capabilities")
+        .and_then(Value::as_array)
+        .map(|values| values.len() as u64)
+        .unwrap_or_else(|| {
+            capability_resolution
+                .as_object()
+                .map_or(0, |object| object.len() as u64)
+        });
+    NativeContextAccounting {
+        schema: NATIVE_CONTEXT_ACCOUNTING_SCHEMA_V1.into(),
+        system_prompt: context_component_from_bytes(prompt_raw.as_bytes(), 1),
+        tools: context_component_from_value(capability_resolution, tool_count),
+        deferred_tools: context_component_from_bytes(b"", 0),
+        memory: context_component_from_bytes(
+            context_prefix.as_bytes(),
+            if context_prefix.is_empty() { 0 } else { 1 },
+        ),
+        messages: context_component_from_bytes(
+            base_task.as_bytes(),
+            if base_task.is_empty() { 0 } else { 1 },
+        ),
+        attachments: context_component_from_bytes(b"", 0),
+        model_window: None,
+        reserved_output_budget: None,
+        compaction: json!({"state":"not_needed"}),
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 struct NativeWorkerExecutionEnvelope {
     schema: String,
@@ -272,23 +434,69 @@ struct NativeWorkerExecutionEnvelope {
     skill_instruction_block: String,
     prompt_raw: String,
     prompt_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effective_prompt_receipt: Option<super::prompt_receipts::EffectivePromptReceipt>,
     capability_resolution: Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    workflow_definition_refs: Vec<super::workflow_definitions::WorkflowDefinitionExecutionRef>,
     approval_snapshot: Value,
     budget_agent_id: Uuid,
     budget_agent_name: String,
     budget_agent_role: String,
     budget_monthly_cents: Option<i32>,
+    /// Host authority is captured with the execution envelope so recovery and
+    /// vendor shims cannot silently select a different model on a later turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_model_binding: Option<Value>,
+    /// Immutable, redaction-safe context accounting captured with the same
+    /// envelope as the prompt and host model authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_accounting: Option<NativeContextAccounting>,
 }
 
 impl NativeWorkerExecutionEnvelope {
-    const SCHEMA: &'static str = "company_os.native_worker_execution_envelope.v1";
+    const SCHEMA: &'static str = "company_os.native_worker_execution_envelope.v2";
+    const COMPATIBILITY_SCHEMA_V1: &'static str = "company_os.native_worker_execution_envelope.v1";
 
     fn digest(&self) -> Result<String, serde_json::Error> {
         serde_json::to_vec(self).map(|bytes| format!("sha256:{:x}", Sha256::digest(bytes)))
     }
 
     fn validate(&self, expected_digest: &str) -> Result<(), sqlx::Error> {
-        if self.schema != Self::SCHEMA
+        let schema_valid =
+            self.schema == Self::SCHEMA || self.schema == Self::COMPATIBILITY_SCHEMA_V1;
+        let prompt_receipt_valid = match self.effective_prompt_receipt.as_ref() {
+            Some(receipt) => receipt
+                .validate("native_worker", self.prompt_raw.as_bytes(), &[])
+                .is_ok(),
+            None => self.schema == Self::COMPATIBILITY_SCHEMA_V1,
+        };
+        let backend_valid = canonical_execution_backend(&self.execution_backend).is_some();
+        // v1 envelopes predate host authority and may only be replayed through
+        // the explicit compatibility path. Every newly admitted v2 envelope
+        // must carry a self-validating immutable binding; otherwise a worker
+        // could silently select the process-global model on recovery.
+        let host_binding_valid = match (&self.host_model_binding, self.schema.as_str()) {
+            (Some(value), _) => serde_json::from_value::<HostModelBinding>(value.clone())
+                .map(|binding| binding.validate_for_event().is_ok())
+                .unwrap_or(false),
+            (None, Self::COMPATIBILITY_SCHEMA_V1) => true,
+            (None, _) => false,
+        };
+        let context_accounting_valid = self
+            .context_accounting
+            .as_ref()
+            .map(|accounting| accounting.validate().is_ok())
+            // Context accounting was added additively after v2 envelopes had
+            // already been persisted.  A legacy v2 envelope may be replayed
+            // without this optional snapshot; fresh admissions always attach
+            // it before persistence.
+            .unwrap_or(true);
+        if !schema_valid
+            || !backend_valid
+            || !prompt_receipt_valid
+            || !host_binding_valid
+            || !context_accounting_valid
             || self.context_digest
                 != format!(
                     "sha256:{:x}",
@@ -307,6 +515,64 @@ impl NativeWorkerExecutionEnvelope {
         }
         Ok(())
     }
+}
+
+/// Resolve the one model authority admitted to a native worker envelope.
+///
+/// `persisted_binding` is `Some(Value::Null)` for a resumed envelope that has
+/// no binding at all.  That sentinel is intentional: a legacy envelope must
+/// not be silently upgraded by selecting a new model during recovery.  A
+/// fresh unattended run may use only the currently adopted company model.
+fn resolve_native_worker_host_model_binding(
+    requested_binding: Option<Value>,
+    persisted_binding: Option<Value>,
+    active_company_model: Option<&str>,
+) -> Result<Value, String> {
+    let persisted = match persisted_binding {
+        Some(value) if value.is_null() => {
+            return Err(
+                "resumed native worker execution has no immutable host model binding".into(),
+            )
+        }
+        Some(value) => Some(
+            serde_json::from_value::<HostModelBinding>(value)
+                .map_err(|error| format!("persisted host model binding is malformed: {error}"))?,
+        ),
+        None => None,
+    };
+    let requested = requested_binding
+        .map(|value| HostModelBinding::parse(&value, active_company_model))
+        .transpose()?;
+    let binding = match (requested, persisted) {
+        (Some(requested), Some(persisted)) if requested != persisted => {
+            return Err("requested host model binding contradicts the persisted run binding".into())
+        }
+        (Some(requested), _) => requested,
+        (None, Some(persisted)) => {
+            persisted.validate_for_event()?;
+            persisted
+        }
+        (None, None) => {
+            let model = active_company_model.ok_or_else(|| {
+                "fresh unattended native worker execution requires an adopted company model"
+                    .to_string()
+            })?;
+            HostModelBinding::company_adopted_fallback(model)?
+        }
+    };
+    // Native workers are unattended Company OS work.  They must never accept
+    // an attended Codex/Claude/Zeron authority supplied through the request or
+    // inherited from an older run; doing so would let a caller smuggle a host
+    // selection into the scheduler lane.  The explicit company-adopted
+    // fallback is the only authority this lane can execute under.
+    if binding.source != super::host_model_binding::SOURCE_COMPANY_ADOPTED_FALLBACK {
+        return Err(
+            "unattended native worker execution requires a company_adopted_fallback host model binding"
+                .into(),
+        );
+    }
+    binding.validate_for_event()?;
+    serde_json::to_value(binding).map_err(|error| format!("serialize host model binding: {error}"))
 }
 
 async fn load_native_worker_execution_envelope(
@@ -429,6 +695,27 @@ impl NativeWorkerTerminal {
             complete_task: false,
         }
     }
+
+    fn waiting(backend: &str, summary: Option<&str>) -> Self {
+        Self {
+            backend: backend.to_string(),
+            status: "waiting",
+            summary: summary.map(ToOwned::to_owned),
+            completion_note: None,
+            complete_task: false,
+        }
+    }
+}
+
+fn native_terminal_after_governance_recheck(
+    terminal: NativeWorkerTerminal,
+    requires_human: bool,
+) -> NativeWorkerTerminal {
+    if requires_human && terminal.status == "success" && terminal.complete_task {
+        NativeWorkerTerminal::waiting(&terminal.backend, terminal.summary.as_deref())
+    } else {
+        terminal
+    }
 }
 
 fn native_terminal_fingerprint(terminal: &NativeWorkerTerminal) -> String {
@@ -467,12 +754,40 @@ fn test_native_worker_execution_envelope(
         skill_instruction_block: String::new(),
         prompt_raw: "test native dispatch".into(),
         prompt_digest: format!("sha256:{:x}", Sha256::digest(b"test native dispatch")),
+        effective_prompt_receipt: Some(
+            super::prompt_receipts::EffectivePromptReceipt::new(
+                "native_worker",
+                b"test native dispatch",
+                &[],
+            )
+            .expect("static test prompt receipt"),
+        ),
         capability_resolution: json!({"admission":"eligible","test_fixture":true}),
+        workflow_definition_refs: Vec::new(),
         approval_snapshot: json!({"requires_human":false,"test_fixture":true}),
         budget_agent_id: Uuid::nil(),
         budget_agent_name: actor.into(),
         budget_agent_role: "test".into(),
         budget_monthly_cents: None,
+        host_model_binding: Some(json!({
+            "schema": super::host_model_binding::HOST_MODEL_BINDING_SCHEMA_V1,
+            "provider": "ollama",
+            "model": "qwen2.5:1.5b",
+            "effective_model": "qwen2.5:1.5b",
+            "source": super::host_model_binding::SOURCE_COMPANY_ADOPTED_FALLBACK,
+            "attestation": {
+                "authority": "company_os",
+                "reference": "company_active_model:qwen2.5:1.5b"
+            },
+            "fallback_policy": "company_adopted",
+            "fallback_reason": "test fixture fallback"
+        })),
+        context_accounting: Some(native_context_accounting(
+            "test native dispatch",
+            "",
+            &json!({"admission":"eligible","test_fixture":true}),
+            "test native dispatch",
+        )),
     }
 }
 
@@ -510,7 +825,7 @@ pub(crate) async fn begin_native_worker_dispatch_for_test(
 ) -> Result<(), sqlx::Error> {
     let mut envelope = test_native_worker_execution_envelope(
         actor,
-        "native_hermes",
+        "hsm_native_worker",
         super::worker_lane::WorkerLane::Full,
     );
     if let Some(identity) =
@@ -527,13 +842,43 @@ pub(crate) async fn begin_native_worker_dispatch_for_test(
         company_id,
         NativeWorkerDispatchIdentity::new(),
         actor,
-        "native_hermes",
+        "hsm_native_worker",
         super::worker_lane::WorkerLane::Full,
         false,
         &envelope,
     )
     .await
     .map(|_| ())
+}
+
+/// Test entry for the canonical admission transaction with a claimed subagent
+/// context: the exact run/generation identity from the claim, bound in-tx.
+#[cfg(test)]
+async fn begin_native_worker_dispatch_for_subagent_test(
+    pool: &PgPool,
+    company_id: Uuid,
+    subagent: &super::subagent_delegation::SubagentExecutionDispatch,
+    worker_lane: super::worker_lane::WorkerLane,
+) -> Result<NativeWorkerDispatchAdmission, sqlx::Error> {
+    let envelope =
+        test_native_worker_execution_envelope(&subagent.actor, "hsm_native_worker", worker_lane);
+    begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
+        pool,
+        subagent.child_task_id,
+        company_id,
+        NativeWorkerDispatchIdentity {
+            run_id: subagent.run_id,
+            dispatch_generation: subagent.dispatch_generation,
+        },
+        &subagent.actor.clone(),
+        "hsm_native_worker",
+        worker_lane,
+        false,
+        &envelope,
+        None,
+        Some(subagent),
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -563,6 +908,7 @@ async fn begin_native_worker_dispatch_with_resume(
     .await
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 async fn begin_native_worker_dispatch_with_resume_and_envelope(
     pool: &PgPool,
@@ -575,7 +921,57 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope(
     resume_if_stale: bool,
     candidate_envelope: &NativeWorkerExecutionEnvelope,
 ) -> Result<NativeWorkerDispatchAdmission, sqlx::Error> {
+    begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
+        pool,
+        task_id,
+        company_id,
+        candidate_identity,
+        actor,
+        backend,
+        worker_lane,
+        resume_if_stale,
+        candidate_envelope,
+        None,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
+    pool: &PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    candidate_identity: NativeWorkerDispatchIdentity,
+    actor: &str,
+    backend: &str,
+    worker_lane: super::worker_lane::WorkerLane,
+    resume_if_stale: bool,
+    candidate_envelope: &NativeWorkerExecutionEnvelope,
+    branch: Option<&super::run_fork_execution::BranchExecutionDispatch>,
+    subagent: Option<&super::subagent_delegation::SubagentExecutionDispatch>,
+) -> Result<NativeWorkerDispatchAdmission, sqlx::Error> {
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    if let Some(branch) = branch {
+        if branch.branch_task_id != task_id
+            || branch.dispatch_generation.is_nil()
+            || branch.run_id.is_nil()
+        {
+            return Err(sqlx::Error::Protocol(
+                "branch worker dispatch identity does not match the task".into(),
+            ));
+        }
+    }
+    if let Some(subagent) = subagent {
+        if subagent.child_task_id != task_id
+            || subagent.dispatch_generation.is_nil()
+            || subagent.run_id.is_nil()
+        {
+            return Err(sqlx::Error::Protocol(
+                "subagent worker dispatch identity does not match the task".into(),
+            ));
+        }
+    }
     if !super::task_admission::lock_task_admission_scope_tx(&mut tx, company_id, task_id).await? {
         return Err(native_worker_admission_row_not_found(
             "task_admission_scope_missing",
@@ -630,6 +1026,17 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope(
             task_id,
         ));
     }
+    let workflow_definition_refs = super::workflow_definitions::resolve_execution_refs_tx(
+        &mut tx,
+        company_id,
+        &capability_refs.0,
+    )
+    .await?;
+    if workflow_definition_refs != candidate_envelope.workflow_definition_refs {
+        return Err(sqlx::Error::Protocol(
+            "workflow definition execution refs changed during admission".into(),
+        ));
+    }
     let active: Option<(
         Uuid,
         Option<String>,
@@ -664,10 +1071,10 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope(
             .ok_or(sqlx::Error::RowNotFound)?;
         let persisted_backend = persisted_backend
             .filter(|value| {
-                matches!(
-                    value.as_str(),
-                    "native_hermes" | "rlm_repl" | "coding_worker" | "vendor_cli"
-                )
+                canonical_execution_backend(value).is_some_and(|backend| {
+                    backend == HSM_NATIVE_WORKER_ID
+                        || matches!(backend, "rlm_repl" | "coding_worker" | "vendor_cli")
+                })
             })
             .ok_or(sqlx::Error::RowNotFound)?;
         let persisted_envelope: NativeWorkerExecutionEnvelope =
@@ -676,7 +1083,9 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope(
         let persisted_envelope_digest =
             persisted_envelope_digest.ok_or(sqlx::Error::RowNotFound)?;
         persisted_envelope.validate(&persisted_envelope_digest)?;
-        if persisted_envelope.execution_backend != persisted_backend {
+        if canonical_execution_backend(&persisted_envelope.execution_backend)
+            != canonical_execution_backend(&persisted_backend)
+        {
             return Err(sqlx::Error::Protocol(
                 "native worker execution envelope backend mismatch".into(),
             ));
@@ -692,10 +1101,44 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope(
                 dispatch_generation,
             },
             native_session_id,
-            execution_backend: persisted_backend,
+            execution_backend: canonical_execution_backend(&persisted_backend)
+                .ok_or(sqlx::Error::RowNotFound)?
+                .to_string(),
             execution_envelope: persisted_envelope,
             execution_envelope_digest: persisted_envelope_digest,
         };
+        if let Some(branch) = branch {
+            if branch.dispatch_generation != dispatch_generation {
+                return Err(sqlx::Error::Protocol(
+                    "persisted branch dispatch generation does not match active run".into(),
+                ));
+            }
+            super::run_fork::bind_branch_run_tx(
+                &mut tx,
+                company_id,
+                branch.branch_id,
+                run_id,
+                actor,
+            )
+            .await
+            .map_err(sqlx::Error::Protocol)?;
+        }
+        if let Some(subagent) = subagent {
+            if subagent.dispatch_generation != dispatch_generation {
+                return Err(sqlx::Error::Protocol(
+                    "persisted subagent dispatch generation does not match active run".into(),
+                ));
+            }
+            super::subagent_delegation::bind_subagent_run_tx(
+                &mut tx,
+                company_id,
+                subagent.spawn_id,
+                run_id,
+                actor,
+            )
+            .await
+            .map_err(sqlx::Error::Protocol)?;
+        }
         if !resume_if_stale || lease_expires_at > Utc::now() {
             tx.commit().await?;
             return Ok(NativeWorkerDispatchAdmission::Reused(active_dispatch));
@@ -834,6 +1277,9 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope(
                 .digest()
                 .map_err(|error| sqlx::Error::Protocol(error.to_string()))?,
         )
+        .bind(super::runtime_composition::SCHEMA)
+        .bind(super::runtime_composition::current().digest)
+        .bind(candidate_envelope.host_model_binding.clone().map(SqlxJson))
         .fetch_optional(&mut *tx)
         .await?;
     if inserted != Some(candidate_identity.run_id) {
@@ -842,6 +1288,28 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope(
             company_id,
             task_id,
         ));
+    }
+    if let Some(branch) = branch {
+        super::run_fork::bind_branch_run_tx(
+            &mut tx,
+            company_id,
+            branch.branch_id,
+            candidate_identity.run_id,
+            actor,
+        )
+        .await
+        .map_err(sqlx::Error::Protocol)?;
+    }
+    if let Some(subagent) = subagent {
+        super::subagent_delegation::bind_subagent_run_tx(
+            &mut tx,
+            company_id,
+            subagent.spawn_id,
+            candidate_identity.run_id,
+            actor,
+        )
+        .await
+        .map_err(sqlx::Error::Protocol)?;
     }
     super::flywheel_outcome_lineage::bind_authoritative_run_tx(
         &mut tx,
@@ -869,6 +1337,17 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope(
             "dispatch_generation": candidate_identity.dispatch_generation,
             "worker_lane": worker_lane.as_str(),
             "lane_audit": super::worker_lane::lane_audit_json(worker_lane),
+            "workflow_definition_refs": candidate_envelope.workflow_definition_refs,
+            "branch_execution": branch.map(|branch| json!({
+                "intent_id": branch.intent_id,
+                "fork_id": branch.fork_id,
+                "branch_id": branch.branch_id,
+                "workspace_slug": branch.workspace_slug,
+                "parent_run_id": branch.parent_run_id,
+                "fork_point_sequence": branch.fork_point_sequence,
+                "parent_event_count": branch.parent_event_count,
+                "parent_history_digest": branch.parent_history_digest,
+            })),
             "superseded_auto_dispatch_runs": superseded_auto_dispatch_runs,
         }),
     )
@@ -894,6 +1373,10 @@ async fn renew_native_worker_lease(
     identity: NativeWorkerDispatchIdentity,
 ) -> Result<(), sqlx::Error> {
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    // Task is the canonical lifecycle/sequence row. Every task-bound writer
+    // takes it before the run row; doing the same here prevents the heartbeat
+    // (run -> task) from deadlocking telemetry (task -> run).
+    execution_log::lock_dispatch_task_before_run_tx(&mut tx, task_id, company_id).await?;
     let renewed: Option<Uuid> = sqlx::query_scalar(NATIVE_WORKER_LEASE_HEARTBEAT_SQL)
         .bind(identity.run_id)
         .bind(task_id)
@@ -1030,23 +1513,27 @@ async fn settle_native_worker_run(
     actor: &str,
     terminal: NativeWorkerTerminal,
 ) -> Result<(), sqlx::Error> {
-    let terminal_fingerprint = native_terminal_fingerprint(&terminal);
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
     // The task is the shared authority/ordering row for admission, Beads link
     // creation, outbox preparation, and terminal staging. Take it before the
     // run row so every lifecycle path follows the same task-first lock order.
-    let task: Option<(String, bool)> = sqlx::query_as(NATIVE_WORKER_TERMINAL_TASK_LOCK_SQL)
+    let task: Option<(String, bool, bool)> = sqlx::query_as(NATIVE_WORKER_TERMINAL_TASK_LOCK_SQL)
         .bind(task_id)
         .bind(company_id)
         .fetch_optional(&mut *tx)
         .await?;
-    let Some((_current_task_state, has_linked_bead)) = task else {
+    let Some((current_task_state, has_linked_bead, requires_human)) = task else {
         return Err(sqlx::Error::RowNotFound);
     };
+    let terminal = native_terminal_after_governance_recheck(terminal, requires_human);
+    let terminal_fingerprint = native_terminal_fingerprint(&terminal);
+    let human_handoff = terminal.status == "waiting";
     let successful_completion = terminal.status == "success" && terminal.complete_task;
-    let next_task_state = if successful_completion && has_linked_bead {
+    let next_task_state = if human_handoff {
+        current_task_state.as_str()
+    } else if successful_completion && has_linked_bead {
         "close_pending"
     } else if successful_completion {
         "done"
@@ -1074,7 +1561,7 @@ async fn settle_native_worker_run(
         "unknown projected run status: {projected_run_status}"
     );
     let projected_finished = projected_status.is_some_and(RunStatus::is_finished);
-    let existing: Option<(String, Option<String>, bool)> =
+    let existing: Option<(String, Option<String>, bool, SqlxJson<Value>)> =
         sqlx::query_as(NATIVE_WORKER_TERMINAL_RUN_LOCK_SQL)
             .bind(identity.run_id)
             .bind(task_id)
@@ -1082,7 +1569,7 @@ async fn settle_native_worker_run(
             .bind(identity.dispatch_generation.to_string())
             .fetch_optional(&mut *tx)
             .await?;
-    let Some((existing_status, existing_summary, finished)) = existing else {
+    let Some((existing_status, existing_summary, finished, run_meta)) = existing else {
         return Err(sqlx::Error::RowNotFound);
     };
     if existing_status != "running" {
@@ -1111,6 +1598,128 @@ async fn settle_native_worker_run(
         }
         return Err(sqlx::Error::RowNotFound);
     }
+    // The terminal receipt is the native worker's durable model/accounting
+    // projection. Live model-call events remain the detailed source of truth;
+    // this terminal row carries the immutable run authority plus their
+    // aggregate usage/cost so a completed run is self-describing even when a
+    // consumer only reads its terminal receipt.
+    let terminal_binding = run_meta
+        .0
+        .get(super::host_model_binding::HOST_MODEL_BINDING_META_KEY)
+        .filter(|value| !value.is_null())
+        .cloned()
+        .map(|value| {
+            serde_json::from_value::<HostModelBinding>(value).map_err(|error| {
+                sqlx::Error::Protocol(format!(
+                    "native terminal host model binding is malformed: {error}"
+                ))
+            })
+        })
+        .transpose()?;
+    let Some(terminal_binding) = terminal_binding else {
+        return Err(sqlx::Error::Protocol(
+            "native terminal run has no immutable host_model_binding".into(),
+        ));
+    };
+    terminal_binding
+        .validate_for_event()
+        .map_err(sqlx::Error::Protocol)?;
+    let model_receipts: Vec<(SqlxJson<Value>,)> = sqlx::query_as(
+        r#"SELECT payload
+             FROM run_execution_events
+            WHERE run_id=$1 AND company_id=$2
+              AND event_type IN ('model_call_completed','model_call_failed')
+            ORDER BY event_seq ASC"#,
+    )
+    .bind(identity.run_id)
+    .bind(company_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut prompt_tokens = 0_i64;
+    let mut completion_tokens = 0_i64;
+    let mut total_tokens = 0_i64;
+    let mut cost_usd = 0.0_f64;
+    let mut has_prompt_tokens = false;
+    let mut has_completion_tokens = false;
+    let mut has_total_tokens = false;
+    let mut has_cost = false;
+    for (payload,) in model_receipts {
+        let receipt = payload
+            .0
+            .get("receipt")
+            .filter(|value| value.is_object())
+            .unwrap_or(&payload.0);
+        if let Some(value) = receipt.get("prompt_tokens").and_then(Value::as_i64) {
+            prompt_tokens = prompt_tokens.saturating_add(value.max(0));
+            has_prompt_tokens = true;
+        }
+        if let Some(value) = receipt.get("completion_tokens").and_then(Value::as_i64) {
+            completion_tokens = completion_tokens.saturating_add(value.max(0));
+            has_completion_tokens = true;
+        }
+        if let Some(value) = receipt.get("total_tokens").and_then(Value::as_i64) {
+            total_tokens = total_tokens.saturating_add(value.max(0));
+            has_total_tokens = true;
+        }
+        if let Some(value) = receipt.get("cost_usd").and_then(Value::as_f64) {
+            if value.is_finite() && value >= 0.0 {
+                cost_usd += value;
+                has_cost = true;
+            }
+        }
+    }
+    let mut terminal_receipt = json!({
+        "backend": terminal.backend,
+        "run_id": identity.run_id,
+        "dispatch_generation": identity.dispatch_generation,
+        "status": projected_run_status,
+        "terminal_fingerprint": terminal_fingerprint,
+        "task_state": next_task_state,
+        "external_close_required": successful_completion && has_linked_bead,
+    });
+    let usage = json!({
+        "prompt_tokens": has_prompt_tokens.then_some(prompt_tokens),
+        "completion_tokens": has_completion_tokens.then_some(completion_tokens),
+        "total_tokens": has_total_tokens.then_some(total_tokens),
+    });
+    let receipt = json!({
+        "provider": terminal_binding.provider.clone(),
+        "requested_model": terminal_binding.requested_model.clone(),
+        "effective_model": terminal_binding.effective_model.clone(),
+        "model_source": terminal_binding.source.clone(),
+        "fallback_reason": terminal_binding.fallback_reason.clone(),
+        "host_model_binding": terminal_binding.clone(),
+        "usage": usage,
+        "prompt_tokens": has_prompt_tokens.then_some(prompt_tokens),
+        "completion_tokens": has_completion_tokens.then_some(completion_tokens),
+        "total_tokens": has_total_tokens.then_some(total_tokens),
+        "cost_usd": has_cost.then_some(cost_usd),
+    });
+    terminal_receipt["receipt"] = receipt.clone();
+    // Keep the legacy task-event projection self-describing as well as the
+    // typed run-execution projection. The nested receipt remains canonical for
+    // analytics, while these mirrors support existing terminal consumers.
+    if let (Some(object), Some(receipt_object)) =
+        (terminal_receipt.as_object_mut(), receipt.as_object())
+    {
+        for key in [
+            "provider",
+            "requested_model",
+            "effective_model",
+            "model_source",
+            "fallback_reason",
+            "host_model_binding",
+            "usage",
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "cost_usd",
+        ] {
+            if let Some(value) = receipt_object.get(key) {
+                object.insert(key.to_string(), value.clone());
+            }
+        }
+    }
     execution_log::append_tx(
         &mut tx,
         task_id,
@@ -1121,15 +1730,31 @@ async fn settle_native_worker_run(
             "execution_complete"
         },
         actor,
-        json!({
-            "backend": terminal.backend,
-            "run_id": identity.run_id,
-            "dispatch_generation": identity.dispatch_generation,
-            "status": projected_run_status,
-            "terminal_fingerprint": terminal_fingerprint,
-            "task_state": next_task_state,
-            "external_close_required": successful_completion && has_linked_bead,
-        }),
+        terminal_receipt.clone(),
+    )
+    .await?;
+    let terminal_event = super::run_execution_events::AppendRunEventBody {
+        event_type: if successful_completion && has_linked_bead {
+            "execution_settlement_pending".into()
+        } else {
+            "execution_complete".into()
+        },
+        phase: Some(projected_run_status.into()),
+        lane: Some("native_terminal".into()),
+        backend: Some(terminal.backend.clone()),
+        model: Some(terminal_binding.effective_model.clone()),
+        tool_name: None,
+        duration_ms: None,
+        error_code: (terminal.status == "error").then_some("native_worker_error".into()),
+        fallback_reason: terminal_binding.fallback_reason.clone(),
+        payload: Some(terminal_receipt),
+    };
+    super::run_execution_events::append_guarded_tx(
+        &mut tx,
+        identity.run_id,
+        company_id,
+        Some(task_id),
+        &terminal_event,
     )
     .await?;
     let updated: Option<Uuid> = sqlx::query_scalar(NATIVE_WORKER_TERMINAL_UPDATE_SQL)
@@ -1183,6 +1808,13 @@ async fn settle_native_worker_run(
             .bind(identity.run_id)
             .fetch_optional(&mut *tx)
             .await?
+    } else if human_handoff {
+        sqlx::query_scalar::<_, bool>(NATIVE_WORKER_WAITING_TASK_SQL)
+            .bind(task_id)
+            .bind(company_id)
+            .bind(actor)
+            .fetch_optional(&mut *tx)
+            .await?
     } else {
         sqlx::query_scalar::<_, bool>(NATIVE_WORKER_ERROR_TASK_SQL)
             .bind(task_id)
@@ -1222,6 +1854,21 @@ async fn settle_native_worker_run(
         )
         .await?;
     }
+    // Keep the branch-specific execution story in the same transaction as the
+    // canonical terminal state.  This is projection evidence only; Gate still
+    // consumes the canonical task/run/terminal/workspace ledgers.
+    super::run_fork_execution::record_branch_terminal_receipt_tx(
+        &mut tx,
+        company_id,
+        identity.run_id,
+        identity.dispatch_generation,
+        actor,
+        projected_run_status,
+        next_task_state,
+        &terminal_fingerprint,
+        successful_completion && has_linked_bead,
+    )
+    .await?;
     tx.commit().await
 }
 
@@ -1362,12 +2009,17 @@ where
 fn native_receipt_requires_persistence(event_type: &str) -> bool {
     matches!(
         event_type,
-        "tool_start" | "tool_start_delta" | "tool_complete" | "tool_error"
+        "tool_start"
+            | "tool_start_delta"
+            | "tool_complete"
+            | "tool_error"
+            | "model_call_completed"
+            | "model_call_failed"
     )
 }
 
 fn native_receipt_counts_as_tool_call(event_type: &str) -> bool {
-    matches!(event_type, "tool_start" | "tool_start_delta")
+    event_type == "tool_start"
 }
 
 async fn stop_native_receipt_monitor_with_timeout(
@@ -1410,9 +2062,49 @@ async fn persist_native_live_receipt_for_run(
     company_id: Uuid,
     identity: NativeWorkerDispatchIdentity,
     actor: &str,
+    host_model_binding: Option<&Value>,
     event: crate::runtime_control::CompletionEvent,
 ) -> Result<(), String> {
+    let mut event = event;
+    if let Some(binding) = host_model_binding {
+        // Keep the broadcast compatibility event and the durable receipt in
+        // agreement.  The binding is already admitted/fenced by the run
+        // envelope; this is only the immutable projection for observers.
+        let parsed = serde_json::from_value::<HostModelBinding>(binding.clone())
+            .map_err(|error| format!("serialize native live receipt binding: {error}"))?;
+        parsed
+            .validate_for_event()
+            .map_err(|error| format!("native live receipt binding: {error}"))?;
+        event.host_model_binding = Some(parsed.clone());
+        event.provider = Some(parsed.provider.clone());
+        event.model = Some(parsed.effective_model.clone());
+        event.requested_model = parsed.requested_model.clone();
+        event.effective_model = Some(parsed.effective_model.clone());
+        event.model_source = Some(parsed.source.clone());
+        event.fallback_reason = parsed.fallback_reason.clone();
+    }
     let event_type = event.event_type.clone();
+    // Model-call events carry the complete provider accounting contract. Keep
+    // the existing task execution-log projection for live UI consumers, and
+    // also append the typed v2 receipt so provider usage/cost is queryable in
+    // the same immutable run ledger as RLM/vendor receipts.
+    if matches!(
+        event_type.as_str(),
+        "model_call_completed" | "model_call_failed"
+    ) {
+        let mut runtime_event =
+            super::runtime_event::RuntimeEventV2::from_completion(&event, identity.run_id, 0);
+        runtime_event.task_id = Some(task_id);
+        super::run_execution_events::append_next_runtime_event(
+            pool,
+            identity.run_id,
+            company_id,
+            Some(task_id),
+            &runtime_event,
+        )
+        .await
+        .map_err(|error| format!("persist native model receipt: {error}"))?;
+    }
     let mut payload = serde_json::to_value(event)
         .map_err(|error| format!("serialize native live receipt: {error}"))?;
     let object = payload
@@ -1423,6 +2115,19 @@ async fn persist_native_live_receipt_for_run(
         "dispatch_generation".to_string(),
         json!(identity.dispatch_generation),
     );
+    if let Some(binding) = host_model_binding {
+        // CompletionEvent is retained as the compatibility broadcast shape;
+        // the run receipt carries the richer immutable authority snapshot so
+        // replay and cost/model projections do not depend on a live listener.
+        object.insert("host_model_binding".to_string(), binding.clone());
+        if let Ok(parsed) = serde_json::from_value::<HostModelBinding>(binding.clone()) {
+            object.insert("provider".to_string(), json!(parsed.provider));
+            object.insert("requested_model".to_string(), json!(parsed.requested_model));
+            object.insert("effective_model".to_string(), json!(parsed.effective_model));
+            object.insert("model_source".to_string(), json!(parsed.source));
+            object.insert("fallback_reason".to_string(), json!(parsed.fallback_reason));
+        }
+    }
     execution_log::append_for_running_dispatch(
         pool,
         identity.run_id,
@@ -1543,6 +2248,11 @@ async fn resolve_admitted_channel_principal(
 struct WorkerSkillPromptRow {
     description: Option<String>,
     body: Option<String>,
+    lifecycle: String,
+    import_format: String,
+    governance_class: String,
+    required_tools: Vec<String>,
+    expected_artifacts: SqlxJson<Value>,
 }
 
 /// Ask-first policy + optional structured elicitation JSON (matches `services/executor` +
@@ -1802,7 +2512,8 @@ async fn build_worker_skill_instruction_block(
     }
 
     let skill_row = sqlx::query_as::<_, WorkerSkillPromptRow>(
-        r#"SELECT description, body
+        r#"SELECT description,body,lifecycle,import_format,governance_class,
+                  required_tools,expected_artifacts
            FROM company_skills
            WHERE company_id = $1 AND lower(slug) = lower($2)
            LIMIT 1"#,
@@ -1830,6 +2541,34 @@ async fn build_worker_skill_instruction_block(
     let mut out = String::new();
     out.push_str("## Skill execution contract\n\n");
     out.push_str(&format!("- Active skill: `{skill_slug}`\n"));
+    if let Some(row) = skill_row.as_ref() {
+        if row.lifecycle == "promoted" {
+            out.push_str("- Standard: promoted HSM Company Skill\n");
+        } else {
+            out.push_str(&format!(
+                "- Compatibility input: lifecycle=`{}`, import_format=`{}`; this is not a promoted Company OS standard\n",
+                row.lifecycle, row.import_format
+            ));
+        }
+        out.push_str(&format!("- Governance class: `{}`\n", row.governance_class));
+        if !row.required_tools.is_empty() {
+            out.push_str(&format!(
+                "- Required tools: {}\n",
+                row.required_tools.join(", ")
+            ));
+        }
+        if row
+            .expected_artifacts
+            .0
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+        {
+            out.push_str(&format!(
+                "- Expected artifacts: {}\n",
+                serde_json::to_string(&row.expected_artifacts.0).unwrap_or_else(|_| "[]".into())
+            ));
+        }
+    }
     if !description.is_empty() {
         out.push_str(&format!("- Purpose: {description}\n"));
     }
@@ -2035,7 +2774,10 @@ pub(crate) async fn build_worker_context_prefix_with_report(
     pool: &PgPool,
     task: &ExecuteTaskRow,
     actor: &str,
-) -> (String, crate::company_os::self_improvement::LearnedEvidenceInjection) {
+) -> (
+    String,
+    crate::company_os::self_improvement::LearnedEvidenceInjection,
+) {
     let cid = task.company_id;
     let mut out = String::with_capacity(4096);
 
@@ -2367,9 +3109,139 @@ pub(crate) async fn execute_worker_inner_for_surface(
     body: ExecuteTaskWorkerBody,
     runtime_surface: RuntimeSurface,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    execute_worker_inner_for_surface_with_branch_context(
+        st,
+        task_id,
+        body,
+        runtime_surface,
+        None,
+        None,
+    )
+    .await
+}
+
+/// Canonical worker entry point for a prepared fork branch. The branch intent
+/// is already claimed by `run_fork_execution`; this function only reuses the
+/// existing admission/lease/settlement path with the exact task and generation
+/// identity. It never creates a second scheduler or worker loop.
+#[allow(dead_code)]
+pub(crate) async fn execute_prepared_branch_inner(
+    st: &ConsoleState,
+    dispatch: super::run_fork_execution::BranchExecutionDispatch,
+    body: ExecuteTaskWorkerBody,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    execute_worker_inner_for_surface_with_branch_context(
+        st,
+        dispatch.branch_task_id,
+        body,
+        RuntimeSurface::Console,
+        Some(dispatch),
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn execute_prepared_branch_inner_with_context(
+    st: &ConsoleState,
+    dispatch: super::run_fork_execution::BranchExecutionDispatch,
+    body: ExecuteTaskWorkerBody,
+    turn_context: VerifiedTurnContext,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    execute_worker_inner_for_surface_with_branch_context(
+        st,
+        dispatch.branch_task_id,
+        body,
+        RuntimeSurface::Console,
+        Some(dispatch),
+        Some(turn_context),
+    )
+    .await
+}
+
+#[allow(dead_code)]
+pub(crate) async fn execute_worker_inner_for_surface_with_branch(
+    st: &ConsoleState,
+    task_id: Uuid,
+    body: ExecuteTaskWorkerBody,
+    runtime_surface: RuntimeSurface,
+    branch: Option<super::run_fork_execution::BranchExecutionDispatch>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    execute_worker_inner_for_surface_with_branch_context(
+        st,
+        task_id,
+        body,
+        runtime_surface,
+        branch,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn execute_worker_inner_for_surface_with_branch_context(
+    st: &ConsoleState,
+    task_id: Uuid,
+    body: ExecuteTaskWorkerBody,
+    runtime_surface: RuntimeSurface,
+    branch: Option<super::run_fork_execution::BranchExecutionDispatch>,
+    turn_context: Option<VerifiedTurnContext>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    execute_worker_inner_for_surface_with_contexts(
+        st,
+        task_id,
+        body,
+        runtime_surface,
+        branch,
+        None,
+        turn_context,
+    )
+    .await
+}
+
+/// Subagent-context variant of the branch-context entry: the same canonical
+/// admission path, with the claimed spawn's exact run/generation identity
+/// bound in the admission transaction (bead `hsm-subagent-dispatch-route-k00s`).
+pub(crate) async fn execute_worker_inner_for_surface_with_subagent_context(
+    st: &ConsoleState,
+    task_id: Uuid,
+    body: ExecuteTaskWorkerBody,
+    runtime_surface: RuntimeSurface,
+    subagent: super::subagent_delegation::SubagentExecutionDispatch,
+    turn_context: Option<VerifiedTurnContext>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    execute_worker_inner_for_surface_with_contexts(
+        st,
+        task_id,
+        body,
+        runtime_surface,
+        None,
+        Some(subagent),
+        turn_context,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_worker_inner_for_surface_with_contexts(
+    st: &ConsoleState,
+    task_id: Uuid,
+    body: ExecuteTaskWorkerBody,
+    runtime_surface: RuntimeSurface,
+    branch: Option<super::run_fork_execution::BranchExecutionDispatch>,
+    subagent: Option<super::subagent_delegation::SubagentExecutionDispatch>,
+    turn_context: Option<VerifiedTurnContext>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     use crate::control_loop_metrics::{Phase, PhaseOutcome, PhaseTimer};
     let timer = PhaseTimer::start(Phase::Execute);
-    let result = execute_worker_inner_for_surface_timed(st, task_id, body, runtime_surface).await;
+    let result = execute_worker_inner_for_surface_timed(
+        st,
+        task_id,
+        body,
+        runtime_surface,
+        branch,
+        subagent,
+        turn_context,
+    )
+    .await;
     timer.finish(if result.is_ok() {
         PhaseOutcome::Ok
     } else {
@@ -2378,11 +3250,15 @@ pub(crate) async fn execute_worker_inner_for_surface(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_worker_inner_for_surface_timed(
     st: &ConsoleState,
     task_id: Uuid,
     body: ExecuteTaskWorkerBody,
     runtime_surface: RuntimeSurface,
+    branch: Option<super::run_fork_execution::BranchExecutionDispatch>,
+    subagent: Option<super::subagent_delegation::SubagentExecutionDispatch>,
+    turn_context: Option<VerifiedTurnContext>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if super::agent_runtime::companion_mode_enabled() {
         return Err((
@@ -2417,6 +3293,60 @@ async fn execute_worker_inner_for_surface_timed(
             Json(json!({ "error": "task not found" })),
         ));
     };
+
+    if let Some(branch) = branch.as_ref() {
+        if branch.company_id != task.company_id || branch.branch_task_id != task_id {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"branch_task_identity_mismatch",
+                    "message":"prepared branch dispatch is not bound to this task and company",
+                })),
+            ));
+        }
+        if body
+            .actor
+            .as_deref()
+            .map(str::trim)
+            .filter(|actor| !actor.is_empty())
+            .is_some_and(|actor| actor != branch.actor)
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"branch_dispatch_actor_mismatch",
+                    "message":"prepared branch dispatch actor is immutable",
+                })),
+            ));
+        }
+    }
+
+    if let Some(subagent) = subagent.as_ref() {
+        if subagent.company_id != task.company_id || subagent.child_task_id != task_id {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"subagent_task_identity_mismatch",
+                    "message":"claimed subagent dispatch is not bound to this task and company",
+                })),
+            ));
+        }
+        if body
+            .actor
+            .as_deref()
+            .map(str::trim)
+            .filter(|actor| !actor.is_empty())
+            .is_some_and(|actor| actor != subagent.actor)
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"subagent_dispatch_actor_mismatch",
+                    "message":"claimed subagent dispatch actor is immutable",
+                })),
+            ));
+        }
+    }
 
     if task.requires_human {
         return Err((
@@ -2454,6 +3384,22 @@ async fn execute_worker_inner_for_surface_timed(
             })),
         ));
     }
+    let workflow_definition_refs = super::workflow_definitions::resolve_execution_refs(
+        pool,
+        task.company_id,
+        &task.capability_refs,
+    )
+    .await
+    .map_err(|error| {
+        tracing::warn!(target: "hsm.workflow_definition", %task_id, company_id=%task.company_id, %error, "refuse unresolved workflow definition execution ref");
+        (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "workflow_definition_ref_invalid",
+                "message": "task workflow definition identity does not match the immutable company catalog",
+            })),
+        )
+    })?;
 
     let resumed_envelope = if body.resume_if_stale {
         load_native_worker_execution_envelope(pool, task.company_id, task_id)
@@ -2491,17 +3437,24 @@ async fn execute_worker_inner_for_surface_timed(
             backend: Some(envelope.execution_backend.clone()),
             worker_lane: Some(envelope.worker_lane.clone()),
             resume_if_stale: true,
+            host_model_binding: envelope.host_model_binding.clone(),
         }
     } else {
         body
     };
 
-    let actor = effective_body
-        .actor
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
+    let actor = branch
+        .as_ref()
+        .map(|dispatch| dispatch.actor.clone())
+        .or_else(|| subagent.as_ref().map(|dispatch| dispatch.actor.clone()))
+        .or_else(|| {
+            effective_body
+                .actor
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        })
         .or_else(|| {
             task.checked_out_by
                 .as_deref()
@@ -2521,7 +3474,13 @@ async fn execute_worker_inner_for_surface_timed(
 
     // An expired native run must re-enter its persisted native backend/session;
     // reassignment metadata cannot divert recovery into the external lane.
-    if !effective_body.resume_if_stale {
+    // Prepared branches are never eligible for the external adapter lane: the
+    // branch intent has already selected the canonical worker identity and the
+    // branch's VCS/workspace evidence must remain in that same admission path.
+    // Subagent dispatches likewise stay in the canonical native path: the
+    // spawn ledger's exact run/generation bind requires the canonical worker
+    // identity, which the external adapter lane does not carry.
+    if branch.is_none() && subagent.is_none() && !effective_body.resume_if_stale {
         if let Some(response) = external_dispatch::try_dispatch(
             pool,
             task_id,
@@ -2577,6 +3536,24 @@ async fn execute_worker_inner_for_surface_timed(
     // believed they had withheld it.
     let worker_lane = super::worker_lane::WorkerLane::parse(effective_body.worker_lane.as_deref())
         .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+    // A subagent's lane is its role's lane — the authority boundary the spawn
+    // was governed under. A body asking for a different lane is refused, never
+    // silently corrected.
+    if let Some(subagent) = subagent.as_ref() {
+        if worker_lane != subagent.role.worker_lane() {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"subagent_lane_mismatch",
+                    "message": format!(
+                        "subagent role `{}` dispatches on lane `{}`",
+                        subagent.role.as_str(),
+                        subagent.role.worker_lane().as_str()
+                    ),
+                })),
+            ));
+        }
+    }
     let lane_policy = super::worker_lane::worker_lane_policy_markdown(worker_lane);
 
     // ── Ralph Loop config (resolved before prompt build so high_risk is available) ──
@@ -2617,12 +3594,27 @@ async fn execute_worker_inner_for_surface_timed(
     // High-risk when explicitly flagged OR when Ralph is enabled (multi-iteration = consequential)
     let high_risk = effective_body.risk_level.as_deref() == Some("high") || ralph_max > 0;
 
-    let candidate_identity = NativeWorkerDispatchIdentity::new();
+    let candidate_identity = branch
+        .as_ref()
+        .map(|dispatch| NativeWorkerDispatchIdentity {
+            run_id: dispatch.run_id,
+            dispatch_generation: dispatch.dispatch_generation,
+        })
+        .or_else(|| {
+            subagent
+                .as_ref()
+                .map(|dispatch| NativeWorkerDispatchIdentity {
+                    run_id: dispatch.run_id,
+                    dispatch_generation: dispatch.dispatch_generation,
+                })
+        })
+        .unwrap_or_else(NativeWorkerDispatchIdentity::new);
     let execution_backend_label = match requested_worker_backend {
         "rlm_repl" => "rlm_repl",
         "coding_worker" => "coding_worker",
         "vendor_cli" => "vendor_cli",
-        _ => "native_hermes",
+        value if value == HSM_NATIVE_WORKER_ID => HSM_NATIVE_WORKER_ID,
+        _ => HSM_NATIVE_WORKER_ID,
     };
     // Provider for the vendor-CLI lane, carried beside the static backend label
     // (`vendor_cli:codex` → `codex`). Absent for every other backend; a bare
@@ -2681,6 +3673,46 @@ async fn execute_worker_inner_for_surface_timed(
             "/agent {context_prefix}{lane_policy}{skill_instruction_block}{exec_identity}\n---\n\n## Your task\n\n{base_task}"
         )
     };
+    let active_company_model: Option<String> = sqlx::query_scalar(
+        "SELECT model_id FROM company_active_model WHERE company_id=$1",
+    )
+    .bind(task.company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"host_model_authority_lookup_failed","detail":error.to_string()})),
+        )
+    })?;
+    // A resumed envelope carries an explicit `null` sentinel when it predates
+    // host authority.  The resolver refuses that case instead of selecting a
+    // new model during recovery; fresh unattended work receives only the
+    // parity-gated company-adopted fallback.
+    let persisted_binding = resumed_envelope
+        .as_ref()
+        .map(|envelope| envelope.host_model_binding.clone().unwrap_or(Value::Null));
+    let host_model_binding = Some(
+        resolve_native_worker_host_model_binding(
+            if resumed_envelope.is_some() {
+                None
+            } else {
+                effective_body.host_model_binding.clone()
+            },
+            persisted_binding,
+            active_company_model.as_deref(),
+        )
+        .map_err(|error| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"host_model_authority_invalid",
+                    "message":error,
+                })),
+            )
+        })?,
+    );
+
     let execution_envelope =
         resumed_envelope
             .clone()
@@ -2701,7 +3733,16 @@ async fn execute_worker_inner_for_surface_timed(
                 skill_instruction_block: skill_instruction_block.clone(),
                 prompt_digest: format!("sha256:{:x}", Sha256::digest(prompt_raw.as_bytes())),
                 prompt_raw: prompt_raw.clone(),
+                effective_prompt_receipt: Some(
+                    super::prompt_receipts::EffectivePromptReceipt::new(
+                        "native_worker",
+                        prompt_raw.as_bytes(),
+                        &[],
+                    )
+                    .expect("native worker prompt receipt uses a static valid surface"),
+                ),
                 capability_resolution: capability_resolution.clone(),
+                workflow_definition_refs: workflow_definition_refs.clone(),
                 approval_snapshot: json!({
                     "requires_human": task.requires_human,
                     "human_gate":"not_required_at_admission",
@@ -2712,6 +3753,13 @@ async fn execute_worker_inner_for_surface_timed(
                 budget_agent_name: budget_identity.name.clone(),
                 budget_agent_role: budget_identity.role.clone(),
                 budget_monthly_cents: budget_identity.budget_monthly_cents,
+                host_model_binding: host_model_binding.clone(),
+                context_accounting: Some(native_context_accounting(
+                    &prompt_raw,
+                    &context_prefix,
+                    &capability_resolution,
+                    &base_task,
+                )),
             });
     let execution_envelope_digest = execution_envelope.digest().map_err(|error| {
         (
@@ -2727,7 +3775,7 @@ async fn execute_worker_inner_for_surface_timed(
                 Json(json!({"error":error.to_string()})),
             )
         })?;
-    let dispatch_admission = begin_native_worker_dispatch_with_resume_and_envelope(
+    let dispatch_admission = begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
         pool,
         task_id,
         task.company_id,
@@ -2737,6 +3785,8 @@ async fn execute_worker_inner_for_surface_timed(
         worker_lane,
         effective_body.resume_if_stale,
         &execution_envelope,
+        branch.as_ref(),
+        subagent.as_ref(),
     )
     .await
     .map_err(|error| {
@@ -2755,6 +3805,62 @@ async fn execute_worker_inner_for_surface_timed(
         )
     })?;
     let admitted_identity = dispatch_admission.identity();
+
+    // The canonical admission transaction is the first durable owner of the
+    // child run identity. Only now can the existing governed VCS clone
+    // composition register a branch workspace whose ledger FK points at that
+    // exact run. This is idempotent for reconnect/replay and happens before
+    // any provider, tool, or background worker execution is started.
+    if let Some(branch) = branch.as_ref() {
+        if let Err(error) = super::run_fork_execution::ensure_branch_workspace_for_worker(
+            pool,
+            branch,
+            admitted_identity.run_id,
+            admitted_identity.dispatch_generation,
+        )
+        .await
+        {
+            tracing::error!(
+                target: "hsm_worker_receipts",
+                task_id = %task_id,
+                company_id = %task.company_id,
+                run_id = %admitted_identity.run_id,
+                dispatch_generation = %admitted_identity.dispatch_generation,
+                branch_id = %branch.branch_id,
+                %error,
+                "prepared branch workspace provisioning refused after canonical admission"
+            );
+            if let Err(settlement_error) = settle_native_worker_run(
+                pool,
+                task_id,
+                task.company_id,
+                admitted_identity,
+                &actor,
+                NativeWorkerTerminal::error(
+                    execution_backend_label,
+                    Some("prepared branch workspace provisioning failed"),
+                ),
+            )
+            .await
+            {
+                tracing::error!(
+                    target: "hsm_worker_receipts",
+                    task_id = %task_id,
+                    company_id = %task.company_id,
+                    run_id = %admitted_identity.run_id,
+                    %settlement_error,
+                    "prepared branch workspace provisioning failure settlement failed"
+                );
+            }
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "prepared_branch_workspace_provisioning_failed",
+                    "message": "the prepared branch workspace could not be provisioned through the governed VCS path",
+                })),
+            ));
+        }
+    }
     if !dispatch_admission.started() {
         return Ok(Json(json!({
             "started": false,
@@ -2785,21 +3891,133 @@ async fn execute_worker_inner_for_surface_timed(
     if !recovered_dispatch {
         debug_assert_eq!(admitted_identity, candidate_identity);
     }
+
+    // The envelope was validated at admission, but keep a typed copy at the
+    // execution boundary as well.  This prevents a future serializer or
+    // recovery path from handing the native agent an ambient model after the
+    // durable run has already claimed a binding.  If the persisted snapshot is
+    // ever malformed, settle the admitted run instead of launching it.
+    let host_model_binding_typed = match execution_envelope.host_model_binding.as_ref() {
+        Some(value) => match serde_json::from_value::<HostModelBinding>(value.clone()) {
+            Ok(binding) => {
+                if let Err(error) = binding.validate_for_event() {
+                    if let Err(settlement_error) = settle_native_worker_run(
+                        pool,
+                        task_id,
+                        task.company_id,
+                        dispatch_identity,
+                        &actor,
+                        NativeWorkerTerminal::error(
+                            execution_backend_label,
+                            Some("persisted host model binding failed execution validation"),
+                        ),
+                    )
+                    .await
+                    {
+                        tracing::error!(
+                            target: "hsm_worker_receipts",
+                            %task_id,
+                            %run_id,
+                            %settlement_error,
+                            "host model binding validation failure settlement failed"
+                        );
+                    }
+                    return Err((
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "error": "host_model_authority_invalid",
+                            "message": error,
+                        })),
+                    ));
+                }
+                binding
+            }
+            Err(error) => {
+                if let Err(settlement_error) = settle_native_worker_run(
+                    pool,
+                    task_id,
+                    task.company_id,
+                    dispatch_identity,
+                    &actor,
+                    NativeWorkerTerminal::error(
+                        execution_backend_label,
+                        Some("persisted host model binding was malformed"),
+                    ),
+                )
+                .await
+                {
+                    tracing::error!(
+                        target: "hsm_worker_receipts",
+                        %task_id,
+                        %run_id,
+                        %settlement_error,
+                        "malformed host model binding settlement failed"
+                    );
+                }
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "host_model_authority_invalid",
+                        "message": format!("persisted host model binding is malformed: {error}"),
+                    })),
+                ));
+            }
+        },
+        None => {
+            if let Err(settlement_error) = settle_native_worker_run(
+                pool,
+                task_id,
+                task.company_id,
+                dispatch_identity,
+                &actor,
+                NativeWorkerTerminal::error(
+                    execution_backend_label,
+                    Some("native worker execution has no immutable host model binding"),
+                ),
+            )
+            .await
+            {
+                tracing::error!(
+                    target: "hsm_worker_receipts",
+                    %task_id,
+                    %run_id,
+                    %settlement_error,
+                    "missing host model binding settlement failed"
+                );
+            }
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "host_model_binding_required",
+                    "message": "native worker execution requires an immutable host model binding",
+                })),
+            ));
+        }
+    };
     // Admission committed the authoritative task/run state. Mint channel
     // identity only now, from the persisted assignment—not `body.actor`.
-    let channel_principal = resolve_admitted_channel_principal(pool, task.company_id, task_id)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::error!(
-                target: "hsm_worker_receipts",
-                task_id = %task_id,
-                company_id = %task.company_id,
-                run_id = %run_id,
-                %error,
-                "failed to resolve admitted channel principal; channel tool withheld"
-            );
-            None
-        });
+    let channel_principal = if let Some(context) = turn_context.as_ref() {
+        crate::tools::agent_channel_tool::AttestedAgentPrincipal::from_principal_ref(
+            context.principal.clone(),
+            context.enforce_scopes,
+        )
+    } else {
+        // Internal/legacy dispatches have no HTTP proof and retain the
+        // assignment-derived channel principal as a compatibility path.
+        resolve_admitted_channel_principal(pool, task.company_id, task_id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(
+                    target: "hsm_worker_receipts",
+                    task_id = %task_id,
+                    company_id = %task.company_id,
+                    run_id = %run_id,
+                    %error,
+                    "failed to resolve admitted channel principal; channel tool withheld"
+                );
+                None
+            })
+    };
 
     let (_prompt, controller_stats) = apply_typed_combinator_controller(&prompt_raw);
     tracing::info!(
@@ -2845,9 +4063,13 @@ async fn execute_worker_inner_for_surface_timed(
     let trace_route_bg = trace_route.clone();
     let learned_evidence_arm_bg = learned_evidence_arm.clone();
     let channel_principal_bg = channel_principal.clone();
+    let turn_context_bg = turn_context.clone();
     let budget_identity_bg = budget_identity.clone();
     let high_risk_bg = high_risk;
     let context_digest_bg = context_digest.clone();
+    let host_model_binding_bg = execution_envelope.host_model_binding.clone();
+    let host_model_binding_typed_bg = host_model_binding_typed.clone();
+    let branch_context_bg = branch.clone();
     tokio::spawn(async move {
         let lease_heartbeat = NativeWorkerLeaseHeartbeat::spawn(
             pool_bg.clone(),
@@ -2889,6 +4111,105 @@ async fn execute_worker_inner_for_surface_timed(
                 return;
             }
 
+            let gateway = match self::model_gateway::enter_company_llm_scope(
+                &pool_bg,
+                st_bg.company_db_executor.as_ref(),
+                task_company_id,
+                None,
+                Some(task_id),
+                run_id,
+                None,
+                branch_context_bg.as_ref().map(|branch| branch.branch_id),
+                branch_context_bg
+                    .as_ref()
+                    .map(|branch| branch.budget_scope.as_str()),
+                Some(budget_identity_bg.id),
+                Some(budget_identity_bg.name.as_str()),
+            )
+            .await
+            {
+                Ok(gateway) => gateway,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "hsm_llm_gateway",
+                        %error,
+                        "execute-worker LLM gateway blocked"
+                    );
+                    if let Err(settlement_error) = settle_native_worker_run(
+                        &pool_bg,
+                        task_id,
+                        task_company_id,
+                        dispatch_identity,
+                        &actor,
+                        NativeWorkerTerminal::error(
+                            &worker_backend_bg,
+                            Some("LLM gateway blocked"),
+                        ),
+                    )
+                    .await
+                    {
+                        tracing::error!(
+                            target: "hsm_worker_receipts",
+                            %settlement_error,
+                            %task_id,
+                            %run_id,
+                            "gateway failure receipt failed"
+                        );
+                    }
+                    return;
+                }
+            };
+
+            self::model_gateway::with_company_llm_scope(gateway, async move {
+
+            let branch_workspace_root = if let Some(branch) = branch_context_bg.as_ref() {
+                match super::coding_worker_runtime::resolve_branch_workspace(
+                    &pool_bg,
+                    task_company_id,
+                    task_id,
+                    dispatch_identity.run_id,
+                    &actor,
+                    &branch.workspace_slug,
+                )
+                .await
+                {
+                    Ok(root) => Some(root.to_string_lossy().into_owned()),
+                    Err(error) => {
+                        tracing::error!(
+                            target: "hsm_worker_receipts",
+                            %task_id,
+                            %run_id,
+                            %error,
+                            "prepared branch workspace admission failed"
+                        );
+                        if let Err(settlement_error) = settle_native_worker_run(
+                            &pool_bg,
+                            task_id,
+                            task_company_id,
+                            dispatch_identity,
+                            &actor,
+                            NativeWorkerTerminal::error(
+                                &worker_backend_bg,
+                                Some("prepared branch workspace admission failed"),
+                            ),
+                        )
+                        .await
+                        {
+                            tracing::error!(
+                                target: "hsm_worker_receipts",
+                                %settlement_error,
+                                %task_id,
+                                %run_id,
+                                "branch workspace admission failure settlement failed"
+                            );
+                        }
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+
             if operator_planning_bg {
                 let snapshot = fetch_open_tasks_for_planning(&pool_bg, task_company_id).await;
                 let local_reply =
@@ -2928,7 +4249,12 @@ async fn execute_worker_inner_for_surface_timed(
                     task_company_id,
                     dispatch_identity,
                     &actor,
-                    NativeWorkerTerminal::success(&worker_backend_bg, Some(&reply), None, false),
+                    NativeWorkerTerminal::success(
+                        &worker_backend_bg,
+                        Some(&reply),
+                        None,
+                        branch_context_bg.is_some(),
+                    ),
                 )
                 .await
                 {
@@ -2992,7 +4318,12 @@ async fn execute_worker_inner_for_surface_timed(
                     task_company_id,
                     dispatch_identity,
                     &actor,
-                    NativeWorkerTerminal::success(&worker_backend_bg, Some(&reply), None, false),
+                    NativeWorkerTerminal::success(
+                        &worker_backend_bg,
+                        Some(&reply),
+                        None,
+                        branch_context_bg.is_some(),
+                    ),
                 )
                 .await
                 {
@@ -3028,18 +4359,36 @@ async fn execute_worker_inner_for_surface_timed(
             // Misconfiguration settles deterministically as an error — there is no
             // silent fallback to another backend.
             if worker_backend_bg == "coding_worker" {
-                let outcome = super::coding_worker_runtime::run_execute_worker_coding(
-                    &pool_bg,
-                    task_id,
-                    task_company_id,
-                    run_id,
-                    dispatch_identity.dispatch_generation,
-                    &actor,
-                    channel_principal_bg.as_ref(),
-                    &prompt_raw_bg,
-                    worker_lane_bg,
-                )
-                .await;
+                let outcome = if let Some(workspace_root) = branch_workspace_root.clone() {
+                    super::coding_worker_runtime::run_execute_worker_coding_in_branch_workspace(
+                        &pool_bg,
+                        task_id,
+                        task_company_id,
+                        run_id,
+                        dispatch_identity.dispatch_generation,
+                        &actor,
+                        channel_principal_bg.as_ref(),
+                        &prompt_raw_bg,
+                        worker_lane_bg,
+                        host_model_binding_bg.clone(),
+                        std::path::PathBuf::from(workspace_root),
+                    )
+                    .await
+                } else {
+                    super::coding_worker_runtime::run_execute_worker_coding(
+                        &pool_bg,
+                        task_id,
+                        task_company_id,
+                        run_id,
+                        dispatch_identity.dispatch_generation,
+                        &actor,
+                        channel_principal_bg.as_ref(),
+                        &prompt_raw_bg,
+                        worker_lane_bg,
+                        host_model_binding_bg.clone(),
+                    )
+                    .await
+                };
                 if let Err(error) = rlm_repl::finalize_rlm_worker_run(
                     st_bg.clone(),
                     pool_bg.clone(),
@@ -3078,19 +4427,38 @@ async fn execute_worker_inner_for_surface_timed(
             if worker_backend_bg == "vendor_cli" {
                 let outcome = match vendor_provider_bg.as_deref() {
                     Some(provider) => {
-                        super::coding_worker_runtime::run_execute_worker_vendor_cli(
-                            &pool_bg,
-                            task_id,
-                            task_company_id,
-                            run_id,
-                            dispatch_identity.dispatch_generation,
-                            &actor,
-                            channel_principal_bg.as_ref(),
-                            &prompt_raw_bg,
-                            worker_lane_bg,
-                            provider,
-                        )
-                        .await
+                        if let Some(workspace_root) = branch_workspace_root.clone() {
+                            super::coding_worker_runtime::run_execute_worker_vendor_cli_in_branch_workspace(
+                                &pool_bg,
+                                task_id,
+                                task_company_id,
+                                run_id,
+                                dispatch_identity.dispatch_generation,
+                                &actor,
+                                channel_principal_bg.as_ref(),
+                                &prompt_raw_bg,
+                                worker_lane_bg,
+                                provider,
+                                host_model_binding_bg.clone(),
+                                std::path::PathBuf::from(workspace_root),
+                            )
+                            .await
+                        } else {
+                            super::coding_worker_runtime::run_execute_worker_vendor_cli(
+                                &pool_bg,
+                                task_id,
+                                task_company_id,
+                                run_id,
+                                dispatch_identity.dispatch_generation,
+                                &actor,
+                                channel_principal_bg.as_ref(),
+                                &prompt_raw_bg,
+                                worker_lane_bg,
+                                provider,
+                                host_model_binding_bg.clone(),
+                            )
+                            .await
+                        }
                     }
                     None => super::coding_worker_runtime::error_run(
                         "vendor_cli: no provider selected; use vendor_cli:<provider>\n",
@@ -3126,9 +4494,11 @@ async fn execute_worker_inner_for_surface_timed(
             // ── RLM REPL path (executor + host-injected Company OS tools) ─────────
             if worker_backend_bg == "rlm_repl" {
                 if rlm_repl::executor_reachable().await {
-                    let workspace_root = std::env::current_dir()
-                        .ok()
-                        .map(|p| p.to_string_lossy().to_string());
+                    let workspace_root = branch_workspace_root.clone().or_else(|| {
+                        std::env::current_dir()
+                            .ok()
+                            .map(|p| p.to_string_lossy().to_string())
+                    });
                     let outcome = rlm_repl::run_execute_worker_rlm(
                         &st_bg,
                         &pool_bg,
@@ -3140,9 +4510,12 @@ async fn execute_worker_inner_for_surface_timed(
                         budget_identity_bg.id,
                         &budget_identity_bg.name,
                         channel_principal_bg.as_ref(),
+                        host_model_binding_bg.clone(),
                         &prompt_raw_bg,
                         workspace_root,
                         worker_lane_bg,
+                        branch_context_bg.as_ref().map(|branch| branch.branch_id),
+                        branch_context_bg.as_ref().map(|branch| branch.budget_scope.as_str()),
                     )
                     .await;
                     if let Err(error) = rlm_repl::finalize_rlm_worker_run(
@@ -3180,7 +4553,7 @@ async fn execute_worker_inner_for_surface_timed(
                     expected_dispatch_generation: Some(dispatch_identity.dispatch_generation),
                     tool_calls: Some(0),
                     log_append: Some(
-                        "rlm_repl: executor unreachable — falling back to native_hermes (ReAct)\n"
+                        "rlm_repl: executor unreachable — falling back to hsm_native_worker (ReAct)\n"
                             .to_string(),
                     ),
                     clear_log: Some(false),
@@ -3230,6 +4603,8 @@ async fn execute_worker_inner_for_surface_timed(
             let start_ms = Utc::now().timestamp_millis();
 
             // ── Trace writer setup ─────────────────────────────────────────────────
+            let skill_snapshot =
+                trace_store::load_skill_snapshot(&pool_bg, task_company_id, &skill_slug).await;
             let context_snapshot = {
                 let mut snap = trace_store::build_context_snapshot(
                     !context_prefix.is_empty(),
@@ -3248,11 +4623,21 @@ async fn execute_worker_inner_for_surface_timed(
                     if let Some(ref injection) = learned_evidence_arm_bg {
                         obj.insert("learned_evidence".into(), injection.to_snapshot_json());
                     }
+                    if let Some(ref skill) = skill_snapshot {
+                        obj.insert(
+                            "canonical_skill".into(),
+                            json!({
+                                "skill_id": skill.skill_id,
+                                "slug": skill.slug,
+                                "version": skill.version,
+                                "content_sha256": skill.content_sha256,
+                            }),
+                        );
+                    }
                 }
                 snap
             };
-            let skill_snapshot =
-                trace_store::load_skill_snapshot(&pool_bg, task_company_id, &skill_slug).await;
+            let trace_skill_snapshot = skill_snapshot.clone();
             let mut trace_writer = st_bg.company_db.as_ref().map(|p| {
                 trace_store::TraceWriter::new(
                     p.clone(),
@@ -3276,61 +4661,6 @@ async fn execute_worker_inner_for_surface_timed(
                 });
             }
 
-            let (_gw_guard, _) = match self::model_gateway::enter_company_llm_scope(
-                &pool_bg,
-                st_bg.company_db_executor.as_ref(),
-                task_company_id,
-                None,
-                Some(task_id),
-                run_id,
-                None,
-                Some(budget_identity_bg.id),
-                Some(budget_identity_bg.name.as_str()),
-            )
-            .await
-            {
-                Ok(v) => v,
-                Err(e) => {
-                    tracing::warn!(target: "hsm_llm_gateway", error = %e, "execute-worker LLM gateway blocked");
-                    if let Err(error) = settle_native_worker_run(
-                        &pool_bg,
-                        task_id,
-                        task_company_id,
-                        dispatch_identity,
-                        &actor,
-                        NativeWorkerTerminal::error(
-                            &worker_backend_bg,
-                            Some("LLM gateway blocked"),
-                        ),
-                    )
-                    .await
-                    {
-                        tracing::error!(target: "hsm_worker_receipts", %error, %task_id, %run_id, "gateway failure receipt failed");
-                        return;
-                    }
-                    if let Err(error) = post_task_run_telemetry(
-                        State(st_bg.clone()),
-                        Path(task_id),
-                        Json(PostRunTelemetryBody {
-                            run_status: Some("error".to_string()),
-                            expected_run_status: None,
-                            expected_run_id: Some(run_id),
-                            expected_dispatch_generation: Some(
-                                dispatch_identity.dispatch_generation,
-                            ),
-                            tool_calls: Some(0),
-                            log_append: Some("llm_gateway_blocked\n".to_string()),
-                            clear_log: Some(false),
-                        }),
-                    )
-                    .await
-                    {
-                        tracing::error!(target: "hsm_worker_receipts", error = ?error, %task_id, %run_id, "gateway failure telemetry failed after receipt");
-                    }
-                    return;
-                }
-            };
-
             // ── Ralph Loop or single-shot execution ───────────────────────────────
             // ralph_max == 0  → single-shot (one worker turn, no reviewer)
             // ralph_max >= 1  → worker → reviewer → SHIP/REVISE/BLOCKED, up to ralph_max cycles
@@ -3352,6 +4682,9 @@ async fn execute_worker_inner_for_surface_timed(
             let live_rx = crate::runtime_control::subscribe_completions();
             let live_tool_counter = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
             let live_counter_clone = live_tool_counter.clone();
+            let live_finalizer_succeeded =
+                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let live_finalizer_clone = live_finalizer_succeeded.clone();
             let pool_live = pool_bg.clone();
             let task_id_live = task_id;
             let company_id_live = task_company_id;
@@ -3367,18 +4700,27 @@ async fn execute_worker_inner_for_surface_timed(
                         let pool = pool_live.clone();
                         let state = st_live.clone();
                         let counter = live_counter_clone.clone();
+                        let finalizer = live_finalizer_clone.clone();
+                        let host_binding = host_model_binding_bg.clone();
                         async move {
                             let counts_as_tool_call =
                                 native_receipt_counts_as_tool_call(&event.event_type);
+                            let successful_finalizer = event.event_type == "tool_complete"
+                                && event.tool_name.as_deref() == Some("finalize_response")
+                                && event.success;
                             persist_native_live_receipt_for_run(
                                 &pool,
                                 task_id_live,
                                 company_id_live,
                                 identity_live,
-                                "native_hermes",
+                                HSM_NATIVE_WORKER_ID,
+                                host_binding.as_ref(),
                                 event,
                             )
                             .await?;
+                            if successful_finalizer {
+                                finalizer.store(true, std::sync::atomic::Ordering::Release);
+                            }
                             if !counts_as_tool_call {
                                 return Ok(());
                             }
@@ -3433,10 +4775,56 @@ async fn execute_worker_inner_for_surface_timed(
                 let (iter_status, iter_tool_calls, iter_log, iter_reply) = match init_result {
                     Ok(mut agent) => {
                         agent.sft_capture = sft_cap_manual.clone();
+                        if let Some(context) = turn_context_bg.as_ref() {
+                            let mut harness_context =
+                                crate::harness::HarnessRunEnvelope::lead_thread(format!(
+                                    "task-{task_id}-{}",
+                                    dispatch_identity.correlation_key()
+                                ));
+                            harness_context.principal = Some(context.principal.clone());
+                            agent
+                                .tool_registry
+                                .set_harness_context(Some(harness_context));
+                            agent
+                                .tool_registry
+                                .set_principal_scope_enforcement(context.enforce_scopes);
+                        }
                         super::trace_router::apply_frontier_model_to_agent(
                             &mut agent,
                             &trace_route_bg,
                         );
+                        if let Err(error) = agent.bind_host_model(host_model_binding_typed_bg.clone())
+                        {
+                            tracing::error!(
+                                target: "hsm_worker_receipts",
+                                %task_id,
+                                %run_id,
+                                %error,
+                                "native worker host model binding could not be applied to the agent"
+                            );
+                            if let Err(settlement_error) = settle_native_worker_run(
+                                &pool_bg,
+                                task_id,
+                                task_company_id,
+                                dispatch_identity,
+                                &actor,
+                                NativeWorkerTerminal::error(
+                                    &worker_backend_bg,
+                                    Some("native worker host model binding could not be applied"),
+                                ),
+                            )
+                            .await
+                            {
+                                tracing::error!(
+                                    target: "hsm_worker_receipts",
+                                    %task_id,
+                                    %run_id,
+                                    %settlement_error,
+                                    "agent host model binding failure settlement failed"
+                                );
+                            }
+                            return;
+                        }
 
                         // This is the authenticated run/session admitted by the
                         // lease transaction. A reclaimed worker receives the same
@@ -3453,6 +4841,67 @@ async fn execute_worker_inner_for_surface_timed(
                             .expect("worker-generated private tool-cycle scope is valid"),
                         );
 
+                        // Install the governed oversized-result sink only
+                        // after this run has been admitted and assigned its
+                        // immutable company/run/session identity. The store
+                        // owns no authority beyond the tenant transaction and
+                        // receipt path supplied here; ToolRegistry merely
+                        // applies its bounded preview contract.
+                        let spill_governance = turn_context_bg
+                            .as_ref()
+                            .map(|context| context.governance.clone())
+                            .unwrap_or_else(|| {
+                                json!({
+                                    "schema": "company_os.native_worker_spill_governance.v1",
+                                    "identity": {"kind": "internal_worker", "actor": actor},
+                                    "auth_mode": "admitted_native_worker",
+                                    "company_id": task_company_id,
+                                    "task_id": task_id,
+                                    "run_id": run_id,
+                                })
+                            });
+                        if let Err(error) = super::agent_transport_adapter::install_governed_spill_store(
+                            &mut agent.tool_registry,
+                            pool_bg.clone(),
+                            task_company_id,
+                            run_id,
+                            Some(task_id),
+                            None,
+                            actor.clone(),
+                            spill_governance,
+                            native_session_id_bg.clone(),
+                        ) {
+                                tracing::error!(
+                                    target: "hsm_worker_receipts",
+                                    %task_id,
+                                    %run_id,
+                                    %error,
+                                    "governed tool-result spill configuration failed"
+                                );
+                                if let Err(settlement_error) = settle_native_worker_run(
+                                    &pool_bg,
+                                    task_id,
+                                    task_company_id,
+                                    dispatch_identity,
+                                    &actor,
+                                    NativeWorkerTerminal::error(
+                                        &worker_backend_bg,
+                                        Some("governed tool-result spill configuration failed"),
+                                    ),
+                                )
+                                .await
+                                {
+                                    tracing::error!(
+                                        target: "hsm_worker_receipts",
+                                        %task_id,
+                                        %run_id,
+                                        %settlement_error,
+                                        "spill configuration failure settlement failed"
+                                    );
+                                }
+                                return;
+                        }
+
                         let msg = Message {
                             id: format!("task-{task_id}-r{ralph_iter}"),
                             platform: Platform::Web,
@@ -3464,25 +4913,45 @@ async fn execute_worker_inner_for_surface_timed(
                             timestamp: Utc::now(),
                             attachments: Vec::new(),
                             reply_to: None,
-                            thread_workspace_root: std::env::current_dir()
-                                .ok()
-                                .map(|p| p.to_string_lossy().to_string()),
+                            thread_workspace_root: branch_workspace_root.clone().or_else(|| {
+                                std::env::current_dir()
+                                    .ok()
+                                    .map(|p| p.to_string_lossy().to_string())
+                            }),
                         };
                         let worker_timeout_secs = operator_worker_timeout_secs();
-                        match super::native_runtime_adapter::run_native_hermes_turn(
-                            agent,
-                            super::native_runtime_adapter::NativeRuntimeTurnContext::new(
-                                runtime_surface,
-                                &native_session_id_bg,
-                                dispatch_identity.correlation_key(),
-                                task_company_id.to_string(),
-                                task_id.to_string(),
-                                std::time::Duration::from_secs(worker_timeout_secs),
-                            ),
-                            msg,
+                        let native_turn = super::model_gateway::with_host_model_binding(
+                            host_model_binding_typed_bg.clone(),
+                            async {
+                                let native_turn =
+                                    super::native_runtime_adapter::run_native_worker_turn(
+                                        agent,
+                                        super::native_runtime_adapter::NativeRuntimeTurnContext::new(
+                                            runtime_surface,
+                                            &native_session_id_bg,
+                                            dispatch_identity.correlation_key(),
+                                            task_company_id.to_string(),
+                                            task_id.to_string(),
+                                            std::time::Duration::from_secs(worker_timeout_secs),
+                                        ),
+                                        msg,
+                                    );
+                                if let Some(principal) = channel_principal_bg
+                                    .as_ref()
+                                    .map(|principal| principal.principal_ref())
+                                {
+                                    crate::tools::company_os_tools::with_company_tool_principal(
+                                        Some(principal),
+                                        native_turn,
+                                    )
+                                    .await
+                                } else {
+                                    native_turn.await
+                                }
+                            },
                         )
-                        .await
-                        {
+                        .await;
+                        match native_turn {
                             Ok(reply) => {
                                 let mut log = if ralph_max > 0 {
                                     format!(
@@ -3565,9 +5034,7 @@ async fn execute_worker_inner_for_surface_timed(
                                 == Some(dispatch_identity.correlation_key().as_str())
                                 && evt.ts_ms >= start_ms
                             {
-                                if evt.event_type == "tool_start"
-                                    || evt.event_type == "tool_start_delta"
-                                {
+                                if evt.event_type == "tool_start" {
                                     tool_calls += 1;
                                     if let Some(ref mut tw) = trace_writer {
                                         tw.record_step(trace_store::TraceStep::tool_start(
@@ -3771,6 +5238,29 @@ async fn execute_worker_inner_for_surface_timed(
                 tool_calls = live_count;
             }
 
+            if run_status == "success"
+                && !live_finalizer_succeeded.load(std::sync::atomic::Ordering::Acquire)
+            {
+                run_status = "error".to_string();
+                log_append.push_str("[gate] native worker finished without a successful finalize_response receipt\n");
+                let _ = sqlx::query(
+                    r#"INSERT INTO governance_events
+                       (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+                       VALUES($1,$2,'native_finalization_refused','agent_run',$3,$4,'warning','system')"#,
+                )
+                .bind(task_company_id)
+                .bind(&actor)
+                .bind(run_id.to_string())
+                .bind(SqlxJson(json!({
+                    "schema":"company_os.native_finalization_refusal.v1",
+                    "task_id":task_id,
+                    "run_id":run_id,
+                    "reason":"missing_successful_finalize_response_receipt",
+                })))
+                .execute(&pool_bg)
+                .await;
+            }
+
             if run_status == "success" && high_risk_bg {
                 let answer = agent_reply.as_deref().unwrap_or("");
                 if let Err(failure) = super::grounded_answer::verify_high_risk_answer(
@@ -3839,8 +5329,9 @@ async fn execute_worker_inner_for_surface_timed(
                 );
                 return;
             }
-            let projected_run_status: String = match sqlx::query_scalar(
-                "SELECT status FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND id=$3",
+            let projected_run: (String, Option<Uuid>, Option<String>, SqlxJson<Value>) =
+                match sqlx::query_as(
+                "SELECT status, company_agent_id, summary, meta FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND id=$3",
             )
             .bind(task_company_id)
             .bind(task_id)
@@ -3848,7 +5339,7 @@ async fn execute_worker_inner_for_surface_timed(
             .fetch_one(&pool_bg)
             .await
             {
-                Ok(status) => status,
+                Ok(run) => run,
                 Err(error) => {
                     tracing::error!(
                         target: "hsm_worker_receipts",
@@ -3859,6 +5350,44 @@ async fn execute_worker_inner_for_surface_timed(
                     );
                     return;
                 }
+            };
+            let projected_run_status = projected_run.0;
+            let terminal_failure_class = if matches!(projected_run_status.as_str(), "error" | "cancelled") {
+                let recorded = super::self_improvement::record_failure_event(
+                    &pool_bg,
+                    task_company_id,
+                    super::self_improvement::FailureInput {
+                        run_id: Some(run_id),
+                        task_id: Some(task_id),
+                        company_agent_id: projected_run.1,
+                        status: &projected_run_status,
+                        summary: projected_run.2.as_deref(),
+                        meta: Some(&projected_run.3.0),
+                        source: "run_terminal",
+                    },
+                )
+                .await;
+                match recorded {
+                    Ok(failure_id) => sqlx::query_scalar::<_, String>(
+                        r#"SELECT failure_class FROM run_failure_events
+                           WHERE company_id=$1 AND run_id=$2
+                             AND ($3::uuid IS NULL OR id=$3)
+                           ORDER BY created_at,id LIMIT 1"#,
+                    )
+                    .bind(task_company_id)
+                    .bind(run_id)
+                    .bind(failure_id)
+                    .fetch_optional(&pool_bg)
+                    .await
+                    .ok()
+                    .flatten(),
+                    Err(error) => {
+                        tracing::error!(target: "hsm.self_improvement", %error, %task_id, %run_id, "terminal failure event could not be bound before trace publication");
+                        None
+                    }
+                }
+            } else {
+                None
             };
 
             // ── Flush trace to DB ──────────────────────────────────────────────────
@@ -3878,7 +5407,7 @@ async fn execute_worker_inner_for_surface_timed(
                 let trace_id = tw
                     .finish(
                         outcome,
-                        None,
+                        terminal_failure_class.as_deref(),
                         trace_store::RunStats {
                             total_turns: trace_turn,
                             total_tool_calls: tool_calls as i16,
@@ -3894,6 +5423,55 @@ async fn execute_worker_inner_for_surface_timed(
                         %run_id,
                         "native worker trace persistence failed after terminal receipt"
                     );
+                } else if projected_run_status != "settlement_pending" {
+                    if let (Some(trace_id), Some(skill)) = (trace_id, trace_skill_snapshot.as_ref()) {
+                        let receipt = async {
+                            let mut tx = company_os_core::database::begin_tenant_transaction(
+                                &pool_bg,
+                                task_company_id,
+                            )
+                            .await
+                            .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+                            sqlx::query(
+                                r#"INSERT INTO governance_events
+                                   (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+                                   SELECT $1,$2,'canonical_skill_context_exposed','agent_run',$3,$4,'info','system'
+                                   WHERE EXISTS (
+                                       SELECT 1 FROM agent_run_traces
+                                        WHERE company_id=$1 AND id=$5 AND run_id=$6
+                                          AND outcome <> 'settlement_pending'
+                                   )
+                                     AND NOT EXISTS (
+                                       SELECT 1 FROM governance_events_stored
+                                        WHERE company_id=$1
+                                          AND action='canonical_skill_context_exposed'
+                                          AND subject_type='agent_run' AND subject_id=$3
+                                          AND payload->>'trace_id'=$5::text
+                                     )"#,
+                            )
+                            .bind(task_company_id)
+                            .bind(&actor)
+                            .bind(run_id.to_string())
+                            .bind(SqlxJson(json!({
+                                "schema": "company_os.canonical_skill_context_exposed.v1",
+                                "run_id": run_id,
+                                "trace_id": trace_id,
+                                "skill_id": skill.skill_id,
+                                "slug": skill.slug,
+                                "version": skill.version,
+                                "content_sha256": skill.content_sha256,
+                            })))
+                            .bind(trace_id)
+                            .bind(run_id)
+                            .execute(&mut *tx)
+                            .await?;
+                            tx.commit().await
+                        }
+                        .await;
+                        if let Err(error) = receipt {
+                            tracing::error!(target: "hsm_worker_receipts", %error, %task_id, %run_id, %trace_id, "canonical skill exposure receipt failed after trace publication");
+                        }
+                    }
                 }
             }
 
@@ -3976,6 +5554,7 @@ async fn execute_worker_inner_for_surface_timed(
                 .execute(&pool_bg)
                 .await;
             }
+            }).await;
         };
         tokio::pin!(work);
         tokio::select! {
@@ -4010,6 +5589,22 @@ pub(crate) async fn post_task_run_telemetry(
     Path(task_id): Path<Uuid>,
     Json(body): Json<PostRunTelemetryBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    post_task_run_telemetry_inner(&st, task_id, body, None).await
+}
+
+/// Shared telemetry mutation core.
+///
+/// Background worker receipts call this without HTTP admission because their
+/// execution identity was already established by the worker lease/receipt
+/// lane. The HTTP route supplies the verified admission and headers so the
+/// canonical authority lock plus principal/delegation revalidation happen on
+/// this transaction before the snapshot mutation.
+async fn post_task_run_telemetry_inner(
+    st: &ConsoleState,
+    task_id: Uuid,
+    body: PostRunTelemetryBody,
+    admission: Option<(&HeaderMap, &super::http_api::VerifiedMutationAdmission)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
@@ -4019,6 +5614,38 @@ pub(crate) async fn post_task_run_telemetry(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    if let Some((headers, admission)) = admission {
+        // The central middleware releases its connection for this route. Take
+        // the same canonical lock first on the handler-owned transaction, then
+        // revalidate the admitted principal and delegation before touching the
+        // task/snapshot rows.
+        super::http_api::lock_mutation_authority_tx(
+            &mut tx,
+            admission.company_id,
+            super::work_package_governance::SCOPE_TASKS,
+        )
+        .await?;
+        super::http_api::revalidate_mutation_admission_tx(
+            &mut tx,
+            headers,
+            admission,
+            super::work_package_governance::SCOPE_TASKS,
+        )
+        .await?;
+        let task_company_id: Option<Uuid> =
+            sqlx::query_scalar("SELECT company_id FROM tasks WHERE id=$1 FOR UPDATE")
+                .bind(task_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|error| db_err("worker telemetry admission", error))?;
+        let Some(task_company_id) = task_company_id else {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "task not found" })),
+            ));
+        };
+        admission.require_company(task_company_id)?;
+    }
     if let Some(ref st) = body.run_status {
         if let Err(error) = normalize_task_run_status(st) {
             return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": error }))));
@@ -4184,33 +5811,6 @@ pub(crate) async fn post_task_run_telemetry(
     })?;
 
     if matches!(body.run_status.as_deref(), Some("success") | Some("error")) {
-        let run_status = body.run_status.as_deref().unwrap_or("error");
-        let reputation_query = format!(
-            "task_run:{} company:{} status:{} tool_calls:{}",
-            task_id, company_id, run_status, updated.tool_calls
-        );
-        let reputation_score = super::reputation::query_reputation(&reputation_query).await;
-        super::reputation::record_reputation_event(
-            Some(pool),
-            Some(company_id),
-            Some(task_id),
-            None,
-            None,
-            "run",
-            &task_id.to_string(),
-            if run_status == "success" {
-                "success"
-            } else {
-                "failure"
-            },
-            Some(&reputation_score),
-            json!({
-                "surface": "task_run_telemetry",
-                "run_status": run_status,
-                "tool_calls": updated.tool_calls,
-            }),
-        )
-        .await;
         let active_policy = runtime_policy_activation::active_runtime_policy(pool, company_id)
             .await
             .ok()
@@ -4253,54 +5853,492 @@ pub(crate) async fn post_task_run_telemetry(
     })))
 }
 
-pub(crate) async fn post_execute_task_worker(
+async fn post_execute_prepared_branch(
     State(st): State<ConsoleState>,
-    Path(task_id): Path<Uuid>,
+    Path((company_id, branch_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ExecuteTaskWorkerBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    execute_worker_inner(&st, task_id, body).await
-}
-
-async fn admitted_task_company(
-    st: &ConsoleState,
-    admission: &super::http_api::VerifiedMutationAdmission,
-    task_id: Uuid,
-) -> Result<(), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let company_id: Uuid = sqlx::query_scalar("SELECT company_id FROM tasks WHERE id=$1")
-        .bind(task_id)
-        .fetch_optional(pool)
+    admission.require_company(company_id)?;
+    let mut branch_lookup = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
-        .map_err(|error| db_err("worker mutation admission", error))?
-        .ok_or_else(|| {
-            (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "error": "task not found" })),
-            )
-        })?;
-    admission.require_company(company_id)
+        .map_err(|error| db_err("prepared branch lookup", error))?;
+    let branch_task_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT branch_task_id
+           FROM company_os_run_fork_branch_execution_intents
+          WHERE company_id=$1 AND branch_id=$2",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_optional(&mut *branch_lookup)
+    .await
+    .map_err(|error| db_err("prepared branch lookup", error))?;
+    branch_lookup
+        .commit()
+        .await
+        .map_err(|error| db_err("prepared branch lookup commit", error))?;
+    let Some(branch_task_id) = branch_task_id else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"prepared branch execution intent not found"})),
+        ));
+    };
+    let turn_context =
+        admitted_task_company_context(&st, &headers, &admission, branch_task_id).await?;
+    let dispatch = super::run_fork_execution::claim_branch_execution_for_worker(
+        pool,
+        company_id,
+        branch_id,
+        &admission.actor,
+    )
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({"error":"branch_execution_not_dispatchable","message":error})),
+        )
+    })?;
+    let dispatch_generation = dispatch.dispatch_generation;
+    let dispatch_actor = admission.actor.clone();
+    let branch_id = dispatch.branch_id;
+    let intent_id = dispatch.intent_id;
+    let workspace_slug = dispatch.workspace_slug.clone();
+    let response =
+        match execute_prepared_branch_inner_with_context(&st, dispatch, body, turn_context).await {
+            Ok(response) => response,
+            Err(error) => {
+                // Claiming the intent is a durable admission boundary. If the
+                // canonical worker path rejects after that claim (identity,
+                // capability, budget, workspace, or backend admission), leave a
+                // terminal receipt instead of stranding the branch in
+                // `dispatching` forever. Workspace provisioning can fail after
+                // canonical admission, in which case settlement has already
+                // bound and terminalized the intent; do not try to apply the
+                // dispatching -> failed transition a second time.
+                let intent_state = async {
+                    let mut tx =
+                        company_os_core::database::begin_tenant_transaction(pool, company_id)
+                            .await
+                            .map_err(|error| db_err("prepared branch state lookup", error))?;
+                    let state = sqlx::query_scalar::<_, String>(
+                        "SELECT state
+                   FROM company_os_run_fork_branch_execution_intents
+                  WHERE company_id=$1 AND branch_id=$2",
+                    )
+                    .bind(company_id)
+                    .bind(branch_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|error| db_err("prepared branch state lookup", error))?;
+                    tx.commit()
+                        .await
+                        .map_err(|error| db_err("prepared branch state lookup commit", error))?;
+                    Ok::<_, (StatusCode, Json<Value>)>(state)
+                }
+                .await;
+                if matches!(
+                    intent_state.as_ref().ok().and_then(Option::as_deref),
+                    Some("dispatching")
+                ) {
+                    if let Err(failure_error) =
+                        super::run_fork_execution::fail_branch_execution_dispatch(
+                            pool,
+                            company_id,
+                            branch_id,
+                            dispatch_generation,
+                            "canonical_worker_admission_failed",
+                            &dispatch_actor,
+                        )
+                        .await
+                    {
+                        tracing::error!(
+                            target: "hsm_worker_receipts",
+                            %company_id,
+                            %branch_id,
+                            %dispatch_generation,
+                        ?failure_error,
+                            "failed to fence prepared branch after worker admission error"
+                        );
+                    }
+                } else if let Err(lookup_error) = intent_state {
+                    tracing::error!(
+                        target: "hsm_worker_receipts",
+                        %company_id,
+                        %branch_id,
+                        %dispatch_generation,
+                        ?lookup_error,
+                        "failed to inspect prepared branch state after worker admission error"
+                    );
+                }
+                return Err(error);
+            }
+        };
+    let mut value = response.0;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("branch_id".to_string(), json!(branch_id));
+        object.insert("intent_id".to_string(), json!(intent_id));
+        object.insert("workspace_slug".to_string(), json!(workspace_slug));
+    }
+    Ok(Json(value))
+}
+
+pub(crate) async fn admitted_task_company_context(
+    st: &ConsoleState,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
+    task_id: Uuid,
+) -> Result<VerifiedTurnContext, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, admission.company_id)
+        .await
+        .map_err(|error| db_err("worker mutation admission", error))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        admission.company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        headers,
+        admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let delegation_enforced =
+        super::work_package_governance::delegation_enforced_tx(&mut tx, admission.company_id)
+            .await
+            .map_err(|error| db_err("worker principal policy", error))?;
+    let principal_required =
+        super::work_package_governance::principal_token_required_tx(&mut tx, admission.company_id)
+            .await
+            .map_err(|error| db_err("worker principal policy", error))?;
+    let turn_context = verified_turn_context_from_governance(
+        &actor,
+        &governance,
+        admission.platform_authority,
+        delegation_enforced || principal_required,
+    );
+    let company_id: Uuid =
+        sqlx::query_scalar("SELECT company_id FROM tasks WHERE id=$1 FOR UPDATE")
+            .bind(task_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| db_err("worker mutation admission", error))?
+            .ok_or_else(|| {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": "task not found" })),
+                )
+            })?;
+    admission.require_company(company_id)?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "worker_execution_requested",
+        "task",
+        &task_id.to_string(),
+        json!({ "route": "execute-worker" }),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("worker mutation admission commit", error))?;
+    Ok(turn_context)
+}
+
+#[allow(dead_code)]
+async fn admitted_task_company(
+    st: &ConsoleState,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
+    task_id: Uuid,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    admitted_task_company_context(st, headers, admission, task_id).await?;
+    Ok(())
 }
 
 async fn post_execute_task_worker_admitted(
     State(st): State<ConsoleState>,
     Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ExecuteTaskWorkerBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    admitted_task_company(&st, &admission, task_id).await?;
-    post_execute_task_worker(State(st), Path(task_id), Json(body)).await
+    let turn_context = admitted_task_company_context(&st, &headers, &admission, task_id).await?;
+    execute_worker_inner_for_surface_with_branch_context(
+        &st,
+        task_id,
+        body,
+        RuntimeSurface::Console,
+        None,
+        Some(turn_context),
+    )
+    .await
+}
+
+/// Canonical admitted entry point shared by HTTP aliases that launch a task
+/// worker. Callers must preserve the original request headers and the central
+/// mutation admission; a context-free public compatibility path would let a
+/// scoped caller inherit the service process's ambient Company credential.
+pub(crate) async fn post_execute_task_worker_with_admission(
+    st: &ConsoleState,
+    task_id: Uuid,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
+    body: ExecuteTaskWorkerBody,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let turn_context = admitted_task_company_context(st, headers, admission, task_id).await?;
+    execute_worker_inner_for_surface_with_branch_context(
+        st,
+        task_id,
+        body,
+        RuntimeSurface::Console,
+        None,
+        Some(turn_context),
+    )
+    .await
 }
 
 async fn post_task_run_telemetry_admitted(
     State(st): State<ConsoleState>,
     Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PostRunTelemetryBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    admitted_task_company(&st, &admission, task_id).await?;
-    post_task_run_telemetry(State(st), Path(task_id), Json(body)).await
+    post_task_run_telemetry_inner(&st, task_id, body, Some((&headers, &admission))).await
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpawnSubagentBody {
+    role: String,
+    directive: String,
+    spawn_key: Option<String>,
+}
+
+async fn post_spawn_subagent(
+    State(st): State<ConsoleState>,
+    Path((company_id, parent_run_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<SpawnSubagentBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    admission.require_company(company_id)?;
+    let role = super::subagent_delegation::SubagentRole::parse(&body.role)
+        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+    // Revalidate mutation authority against the parent run's task before any
+    // ledger mutation, matching the handler-owned admission discipline of the
+    // prepared-branch execute surface.
+    let mut parent_lookup = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("subagent parent run lookup", error))?;
+    let parent_task_id: Option<Option<Uuid>> =
+        sqlx::query_scalar("SELECT task_id FROM agent_runs_stored WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(parent_run_id)
+            .fetch_optional(&mut *parent_lookup)
+            .await
+            .map_err(|error| db_err("subagent parent run lookup", error))?;
+    parent_lookup
+        .commit()
+        .await
+        .map_err(|error| db_err("subagent parent run lookup commit", error))?;
+    let Some(parent_task_id) = parent_task_id.flatten() else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"subagent parent run not found or not task-bound"})),
+        ));
+    };
+    let _turn_context =
+        admitted_task_company_context(&st, &headers, &admission, parent_task_id).await?;
+    let limits = super::subagent_delegation::SubagentSpawnLimits::from_env();
+    let preparation = super::subagent_delegation::prepare_subagent_spawn(
+        pool,
+        company_id,
+        parent_run_id,
+        role,
+        &body.directive,
+        &admission.actor,
+        body.spawn_key.as_deref(),
+        &limits,
+    )
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "subagent_spawn_refused", "message": error })),
+        )
+    })?;
+    Ok(Json(json!({
+        "spawn_id": preparation.spawn_id,
+        "child_task_id": preparation.child_task_id,
+        "parent_run_id": preparation.parent_run_id,
+        "parent_task_id": preparation.parent_task_id,
+        "root_run_id": preparation.root_run_id,
+        "spawn_depth": preparation.spawn_depth,
+        "role": preparation.role.as_str(),
+        "worker_lane": preparation.role.worker_lane().as_str(),
+        "spawn_key": preparation.spawn_key,
+        "newly_prepared": preparation.newly_prepared,
+    })))
+}
+
+async fn post_execute_subagent_spawn(
+    State(st): State<ConsoleState>,
+    Path((company_id, spawn_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(mut body): Json<ExecuteTaskWorkerBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    admission.require_company(company_id)?;
+    let mut spawn_lookup = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("subagent spawn lookup", error))?;
+    let spawn: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT child_task_id, role FROM company_os_subagent_spawns
+          WHERE company_id=$1 AND id=$2",
+    )
+    .bind(company_id)
+    .bind(spawn_id)
+    .fetch_optional(&mut *spawn_lookup)
+    .await
+    .map_err(|error| db_err("subagent spawn lookup", error))?;
+    spawn_lookup
+        .commit()
+        .await
+        .map_err(|error| db_err("subagent spawn lookup commit", error))?;
+    let Some((child_task_id, role)) = spawn else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"subagent spawn not found"})),
+        ));
+    };
+    let role = super::subagent_delegation::SubagentRole::parse(&role)
+        .map_err(|error| (StatusCode::CONFLICT, Json(json!({ "error": error }))))?;
+    let role_lane = role.worker_lane();
+    // The role's lane is the governed authority boundary. A body asking for a
+    // different lane is refused; an absent lane inherits the role's.
+    match body.worker_lane.as_deref().map(str::trim) {
+        None | Some("") => body.worker_lane = Some(role_lane.as_str().to_owned()),
+        Some(requested) => {
+            let requested_lane = super::worker_lane::WorkerLane::parse(Some(requested))
+                .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+            if requested_lane != role_lane {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error":"subagent_lane_mismatch",
+                        "message": format!(
+                            "subagent role `{}` dispatches on lane `{}`",
+                            role.as_str(),
+                            role_lane.as_str()
+                        ),
+                    })),
+                ));
+            }
+        }
+    }
+    let turn_context =
+        admitted_task_company_context(&st, &headers, &admission, child_task_id).await?;
+    let dispatch = super::subagent_delegation::claim_subagent_execution_for_worker(
+        pool,
+        company_id,
+        spawn_id,
+        &admission.actor,
+    )
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({"error":"subagent_spawn_not_dispatchable","message":error})),
+        )
+    })?;
+    let dispatch_actor = dispatch.actor.clone();
+    let response = execute_worker_inner_for_surface_with_subagent_context(
+        &st,
+        child_task_id,
+        body,
+        RuntimeSurface::Console,
+        dispatch,
+        Some(turn_context),
+    )
+    .await;
+    match response {
+        Ok(response) => Ok(response),
+        Err(error) => {
+            // Claiming the spawn is a durable admission boundary. If the
+            // canonical worker path rejects after that claim, leave a terminal
+            // failure receipt instead of stranding the spawn in `dispatching`.
+            // A spawn the admission transaction already bound (and later
+            // settled) must not receive a second transition here.
+            let spawn_state = async {
+                let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+                    .await
+                    .map_err(|error| db_err("subagent spawn state lookup", error))?;
+                let state = sqlx::query_scalar::<_, String>(
+                    "SELECT state FROM company_os_subagent_spawns
+                      WHERE company_id=$1 AND id=$2",
+                )
+                .bind(company_id)
+                .bind(spawn_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|error| db_err("subagent spawn state lookup", error))?;
+                tx.commit()
+                    .await
+                    .map_err(|error| db_err("subagent spawn state lookup commit", error))?;
+                Ok::<_, (StatusCode, Json<Value>)>(state)
+            }
+            .await;
+            if matches!(
+                spawn_state.as_ref().ok().and_then(Option::as_deref),
+                Some("dispatching")
+            ) {
+                if let Err(failure_error) = super::subagent_delegation::fail_subagent_dispatch(
+                    pool,
+                    company_id,
+                    spawn_id,
+                    "canonical_worker_admission_failed",
+                    &dispatch_actor,
+                )
+                .await
+                {
+                    tracing::error!(
+                        target: "hsm_worker_receipts",
+                        %company_id,
+                        %spawn_id,
+                        ?failure_error,
+                        "failed to fence subagent spawn after worker admission error"
+                    );
+                }
+            } else if let Err(lookup_error) = spawn_state {
+                tracing::error!(
+                    target: "hsm_worker_receipts",
+                    %company_id,
+                    %spawn_id,
+                    ?lookup_error,
+                    "subagent spawn state lookup failed after worker admission error"
+                );
+            }
+            Err(error)
+        }
+    }
 }
 
 pub fn router() -> Router<ConsoleState> {
@@ -4310,9 +6348,130 @@ pub fn router() -> Router<ConsoleState> {
             post(post_execute_task_worker_admitted),
         )
         .route(
+            "/api/company/companies/:company_id/run-fork-branches/:branch_id/execute",
+            post(post_execute_prepared_branch),
+        )
+        .route(
+            "/api/company/companies/:company_id/runs/:parent_run_id/subagents",
+            post(post_spawn_subagent),
+        )
+        .route(
+            "/api/company/companies/:company_id/subagent-spawns/:spawn_id/execute",
+            post(post_execute_subagent_spawn),
+        )
+        .route(
             company_os_api::http::RUN_TELEMETRY_PATH,
             post(post_task_run_telemetry_admitted),
         )
+}
+
+#[cfg(test)]
+mod host_model_binding_resolver_tests {
+    use super::*;
+
+    #[test]
+    fn fresh_unattended_native_worker_refuses_without_adopted_model() {
+        let error = resolve_native_worker_host_model_binding(None, None, None)
+            .expect_err("unattended execution must fail closed without an adopted model");
+
+        assert_eq!(
+            error,
+            "fresh unattended native worker execution requires an adopted company model"
+        );
+    }
+
+    #[test]
+    fn fresh_unattended_native_worker_uses_only_the_adopted_company_model() {
+        let value =
+            resolve_native_worker_host_model_binding(None, None, Some("openrouter/qwen3-coder"))
+                .expect("adopted model is the only unattended fallback");
+        let binding = HostModelBinding::parse(&value, Some("openrouter/qwen3-coder"))
+            .expect("resolver returns a valid binding");
+        assert_eq!(
+            binding.source,
+            super::host_model_binding::SOURCE_COMPANY_ADOPTED_FALLBACK
+        );
+        assert_eq!(binding.provider, "openrouter");
+        assert_eq!(binding.effective_model, "openrouter/qwen3-coder");
+    }
+
+    #[test]
+    fn fresh_unattended_native_worker_rejects_attended_binding() {
+        let error = resolve_native_worker_host_model_binding(
+            Some(json!({
+                "schema": super::host_model_binding::HOST_MODEL_BINDING_SCHEMA_V1,
+                "provider": "codex",
+                "model": "gpt-5",
+                "effective_model": "gpt-5",
+                "source": super::host_model_binding::SOURCE_CODEX_HOST,
+                "attestation": {"authority":"codex", "reference":"sha256:codex"},
+                "fallback_policy": "deny"
+            })),
+            None,
+            Some("ollama/qwen2.5:1.5b"),
+        )
+        .expect_err("unattended native workers cannot consume attended host authority");
+        assert!(error.contains("company_adopted_fallback"));
+    }
+
+    #[test]
+    fn resumed_native_worker_reuses_fallback_and_refuses_attended_or_legacy_authority() {
+        let value = resolve_native_worker_host_model_binding(
+            None,
+            Some(json!({
+                "schema": super::host_model_binding::HOST_MODEL_BINDING_SCHEMA_V1,
+                "provider": "ollama",
+                "model": "ollama/qwen2.5:1.5b",
+                "effective_model": "ollama/qwen2.5:1.5b",
+                "source": super::host_model_binding::SOURCE_COMPANY_ADOPTED_FALLBACK,
+                "attestation": {"authority":"company_os", "reference":"company_active_model:ollama/qwen2.5:1.5b"},
+                "fallback_policy": "company_adopted",
+                "fallback_reason": "no attended host authority; parity-gated company fallback"
+            })),
+            None,
+        )
+        .expect("resumed binding remains authoritative");
+        assert_eq!(value["source"], "company_adopted_fallback");
+        let attended = resolve_native_worker_host_model_binding(
+            None,
+            Some(json!({
+                "schema": super::host_model_binding::HOST_MODEL_BINDING_SCHEMA_V1,
+                "provider": "claude",
+                "model": "claude-opus-5",
+                "effective_model": "claude-opus-5",
+                "source": super::host_model_binding::SOURCE_CLAUDE_HOST,
+                "attestation": {"authority":"claude", "reference":"sha256:claude"},
+                "fallback_policy": "deny"
+            })),
+            Some("ollama/qwen2.5:1.5b"),
+        )
+        .expect_err("resumed unattended workers cannot retain attended authority");
+        assert!(attended.contains("company_adopted_fallback"));
+        let missing = resolve_native_worker_host_model_binding(
+            None,
+            Some(Value::Null),
+            Some("ollama/qwen2.5:1.5b"),
+        )
+        .expect_err("legacy resumed runs must not rebind to a new model");
+        assert!(missing.contains("no immutable host model binding"));
+    }
+
+    #[test]
+    fn native_context_accounting_is_bounded_and_contains_no_raw_context() {
+        let accounting = native_context_accounting(
+            "system prompt with private customer context",
+            "memory body with private customer context",
+            &json!({"capabilities":["company_task_read"]}),
+            "task body with private customer context",
+        );
+        accounting
+            .validate()
+            .expect("accounting snapshot validates");
+        let encoded = serde_json::to_string(&accounting).expect("accounting serializes");
+        assert!(!encoded.contains("private customer context"));
+        assert_eq!(accounting.attachments.item_count, 0);
+        assert_eq!(accounting.compaction["state"], "not_needed");
+    }
 }
 
 #[cfg(test)]

@@ -405,7 +405,7 @@ async fn post_baseline_snapshot(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -434,6 +434,24 @@ async fn post_baseline_snapshot(
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
+
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "sentinel_baseline_updated",
+        "sentinel_baseline",
+        &company_id.to_string(),
+        json!({
+            "p50_req_per_min": body.p50_req_per_min,
+            "p95_req_per_min": body.p95_req_per_min,
+            "domain_fingerprint": &body.domain_fingerprint,
+            "trusted_agent_ids": &body.trusted_agent_ids,
+            "baseline_window_days": body.baseline_window_days.unwrap_or(14),
+        }),
+        &governance,
+    )
+    .await?;
 
     tx.commit().await.map_err(|error| {
         (
@@ -848,7 +866,7 @@ async fn run_recommendation_engine(
                         pattern.pattern_type, pattern.recurrence_count, field
                     ),
                     pattern_id: Some(pattern.id),
-                    requires_sign_off: false,
+                    requires_sign_off: true,
                 });
             }
         }
@@ -894,7 +912,7 @@ async fn run_recommendation_engine(
                         sig.pattern_type, sig.tenant_count, f
                     ),
                     pattern_id: None,
-                    requires_sign_off: false,
+                    requires_sign_off: true,
                 });
             }
         }

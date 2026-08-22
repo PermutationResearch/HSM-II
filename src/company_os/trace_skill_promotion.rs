@@ -5,13 +5,14 @@
 //! through the existing company_skills catalog read by worker context.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -52,6 +53,52 @@ async fn trace_governance_tx(
         ));
     }
     Ok(governance)
+}
+
+async fn trace_mutation_guard_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    claimed_actor: &str,
+    default_actor: &str,
+) -> Result<(String, Option<Value>, Value), (StatusCode, Json<Value>)> {
+    super::http_api::lock_mutation_authority_tx(tx, company_id, SCOPE_TRACE_PROMOTION).await?;
+    let (actor, auth) =
+        resolve_principal_tx(tx, company_id, headers, claimed_actor, default_actor).await?;
+    let governance = trace_governance_tx(tx, company_id, &actor, auth.as_ref()).await?;
+    Ok((actor, auth, governance))
+}
+
+async fn trace_rerun_admission_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
+    claimed_actor: &str,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    super::http_api::lock_mutation_authority_tx(tx, company_id, SCOPE_TRACE_PROMOTION).await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        tx,
+        headers,
+        admission,
+        SCOPE_TRACE_PROMOTION,
+    )
+    .await?;
+    if governance.get("auth_mode").and_then(Value::as_str) != Some("principal_token") {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(
+                json!({"error":"authenticated principal token required to re-run a trace promotion"}),
+            ),
+        ));
+    }
+    if claimed_actor != "operator" && claimed_actor != actor {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "actor does not match authenticated principal" })),
+        ));
+    }
+    Ok((actor, governance))
 }
 
 pub fn router() -> Router<ConsoleState> {
@@ -106,6 +153,9 @@ struct VerifyTraceSkillPromotionBody {
     notes: Option<String>,
     #[serde(default)]
     require_re_run_success: Option<bool>,
+    /// Passed eval run for this exact skill slug and proposed-body digest.
+    #[serde(default)]
+    regression_eval_run_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -162,6 +212,10 @@ fn validate_trace_rerun_dispatch(launch: &Value) -> Result<Uuid, TraceRerunDispa
 }
 
 const TRACE_RERUN_LAUNCH_LEASE_MINUTES: i64 = 10;
+
+fn skill_body_digest(body: &str) -> String {
+    format!("{:x}", Sha256::digest(body.as_bytes()))
+}
 const TRACE_RERUN_EXECUTION_LEASE_HOURS: i64 = 24;
 
 async fn trace_rerun_task_is_active_tx(
@@ -291,7 +345,7 @@ async fn release_unbound_trace_rerun_claim_tx(
             "unbound trace rerun claim was not released exactly once".into(),
         )));
     }
-    record_event(
+    record_trace_promotion_event(
         tx,
         company_id,
         actor,
@@ -411,25 +465,18 @@ async fn re_run_trace_skill_promotion(
     State(st): State<ConsoleState>,
     Path((company_id, promotion_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ReRunTraceSkillPromotionBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
 
-    let mut tx = pool.begin().await.map_err(db_err)?;
+    admission.require_company(company_id)?;
     let claimed = clean_actor(body.actor.as_deref(), "operator");
-    let (actor, auth) =
-        resolve_principal_tx(&mut tx, company_id, &headers, &claimed, "operator").await?;
-    if auth.is_none() {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(
-                json!({"error":"authenticated principal token required to re-run a trace promotion"}),
-            ),
-        ));
-    }
-    let governance = trace_governance_tx(&mut tx, company_id, &actor, auth.as_ref()).await?;
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let (actor, governance) =
+        trace_rerun_admission_tx(&mut tx, company_id, &headers, &admission, &claimed).await?;
     let task_ok: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE id = $1 AND company_id = $2)")
             .bind(body.task_id)
@@ -484,7 +531,7 @@ async fn re_run_trace_skill_promotion(
             ));
         }
     }
-    record_event(
+    record_trace_promotion_event(
         &mut tx,
         company_id,
         &actor,
@@ -512,12 +559,15 @@ async fn re_run_trace_skill_promotion(
         backend: None,
         worker_lane: None,
         resume_if_stale: false,
+        host_model_binding: None,
     };
 
-    let launch = match super::post_execute_task_worker(
-        State(st.clone()),
-        Path(body.task_id),
-        Json(worker_body),
+    let launch = match super::http_worker::post_execute_task_worker_with_admission(
+        &st,
+        body.task_id,
+        &headers,
+        &admission,
+        worker_body,
     )
     .await
     {
@@ -614,7 +664,7 @@ async fn re_run_trace_skill_promotion(
             })),
         ));
     }
-    record_event(
+    record_trace_promotion_event(
         &mut started_tx,
         company_id,
         &actor,
@@ -694,19 +744,20 @@ async fn create_trace_skill_proposal(
         .into_iter()
         .map(|tag| redact_secret_text(&tag))
         .collect::<Vec<_>>();
+    let skill_content_digest = skill_body_digest(&skill_body);
 
     let mut tx = pool.begin().await.map_err(db_err)?;
     // "trace2skill" is this endpoint's "unspecified proposer" sentinel — passed
     // to the shared guard so the impersonation rule matches the other lanes.
-    let (proposed_by, auth) =
-        resolve_principal_tx(&mut tx, company_id, &headers, &claimed_actor, "trace2skill").await?;
-    let governance = trace_governance_tx(&mut tx, company_id, &proposed_by, auth.as_ref()).await?;
+    let (proposed_by, auth, governance) =
+        trace_mutation_guard_tx(&mut tx, company_id, &headers, &claimed_actor, "trace2skill")
+            .await?;
     let promotion_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO trace_skill_promotions
            (company_id, trace_id, proposed_skill_slug, proposed_name, proposed_description,
             proposed_body, proposed_memory_title, proposed_memory_body, proposed_memory_tags,
-            proposed_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            proposed_by, skill_content_digest)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
            RETURNING id"#,
     )
     .bind(company_id)
@@ -719,6 +770,7 @@ async fn create_trace_skill_proposal(
     .bind((!memory_body.is_empty()).then_some(&memory_body))
     .bind(memory_tags)
     .bind(&proposed_by)
+    .bind(&skill_content_digest)
     .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
@@ -735,6 +787,7 @@ async fn create_trace_skill_proposal(
         redact_value(&json!({
             "trace_id": trace_id,
             "skill_slug": skill_slug,
+            "skill_content_digest": skill_content_digest,
             "activation": "none"
         })),
         &governance,
@@ -750,6 +803,7 @@ async fn create_trace_skill_proposal(
         "trace_skill_promotion_id": promotion_id,
         "status": "proposed",
         "activation": "none",
+        "skill_content_digest": skill_content_digest,
         "governance": governance,
         "receipt": {
             "action": "trace_skill_proposed",
@@ -764,6 +818,25 @@ async fn verify_trace_skill_promotion(
     Path((company_id, promotion_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
     Json(body): Json<VerifyTraceSkillPromotionBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    use crate::control_loop_metrics::{Phase, PhaseOutcome, PhaseTimer};
+    let timer = PhaseTimer::start(Phase::Gate);
+    let result =
+        verify_trace_skill_promotion_inner(st, company_id, promotion_id, headers, body).await;
+    timer.finish(if result.is_ok() {
+        PhaseOutcome::Ok
+    } else {
+        PhaseOutcome::Failed
+    });
+    result
+}
+
+async fn verify_trace_skill_promotion_inner(
+    st: ConsoleState,
+    company_id: Uuid,
+    promotion_id: Uuid,
+    headers: HeaderMap,
+    body: VerifyTraceSkillPromotionBody,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
@@ -785,6 +858,7 @@ async fn verify_trace_skill_promotion(
         proposed_name: String,
         proposed_description: String,
         proposed_body: String,
+        skill_content_digest: String,
         proposed_memory_title: Option<String>,
         proposed_memory_body: Option<String>,
         proposed_memory_tags: Vec<String>,
@@ -795,11 +869,13 @@ async fn verify_trace_skill_promotion(
         re_run_outcome: Option<String>,
         source_outcome: String,
         trace_outcome: String,
+        self_improvement_proposal_id: Option<Uuid>,
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
-    let (verifier, auth) =
-        resolve_principal_tx(&mut tx, company_id, &headers, &claimed_verifier, "operator").await?;
+    let (verifier, auth, governance) =
+        trace_mutation_guard_tx(&mut tx, company_id, &headers, &claimed_verifier, "operator")
+            .await?;
     if auth.is_none() {
         return Err((
             StatusCode::UNAUTHORIZED,
@@ -808,7 +884,6 @@ async fn verify_trace_skill_promotion(
             ),
         ));
     }
-    let governance = trace_governance_tx(&mut tx, company_id, &verifier, auth.as_ref()).await?;
     let delegated_approval = governance
         .get("delegation")
         .and_then(|value| value.get("mode"))
@@ -835,12 +910,14 @@ async fn verify_trace_skill_promotion(
     let row = sqlx::query_as::<_, PromotionRow>(
         r#"SELECT promotion.trace_id, promotion.proposed_skill_slug,
                   promotion.proposed_name, promotion.proposed_description,
-                  promotion.proposed_body, promotion.proposed_memory_title,
+                  promotion.proposed_body, promotion.skill_content_digest,
+                  promotion.proposed_memory_title,
                   promotion.proposed_memory_body, promotion.proposed_memory_tags,
                   promotion.status, promotion.re_run_task_id,
                   promotion.re_run_expected_run_id, promotion.re_run_trace_id,
                   promotion.re_run_outcome, promotion.source_outcome,
-                  trace.outcome AS trace_outcome
+                  trace.outcome AS trace_outcome,
+                  promotion.self_improvement_proposal_id
            FROM trace_skill_promotions promotion
            JOIN agent_run_traces trace
              ON trace.id=promotion.trace_id
@@ -892,7 +969,7 @@ async fn verify_trace_skill_promotion(
         .await
         .map_err(db_err)?;
 
-        record_event(
+        record_trace_promotion_event(
             &mut tx,
             company_id,
             &verifier,
@@ -908,9 +985,21 @@ async fn verify_trace_skill_promotion(
         ));
     }
 
-    let require_re_run =
-        row.source_outcome != "success" || body.require_re_run_success.unwrap_or(false);
-    if require_re_run {
+    let recomputed_digest = skill_body_digest(&row.proposed_body);
+    if recomputed_digest != row.skill_content_digest {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"proposed skill body no longer matches its immutable evidence digest",
+                "code":"trace_skill_digest_mismatch",
+            })),
+        ));
+    }
+
+    // Exact rerun evidence is mandatory. The legacy request flag remains
+    // accepted for wire compatibility but can no longer weaken this gate.
+    let _legacy_require_re_run_success = body.require_re_run_success;
+    {
         if row.re_run_task_id.is_none() {
             return Err((
                 StatusCode::CONFLICT,
@@ -973,7 +1062,132 @@ async fn verify_trace_skill_promotion(
         }
     }
 
-    let skill_exists: bool = sqlx::query_scalar(
+    #[derive(sqlx::FromRow)]
+    struct RepeatedTraceEvidence {
+        trace_id: Uuid,
+        task_id: Uuid,
+    }
+    let repeated = sqlx::query_as::<_, RepeatedTraceEvidence>(
+        r#"SELECT trace.id AS trace_id, trace.task_id
+             FROM trace_skill_promotions evidence
+             JOIN agent_run_traces trace
+               ON trace.id=evidence.trace_id
+              AND trace.company_id=evidence.company_id
+            WHERE evidence.company_id=$1
+              AND evidence.proposed_skill_slug=$2
+              AND evidence.skill_content_digest=$3
+              AND evidence.status IN ('proposed','verified','promoted')
+              AND trace.outcome='success'
+              AND trace.task_id IS NOT NULL
+            ORDER BY trace.task_id, trace.id"#,
+    )
+    .bind(company_id)
+    .bind(&row.proposed_skill_slug)
+    .bind(&row.skill_content_digest)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let mut evidence_task_ids = repeated
+        .iter()
+        .map(|evidence| evidence.task_id)
+        .collect::<Vec<_>>();
+    evidence_task_ids.sort_unstable();
+    evidence_task_ids.dedup();
+    if evidence_task_ids.len() < 3 {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"skill promotion requires successful matching traces from at least three distinct tasks",
+                "code":"trace_skill_distinct_task_evidence_required",
+                "required_task_count":3,
+                "observed_task_count":evidence_task_ids.len(),
+                "skill_slug":row.proposed_skill_slug,
+                "skill_content_digest":row.skill_content_digest,
+            })),
+        ));
+    }
+    let mut evidence_trace_ids = repeated
+        .iter()
+        .map(|evidence| evidence.trace_id)
+        .collect::<Vec<_>>();
+    evidence_trace_ids.sort_unstable();
+    evidence_trace_ids.dedup();
+
+    #[derive(sqlx::FromRow)]
+    struct RegressionEvalEvidence {
+        passed: bool,
+        n_tasks: i32,
+        skill_slug: Option<String>,
+        skill_version: Option<String>,
+        scorer_version: Option<String>,
+        dataset_content_hash: Option<String>,
+    }
+    let regression_eval_run_id = body.regression_eval_run_id.ok_or_else(|| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"a passed attributable regression eval is required before skill promotion",
+                "code":"trace_skill_regression_eval_required",
+            })),
+        )
+    })?;
+    let eval = sqlx::query_as::<_, RegressionEvalEvidence>(
+        r#"SELECT passed,n_tasks,skill_slug,skill_version,scorer_version,dataset_content_hash
+             FROM company_eval_runs
+            WHERE id=$1 AND company_id=$2
+            FOR SHARE"#,
+    )
+    .bind(regression_eval_run_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"regression eval run is not attributable to this company",
+                "code":"trace_skill_regression_eval_not_found",
+            })),
+        )
+    })?;
+    let scorer_attributed = eval
+        .scorer_version
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty());
+    let dataset_attributed = eval
+        .dataset_content_hash
+        .as_deref()
+        .is_some_and(|value| value.len() == 64 && value.chars().all(|ch| ch.is_ascii_hexdigit()));
+    if !eval.passed
+        || eval.n_tasks < 1
+        || eval.skill_slug.as_deref() != Some(row.proposed_skill_slug.as_str())
+        || eval.skill_version.as_deref() != Some(row.skill_content_digest.as_str())
+        || !scorer_attributed
+        || !dataset_attributed
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"regression eval is not a passed, attributable result for the exact proposed skill revision",
+                "code":"trace_skill_regression_eval_not_attributable",
+                "expected_skill_slug":row.proposed_skill_slug,
+                "expected_skill_version":row.skill_content_digest,
+                "passed":eval.passed,
+                "n_tasks":eval.n_tasks,
+                "skill_slug":eval.skill_slug,
+                "skill_version":eval.skill_version,
+                "scorer_version_present":scorer_attributed,
+                "dataset_content_hash_present":dataset_attributed,
+            })),
+        ));
+    }
+
+    let compound_timer = crate::control_loop_metrics::PhaseTimer::start(
+        crate::control_loop_metrics::Phase::Compound,
+    );
+    let compound_result = async {
+        let skill_exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM company_skills WHERE company_id=$1 AND slug=$2)",
     )
     .bind(company_id)
@@ -989,10 +1203,103 @@ async fn verify_trace_skill_promotion(
             ),
         ));
     }
+    let version = format!("1.0.0-trace.{}", &promotion_id.simple().to_string()[..12]);
+    let contract = super::company_skills::CompanySkillContract {
+        slug: row.proposed_skill_slug.clone(),
+        name: row.proposed_name.clone(),
+        description: row.proposed_description.clone(),
+        version: version.clone(),
+        owner: verifier.clone(),
+        body: row.proposed_body.clone(),
+        source: "trace2skill".into(),
+        provenance: json!({
+            "trace_id": row.trace_id,
+            "trace_skill_promotion_id": promotion_id,
+            "self_improvement_proposal_id": row.self_improvement_proposal_id,
+            "skill_content_digest": row.skill_content_digest,
+            "evidence_trace_ids": evidence_trace_ids,
+            "evidence_task_ids": evidence_task_ids,
+            "regression_eval_run_id": regression_eval_run_id,
+        }),
+        permissions: vec![super::company_skills::SkillPermission {
+            permission: "company_context.read".into(),
+            required: true,
+        }],
+        required_tools: vec!["company_operating_context".into()],
+        expected_artifacts: vec![super::company_skills::ExpectedSkillArtifact {
+            kind: "worker_trace".into(),
+            required: true,
+        }],
+        eval_fixtures: vec![super::company_skills::SkillEvalFixture {
+            fixture_id: format!("trace-replay-{}", &row.trace_id.simple().to_string()[..12]),
+            prompt: format!("Replay the verified behavior derived from trace {}", row.trace_id),
+            acceptance: json!({
+                "source_trace_id": row.trace_id,
+                "re_run_trace_id": row.re_run_trace_id,
+                "required_outcome": "success",
+            }),
+        }],
+        governance_class: super::company_skills::SkillGovernanceClass::ReadOnly,
+        lifecycle: super::company_skills::SkillLifecycle::Promoted,
+        promotion_evidence: Some(super::company_skills::SkillPromotionEvidence {
+            reviewer: verifier.clone(),
+            trace_ids: evidence_trace_ids
+                .iter()
+                .copied()
+                .chain(row.re_run_trace_id)
+                .map(|trace_id| trace_id.to_string())
+                .collect(),
+            gate_verdicts: vec![
+                "three_distinct_tasks:passed".into(),
+                "trace_replay:passed".into(),
+                "regression_eval:passed".into(),
+                "separate_verifier:passed".into(),
+            ],
+            regression_command: format!(
+                "trace-skill-promotion verify {} with exact successful rerun",
+                promotion_id
+            ),
+        }),
+        import_format: "company_skill".into(),
+        skill_path: format!("trace2skill://{}", row.trace_id),
+        dependencies: Vec::new(),
+        signature: None,
+        enabled: true,
+        trust_state: super::company_skills::SkillTrustState::Reviewed,
+        reload_generation: 0,
+    };
+    contract.validate().map_err(|error| (
+        StatusCode::CONFLICT,
+        Json(json!({"error":"promoted trace skill failed canonical contract validation","detail":error})),
+    ))?;
+    let content_sha256 = contract.content_sha256().map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":error.to_string()})),
+    ))?;
+    let metadata = json!({
+        "contract_version": super::company_skills::COMPANY_SKILL_CONTRACT_VERSION,
+        "version": contract.version,
+        "owner": contract.owner,
+        "source": contract.source,
+        "provenance": contract.provenance,
+        "lifecycle": contract.lifecycle,
+        "dependencies": contract.dependencies,
+        "signature": contract.signature,
+        "enabled": contract.enabled,
+        "trust_state": contract.trust_state,
+        "reload_generation": contract.reload_generation,
+    });
+    let promotion_evidence = serde_json::to_value(&contract.promotion_evidence).map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":error.to_string()})),
+    ))?;
     let skill_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_skills
-           (company_id, slug, name, description, body, skill_path, source)
-           VALUES ($1, $2, $3, $4, $5, $6, 'trace2skill')
+           (company_id,slug,name,description,body,skill_path,source,
+            contract_version,version,owner_ref,metadata,permissions,required_tools,
+            expected_artifacts,eval_fixtures,governance_class,lifecycle,
+            promotion_evidence,import_format,content_sha256)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
            RETURNING id"#,
     )
     .bind(company_id)
@@ -1000,7 +1307,21 @@ async fn verify_trace_skill_promotion(
     .bind(&row.proposed_name)
     .bind(&row.proposed_description)
     .bind(&row.proposed_body)
-    .bind(format!("trace2skill://{}", row.trace_id))
+    .bind(&contract.skill_path)
+    .bind(&contract.source)
+    .bind(super::company_skills::COMPANY_SKILL_CONTRACT_VERSION)
+    .bind(&contract.version)
+    .bind(&contract.owner)
+    .bind(SqlxJson(metadata))
+    .bind(SqlxJson(json!(contract.permissions)))
+    .bind(&contract.required_tools)
+    .bind(SqlxJson(json!(contract.expected_artifacts)))
+    .bind(SqlxJson(json!(contract.eval_fixtures)))
+    .bind(contract.governance_class.as_str())
+    .bind(contract.lifecycle.as_str())
+    .bind(SqlxJson(promotion_evidence))
+    .bind(&contract.import_format)
+    .bind(&content_sha256)
     .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
@@ -1045,20 +1366,25 @@ async fn verify_trace_skill_promotion(
         r#"UPDATE trace_skill_promotions
            SET status = 'promoted', verifier = $1, verifier_notes = $2,
                verified_at = now(), promoted_skill_id = $3, promoted_memory_id = $4,
-               updated_at = now()
-           WHERE id = $5 AND company_id = $6"#,
+               evidence_trace_ids=$5,evidence_task_ids=$6,evidence_task_count=$7,
+               regression_eval_run_id=$8,updated_at = now()
+           WHERE id = $9 AND company_id = $10"#,
     )
     .bind(&verifier)
     .bind(body.notes.as_deref().map(redact_secret_text))
     .bind(skill_id)
     .bind(memory_id)
+    .bind(&evidence_trace_ids)
+    .bind(&evidence_task_ids)
+    .bind(evidence_task_ids.len() as i32)
+    .bind(regression_eval_run_id)
     .bind(promotion_id)
     .bind(company_id)
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
 
-    record_event(
+    record_trace_promotion_event(
         &mut tx,
         company_id,
         &verifier,
@@ -1066,28 +1392,45 @@ async fn verify_trace_skill_promotion(
         "trace_skill_promoted",
         json!({
             "trace_id": row.trace_id,
+            "self_improvement_proposal_id": row.self_improvement_proposal_id,
+            "trace_skill_promotion_id": promotion_id,
             "skill_id": skill_id,
             "memory_id": memory_id,
-            "skill_slug": row.proposed_skill_slug
+            "skill_slug": row.proposed_skill_slug,
+            "version": version,
+            "content_sha256": content_sha256,
+            "skill_content_digest": row.skill_content_digest,
+            "evidence_trace_ids": evidence_trace_ids,
+            "evidence_task_ids": evidence_task_ids,
+            "regression_eval_run_id": regression_eval_run_id,
         }),
         &governance,
     )
     .await?;
     tx.commit().await.map_err(db_err)?;
 
-    if let Some((id, title, body)) = memory_embed {
-        super::memory_arbitrator::spawn_memory_embed(pool, id, title, body);
-    }
+        if let Some((id, title, body)) = memory_embed {
+            super::memory_arbitrator::spawn_memory_embed(pool, id, title, body);
+        }
 
-    Ok(Json(json!({
-        "trace_skill_promotion_id": promotion_id,
-        "status": "promoted",
-        "skill_id": skill_id,
-        "memory_id": memory_id
-    })))
+        Ok(Json(json!({
+            "trace_skill_promotion_id": promotion_id,
+            "status": "promoted",
+            "skill_id": skill_id,
+            "memory_id": memory_id,
+            "skill_content_digest": row.skill_content_digest,
+            "evidence_task_count": evidence_task_ids.len(),
+            "regression_eval_run_id": regression_eval_run_id
+        })))
+    }
+    .await;
+    compound_timer.finish(crate::control_loop_metrics::PhaseOutcome::from_result(
+        &compound_result,
+    ));
+    compound_result
 }
 
-async fn record_event(
+async fn record_trace_promotion_event(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
     actor: &str,
@@ -1260,6 +1603,108 @@ mod rerun_execution_lease_tests {
 #[cfg(test)]
 mod governance_adoption_tests {
     use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rerun_admission_revalidates_token_scope_and_actor_claim(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('trace-rerun-admission','Trace rerun admission') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'trace-root','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'trace-operator','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let token = format!("hsmp_trace_rerun_{}", Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'trace-operator',$2,'trace-root','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(&token))
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'trace-root','trace-operator',$2,now()+interval '1 hour',
+                       'company_agent',$3,'company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(SCOPE_TRACE_PROMOTION)
+        .bind(grantor_id)
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "trace-operator".to_string(),
+            platform_authority: false,
+        };
+
+        let mut admitted_tx = pool.begin().await.unwrap();
+        let (actor, governance) = trace_rerun_admission_tx(
+            &mut admitted_tx,
+            company_id,
+            &headers,
+            &admission,
+            "operator",
+        )
+        .await
+        .expect("verified trace operator admitted");
+        assert_eq!(actor, "trace-operator");
+        assert_eq!(governance["scope"], SCOPE_TRACE_PROMOTION);
+        admitted_tx.commit().await.unwrap();
+
+        let mut forged_claim_tx = pool.begin().await.unwrap();
+        let forged_claim = trace_rerun_admission_tx(
+            &mut forged_claim_tx,
+            company_id,
+            &headers,
+            &admission,
+            "another-operator",
+        )
+        .await
+        .expect_err("body actor cannot impersonate the token principal");
+        assert_eq!(forged_claim.0, StatusCode::FORBIDDEN);
+        forged_claim_tx.rollback().await.unwrap();
+
+        let mut forged_admission_tx = pool.begin().await.unwrap();
+        let forged_admission = trace_rerun_admission_tx(
+            &mut forged_admission_tx,
+            company_id,
+            &headers,
+            &super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "forged-admission".to_string(),
+                platform_authority: false,
+            },
+            "operator",
+        )
+        .await
+        .expect_err("admitted identity must still match the live token");
+        assert_eq!(forged_admission.0, StatusCode::UNAUTHORIZED);
+        forged_admission_tx.rollback().await.unwrap();
+    }
 
     #[sqlx::test(migrations = "./migrations")]
     async fn rerun_claim_is_idempotent_and_rejects_a_concurrent_different_task(pool: sqlx::PgPool) {
@@ -1817,7 +2262,7 @@ mod governance_adoption_tests {
         let allowed = create_trace_skill_proposal(
             State(state),
             Path((company_id, trace_id)),
-            headers,
+            headers.clone(),
             Json(proposal_body("safe")),
         )
         .await
@@ -1944,6 +2389,247 @@ mod governance_adoption_tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn one_successful_task_cannot_promote_a_skill(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('trace-evidence-one','Trace evidence one') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'Evidence task',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let trace_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_run_traces(company_id,task_id,actor,prompt_hash,outcome) VALUES($1,$2,'worker','one-evidence','success') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let promotion_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO trace_skill_promotions(company_id,trace_id,proposed_skill_slug,proposed_name,proposed_description,proposed_body) VALUES($1,$2,'repeatable-skill','Repeatable skill','Repeated evidence candidate','exact candidate body') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(trace_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'operator','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let token = "hsm_trace_evidence_one_token";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'operator',$2,'test','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(token))
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,'operator','operator',$2,now()+interval '1 hour',
+                      'company_agent',$3,'company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::SCOPE_TRACE_PROMOTION)
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-trace-evidence-one"),
+            Some(pool.clone()),
+        );
+        let error = verify_trace_skill_promotion(
+            State(state.clone()),
+            Path((company_id, promotion_id)),
+            headers.clone(),
+            Json(VerifyTraceSkillPromotionBody {
+                decision: "approve".into(),
+                verifier: Some("operator".into()),
+                notes: None,
+                require_re_run_success: Some(false),
+                regression_eval_run_id: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.0, StatusCode::CONFLICT);
+        assert_eq!(error.1 .0["error"], json!("re-run required before approve"));
+
+        let approve = |regression_eval_run_id| VerifyTraceSkillPromotionBody {
+            decision: "approve".into(),
+            verifier: Some("operator".into()),
+            notes: None,
+            require_re_run_success: Some(false),
+            regression_eval_run_id,
+        };
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,external_system,status,started_at,finished_at) VALUES($1,$2,'hsm','success',now(),now()) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let rerun_trace_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_run_traces(company_id,task_id,run_id,actor,prompt_hash,outcome) VALUES($1,$2,$3,'worker','exact-rerun','success') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE trace_skill_promotions SET re_run_task_id=$2,re_run_expected_run_id=$3,re_run_trace_id=$4,re_run_outcome='success',re_run_at=now() WHERE id=$1",
+        )
+        .bind(promotion_id)
+        .bind(task_id)
+        .bind(run_id)
+        .bind(rerun_trace_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let one_evidence = verify_trace_skill_promotion(
+            State(state.clone()),
+            Path((company_id, promotion_id)),
+            headers.clone(),
+            Json(approve(None)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            one_evidence.1 .0["code"],
+            json!("trace_skill_distinct_task_evidence_required")
+        );
+
+        for display_number in 2..=3 {
+            let evidence_task_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO tasks(company_id,title,display_number) VALUES($1,$2,$3) RETURNING id",
+            )
+            .bind(company_id)
+            .bind(format!("Evidence task {display_number}"))
+            .bind(display_number)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let evidence_trace_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO agent_run_traces(company_id,task_id,actor,prompt_hash,outcome) VALUES($1,$2,'worker',$3,'success') RETURNING id",
+            )
+            .bind(company_id)
+            .bind(evidence_task_id)
+            .bind(format!("evidence-{display_number}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO trace_skill_promotions(company_id,trace_id,proposed_skill_slug,proposed_body) VALUES($1,$2,'repeatable-skill','exact candidate body')",
+            )
+            .bind(company_id)
+            .bind(evidence_trace_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let eval_required = verify_trace_skill_promotion(
+            State(state.clone()),
+            Path((company_id, promotion_id)),
+            headers.clone(),
+            Json(approve(None)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            eval_required.1 .0["code"],
+            json!("trace_skill_regression_eval_required")
+        );
+
+        let digest = skill_body_digest("exact candidate body");
+        let eval_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_eval_runs
+               (company_id,candidate,n_tasks,passed,skill_slug,skill_version,summary)
+               VALUES($1,'trace-skill-regression',3,true,'repeatable-skill',$2,'{}'::jsonb)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(&digest)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let unattributed = verify_trace_skill_promotion(
+            State(state.clone()),
+            Path((company_id, promotion_id)),
+            headers.clone(),
+            Json(approve(Some(eval_id))),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            unattributed.1 .0["code"],
+            json!("trace_skill_regression_eval_not_attributable")
+        );
+
+        sqlx::query(
+            "UPDATE company_eval_runs SET scorer_version='harness-v1',dataset_content_hash=$2,skill_version=$3 WHERE id=$1",
+        )
+        .bind(eval_id)
+        .bind("a".repeat(64))
+        .bind("b".repeat(64))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let wrong_revision = verify_trace_skill_promotion(
+            State(state.clone()),
+            Path((company_id, promotion_id)),
+            headers.clone(),
+            Json(approve(Some(eval_id))),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            wrong_revision.1 .0["code"],
+            json!("trace_skill_regression_eval_not_attributable")
+        );
+        sqlx::query("UPDATE company_eval_runs SET skill_version=$2 WHERE id=$1")
+            .bind(eval_id)
+            .bind(&digest)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let Json(promoted) = verify_trace_skill_promotion(
+            State(state),
+            Path((company_id, promotion_id)),
+            headers,
+            Json(approve(Some(eval_id))),
+        )
+        .await
+        .unwrap();
+        assert_eq!(promoted["status"], json!("promoted"));
+        assert_eq!(promoted["evidence_task_count"], json!(3));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn failed_trace_cannot_bypass_rerun_or_overwrite_existing_skill(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('trace-guard', 'Trace Guard') RETURNING id",
@@ -2033,6 +2719,7 @@ mod governance_adoption_tests {
                 verifier: Some("operator".into()),
                 notes: None,
                 require_re_run_success: Some(false),
+                regression_eval_run_id: None,
             }),
         )
         .await;
@@ -2089,6 +2776,7 @@ mod governance_adoption_tests {
                 verifier: Some("worker".into()),
                 notes: None,
                 require_re_run_success: None,
+                regression_eval_run_id: None,
             }),
         )
         .await;

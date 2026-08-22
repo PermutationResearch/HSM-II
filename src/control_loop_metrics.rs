@@ -9,13 +9,11 @@
 //! free text and every row in the live database holds the single value
 //! `routed`.
 //!
-//! WHAT THAT MEANS FOR HONESTY. This module can only report phases that
-//! something actually emits. Registering six phase labels and leaving four of
-//! them permanently at zero would be worse than not registering them, because a
-//! flat line reads as "healthy" rather than "unmeasured". `Phase::has_emitter`
-//! records which phases are wired today, `emitter_coverage()` reports it, and a
-//! test asserts the two agree — so the gap stays visible instead of being
-//! papered over by a dashboard full of zeroes.
+//! WHAT THAT MEANS FOR HONESTY. This module only reports boundaries backed by a
+//! production artifact: task creation, council completion, worker execution,
+//! verifier decisions, trace-skill activation, and durable failure recording.
+//! `Phase::has_emitter` and `emitter_coverage()` remain a pinned operator-facing
+//! contract so a future phase cannot be added as an inert dashboard label.
 //!
 //! CARDINALITY IS A HARD CONSTRAINT. Every label here comes from a closed enum.
 //! `company_id` is deliberately absent from all of them: it is unbounded and
@@ -134,23 +132,12 @@ impl Phase {
         }
     }
 
-    /// Whether any production call site currently records this phase.
+    /// Whether a production call site currently records this phase.
     ///
     /// Kept as data rather than a comment so `emitter_coverage()` can report it
-    /// on the metrics endpoint and a test can hold it honest. Flip an entry to
-    /// `true` in the same commit that adds its first emitter, never before.
+    /// on the metrics endpoint and a test can hold the all-wired contract.
     pub fn has_emitter(self) -> bool {
-        match self {
-            // Wired: the worker run is a real, timed boundary today.
-            Phase::Execute => true,
-            // Not yet wired. Signal and Frame happen inside task creation and
-            // council deliberation, neither of which has a single boundary to
-            // time yet; Gate and Compound are spread across verifier sign-off
-            // and promotion, which settle in several places. Instrumenting them
-            // means agreeing where each phase starts, which is a design decision
-            // and not a metrics one.
-            Phase::Signal | Phase::Frame | Phase::Gate | Phase::Compound | Phase::Repair => false,
-        }
+        true
     }
 }
 
@@ -168,6 +155,14 @@ impl PhaseOutcome {
             PhaseOutcome::Ok => "ok",
             PhaseOutcome::Failed => "failed",
             PhaseOutcome::Escalated => "escalated",
+        }
+    }
+
+    pub fn from_result<T, E>(result: &Result<T, E>) -> Self {
+        if result.is_ok() {
+            Self::Ok
+        } else {
+            Self::Failed
         }
     }
 }
@@ -227,6 +222,8 @@ pub enum LockKind {
     BrokerWorkspace,
     /// The dedicated recovery lock; contention here means two reconcilers raced.
     BrokerRecovery,
+    /// The task row/admission boundary that serialises competing checkouts.
+    TaskCheckout,
 }
 
 impl LockKind {
@@ -236,6 +233,23 @@ impl LockKind {
             LockKind::GlobalBootstrap => "global_bootstrap",
             LockKind::BrokerWorkspace => "broker_workspace",
             LockKind::BrokerRecovery => "broker_recovery",
+            LockKind::TaskCheckout => "task_checkout",
+        }
+    }
+}
+
+/// Whether a bounded VCS broker request frame crossed validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrokerFrameOutcome {
+    Accepted,
+    Rejected,
+}
+
+impl BrokerFrameOutcome {
+    pub fn label(self) -> &'static str {
+        match self {
+            BrokerFrameOutcome::Accepted => "accepted",
+            BrokerFrameOutcome::Rejected => "rejected",
         }
     }
 }
@@ -249,6 +263,7 @@ pub struct ControlLoopMetrics {
     skill_promotions: CounterVec,
     lock_wait: HistogramVec,
     broker_connections: CounterVec,
+    broker_frames: CounterVec,
 }
 
 impl ControlLoopMetrics {
@@ -329,6 +344,15 @@ impl ControlLoopMetrics {
         )?;
         registry.register(Box::new(broker_connections.clone()))?;
 
+        let broker_frames = CounterVec::new(
+            Opts::new(
+                "hsm_broker_frames_total",
+                "VCS broker request frames handled, by validation outcome",
+            ),
+            &["outcome"],
+        )?;
+        registry.register(Box::new(broker_frames.clone()))?;
+
         Ok(Self {
             phase_duration,
             phase_entries,
@@ -337,6 +361,7 @@ impl ControlLoopMetrics {
             skill_promotions,
             lock_wait,
             broker_connections,
+            broker_frames,
         })
     }
 
@@ -361,9 +386,7 @@ impl ControlLoopMetrics {
     }
 
     pub fn observe_escalation(&self, reason: EscalationReason) {
-        self.escalations
-            .with_label_values(&[reason.label()])
-            .inc();
+        self.escalations.with_label_values(&[reason.label()]).inc();
     }
 
     /// `outcome` is one of `promoted`, `rejected`, `rolled_back`.
@@ -381,6 +404,12 @@ impl ControlLoopMetrics {
     pub fn observe_broker_connection(&self, ok: bool) {
         self.broker_connections
             .with_label_values(&[if ok { "ok" } else { "failed" }])
+            .inc();
+    }
+
+    pub fn observe_broker_frame(&self, outcome: BrokerFrameOutcome) {
+        self.broker_frames
+            .with_label_values(&[outcome.label()])
             .inc();
     }
 
@@ -418,6 +447,14 @@ mod tests {
     }
 
     #[test]
+    fn phase_outcome_is_derived_from_the_wrapped_result() {
+        let ok: Result<(), ()> = Ok(());
+        let failed: Result<(), ()> = Err(());
+        assert_eq!(PhaseOutcome::from_result(&ok), PhaseOutcome::Ok);
+        assert_eq!(PhaseOutcome::from_result(&failed), PhaseOutcome::Failed);
+    }
+
+    #[test]
     fn registration_is_idempotent_against_a_fresh_registry() {
         let registry = Registry::new();
         assert!(ControlLoopMetrics::register(&registry).is_ok());
@@ -441,9 +478,30 @@ mod tests {
         // the operator-facing docs.
         assert_eq!(
             wired,
-            vec!["execute"],
-            "emitter coverage changed — update this test and the phase-metrics doc together"
+            vec!["signal", "frame", "execute", "gate", "compound", "repair"],
+            "every documented control-loop phase must have a production emitter"
         );
+    }
+
+    #[test]
+    fn checkout_contention_and_broker_frames_are_exported_with_bounded_labels() {
+        let registry = Registry::new();
+        let metrics = ControlLoopMetrics::register(&registry).unwrap();
+        metrics.observe_lock_wait(LockKind::TaskCheckout, 0.025);
+        metrics.observe_broker_frame(BrokerFrameOutcome::Accepted);
+        metrics.observe_broker_frame(BrokerFrameOutcome::Rejected);
+
+        let text = {
+            use prometheus::Encoder;
+            let mut buf = Vec::new();
+            prometheus::TextEncoder::new()
+                .encode(&registry.gather(), &mut buf)
+                .unwrap();
+            String::from_utf8(buf).unwrap()
+        };
+        assert!(text.contains("hsm_lock_wait_seconds_count{lock=\"task_checkout\"} 1"));
+        assert!(text.contains("hsm_broker_frames_total{outcome=\"accepted\"} 1"));
+        assert!(text.contains("hsm_broker_frames_total{outcome=\"rejected\"} 1"));
     }
 
     #[test]
@@ -488,8 +546,7 @@ mod tests {
             String::from_utf8(buf).unwrap()
         };
         assert!(
-            text.contains("hsm_phase_duration_seconds_bucket")
-                && text.contains("le=\"300\""),
+            text.contains("hsm_phase_duration_seconds_bucket") && text.contains("le=\"300\""),
             "a 4-minute run must land in a finite bucket, not +Inf"
         );
     }

@@ -56,11 +56,12 @@ pub const SCOPE_SELF_IMPROVEMENT: &str = "company_os:self_improvement";
 pub const SCOPE_VALIDATION: &str = "company_os:validation";
 pub const SCOPE_ANY: &str = "*";
 
-pub fn known_scopes() -> [&'static str; 17] {
+pub fn known_scopes() -> [&'static str; 18] {
     [
         SCOPE_DAEMON,
         SCOPE_WORKFLOW,
         SCOPE_HALO,
+        SCOPE_SIGNING_KEYS,
         SCOPE_CONTEXT,
         SCOPE_TASKS,
         SCOPE_MEMORY,
@@ -464,6 +465,7 @@ pub async fn governance_context_tx(
             ctx_map.insert(k.clone(), v.clone());
         }
     }
+    stamp_delegation_attribution(&mut ctx);
     Ok(ctx)
 }
 
@@ -494,7 +496,33 @@ pub async fn governance_context_preflight_tx(
             ctx_map.insert(k.clone(), v.clone());
         }
     }
+    stamp_delegation_attribution(&mut ctx);
     Ok(ctx)
+}
+
+/// Copy the grantor from the verified delegation projection into the context
+/// used by receipts and turn envelopes. The value is database-derived; callers
+/// must never be able to supply or override it through request payload JSON.
+fn verified_delegation_grantor(ctx: &Value) -> Option<String> {
+    if ctx.pointer("/delegation/mode").and_then(Value::as_str) != Some("delegated") {
+        return None;
+    }
+    ctx.pointer("/delegation/grantor")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|grantor| !grantor.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn stamp_delegation_attribution(ctx: &mut Value) {
+    let grantor = verified_delegation_grantor(ctx);
+    if let Some(ctx_map) = ctx.as_object_mut() {
+        if let Some(grantor) = grantor {
+            ctx_map.insert("on_behalf_of".to_string(), Value::String(grantor));
+        } else {
+            ctx_map.remove("on_behalf_of");
+        }
+    }
 }
 
 /// SHA-256 hex of a principal token — the only form ever stored.
@@ -569,17 +597,23 @@ pub async fn bootstrap_owner_principal_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
 ) -> Result<OwnerBootstrap, sqlx::Error> {
+    // Company creation keeps the provisional row and its first authority in
+    // one transaction. Bind the signed tenant context before any definer
+    // routine or authority trigger runs, even for legacy callers of this
+    // bootstrap helper.
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut **tx)
+        .await?;
     // Through a SECURITY DEFINER routine: hsm-7pr8 slice 4 refuses privileged
     // company_agents roles written directly by the runtime, because a column
     // grant cannot restrict an inserted VALUE. The routine seeds the first
     // owner and only the first.
-    let owner_id: Uuid = sqlx::query_scalar(
-        "SELECT company_agent_seed_owner($1,$2)",
-    )
-    .bind(company_id)
-    .bind(BOOTSTRAP_OWNER_PRINCIPAL)
-    .fetch_one(&mut **tx)
-    .await?;
+    let owner_id: Uuid = sqlx::query_scalar("SELECT company_agent_seed_owner($1,$2)")
+        .bind(company_id)
+        .bind(BOOTSTRAP_OWNER_PRINCIPAL)
+        .fetch_one(&mut **tx)
+        .await?;
 
     let token = mint_principal_token();
     let row = sqlx::query(
@@ -860,13 +894,9 @@ pub(crate) async fn precheck_company_agent_principal_tx(
     let valid: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(
                SELECT 1
-               FROM company_principal_tokens token
-               JOIN company_agents agent
-                 ON agent.company_id=token.company_id AND agent.id=token.principal_id
-               WHERE token.company_id=$1 AND token.token_hash=$2
-                 AND token.principal_kind='company_agent' AND token.status='active'
-                 AND (token.expires_at IS NULL OR token.expires_at>clock_timestamp())
-                 AND agent.status='active'
+                 FROM company_find_active_principal_token($2) candidate
+                WHERE candidate.company_id=$1
+                  AND candidate.principal_kind='company_agent'
            )"#,
     )
     .bind(company_id)
@@ -1169,8 +1199,17 @@ pub async fn principal_identity_ref_tx(
 /// auth metadata (token ids, authenticated principal) is never scrubbed.
 pub fn with_governance(payload: Value, ctx: &Value) -> Value {
     let mut payload = redact_value(&payload);
+    let mut governance = ctx.clone();
+    stamp_delegation_attribution(&mut governance);
+    let trusted_on_behalf_of = verified_delegation_grantor(&governance);
     if let Some(map) = payload.as_object_mut() {
-        map.insert("governance".to_string(), ctx.clone());
+        map.insert("governance".to_string(), governance);
+        // `on_behalf_of` is an attestation, not caller data. Remove any value
+        // supplied in the request and reinsert only the verified grantor.
+        map.remove("on_behalf_of");
+        if let Some(on_behalf_of) = trusted_on_behalf_of {
+            map.insert("on_behalf_of".to_string(), Value::String(on_behalf_of));
+        }
     }
     payload
 }
@@ -1204,6 +1243,11 @@ mod tests {
     }
 
     #[test]
+    fn known_scopes_exposes_signing_keys_for_owner_bootstrap() {
+        assert!(known_scopes().contains(&SCOPE_SIGNING_KEYS));
+    }
+
+    #[test]
     fn redacts_camel_case_and_prefixed_or_suffixed_secret_keys() {
         let out = redact_value(&json!({
             "accessToken": "access",
@@ -1227,6 +1271,31 @@ mod tests {
             assert_eq!(out[key], REDACTED, "{key} must be redacted");
         }
         assert_eq!(out["safe_token_count"], 4);
+    }
+
+    #[test]
+    fn with_governance_stamps_verified_delegation_attribution() {
+        let ctx = json!({
+            "delegation": {"mode": "delegated", "grantor": "owner"},
+            "on_behalf_of": "spoofed-context-value",
+        });
+        let out = with_governance(json!({"on_behalf_of": "spoofed", "safe": true}), &ctx);
+
+        assert_eq!(out["on_behalf_of"], "owner");
+        assert_eq!(out["governance"]["on_behalf_of"], "owner");
+        assert_eq!(out["safe"], true);
+    }
+
+    #[test]
+    fn with_governance_drops_untrusted_attribution_without_delegation() {
+        let ctx = json!({
+            "delegation": {"mode": "unscoped_bearer"},
+            "on_behalf_of": "spoofed-context-value",
+        });
+        let out = with_governance(json!({"on_behalf_of": "spoofed"}), &ctx);
+
+        assert!(out.get("on_behalf_of").is_none());
+        assert!(out["governance"].get("on_behalf_of").is_none());
     }
 
     #[test]

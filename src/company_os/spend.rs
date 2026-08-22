@@ -1,11 +1,21 @@
-//! Async spend ledger writes after LLM calls (optional; env-gated).
+//! Awaited spend ledger writes after LLM calls (optional; env-gated).
 
 use super::model_gateway;
 use serde_json::json;
 use sqlx::postgres::PgPoolOptions;
+use sqlx::Executor;
 use uuid::Uuid;
 
-/// Fire-and-forget insert into `spend_events` when:
+/// Record one LLM spend event.
+///
+/// Active Company OS gateway scopes are strict: they must use the scoped
+/// tenant/run/task identity (and branch/budget identity for fork work) and a
+/// persistence failure is returned to the provider caller. Calls without a
+/// gateway scope retain the legacy optional environment attribution for
+/// non-Company-OS integrations.
+///
+/// When a gateway scope is active, insert into `spend_events` before the
+/// provider turn is allowed to settle when:
 /// - `HSM_COMPANY_OS_DATABASE_URL` is set
 /// - `company_id_override` is set **or** `HSM_COMPANY_ID` is a valid UUID (company must exist)
 ///
@@ -16,7 +26,16 @@ use uuid::Uuid;
 /// `HSM_SPEND_AGENT_REF`. Text-only fallback attribution is recorded as
 /// unresolved and therefore fails closed at hard per-agent admission.
 /// Pricing: `HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD` (default `0`) × (completion_tokens / 1000).
-pub fn spawn_record_llm_spend(
+pub fn estimate_cost_usd(completion_tokens: usize) -> f64 {
+    let price_per_1k: f64 = std::env::var("HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD")
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .filter(|value: &f64| value.is_finite() && *value >= 0.0)
+        .unwrap_or(0.0);
+    (completion_tokens as f64 / 1000.0) * price_per_1k
+}
+
+pub async fn record_llm_spend(
     model: &str,
     text: &str,
     tokens_generated: usize,
@@ -24,31 +43,157 @@ pub fn spawn_record_llm_spend(
     timed_out: bool,
     cached: bool,
     company_id_override: Option<Uuid>,
-) {
+) -> Result<(), String> {
     if timed_out || text.trim_start().starts_with("[FALLBACK:") {
-        return;
+        return Ok(());
     }
+    if model_gateway::peek_active().is_some() {
+        return record_required_llm_spend(
+            model,
+            text,
+            tokens_generated,
+            latency_ms,
+            timed_out,
+            cached,
+            company_id_override,
+        )
+        .await;
+    }
+    record_optional_llm_spend(
+        model,
+        text,
+        tokens_generated,
+        latency_ms,
+        timed_out,
+        cached,
+        company_id_override,
+    )
+    .await
+}
+
+/// Record spend for a live Company OS gateway invocation.
+///
+/// This deliberately does not consult task/run/agent environment variables:
+/// those are compatibility inputs for legacy callers, not authoritative
+/// identity for a scoped Company OS turn.
+pub async fn record_required_llm_spend(
+    model: &str,
+    text: &str,
+    tokens_generated: usize,
+    latency_ms: u64,
+    timed_out: bool,
+    cached: bool,
+    company_id_override: Option<Uuid>,
+) -> Result<(), String> {
+    if timed_out || text.trim_start().starts_with("[FALLBACK:") {
+        return Ok(());
+    }
+    let gateway = model_gateway::peek_active()
+        .ok_or_else(|| "required Company OS spend has no active gateway scope".to_string())?;
+    if let Some(override_id) = company_id_override {
+        if override_id != gateway.company_id {
+            return Err(
+                "required Company OS spend company identity does not match gateway scope"
+                    .to_string(),
+            );
+        }
+    }
+    if gateway.run_id.is_nil() {
+        return Err("required Company OS spend is missing a run identity".to_string());
+    }
+    let task_id = gateway
+        .task_id
+        .ok_or_else(|| "required Company OS spend is missing a task identity".to_string())?;
+    if let Some(branch_id) = gateway.run_fork_branch_id {
+        let budget_scope = gateway
+            .budget_scope
+            .as_deref()
+            .filter(|scope| !scope.trim().is_empty())
+            .ok_or_else(|| "required fork spend is missing its branch budget scope".to_string())?;
+        return insert_llm_spend(
+            &required_database_url()?,
+            gateway.company_id,
+            Some(task_id),
+            Some(gateway.run_id),
+            Some(branch_id),
+            Some(budget_scope),
+            gateway.spend_company_agent_id,
+            gateway.spend_agent_ref.as_deref(),
+            model,
+            tokens_generated,
+            latency_ms,
+            cached,
+            "gateway_scope",
+        )
+        .await;
+    }
+    if gateway.budget_scope.is_some() {
+        return Err("non-fork Company OS spend cannot carry a budget scope".to_string());
+    }
+    insert_llm_spend(
+        &required_database_url()?,
+        gateway.company_id,
+        Some(task_id),
+        Some(gateway.run_id),
+        None,
+        None,
+        gateway.spend_company_agent_id,
+        gateway.spend_agent_ref.as_deref(),
+        model,
+        tokens_generated,
+        latency_ms,
+        cached,
+        "gateway_scope",
+    )
+    .await
+}
+
+fn required_database_url() -> Result<String, String> {
+    let url = std::env::var("HSM_COMPANY_OS_DATABASE_URL")
+        .map_err(|_| "required Company OS spend has no database URL".to_string())?;
+    let url = url.trim().to_string();
+    if url.is_empty() {
+        return Err("required Company OS spend has an empty database URL".to_string());
+    }
+    Ok(url)
+}
+
+async fn record_optional_llm_spend(
+    model: &str,
+    _text: &str,
+    tokens_generated: usize,
+    latency_ms: u64,
+    _timed_out: bool,
+    cached: bool,
+    company_id_override: Option<Uuid>,
+) -> Result<(), String> {
     let Ok(url) = std::env::var("HSM_COMPANY_OS_DATABASE_URL") else {
-        return;
+        return Ok(());
     };
     let url = url.trim().to_string();
     if url.is_empty() {
-        return;
+        return Ok(());
     }
     let company_id = if let Some(id) = company_id_override {
         id
     } else {
         let Ok(cid) = std::env::var("HSM_COMPANY_ID") else {
-            return;
+            return Ok(());
         };
         let Ok(id) = Uuid::parse_str(cid.trim()) else {
             tracing::warn!(target: "hsm_company_spend", "HSM_COMPANY_ID is not a valid UUID");
-            return;
+            return Ok(());
         };
         id
     };
-    let (gateway_task_id, gateway_run_id, gateway_company_agent_id, gateway_agent_ref) =
-        model_gateway::active_spend_attribution();
+    let (
+        gateway_task_id,
+        gateway_run_id,
+        gateway_company_agent_id,
+        gateway_agent_ref,
+        gateway_branch_id,
+        gateway_budget_scope,
+    ) = model_gateway::active_spend_attribution();
     let task_id = gateway_task_id.or_else(|| {
         std::env::var("HSM_COMPANY_TASK_ID")
             .ok()
@@ -71,77 +216,224 @@ pub fn spawn_record_llm_spend(
                 .ok()
                 .filter(|s| !s.trim().is_empty())
         });
-    let price_per_1k: f64 = std::env::var("HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0.0);
-    let tokens = tokens_generated as f64;
-    let amount_usd = (tokens / 1000.0) * price_per_1k;
-    let model = model.to_string();
+    let run_fork_branch_id = gateway_branch_id;
+    let budget_scope = gateway_budget_scope;
+    insert_llm_spend(
+        &url,
+        company_id,
+        task_id,
+        run_id,
+        run_fork_branch_id,
+        budget_scope.as_deref(),
+        company_agent_id,
+        agent_ref.as_deref(),
+        model,
+        tokens_generated,
+        latency_ms,
+        cached,
+        if gateway_run_id.is_some() {
+            "gateway_scope"
+        } else {
+            "environment_uuid"
+        },
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "arguments mirror the append-only spend ledger identity and measurement columns"
+)]
+async fn insert_llm_spend(
+    url: &str,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    run_id: Option<Uuid>,
+    run_fork_branch_id: Option<Uuid>,
+    budget_scope: Option<&str>,
+    company_agent_id: Option<Uuid>,
+    agent_ref: Option<&str>,
+    model: &str,
+    tokens_generated: usize,
+    latency_ms: u64,
+    cached: bool,
+    run_identity_source: &str,
+) -> Result<(), String> {
+    let amount_usd = estimate_cost_usd(tokens_generated);
     let meta = json!({
         "model": model,
         "latency_ms": latency_ms,
         "completion_tokens": tokens_generated,
         "cached": cached,
-        "run_identity_source": if gateway_run_id.is_some() {
+        "run_identity_source": run_identity_source,
+        "agent_identity_source": if company_agent_id.is_some() {
             "gateway_scope"
-        } else if run_id.is_some() {
-            "environment_uuid"
-        } else {
-            "unresolved"
-        },
-        "agent_identity_source": if gateway_company_agent_id.is_some() {
-            "gateway_scope"
-        } else if company_agent_id.is_some() {
-            "environment_uuid"
         } else if agent_ref.is_some() {
             "unresolved_text_fallback"
         } else {
             "not_applicable"
         },
+        "branch_identity_source": if run_fork_branch_id.is_some() {
+            "gateway_scope"
+        } else {
+            "not_applicable"
+        },
+        "budget_scope_source": if budget_scope.is_some() {
+            "gateway_scope"
+        } else {
+            "not_applicable"
+        },
     });
 
+    // This auxiliary pool authenticates through the runtime LOGIN URL, so it
+    // must assume the same capability role as the canonical Company OS pool.
+    // A raw connection remains `proof_runtime_login`/`*_runtime_login` and
+    // cannot execute tenant-context or ledger routines granted only to
+    // `hsm_company_runtime`.
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                connection.execute("SET ROLE hsm_company_runtime").await?;
+                connection.execute("SET statement_timeout = '60s'").await?;
+                connection
+                    .execute("SET idle_in_transaction_session_timeout = '60s'")
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(url)
+        .await
+        .map_err(|error| format!("spend pool connect failed: {error}"))?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
+        .await
+        .map_err(|error| format!("spend tenant transaction failed: {error}"))?;
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('hsm.company-budget.v1'),hashtext($1::text))",
+    )
+    .bind(company_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("spend budget lock failed: {error}"))?;
+    sqlx::query(
+        r#"INSERT INTO spend_events
+           (company_id, task_id, run_id, run_fork_branch_id, budget_scope,
+            company_agent_id, agent_ref, kind, amount, unit, meta)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'llm_output_tokens', $8, 'usd', $9)"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .bind(run_id)
+    .bind(run_fork_branch_id)
+    .bind(budget_scope)
+    .bind(company_agent_id)
+    .bind(agent_ref)
+    .bind(amount_usd)
+    .bind(meta)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("spend_events insert failed: {error}"))?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("spend transaction commit failed: {error}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::items_after_test_module,
+    reason = "database contract tests stay beside insertion while the public asynchronous recording facade follows"
+)]
+mod tests {
+    use super::insert_llm_spend;
+    use sqlx::{ConnectOptions, PgPool};
+    use uuid::Uuid;
+
+    #[sqlx::test]
+    async fn auxiliary_spend_pool_assumes_the_runtime_capability_role(admin: PgPool) {
+        let runtime_login = format!("spend_runtime_{}", Uuid::new_v4().simple());
+        sqlx::query(&format!(
+            "CREATE ROLE {runtime_login} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+        ))
+        .execute(&admin)
+        .await
+        .expect("create isolated runtime login");
+        sqlx::query(&format!(
+            "GRANT hsm_company_runtime TO {runtime_login} WITH INHERIT FALSE, SET TRUE"
+        ))
+        .execute(&admin)
+        .await
+        .expect("grant runtime capability");
+
+        let options: sqlx::postgres::PgConnectOptions = std::env::var("DATABASE_URL")
+            .expect("sqlx test database URL")
+            .parse()
+            .expect("parse sqlx test database URL");
+        let runtime_url = options.username(&runtime_login).to_url_lossy().to_string();
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$2) RETURNING id",
+        )
+        .bind(format!("spend-role-{}", Uuid::new_v4().simple()))
+        .bind("Spend role regression")
+        .fetch_one(&admin)
+        .await
+        .expect("create test company");
+
+        insert_llm_spend(
+            &runtime_url,
+            company_id,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("spend-role-test"),
+            "test/model",
+            7,
+            1,
+            false,
+            "test",
+        )
+        .await
+        .expect("runtime login should assume hsm_company_runtime before tenant setup");
+
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM spend_events WHERE company_id=$1 AND agent_ref='spend-role-test'",
+        )
+        .bind(company_id)
+        .fetch_one(&admin)
+        .await
+        .expect("read inserted spend event");
+        assert_eq!(count, 1);
+    }
+}
+
+/// Compatibility wrapper for non-terminal callers that cannot await a provider turn.
+/// New Company OS provider paths use [`record_llm_spend`] directly so settlement can wait.
+pub fn spawn_record_llm_spend(
+    model: &str,
+    text: &str,
+    tokens_generated: usize,
+    latency_ms: u64,
+    timed_out: bool,
+    cached: bool,
+    company_id_override: Option<Uuid>,
+) {
+    let model = model.to_string();
+    let text = text.to_string();
     tokio::spawn(async move {
-        let Ok(pool) = PgPoolOptions::new().max_connections(1).connect(&url).await else {
-            tracing::warn!(target: "hsm_company_spend", "spend pool connect failed");
-            return;
-        };
-        let Ok(mut tx) =
-            company_os_core::database::begin_tenant_transaction(&pool, company_id).await
-        else {
-            tracing::warn!(target: "hsm_company_spend", "spend tenant transaction failed");
-            return;
-        };
-        let lock = sqlx::query(
-            "SELECT pg_advisory_xact_lock(hashtext('hsm.company-budget.v1'),hashtext($1::text))",
+        if let Err(error) = record_llm_spend(
+            &model,
+            &text,
+            tokens_generated,
+            latency_ms,
+            timed_out,
+            cached,
+            company_id_override,
         )
-        .bind(company_id)
-        .execute(&mut *tx)
-        .await;
-        if let Err(e) = lock {
-            tracing::warn!(target: "hsm_company_spend", "spend budget lock failed: {e}");
-            return;
-        }
-        let res = sqlx::query(
-            r#"INSERT INTO spend_events
-               (company_id, task_id, run_id, company_agent_id, agent_ref, kind, amount, unit, meta)
-               VALUES ($1, $2, $3, $4, $5, 'llm_output_tokens', $6, 'usd', $7)"#,
-        )
-        .bind(company_id)
-        .bind(task_id)
-        .bind(run_id)
-        .bind(company_agent_id)
-        .bind(agent_ref.as_deref())
-        .bind(amount_usd)
-        .bind(meta)
-        .execute(&mut *tx)
-        .await;
-        if let Err(e) = res {
-            tracing::warn!(target: "hsm_company_spend", "spend_events insert failed: {e}");
-            return;
-        }
-        if let Err(e) = tx.commit().await {
-            tracing::warn!(target: "hsm_company_spend", "spend transaction commit failed: {e}");
+        .await
+        {
+            tracing::warn!(target: "hsm_company_spend", %error, "detached spend write failed");
         }
     });
 }

@@ -146,3 +146,50 @@ weights requires all of:
 Until those gates pass, `explorationEnabled=false`,
 `changesSelectorScore=false`, and `changesAdmission=false` are safety
 properties, not missing features.
+
+## Sealed exploration evidence
+
+Every newly recorded selector decision now seals an immutable exploration
+evidence envelope in the same tenant transaction as its selection slate. The
+envelope records:
+
+- the exact eligible candidate total and either the complete bounded slate or
+  the explicit `top_k_score_desc_task_id_asc` truncation rule;
+- versioned, canonical candidate feature payloads with explicit omissions and
+  SHA-256 verification; the database also compares the complete feature object
+  to the immutable slate candidate rather than accepting a self-consistent
+  hash alone;
+- the policy snapshot/version/hash, task-UUID action identity version,
+  selected context digest, decision and expiry times, assignment mode, RNG
+  state, and operator response;
+- one fixed-precision propensity for every returned action, with a normalized
+  sum and nonzero selected support enforced again by the database.
+
+Exploration is still disabled. The live assignment is therefore an explicit
+`deterministic_shadow` fallback with propensity 1 for the selected task and 0
+for every other returned candidate, no RNG seed or draw, and operator response
+`not_requested_shadow_only`. Malformed probabilities, cross-tenant policies,
+expired policies, identity/schema drift, unverifiable hashes, or missing policy
+input resolve to that same deterministic shadow mode. They never suppress the
+underlying selector decision or acquire authority.
+
+`sha256-counter-v1` is reproducible rather than a label-only RNG claim. Its
+SHA-256 input binds the lowercase 256-bit seed to company UUID, selected task
+UUID, ordered task-UUID slate, immutable selection context digest, and policy
+hash. The first 56 digest bits are scaled with integer-floor arithmetic to one
+canonical 18-place draw. Rust and PostgreSQL independently recompute that draw,
+and the chosen task must own the draw's cumulative propensity bucket. Any
+uppercase/noncanonical seed, changed binding input, contradictory draw, or
+assignment mismatch falls back before randomized evidence is accepted.
+
+The exploration evidence tables are append-only and protected by tenant RLS.
+The runtime may insert but not update or delete them. The learner principal may
+select only inside its signed tenant transaction and has no insert, update, or
+delete privilege. These receipts remain incapable of changing selector score,
+admission, claims, leases, tasks, budgets, tools, skills, or promotion. A later
+operator-approved canary must use the same evidence boundary rather than
+introducing a second exploration ledger.
+
+Every sealing trigger reads explicitly from `public` under a fixed search
+path. A runtime session's `pg_temp` relations therefore cannot hide a sealed
+slate, fabricate candidate completeness, or substitute propensity evidence.

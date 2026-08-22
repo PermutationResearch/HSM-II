@@ -16,12 +16,12 @@ use uuid::Uuid;
 use rusqlite::Connection;
 
 use hyper_stigmergy::eval::{
-    self, ArtifactPaths, BaselineRunner, BipartiteMemoryGraph, CompactionFailurePair,
-    ComparisonReport, EvalTask, HsmRunner, HsmRunnerConfig, RunManifest, RunManifestParams,
-    RunnerMetrics, WeightedEvalSuite, append_runs_index, calibration_report, compare,
-    default_runs_index, eval_tasks_for_suite, filter_tasks, ingest_json_file, init_eval_env,
-    load_gold_labels, parse_weighted_suites, sync_index_line_to_sqlite,
-    write_compaction_failure_pairs, write_jsonl, write_manifest, write_turn_metrics_jsonl,
+    self, append_runs_index, calibration_report, compare, default_runs_index, eval_tasks_for_suite,
+    filter_tasks, ingest_json_file, init_eval_env, load_gold_labels, parse_weighted_suites,
+    sync_index_line_to_sqlite, write_compaction_failure_pairs, write_jsonl, write_manifest,
+    write_turn_metrics_jsonl, ArtifactPaths, BaselineRunner, BipartiteMemoryGraph,
+    CompactionFailurePair, ComparisonReport, EvalTask, HsmRunner, HsmRunnerConfig, RunManifest,
+    RunManifestParams, RunnerMetrics, WeightedEvalSuite,
 };
 use hyper_stigmergy::eval::{init_memory_graph_sqlite_schema, upsert_memory_graph_sqlite};
 use hyper_stigmergy::llm::client::LlmClient;

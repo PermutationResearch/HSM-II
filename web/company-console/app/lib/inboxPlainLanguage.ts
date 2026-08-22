@@ -1,3 +1,5 @@
+import { readKnownValue } from "@/app/lib/known-value";
+
 /** Same values the queue API accepts — keep in sync with `PolicyQueuePanel` filters. */
 export type QueueView =
   | "human_inbox"
@@ -11,7 +13,7 @@ export type QueueView =
 /** One-line status people see instead of raw DB state. */
 export function friendlyTaskState(state: string): string {
   const s = state.trim().toLowerCase().replace(/\s+/g, "_");
-  const map: Record<string, string> = {
+  const map = {
     open: "Open",
     todo: "To do",
     pending: "Waiting",
@@ -26,12 +28,12 @@ export function friendlyTaskState(state: string): string {
     waiting_admin: "Needs you",
     failed: "Failed",
     error: "Error",
-  };
-  return map[s] ?? state.replace(/_/g, " ");
+  } satisfies Record<string, string>;
+  return readKnownValue(map, s) ?? state.replace(/_/g, " ");
 }
 
 export function queueTabMeta(view: QueueView): { label: string; hint: string } {
-  const m: Record<QueueView, { label: string; hint: string }> = {
+  const m = {
     human_inbox: {
       label: "Inbox",
       hint: "Only items blocked on you — approvals, policy holds, or agent escalations",
@@ -42,7 +44,7 @@ export function queueTabMeta(view: QueueView): { label: string; hint: string } {
     waiting_admin: { label: "Needs you", hint: "Waiting on a person to act" },
     pending_approvals: { label: "Approvals", hint: "You need to say yes or no" },
     blocked: { label: "Stuck", hint: "Unblocked before work continues" },
-  };
+  } satisfies Record<QueueView, { label: string; hint: string }>;
   return m[view];
 }
 
@@ -56,11 +58,11 @@ export function friendlyPolicyDecision(mode: string): string {
 
 export function friendlyRisk(level: string): string {
   const s = level.trim().toLowerCase();
-  const map: Record<string, string> = {
+  const map = {
     low: "Low risk",
     medium: "Medium risk",
     high: "High risk",
     critical: "Critical risk",
-  };
-  return map[s] ?? level;
+  } satisfies Record<string, string>;
+  return readKnownValue(map, s) ?? level;
 }

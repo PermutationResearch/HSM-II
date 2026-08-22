@@ -151,6 +151,7 @@ async fn goal_graph_mutation_guard_tx(
     headers: &HeaderMap,
     claimed: &str,
 ) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    super::event_provenance::install_from_headers_tx(tx, headers).await?;
     super::http_api::lock_mutation_authority_tx(tx, company_id, SCOPE_TASKS).await?;
     let (actor, auth) = resolve_principal_tx(tx, company_id, headers, claimed, "operator").await?;
     let governance = governance_context_tx(tx, company_id, &actor, SCOPE_TASKS, auth.as_ref())
@@ -575,7 +576,13 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("seed company");
-        let governed = governed_headers_for(&pool, company_id, "operator", crate::company_os::work_package_governance::SCOPE_TASKS).await;
+        let governed = governed_headers_for(
+            &pool,
+            company_id,
+            "operator",
+            crate::company_os::work_package_governance::SCOPE_TASKS,
+        )
+        .await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-goal-graph-test"),
             Some(pool.clone()),
@@ -723,7 +730,13 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let governed = governed_headers_for(&pool, company_id, "operator", crate::company_os::work_package_governance::SCOPE_TASKS).await;
+        let governed = governed_headers_for(
+            &pool,
+            company_id,
+            "operator",
+            crate::company_os::work_package_governance::SCOPE_TASKS,
+        )
+        .await;
         let mut human = atom("approval", &[]);
         human.requires_human = true;
         let state = ConsoleState::new("/tmp/hsm-goal-human-frontier".into(), Some(pool));

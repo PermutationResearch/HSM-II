@@ -1,27 +1,36 @@
 # Agents Under Governance: Threading An Authenticated Principal Through Tool Dispatch
 
-Status: design (not yet implemented). Scope: make every company tool invocation
-attributable to an authenticated principal and enforceable against delegation
-scopes, without breaking anonymous/degraded operation where policy allows it.
+Status: attribution transport and policy-gated scope enforcement are implemented
+for AgentChat, execute-worker (including prepared branches), native-worker, and
+RLM/coding-worker tool re-entry. The database authority boundary is hardened:
+`20260810240000__authority_caller_binding.sql` requires runtime
+token/delegation lifecycle mutators to present a verified principal-token
+proof, and immutable authority events derive their actor from a signed
+transaction-local binding. The `PrincipalRef` carried by the harness envelope
+contains no bearer value; it is copied into a task-local Company OS tool scope
+so model-supplied actor text cannot override the verified identity. Native
+`company_tools_batch` dispatch now preflights every child against the same
+narrow scope map, while retaining `company_os:tools` as an explicit umbrella
+grant; a batch can no longer smuggle a task or memory mutation through a
+different child scope.
 
-## Problem
+## Problem (resolved in this slice)
 
 Governance primitives exist at the HTTP boundary but stop before tool dispatch:
 
-- `x-hsm-principal-token` is verified only on work-package routes
-  (`src/company_os/work_package_api.rs`, header const at line ~167;
-  verification in `work_package_governance::verify_principal_token_tx`,
-  `src/company_os/work_package_governance.rs:379`).
-- Delegation scope checks (`delegation_enforced_tx`, `:539`; scope catalog
-  `known_scopes()`, `:38`) are consulted by work-package handlers only.
-- When the ReAct worker or RLM REPL executes a `company_*` tool, the only
-  identity that travels is the **company/task scope**, via
-  `CompanyToolScopeGuard` (`src/tools/company_os_tools.rs:100`) — process-global
-  env vars (`HSM_COMPANY_ID`, `HSM_COMPANY_TASK_ID`). No principal, no scopes.
-- Result: governance events written from tools are attributed to a generic
-  system/worker actor; an agent turn cannot be denied a mutating tool for
-  lacking a delegation, and cannot be audited back to the human who
-  authorized it.
+- `x-hsm-principal-token` is verified at the HTTP admission boundary and its
+  non-secret identity is reused by downstream turns.
+- Delegation scope checks (`delegation_enforced_tx`; scope catalog
+  `known_scopes()`) are snapshotted once per admitted turn and enforced again
+  at the registry choke point.
+- HTTP-authenticated principal metadata is attached to AgentChat and every
+  execute-worker backend. The native worker and RLM/coding-worker bridges carry
+  an attested principal through `PrincipalRef` and a task-local Company OS
+  scope; legacy assignment/env fallbacks remain only for unbound internal calls.
+- Scope denial is enabled at the registry preflight behind the turn's immutable
+  policy snapshot. Mutating Company OS tools are denied before execution when
+  no verified principal is present or its exact delegated scope is missing;
+  denials append the existing `tool_denied` trail event.
 
 ## What already exists (build on, do not duplicate)
 
@@ -30,16 +39,16 @@ Governance primitives exist at the HTTP boundary but stop before tool dispatch:
 | Token mint/hash/verify | `work_package_governance.rs:354,367,379` |
 | Principal resolution + active check | `resolve_principal_tx:428`, `principal_is_active_tx:561` |
 | Policy switches (fail-open vs fail-closed) | `policy_setting_tx:489`, `principal_token_required_tx:546`, `delegation_enforced_tx:539` |
-| Scope catalog (5 scopes) | `known_scopes():38` |
+| Scope catalog | `known_scopes():38` |
 | Governance stamp helper | `governance_context_tx:327`, `with_governance:585` |
-| Per-call envelope already threaded to dispatch | `ToolCall.harness_run: Option<HarnessRunEnvelope>` (`src/tools/mod.rs:281`), registry default `harness_context` (`src/tools/registry.rs:24`) |
+| Per-call envelope + principal reference | `ToolCall.harness_run: Option<HarnessRunEnvelope>` (`src/tools/mod.rs:281`), `HarnessRunEnvelope.principal`, registry default `harness_context` (`src/tools/registry.rs:24`) |
 | Central dispatch preflight (effect classification, policy gate, SEB, audit trail) | `ToolRegistry::execute` (`src/tools/registry.rs:770`), `RuntimeToolEffect` (`registry.rs:48`) |
 | Worker-turn entry points (where the guard is entered today) | `http_api.rs:797`, `http_worker.rs:1502` (`execute_worker_inner:816`), `rlm_tools_bridge.rs:265` |
 | DB tables | `migrations/20260709140000__company_principal_tokens.sql`, `20260709130000__company_delegations.sql`, `20260710120000__governance_event_origin.sql` |
 
 ## Design
 
-### 1. `PrincipalContext` (new, `src/company_os/work_package_governance.rs`)
+### 1. `PrincipalContext` (transport reference)
 
 ```rust
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -86,7 +95,10 @@ pub principal: Option<PrincipalRef>,   // { principal, token_id, scopes, on_beha
   scope **attenuation** there: a subagent inherits at most the parent's scopes
   (later: allow the lead to narrow explicitly).
 - `PrincipalRef` is data already verified at the boundary; `src/tools` gains no
-  DB dependency.
+  DB dependency. Native/RLM entry points currently convert their existing
+  attested assignment into this non-secret reference. HTTP entry points still
+  need to construct it from `resolve_principal_tx` and effective delegation
+  scopes.
 
 ### 4. Enforce at dispatch preflight
 
@@ -129,22 +141,22 @@ via the existing `with_governance` helper.
 
 ## Implementation order (each step ships green independently)
 
-1. **Attribution only**: `PrincipalContext` + boundary verification + envelope
-   field + task-local scope; governance events gain `actor`/`on_behalf_of`.
-   No denials. (Migrations already in place.)
+1. **Attribution only**: transport envelope + task-local scope is landed for
+   HTTP, native, RLM, and coding-worker turns. **Implemented.**
 2. **Enforcement behind policy**: registry preflight scope check +
    `tool_denied` audit rows, gated on `delegation_enforced` /
-   `principal_token_required` policy settings (default off).
+   `principal_token_required` policy settings (default off). **Implemented.**
 3. **Subagent attenuation** in `subagent_delegate`, plus RLM bridge parity.
-4. **Tests**: `#[sqlx::test]` for verify/intersect/enforce paths (pattern:
-   existing `governance_adoption_tests`); contract test asserting the envelope
-   principal survives worker → registry → tool metadata; negative test that a
-   scope-less principal is denied a mutating `company_*` tool when policy on.
+   **Implemented.**
+4. **Tests**: focused unit coverage now asserts scope mapping, denied
+   dispatch, owner/delegated context derivation, and envelope attribution;
+   `cargo check --lib` is green. Full lib-test linking is currently blocked by
+   the shared checkout's `No space left on device` condition.
 
 ## Open questions
 
-- Scope granularity: `known_scopes()` has 5 coarse scopes; per-tool scopes may
-  be needed once enforcement is real. Start coarse.
+- Scope granularity: `known_scopes()` remains a coarse catalog; per-tool scopes
+  may be needed as the product surface expands.
 - Token freshness: v1 verifies once per turn. Long turns could re-verify on
   `DatabaseMutation` effects via an injected `Arc<dyn PrincipalVerifier>` on
   the registry — deferred until turn durations justify it.

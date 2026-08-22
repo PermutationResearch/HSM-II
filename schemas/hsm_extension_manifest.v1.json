@@ -5,6 +5,16 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["apiVersion", "kind", "metadata", "spec"],
+  "allOf": [
+    {
+      "if": { "required": ["signer"] },
+      "then": { "required": ["signature"] }
+    },
+    {
+      "if": { "required": ["signature"] },
+      "then": { "required": ["signer"] }
+    }
+  ],
   "properties": {
     "apiVersion": {
       "const": "hsm.extension.manifest.v1"
@@ -17,6 +27,18 @@
     },
     "spec": {
       "$ref": "#/$defs/spec"
+    },
+    "signer": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[^\\x00-\\x20\\x7f-\\uffff]+$"
+    },
+    "signature": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[^\\x00-\\x20\\x7f-\\uffff]+$"
     }
   },
   "$defs": {
@@ -186,6 +208,70 @@
         }
       }
     },
+    "uiSetting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "label", "type"],
+      "properties": {
+        "key": { "$ref": "#/$defs/identifier" },
+        "label": { "type": "string", "minLength": 1 },
+        "type": { "$ref": "#/$defs/identifier" },
+        "default": {},
+        "secretRef": { "type": "boolean" }
+      }
+    },
+    "uiSurface": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind"],
+      "properties": {
+        "id": { "$ref": "#/$defs/identifier" },
+        "kind": { "enum": ["sidebar", "settings", "transcript_card", "right_panel"] },
+        "title": { "type": "string" },
+        "schema": { "$ref": "#/$defs/identifier" }
+      }
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "settings": { "type": "array", "items": { "$ref": "#/$defs/uiSetting" }, "uniqueItems": true },
+        "surfaces": { "type": "array", "items": { "$ref": "#/$defs/uiSurface" }, "uniqueItems": true }
+      }
+    },
+    "mcp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "transport"],
+      "properties": {
+        "name": { "$ref": "#/$defs/identifier" },
+        "transport": { "enum": ["stdio", "streamable_http"] },
+        "endpoint": { "type": "string", "format": "uri" },
+        "command": { "type": "string", "minLength": 1 },
+        "args": { "type": "array", "items": { "type": "string" } },
+        "envRefs": { "type": "array", "items": { "$ref": "#/$defs/identifier" }, "uniqueItems": true },
+        "requestedCapabilities": { "$ref": "#/$defs/permissionList" }
+      }
+    },
+    "contribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "contractSchema"],
+      "properties": {
+        "kind": { "enum": ["wasi_hostcall", "gpui_surface"] },
+        "contractSchema": { "$ref": "#/$defs/identifier" },
+        "capabilities": { "$ref": "#/$defs/permissionList" }
+      }
+    },
+    "dependency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "$ref": "#/$defs/identifier" },
+        "versionConstraint": { "type": "string", "minLength": 1, "maxLength": 256 }
+      }
+    },
     "spec": {
       "type": "object",
       "additionalProperties": false,
@@ -220,6 +306,24 @@
         },
         "governance": {
           "$ref": "#/$defs/governance"
+        },
+        "ui": {
+          "$ref": "#/$defs/ui"
+        },
+        "mcp": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/mcp" },
+          "uniqueItems": true
+        },
+        "dependencies": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/dependency" },
+          "uniqueItems": true
+        },
+        "contributions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/contribution" },
+          "uniqueItems": true
         }
       }
     }

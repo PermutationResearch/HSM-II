@@ -101,8 +101,8 @@ use std::sync::{Arc, Mutex};
 use asupersync::app::AppSpec;
 use asupersync::cx::{Cx, Scope};
 use asupersync::gen_server::{GenServer, GenServerRef, Reply, SystemMsg};
-use asupersync::runtime::state::RuntimeState;
 use asupersync::runtime::SpawnError;
+use asupersync::runtime::state::RuntimeState;
 use asupersync::supervision::{ChildSpec, RestartConfig, SupervisionStrategy};
 use asupersync::types::policy::FailFast;
 use asupersync::types::{Budget, Outcome, TaskId};
@@ -310,14 +310,11 @@ pub fn worker_app(dispatch_units: u32, cancel_after: Option<u32>) -> WorkerAppMo
                   _cx: &Cx|
                   -> Result<TaskId, SpawnError> {
                 let flag = Arc::clone(&flag);
-                let (task_id, _handle) = state.create_task(
-                    scope.region_id(),
-                    scope.budget(),
-                    async move {
+                let (task_id, _handle) =
+                    state.create_task(scope.region_id(), scope.budget(), async move {
                         asupersync::runtime::yield_now().await;
                         flag.store(true, Ordering::SeqCst);
-                    },
-                )?;
+                    })?;
                 ids.lock().expect("task id slot poisoned").push(task_id);
                 Ok(task_id)
             },
@@ -342,16 +339,13 @@ pub fn worker_app(dispatch_units: u32, cancel_after: Option<u32>) -> WorkerAppMo
                     .expect("dependency order must start executor_session first");
                 let result = Arc::clone(&result);
                 let call_cx = cx.clone();
-                let (task_id, _handle) = state.create_task(
-                    scope.region_id(),
-                    scope.budget(),
-                    async move {
+                let (task_id, _handle) =
+                    state.create_task(scope.region_id(), scope.budget(), async move {
                         let mut all_ok = true;
                         for unit in 0..dispatch_units {
                             if cancel_after == Some(unit) {
-                                let _ = server_ref
-                                    .cast(&call_cx, WorkerCast::CancelRequested)
-                                    .await;
+                                let _ =
+                                    server_ref.cast(&call_cx, WorkerCast::CancelRequested).await;
                             }
                             match server_ref
                                 .call(&call_cx, WorkerCall::Dispatch { unit })
@@ -362,8 +356,7 @@ pub fn worker_app(dispatch_units: u32, cancel_after: Option<u32>) -> WorkerAppMo
                             }
                         }
                         *result.lock().expect("dispatch slot poisoned") = Some(all_ok);
-                    },
-                )?;
+                    })?;
                 ids.lock().expect("task id slot poisoned").push(task_id);
                 Ok(task_id)
             },
@@ -422,14 +415,11 @@ pub fn panicking_child_app() -> (AppSpec, Arc<AtomicU32>, Arc<Mutex<Vec<TaskId>>
                   _cx: &Cx|
                   -> Result<TaskId, SpawnError> {
                 let starts = Arc::clone(&starts);
-                let (task_id, _handle) = state.create_task(
-                    scope.region_id(),
-                    scope.budget(),
-                    async move {
+                let (task_id, _handle) =
+                    state.create_task(scope.region_id(), scope.budget(), async move {
                         starts.fetch_add(1, Ordering::SeqCst);
                         panic!("modelled worker crash");
-                    },
-                )?;
+                    })?;
                 ids.lock().expect("task id slot poisoned").push(task_id);
                 Ok(task_id)
             },
@@ -600,8 +590,7 @@ mod tests {
                 "same seed executed a different number of steps"
             );
             assert_eq!(
-                w[0].run.trace_certificate.event_count,
-                w[1].run.trace_certificate.event_count,
+                w[0].run.trace_certificate.event_count, w[1].run.trace_certificate.event_count,
                 "same seed produced a different number of trace events"
             );
 

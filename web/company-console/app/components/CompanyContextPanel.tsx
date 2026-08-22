@@ -29,6 +29,7 @@ export function CompanyContextPanel({ api, companyId, contextMarkdown, setCoErr,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ context_markdown: draft }),
       });
+      // SAFETY: the company PATCH route returns the documented optional error envelope on failure.
       const j = (await r.json()) as { error?: string };
       if (!r.ok) throw new Error(j.error ?? r.statusText);
       await onSaved();

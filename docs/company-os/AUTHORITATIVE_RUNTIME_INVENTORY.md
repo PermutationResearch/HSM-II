@@ -17,7 +17,7 @@ plan, or real path fails that contract.
 The inventory covers twelve lifecycle/entrypoint rows, two canonical runtime
 and adapter-contract facades, nine provider paths, six tool dispatch paths, six
 context stores, five persistence families, eight non-Rust entrypoints, six
-compatibility shims, and all 50 Cargo-discovered Rust binaries. Research and
+compatibility shims, and all 51 Cargo-discovered Rust binaries. Research and
 compatibility paths remain real code, but they are not the supported Company OS
 execution path.
 
@@ -32,7 +32,7 @@ second Company OS product or ledger authority.
 The distribution role does not create a tenth consolidation family. In the
 binary catalog, `hsm_console` remains the sole `canonical` target and
 `hsm_agent` remains in the existing `api` family, preserving all nine families
-and exact parity with the 50 Cargo-discovered binaries. Releases use versioned
+and exact parity with the 51 Cargo-discovered binaries. Releases use versioned
 Linux/macOS platform archives, `SHA256SUMS`, and build provenance. The installer
 requires an explicit version and prefix or bin directory, verifies the archive
 before replacement, and does not install Rust or any other runtime.
@@ -114,7 +114,7 @@ The supported path is:
 | Operational persistence | Postgres Company OS, local SQLite, RooDB/MySQL, bincode, LadybugDB | Postgres canonical for product; local stores isolated; RooDB retires; Ladybug research-only | Gate 6 owns product extraction; Gate 7 owns retirement |
 | Code execution | Company OS RLM, `services/executor`, Claude/AgentChat harnesses, Console fallback dispatch | Governed executor canonical execution adapter; callers converge on one API | Gate 5 |
 | Dialogue/tool-cycle durability | Company OS dialogue store/migration, tool-cycle journal/resume, harness session logs | Company OS stores canonical; migrations/logs are compatibility or evidence adapters | Gates 4 and 7 |
-| Rust executables | 50 Cargo binaries across canonical product, daemons, API, eval, ops, research, demo, legacy, and consolidation targets | `hsm_console` is canonical product server; all others are adapters, research, migration-only, or retire through the catalog mapping | Binary catalog notes + Gate 7 |
+| Rust executables | 51 Cargo binaries across canonical product, daemons, API, eval, ops, research, demo, legacy, and consolidation targets | `hsm_console` is canonical product server; all others are adapters, research, migration-only, or retire through the catalog mapping | Binary catalog notes + Gate 7 |
 
 ## Store Authority
 

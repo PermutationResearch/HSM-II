@@ -489,7 +489,11 @@ mod tests {
         let mut store = DialogueStore::open(&dir).unwrap();
         for seq in 0..n {
             store
-                .append(&event(seq, seq as u128 + 1, (seq > 0).then(|| seq as u128)))
+                .append(&event(
+                    seq,
+                    seq as u128 + 1,
+                    (seq > 0).then_some(seq as u128),
+                ))
                 .unwrap();
         }
         (dir, store)
