@@ -554,6 +554,11 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/mcp-servers", SCOPE_TOOLS),
     MutationScopeRule::contains("/sandbox-providers", SCOPE_TOOLS),
     MutationScopeRule::contains("/skills-store", SCOPE_TOOLS),
+    // Canonical Company Skill validation and persistence are tenant-scoped
+    // tool-governance operations. The route uses `company-skills` rather than
+    // the older `/skills/` namespace, so it needs an explicit match before the
+    // company-root SCOPE_ANY fallback.
+    MutationScopeRule::contains("/company-skills", SCOPE_TOOLS),
     MutationScopeRule::contains("/skills/", SCOPE_TOOLS),
     MutationScopeRule::contains("/migrations/legacy-agent-data", SCOPE_TOOLS),
     MutationScopeRule::contains("/governed-analytics", SCOPE_TOOLS),
@@ -732,6 +737,17 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/skills/bootstrap/prune"),
     MutationRoutePattern::template("/api/company/companies/*/skills/import-hermes"),
     MutationRoutePattern::template("/api/company/companies/*/skills/proposals/promote"),
+    // Canonical Company Skill persistence takes the SCOPE_TOOLS authority
+    // lock and revalidates the admitted principal in the same transaction as
+    // the immutable row and governance receipt.
+    MutationRoutePattern::method_template(
+        "PUT",
+        "/api/company/companies/*/company-skills",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/company-skills/*/lifecycle",
+    ),
     MutationRoutePattern::template("/api/company/companies/*/thread-sessions/*/join"),
     MutationRoutePattern::template("/api/company/email/operator-queue/*/decision"),
     MutationRoutePattern::template("/api/company/email/operator-queue/*/propose-reply"),
@@ -6690,6 +6706,22 @@ mod centralized_mutation_admission_tests {
         assert!(route_performs_no_mutation(
             "POST",
             "/api/company/context-policies/evaluate"
+        ));
+    }
+
+    #[test]
+    fn company_skill_routes_use_tenant_tools_admission() {
+        let company_id = "11111111-1111-1111-1111-111111111111";
+        let collection = format!("/api/company/companies/{company_id}/company-skills");
+        let validation = format!("{collection}/validate");
+
+        assert_eq!(mutation_scope(&collection), SCOPE_TOOLS);
+        assert_eq!(mutation_scope(&validation), SCOPE_TOOLS);
+        assert!(handler_owns_admission("PUT", &collection));
+        assert!(!handler_owns_admission("POST", &validation));
+        assert!(handler_owns_admission(
+            "POST",
+            &format!("{collection}/browser-verification-loop/lifecycle")
         ));
     }
 

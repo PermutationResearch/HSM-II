@@ -34,6 +34,13 @@ class FakeEmbedder:
         return vectors
 
 
+class UnavailableEmbedder:
+    identity = "test:unavailable"
+
+    def embed(self, texts):
+        raise RuntimeError("synthetic embedding service unavailable")
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -54,7 +61,9 @@ class SemanticCorpusIndexTests(unittest.TestCase):
                     "uuid": "user-{}".format(number),
                     "sessionId": "session-shared",
                     "timestamp": "2026-01-0{}T00:00:00Z".format(number + 1),
-                    "message": {"content": "Please diagnose the database rollback failure."},
+                    "message": {
+                        "content": "Please diagnose the database rollback failure involving wait_poller."
+                    },
                 },
                 {
                     "type": "assistant",
@@ -208,6 +217,8 @@ class SemanticCorpusIndexTests(unittest.TestCase):
             self.assertEqual(built["embedding_backend"], "none_lexical_only")
             results = self.module.search(index, "rollback", mode="lexical")
             self.assertGreater(len(results["results"]), 0)
+            identifier_results = self.module.search(index, "wait_poller", mode="lexical")
+            self.assertGreater(len(identifier_results["results"]), 0)
 
         with self.assertRaises(ValueError):
             self.module.build(
@@ -215,6 +226,83 @@ class SemanticCorpusIndexTests(unittest.TestCase):
                 [("claude-code", ROOT / "does-not-matter")],
                 embedding_backend="none",
             )
+
+    def test_hybrid_search_degrades_to_lexical_when_embeddings_are_unavailable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, _ = self.make_claude_sessions(root)
+            index = root / "hybrid.sqlite3"
+            self.module.build(
+                index,
+                [("claude-code", source)],
+                embedder=FakeEmbedder(),
+                fts_chunk_chars=1024,
+                excerpt_chars=256,
+            )
+
+            result = self.module.search(
+                index,
+                "wait_poller",
+                mode="hybrid",
+                embedder=UnavailableEmbedder(),
+            )
+
+            self.assertGreater(len(result["results"]), 0)
+            self.assertEqual(result["requested_mode"], "hybrid")
+            self.assertEqual(result["effective_channels"], ["lexical"])
+
+            with self.assertRaisesRegex(RuntimeError, "synthetic embedding service unavailable"):
+                self.module.search(
+                    index,
+                    "wait_poller",
+                    mode="semantic",
+                    embedder=UnavailableEmbedder(),
+                )
+
+    def test_analyze_emits_aggregate_private_quality_metrics_without_corpus_text(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, secret = self.make_claude_sessions(root)
+            index = root / "corpus.sqlite3"
+            report_path = root / "quality-analytics.json"
+            self.module.build(
+                index,
+                [("claude-code", source)],
+                embedding_backend="none",
+                fts_chunk_chars=1024,
+                excerpt_chars=512,
+            )
+            index_before = digest(index)
+
+            report = self.module.analyze(index, output_path=report_path, top_tools=5)
+
+            self.assertEqual(report["schema"], "hsm.ai_corpus_quality_analytics.v1")
+            self.assertTrue(report["read_only"])
+            self.assertFalse(report["private_text_emitted"])
+            self.assertEqual(report["totals"]["conversations"], 3)
+            self.assertEqual(report["sources"][0]["source"], "claude-code")
+            self.assertEqual(report["sources"][0]["conversations"], 3)
+            self.assertGreater(report["sources"][0]["tool_calls"], 0)
+            self.assertGreater(report["quality_signals"]["network_or_service"]["conversations"], 0)
+            self.assertGreater(report["quality_signals"]["build_or_test_failure"]["conversations"], 0)
+            self.assertEqual(stat.S_IMODE(report_path.stat().st_mode), 0o600)
+            self.assertEqual(json.loads(report_path.read_text()), report)
+            self.assertEqual(digest(index), index_before)
+
+            serialized = json.dumps(report, sort_keys=True)
+            self.assertNotIn(secret, serialized)
+            self.assertNotIn("Please diagnose", serialized)
+            self.assertNotIn("bounded excerpt", serialized.lower())
+            forbidden_keys = {"excerpt", "title", "content", "command", "path", "conversation_id"}
+
+            def keys(value):
+                if isinstance(value, dict):
+                    return set(value).union(*(keys(item) for item in value.values()))
+                if isinstance(value, list):
+                    return set().union(*(keys(item) for item in value)) if value else set()
+                return set()
+
+            self.assertTrue(forbidden_keys.isdisjoint(keys(report)))
 
 
 if __name__ == "__main__":

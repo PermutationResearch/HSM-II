@@ -2137,7 +2137,10 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
   const promptSections: ContextSectionUsage[] = [];
   let promptAssembled = false;
   const system = await Promise.race([
-    buildSystemPrompt(persona, companyId, detectedSkill, taskId, "operator_chat", thin, promptSections).then(
+    buildSystemPrompt(persona, companyId, detectedSkill, taskId, "operator_chat", thin, promptSections, {
+      task: lastOperatorText,
+      harness: hostModelBinding.provider,
+    }).then(
       (text) => {
         promptAssembled = true;
         return text;

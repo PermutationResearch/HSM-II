@@ -76,8 +76,8 @@ are replaced before persistence. Symlink inputs are refused.
 
 ## Read-only semantic index and quality mining
 
-`scripts/ai_corpus_semantic_index.py` exposes one deep module through three
-operations: `build`, `search`, and `propose`. It can stream records directly
+`scripts/ai_corpus_semantic_index.py` exposes one deep module through four
+operations: `build`, `search`, `analyze`, and `propose`. It can stream records directly
 from the same raw histories through the normalizers above, so a multi-gigabyte
 normalized JSONL intermediate is not required.
 
@@ -89,6 +89,13 @@ python3 scripts/ai_corpus_semantic_index.py build \
   --source claude-code="$HOME/.claude/projects" \
   --source codex="$HOME/.codex/sessions"
 ```
+
+For a durable local operator path, use a private directory such as
+`$HOME/.hsmii/private-corpus/` with directory mode `0700` and index mode
+`0600`. Do not rely on `/private/tmp` as the only retained name. When disk is
+constrained and the temporary index is on the same filesystem, a reviewed
+hard link can preserve the exact inode without duplicating its data blocks;
+verify link count, mode, SQLite integrity, and record counts afterward.
 
 The default semantic adapter is the local-only Ollama model
 `qwen3-embedding:0.6b`. It accepts only a loopback HTTP endpoint; corpus text
@@ -102,8 +109,17 @@ content hashes. Conversation-level local embeddings are normalized and stored
 as compact signed-byte vectors. Every result retains the hashed conversation
 identity, source, content digest, and bounded evidence excerpt.
 
+Because FTS is contentless and retrievable rows are bounded excerpts, the
+index is not a lossless replacement for normalized JSONL. Retain normalized
+files or the authorized provider-owned raw histories when exact rebuilding,
+adapter replay, or future dataset preparation matters. If both are missing,
+the existing index remains searchable but cannot reconstruct the original
+event corpus exactly.
+
 Search opens the database using SQLite immutable/read-only mode and verifies
-that the file digest did not change:
+that its device, inode, size, modification time, and mode did not change. Hybrid
+search degrades to the lexical channel when the optional local embedding service
+is unavailable; an explicit semantic-only search still reports that failure:
 
 ```bash
 python3 scripts/ai_corpus_semantic_index.py search \
@@ -111,6 +127,42 @@ python3 scripts/ai_corpus_semantic_index.py search \
   --query "rollback verification after a failed migration" \
   --mode hybrid --limit 10
 ```
+
+To make this private history available to governed Company OS harnesses, set
+the absolute mode-0600 index path on the MCP process:
+
+```bash
+HSM_AI_CORPUS_INDEX="$HOME/.hsmii/private-corpus/index.sqlite3" \
+  npm --prefix services/company-os-mcp-server run mcp
+```
+
+The advertised `company_os_private_corpus_search` tool accepts a bounded query,
+mode, source, kind, result limit, and excerpt limit. It invokes the fixed local
+search adapter without a shell, returns only bounded redacted excerpts and
+hashed provenance, and labels every result `instructionAuthority=none` and
+`corpusTrust=untrusted_redacted_evidence`. An unset index is reported as
+`available=false`; Company OS never guesses a path. Retrieval does not write
+tenant memory or promote a memory, skill, eval, or documentation candidate.
+
+`HSM_AI_CORPUS_SEARCH_SCRIPT` and `HSM_AI_CORPUS_PYTHON` are optional local
+operator overrides for packaged layouts. The index remains mandatory and must
+be an absolute regular non-symlink file with no group/other permissions.
+
+Generate aggregate-only quality analytics without emitting titles, excerpts,
+commands, paths, or conversation identifiers:
+
+```bash
+python3 scripts/ai_corpus_semantic_index.py analyze \
+  --index "$HOME/.hsmii/private-corpus/index.sqlite3" \
+  --output "$HOME/.hsmii/private-corpus/quality-analytics.json"
+```
+
+The mode-0600 report contains source coverage, document/tool counts,
+consecutive same-tool-call counts, duration distributions, top tool names, and
+lexical candidate counts for the six reviewed failure classes. These are
+triage signals, not model-quality scores: provider session schemas differ,
+redacted text windows are incomplete, and this index does not retain cost,
+token spend, project identity, or reviewed success labels.
 
 Run the deterministic quality-mining pass into a new private directory:
 

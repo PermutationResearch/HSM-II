@@ -1,0 +1,75 @@
+{
+  "schema": "hsm.company_os.corpus_derived_skills_forward_use.v1",
+  "asOf": "2026-08-23",
+  "reviewer": "operator-approved-codex-execution",
+  "privateCorpusTextIncluded": false,
+  "credentialsIncluded": false,
+  "externalMutationPerformed": false,
+  "cases": [
+    {
+      "evidenceId": "forward-browser-quality-20260823",
+      "skillSlug": "browser-verification-loop",
+      "task": "Verify the live Company OS quality workspace with complementary semantic and visual evidence.",
+      "route": "http://127.0.0.1:3050/workspace/quality",
+      "viewport": "1280x720",
+      "semanticAssertions": [
+        "The selected tenant quality workspace rendered.",
+        "The page heading was Know which agents are ready for real work."
+      ],
+      "interaction": "Read-only page inspection; no business mutation.",
+      "visualAssertion": "The rendered quality page agreed with the semantic page state.",
+      "browserErrorCount": 0,
+      "screenshotBytes": 30801,
+      "screenshotSha256": "fcc6382ad5ca815d7e20794ce03d212c4d4c0eab105bbc851dc355f8f92f677e",
+      "verdict": "pass"
+    },
+    {
+      "evidenceId": "forward-edit-preview-20260823",
+      "skillSlug": "edit-to-preview-workflow",
+      "task": "Edit an isolated frontend fixture, start a local preview, exercise the new interaction, and verify semantic plus rendered output.",
+      "route": "http://127.0.0.1:8766/",
+      "viewport": "1280x720",
+      "sourceSha256": "502cfaf109a7a006d1ede7b5ee9c497462270943e7415697184138a04dcb2837",
+      "semanticAssertions": [
+        "The page exposed heading Edit-to-preview forward test.",
+        "The page exposed button Verify preview.",
+        "Activating the button changed the live status to Preview interaction verified."
+      ],
+      "visualAssertion": "The rendered capture showed the changed verified status and the active control.",
+      "browserErrorCount": 0,
+      "screenshotBytes": 14389,
+      "screenshotSha256": "1c117253b005ffdc99763d091376de6591f40bb4c1592aedc7c59d20a0de6be3",
+      "verdict": "pass"
+    }
+  ],
+  "tenantPromotion": {
+    "method": "Governed tenant-scoped Company OS API validation followed by immutable PUT",
+    "validated": true,
+    "readbackPassed": true,
+    "receiptReadbackPassed": true,
+    "skills": [
+      {
+        "slug": "browser-verification-loop",
+        "version": "1.0.0",
+        "skillId": "e83f414d-6478-4466-9f98-7fdfc4ac4f4f",
+        "contentSha256": "68ec5c40ae100c3d6ad570c633dcf725b5597c1cb29e7788116e1f799eba649c",
+        "receiptId": "6c13cedb-abd8-4ea1-b91d-d5abc5a49892",
+        "receiptOrigin": "system",
+        "governanceScope": "company_os:tools",
+        "lifecycle": "promoted"
+      },
+      {
+        "slug": "edit-to-preview-workflow",
+        "version": "1.0.0",
+        "skillId": "93b01663-ff00-48b4-b58c-5c6d00003801",
+        "contentSha256": "51f9ece85c45948d3a2995ee3d524d764e8969aa4a057e07d98205998eb84d84",
+        "receiptId": "d59a65cf-9538-475c-b27e-e021e43ec4fe",
+        "receiptOrigin": "system",
+        "governanceScope": "company_os:tools",
+        "lifecycle": "promoted"
+      }
+    ],
+    "rollback": "Use the governed tenant skill lifecycle endpoint to disable, quarantine, or retire a row; never mutate PostgreSQL directly."
+  },
+  "promotionBoundary": "These are reviewed forward-use cases for direct governed tenant promotion. They do not claim the automatic trace-to-skill threshold of three distinct successful tasks plus an independent verifier."
+}

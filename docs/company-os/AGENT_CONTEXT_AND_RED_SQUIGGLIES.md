@@ -63,3 +63,21 @@ Current checks:
 
 The script should stay small and specific. Add a red-squiggle when an agent repeatedly makes the
 same avoidable mistake and the warning can be detected cheaply from the diff.
+
+## Shared-tree attribution
+
+Red-squigglies reports likely drift in the files an agent changed. The shared
+worktree doctor answers a different question: whether another concurrent edit
+has made the repository structurally unsafe or explains a failure in untouched
+code.
+
+Run:
+
+```bash
+node scripts/shared-tree-doctor.mjs --attribute
+```
+
+Use it when a test fails outside the edited scope and before leaving an edit in
+the shared tree. Exit 1 is a fatal shared-tree condition; warnings remain
+visible and must be reported but are not automatically failures. Preserve
+unrelated dirty files, and never reset or broadly stage them as cleanup.

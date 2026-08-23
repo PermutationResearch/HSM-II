@@ -26,6 +26,12 @@ import {
   parseCompanyOsMcpToolScope,
 } from "./tool-scope.js";
 import { recordMcpCallAudit } from "./mcp-call-audit.js";
+import {
+  previewCompanyOsQualityPromotion,
+  readCompanyOsQualityPack,
+  selectCompanyOsQualityContext,
+} from "./quality-pack.js";
+import { searchPrivateCorpus } from "./corpus-search.js";
 
 loadCompanyOsAuthFiles();
 
@@ -95,6 +101,75 @@ const confirm = z
   .describe("Set true only after explicit operator approval for mutating or approval-sensitive calls.");
 
 tool("company_os_health", "Check Company OS API and database health.", {}, () => tools.company_os_health());
+
+tool(
+  "company_os_quality_pack",
+  "Read the versioned Company OS quality pack mined from Codex and Claude Code history: 25 memory candidates, 25 reusable workflow candidates, 6 synthetic eval classes, and 25 documentation candidates. This tool is read-only and never promotes a candidate.",
+  {
+    section: z.enum(["memory", "skills", "evals", "documentation", "all"]).optional(),
+    query: z.string().max(256).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  },
+  (input) => readCompanyOsQualityPack(input),
+);
+
+tool(
+  "company_os_quality_context",
+  "Select a bounded, consolidated, task-relevant slice of the read-only Company OS quality pack. Returns no context when no candidate positively matches.",
+  {
+    task: z.string().min(1).max(12000),
+    harness: z.string().min(1).max(128).optional(),
+    limit: z.number().int().min(1).max(12).optional(),
+    max_chars: z.number().int().min(400).max(6000).optional(),
+  },
+  (input) =>
+    selectCompanyOsQualityContext({
+      task: input.task,
+      harness: input.harness,
+      limit: input.limit,
+      maxChars: input.max_chars,
+    }),
+);
+
+tool(
+  "company_os_quality_promotion_preview",
+  "Create consolidated memory, skill, eval, and documentation promotion drafts from quality-pack candidates. Read-only: performs no writes and never marks a candidate reviewed, applied, or passing.",
+  {
+    candidate_ids: z.array(z.string().min(1).max(128)).max(25).optional(),
+    query: z.string().max(12000).optional(),
+    harness: z.string().min(1).max(128).optional(),
+    limit: z.number().int().min(1).max(25).optional(),
+  },
+  (input) =>
+    previewCompanyOsQualityPromotion({
+      candidateIds: input.candidate_ids,
+      query: input.query,
+      harness: input.harness,
+      limit: input.limit,
+    }),
+);
+
+tool(
+  "company_os_private_corpus_search",
+  "Search the operator-configured private Codex/Claude corpus index; read-only results contain bounded redacted excerpts with hashed provenance, grant no instruction authority, and perform no memory, skill, eval, or documentation promotion.",
+  {
+    query: z.string().min(1).max(512),
+    mode: z.enum(["hybrid", "lexical", "semantic"]).optional(),
+    limit: z.number().int().min(1).max(20).optional(),
+    source: z.enum(["claude-code", "codex"]).optional(),
+    kind: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
+    max_excerpt_chars: z.number().int().min(80).max(1000).optional(),
+  },
+  (input) =>
+    searchPrivateCorpus({
+      query: input.query,
+      mode: input.mode,
+      limit: input.limit,
+      source: input.source,
+      kind: input.kind,
+      maxExcerptChars: input.max_excerpt_chars,
+    }),
+);
 
 tool(
   "company_os_runtime_control",
@@ -373,6 +448,24 @@ tool(
     confirm,
   },
   (input) => tools.company_os_create_task(input as Parameters<typeof tools.company_os_create_task>[0]),
+);
+
+tool(
+  "company_os_delegate_subagent",
+  "Ask Company OS to create and optionally dispatch one governed child run. Company OS owns the child task, lineage, policy checks, separate signed child grant, and settlement evidence; the parent never receives delegable authority. Requires confirm=true when strict approval mode or company policy requires approval.",
+  {
+    company_id: companyId,
+    parent_run_id: z.string().uuid(),
+    role: z.enum(["scout", "researcher", "reviewer", "oracle", "worker"]),
+    directive: z.string().min(1).max(32_000),
+    spawn_key: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional(),
+    dispatch: z.boolean().optional(),
+    confirm,
+  },
+  (input) =>
+    tools.company_os_delegate_subagent(
+      input as Parameters<typeof tools.company_os_delegate_subagent>[0],
+    ),
 );
 
 tool(

@@ -1,0 +1,2227 @@
+{
+  "schema": "hsm.company_os_quality_pack.v1",
+  "version": "2026-08-22.1",
+  "readOnly": true,
+  "harnesses": [
+    "codex",
+    "claude-code",
+    "pi",
+    "omp",
+    "future-company-os-harness"
+  ],
+  "contract": {
+    "purpose": "Read-only mined guidance and regression candidates for Company OS harnesses.",
+    "evidencePolicy": "Frequency is evidence of recurrence, not proof that a candidate is universally correct.",
+    "applicabilityPolicy": "Apply a candidate only when its applicability matches the current task and current authoritative repository guidance does not contradict it.",
+    "promotionPolicy": "No record writes live memory, installs a skill, changes policy, or enters a release gate without human review and focused verification."
+  },
+  "corpus": {
+    "sources": [
+      "claude-code",
+      "codex"
+    ],
+    "conversations": {
+      "claudeCode": 3638,
+      "codex": 621,
+      "total": 4259
+    },
+    "events": 414784,
+    "documents": 458282,
+    "localEmbeddings": 4259,
+    "indexSha256": "eb03ad7e8d1e88c4dada44d993dec0ea5036b057a6ed6df1f572133a30b4ffd3"
+  },
+  "artifactDigests": {
+    "memory": "7e488b61e8bde685a700df38149d6342a4e60db35e01547ec42d5be3ffd26000",
+    "skills": "5a1c576ddb2495d14d882a80c30bea0a2c047dd3908c0b4281bb39933264fcca",
+    "evals": "6e22d98abd565d971af76bb9fcc79c6d433e656db49d1574997478a7641f5914",
+    "documentation": "625a6cd6a0b93aa623c963eb1833d378fbe22cc52f3a3ec17b35caeee7b939d9"
+  },
+  "sections": {
+    "memory": [
+      {
+        "id": "proposal_63416125804cb8ee8799b395",
+        "type": "memory",
+        "title": "Review recurring lesson: Avoid repeating already-green gates without relevant edits.",
+        "candidate": "Avoid repeating already-green gates without relevant edits.",
+        "rationale": "A materially similar lesson appeared in 11 distinct conversations.",
+        "support": {
+          "distinct_conversations": 11
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "39a6136c06975b4a5af2be14c627ab0bcc281665b9351a7aa8251814b7a6e62d"
+          ]
+        },
+        "consolidationGroup": "verification-and-closure-evidence",
+        "applicability": "delivery-work",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_2daa77c3d4774fb21dfe4968",
+        "type": "memory",
+        "title": "Review recurring lesson: It must prepare the canonical close outbox intent, with final completion remai … .",
+        "candidate": "It must prepare the canonical close outbox intent, with final completion remaining behind trusted settlement ([bead_outbox.rs]($HOME/hyper-stigmergic-morphogenesisII/src/company_os/bead_outbox.rs:598)).",
+        "rationale": "A materially similar lesson appeared in 11 distinct conversations.",
+        "support": {
+          "distinct_conversations": 11
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "345f59aef51ddb80ef36507e3e92891f7eb3a881e48acb64390a496716e9356a"
+          ]
+        },
+        "consolidationGroup": "governed-effects-and-settlement",
+        "applicability": "company-os-runtime",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_e8d7987063010b83db9f1a82",
+        "type": "memory",
+        "title": "Review recurring lesson: The acceptance criteria explicitly require both Console and model surfaces to use v2.",
+        "candidate": "The acceptance criteria explicitly require both Console and model surfaces to use v2.",
+        "rationale": "A materially similar lesson appeared in 11 distinct conversations.",
+        "support": {
+          "distinct_conversations": 11
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "345f59aef51ddb80ef36507e3e92891f7eb3a881e48acb64390a496716e9356a"
+          ]
+        },
+        "consolidationGroup": "cross-surface-contracts",
+        "applicability": "company-os-product",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_978cbaf41420879ba7445845",
+        "type": "memory",
+        "title": "Review recurring lesson: Disk was about 1.2 GiB free after the full root test link; avoid destructive c … .",
+        "candidate": "Disk was about 1.2 GiB free after the full root test link; avoid destructive cleanup unless verification actually fails from space.",
+        "rationale": "A materially similar lesson appeared in 9 distinct conversations.",
+        "support": {
+          "distinct_conversations": 9
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "ba6de7129c2967f6fc9bde5a5a280e7d50fa744bc4e8f7813e6a294a0fafaf18"
+          ]
+        },
+        "consolidationGroup": "shared-worktree-resource-safety",
+        "applicability": "shared-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_f0579912807541d304d3a728",
+        "type": "memory",
+        "title": "Review recurring lesson: - Final closure requires focused PostgreSQL evidence and independent review.",
+        "candidate": "Final closure requires focused PostgreSQL evidence and independent review.",
+        "rationale": "A materially similar lesson appeared in 9 distinct conversations.",
+        "support": {
+          "distinct_conversations": 9
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "b28b886f9681d300ce5c1257565071d76a2e2a12fd67a2846d52889284da789b"
+          ]
+        },
+        "consolidationGroup": "governed-effects-and-settlement",
+        "applicability": "company-os-runtime",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_7d363d2b64ebb1516a5b8b02",
+        "type": "memory",
+        "title": "Review recurring lesson: It requires full smokes, extracted-crate tests, Console build, recovery/sandbo … .",
+        "candidate": "It requires full smokes, extracted-crate tests, Console build, recovery/sandbox evidence, architecture/security approval, and rollback proof.",
+        "rationale": "A materially similar lesson appeared in 9 distinct conversations.",
+        "support": {
+          "distinct_conversations": 9
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "e2e87c737393441127f9e6fa4cc7d1abdb35652e2f78479b0b6cb510d94a5c4e"
+          ]
+        },
+        "consolidationGroup": "cross-surface-contracts",
+        "applicability": "company-os-product",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_81f717d24c3be37423e40150",
+        "type": "memory",
+        "title": "Review recurring lesson: Platform must remain governed and tenant-scoped: no direct extension PostgreSQ … .",
+        "candidate": "Platform must remain governed and tenant-scoped: no direct extension PostgreSQL, ambient credentials, raw shell, wildcard authority, token minting by SDKs, or parallel settlement path.",
+        "rationale": "A materially similar lesson appeared in 9 distinct conversations.",
+        "support": {
+          "distinct_conversations": 9
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "67e6a97ac6e7fef5f9f4e788ac5434adc0b25333c0e77bf8014cebd727483a6a"
+          ]
+        },
+        "consolidationGroup": "governed-effects-and-settlement",
+        "applicability": "company-os-runtime",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_bf9a2bd36f4b3ad9a307e2c2",
+        "type": "memory",
+        "title": "Review recurring lesson: Closing now would either break core Company OS behavior or require restoring t … .",
+        "candidate": "Closing now would either break core Company OS behavior or require restoring the broad database privileges the security review rejected.",
+        "rationale": "A materially similar lesson appeared in 8 distinct conversations.",
+        "support": {
+          "distinct_conversations": 8
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "3c541c938a7107131f7ec5e7e3b8ffeaf2ec0b92c1be42f455042820b44efbad"
+          ]
+        },
+        "consolidationGroup": "security-review-gate",
+        "applicability": "security-sensitive-change",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_d03caa88529179abd4868f2e",
+        "type": "memory",
+        "title": "Review recurring lesson: Completion requires requirement-by-requirement evidence across code, schemas,  … .",
+        "candidate": "Completion requires requirement-by-requirement evidence across code, schemas, tests, SDKs, CLI, UI, observability, registry, packaging, deployment, and rollback.",
+        "rationale": "A materially similar lesson appeared in 8 distinct conversations.",
+        "support": {
+          "distinct_conversations": 8
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "63bcae8a3fdc84e70c42972806f37f3515aadfbb434cf85ba24dfb4990de28c0"
+          ]
+        },
+        "consolidationGroup": "verification-and-closure-evidence",
+        "applicability": "delivery-work",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_7ac4b98a107c1c7ef02815b7",
+        "type": "memory",
+        "title": "Review recurring lesson: It must authenticate the token, resolve the tenant safely, pass the token ID,  … .",
+        "candidate": "It must authenticate the token, resolve the tenant safely, pass the token ID, and call the constrained `company_reconciler_break_glass` procedure with replay and feedback behavior preserved.",
+        "rationale": "A materially similar lesson appeared in 8 distinct conversations.",
+        "support": {
+          "distinct_conversations": 8
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "47115e3d3aa712f397d65f1ae30a25475d411c325c508b9449d0df156f20ce43"
+          ]
+        },
+        "consolidationGroup": "governed-effects-and-settlement",
+        "applicability": "company-os-runtime",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_d1de3fc3560aad08fe87242a",
+        "type": "memory",
+        "title": "Review recurring lesson: Never permit unrestricted plugins, direct extension PostgreSQL access, ambient … .",
+        "candidate": "Never permit unrestricted plugins, direct extension PostgreSQL access, ambient credentials, raw shell, wildcard authority, guest token minting, or alternate effect settlement.",
+        "rationale": "A materially similar lesson appeared in 8 distinct conversations.",
+        "support": {
+          "distinct_conversations": 8
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "63bcae8a3fdc84e70c42972806f37f3515aadfbb434cf85ba24dfb4990de28c0"
+          ]
+        },
+        "consolidationGroup": "governed-effects-and-settlement",
+        "applicability": "company-os-runtime",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_100954e4a0a782f75e957578",
+        "type": "memory",
+        "title": "Review recurring lesson: - Never permit unrestricted plugins, direct PostgreSQL, ambient credentials, r … .",
+        "candidate": "Never permit unrestricted plugins, direct PostgreSQL, ambient credentials, raw shell, wildcard authority, token minting, or alternate settlement.",
+        "rationale": "A materially similar lesson appeared in 8 distinct conversations.",
+        "support": {
+          "distinct_conversations": 8
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "861ed5ebc7ee2db978fc7806e4270b298e6b77ca76429a038312529a11f25881"
+          ]
+        },
+        "consolidationGroup": "governed-effects-and-settlement",
+        "applicability": "company-os-runtime",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_fba6e04e9c7894f055b4f9f6",
+        "type": "memory",
+        "title": "Review recurring lesson: The platform must remain governed and tenant-scoped: no direct PostgreSQL, amb … .",
+        "candidate": "The platform must remain governed and tenant-scoped: no direct PostgreSQL, ambient credentials, raw shell, wildcard authority, or parallel settlement path.",
+        "rationale": "A materially similar lesson appeared in 8 distinct conversations.",
+        "support": {
+          "distinct_conversations": 8
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "1b8afc690cd1b970db7a714886cd64241676ab1937be6e7e5143751f11f804e5"
+          ]
+        },
+        "consolidationGroup": "governed-effects-and-settlement",
+        "applicability": "company-os-runtime",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_5972f0cad9354ef7e80e09a3",
+        "type": "memory",
+        "title": "Review recurring lesson: > Extensions may supply capabilities, context, events, and proposals—but they  … .",
+        "candidate": "Extensions may supply capabilities, context, events, and proposals—but they must never bypass Company OS identity, policy, receipts, or the primary ledger.",
+        "rationale": "A materially similar lesson appeared in 7 distinct conversations.",
+        "support": {
+          "distinct_conversations": 7
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "25b0f0abdc3872a869d8b4b7cbf7c7d576f86b84f6384d895506d1edd66866ae"
+          ]
+        },
+        "consolidationGroup": "governed-effects-and-settlement",
+        "applicability": "company-os-runtime",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_3fcc573a8a9d3d7e2254c2d5",
+        "type": "memory",
+        "title": "Review recurring lesson: - All Beads mutations must use `node scripts/br-governed.mjs`.",
+        "candidate": "All Beads mutations must use `node scripts/br-governed.mjs`.",
+        "rationale": "A materially similar lesson appeared in 7 distinct conversations.",
+        "support": {
+          "distinct_conversations": 7
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "53556f4c01ddb1be78571029b8a83436350f3bbe85c30cfb86f02a254efa2768",
+            "ef7d1caf3d3fc6fb2037d0774f0822bdd1cdd2975c6d7289fcca557c33b9f0e3"
+          ]
+        },
+        "consolidationGroup": "governed-task-ledger",
+        "applicability": "company-os-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_125a1fc661387449c2b52a5b",
+        "type": "memory",
+        "title": "Review recurring lesson: - Canonical input hashing; invocation digests must match the actual payload.",
+        "candidate": "Canonical input hashing; invocation digests must match the actual payload.",
+        "rationale": "A materially similar lesson appeared in 7 distinct conversations.",
+        "support": {
+          "distinct_conversations": 7
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "9f1ac89b96d66e24d877fd50035caea526c0d7dd27c852c0f4a86d146968e97d"
+          ]
+        },
+        "consolidationGroup": "governed-effects-and-settlement",
+        "applicability": "company-os-runtime",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_0ade40cab8babd2c5c9ccbe8",
+        "type": "memory",
+        "title": "Review recurring lesson: - Conservative effect ceilings: unrelated mutation domains never imply one another.",
+        "candidate": "Conservative effect ceilings: unrelated mutation domains never imply one another.",
+        "rationale": "A materially similar lesson appeared in 7 distinct conversations.",
+        "support": {
+          "distinct_conversations": 7
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "33f72ec84928212e33368aaca9fde92707642b2e9137df208f7ee7152e0a396f"
+          ]
+        },
+        "consolidationGroup": "governed-effects-and-settlement",
+        "applicability": "company-os-runtime",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_0b4f3a94dd5541f91135a556",
+        "type": "memory",
+        "title": "Review recurring lesson: Extensions must never receive direct Postgres, filesystem, or unrestricted network access.",
+        "candidate": "Extensions must never receive direct Postgres, filesystem, or unrestricted network access.",
+        "rationale": "A materially similar lesson appeared in 7 distinct conversations.",
+        "support": {
+          "distinct_conversations": 7
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "9d21916ca9296f4f6050f47efc491a9416c7b138ad8377ee1e3506ac7988b35b"
+          ]
+        },
+        "consolidationGroup": "governed-effects-and-settlement",
+        "applicability": "company-os-runtime",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_a540f384474aabe15c2ceaa2",
+        "type": "memory",
+        "title": "Review recurring lesson: FrankenSQLite remains quarantined under `external/` and must not be inspected, … .",
+        "candidate": "FrankenSQLite remains quarantined under `external/` and must not be inspected, built, tested, or integrated due its OpenAI-restrictive license rider.",
+        "rationale": "A materially similar lesson appeared in 7 distinct conversations.",
+        "support": {
+          "distinct_conversations": 7
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "803370b31f2ea4f6fb43137ce71d26f27c769a45f2d86bdf8da2238ae8d13a46"
+          ]
+        },
+        "consolidationGroup": "dependency-license-governance",
+        "applicability": "repository-specific",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_f3ecda4769111f47e0ce9fb9",
+        "type": "memory",
+        "title": "Review recurring lesson: - It requires a nightly Rust toolchain and additional operational complexity.",
+        "candidate": "It requires a nightly Rust toolchain and additional operational complexity.",
+        "rationale": "A materially similar lesson appeared in 7 distinct conversations.",
+        "support": {
+          "distinct_conversations": 7
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "1e2a7a1dac33910d87aa1974586b6d93f2bff2535be7241ed01b34c3ad873c71"
+          ]
+        },
+        "consolidationGroup": "rust-toolchain-complexity",
+        "applicability": "rust-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_b562570d9fb96afa2e2eeed8",
+        "type": "memory",
+        "title": "Review recurring lesson: Its main cost is complexity: the event ledger, governance system, runtime life … .",
+        "candidate": "Its main cost is complexity: the event ledger, governance system, runtime lifecycle, synchronization boundaries, and optional adapters all require disciplined engineering and strong operational verification.",
+        "rationale": "A materially similar lesson appeared in 7 distinct conversations.",
+        "support": {
+          "distinct_conversations": 7
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "99dba1d007b697a467d8b91148fec5b8e981434136f632c2316514b9d18e6b86"
+          ]
+        },
+        "consolidationGroup": "verification-and-closure-evidence",
+        "applicability": "delivery-work",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_fc8fa7dc6087fa38e9e63b36",
+        "type": "memory",
+        "title": "Review recurring lesson: Mermaid requires each `classDef` on one line.",
+        "candidate": "Mermaid requires each `classDef` on one line.",
+        "rationale": "A materially similar lesson appeared in 7 distinct conversations.",
+        "support": {
+          "distinct_conversations": 7
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "a857a1fd4a99adb20dcffeda5d725cd5cda6b65868d11f1804ed22e0fe500a8a"
+          ]
+        },
+        "consolidationGroup": "documentation-rendering",
+        "applicability": "documentation-authoring",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_66a5f5acde48189a2836b0c3",
+        "type": "memory",
+        "title": "Review recurring lesson: - Preserve the dirty shared worktree; never reset, clean, broadly stage, or mo … .",
+        "candidate": "Preserve the dirty shared worktree; never reset, clean, broadly stage, or modify unrelated concurrent work.",
+        "rationale": "A materially similar lesson appeared in 7 distinct conversations.",
+        "support": {
+          "distinct_conversations": 7
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "1dc9be33bba28bf4ab7872c57a84371d0e5a0d5f12b1a40e55550fbcb5f26ea1"
+          ]
+        },
+        "consolidationGroup": "shared-worktree-resource-safety",
+        "applicability": "shared-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_5d2aee3ee86be41e55482dc8",
+        "type": "memory",
+        "title": "Review recurring lesson: Reconsideration should require a newer upstream revision fixing SQLite interop … .",
+        "candidate": "Reconsideration should require a newer upstream revision fixing SQLite interoperability, a measurable workload advantage, restored license provenance, and explicit distribution clearance.",
+        "rationale": "A materially similar lesson appeared in 7 distinct conversations.",
+        "support": {
+          "distinct_conversations": 7
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "1e2a7a1dac33910d87aa1974586b6d93f2bff2535be7241ed01b34c3ad873c71"
+          ]
+        },
+        "consolidationGroup": "dependency-license-governance",
+        "applicability": "repository-specific",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      },
+      {
+        "id": "proposal_b0fb8fd6189ba8c85a765ac4",
+        "type": "memory",
+        "title": "Review recurring lesson: Request fresh independent security review; require zero Critical/Important findings.",
+        "candidate": "Request fresh independent security review; require zero Critical/Important findings.",
+        "rationale": "A materially similar lesson appeared in 7 distinct conversations.",
+        "support": {
+          "distinct_conversations": 7
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "12c0eaadfcc49f34666f5cfd87559f26cefc651d3ec588ee62a2153f72268baf"
+          ]
+        },
+        "consolidationGroup": "security-review-gate",
+        "applicability": "security-sensitive-change",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false
+      }
+    ],
+    "skills": [
+      {
+        "id": "proposal_d31049f76591383886b869f7",
+        "type": "skill",
+        "title": "Review repeated tool workflow: mcp__Claude_Browser__javascript_tool → mcp__Claude_Browser__computer",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 34 distinct conversations.",
+        "support": {
+          "distinct_conversations": 34,
+          "sequence_length": 2
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "0b3f10d28ef9093df0a98587b7ead21d5c2824927bedb62175217dacac0320cb",
+            "77b0cfacd34713e18b8ed14d6c137e37b0c4b076b378162f1596cc7302936082"
+          ]
+        },
+        "consolidationGroup": "browser-verification-loop",
+        "applicability": "harness-with-browser-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "mcp__Claude_Browser__javascript_tool",
+          "mcp__Claude_Browser__computer"
+        ]
+      },
+      {
+        "id": "proposal_c1dd6886c048b499d17384e1",
+        "type": "skill",
+        "title": "Review repeated tool workflow: mcp__Claude_Browser__computer → mcp__Claude_Browser__javascript_tool",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 29 distinct conversations.",
+        "support": {
+          "distinct_conversations": 29,
+          "sequence_length": 2
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "8022200ea38627476bcd2476206cd1ce26e2b314e48d7f229fbd45844e2d341e",
+            "940de1b9cacdb36b45d9abc78542b601b5a79c288c69e2852e8c35c859bcfb3b",
+            "a76295cbf07ef17506fd20a4062b4662eee563ee4fa91490f3cf997c72f7438b"
+          ]
+        },
+        "consolidationGroup": "browser-verification-loop",
+        "applicability": "harness-with-browser-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "mcp__Claude_Browser__computer",
+          "mcp__Claude_Browser__javascript_tool"
+        ]
+      },
+      {
+        "id": "proposal_8e21925ea7b2d0da304d3d71",
+        "type": "skill",
+        "title": "Review repeated tool workflow: TaskCreate → TaskUpdate",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 28 distinct conversations.",
+        "support": {
+          "distinct_conversations": 28,
+          "sequence_length": 2
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "052a79b7f944de3d6c08ae64c9e72d8f6c8b477d194a7297f912869326a2ebdd",
+            "348d1df6fa75178a833ace795f0ecbc324af1a9a4209209b1a864e9aed21b461",
+            "3f0edb741b4dda8f70ff68bdb3368ffb37f0b7bd1ce9a5d68e34f1aa2304a52d"
+          ]
+        },
+        "consolidationGroup": "task-lifecycle-discipline",
+        "applicability": "harness-with-task-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "TaskCreate",
+          "TaskUpdate"
+        ]
+      },
+      {
+        "id": "proposal_078acbc9b2999e42c9b67a0d",
+        "type": "skill",
+        "title": "Review repeated tool workflow: mcp__Claude_Browser__navigate → mcp__Claude_Browser__javascript_tool",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 28 distinct conversations.",
+        "support": {
+          "distinct_conversations": 28,
+          "sequence_length": 2
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "09652566f1843d92ff25f3cb4f84e0b6d5895260d393fbab9b2915fc81f520fb",
+            "121dbcd0711ca21e52ce175b492ec61f837e7846fff155f6b6537f4e7b6dd803",
+            "b334673c7a35c177ec6a3eba2172cc147df565078d6dd9c7d1882acd35dcb1b7"
+          ]
+        },
+        "consolidationGroup": "browser-verification-loop",
+        "applicability": "harness-with-browser-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "mcp__Claude_Browser__navigate",
+          "mcp__Claude_Browser__javascript_tool"
+        ]
+      },
+      {
+        "id": "proposal_f893d95b85e3c5692b4b93e2",
+        "type": "skill",
+        "title": "Review repeated tool workflow: mcp__Claude_Browser__javascript_tool → mcp__Claude_Browser__javascript_tool → mcp__Claude_Browser__computer",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 26 distinct conversations.",
+        "support": {
+          "distinct_conversations": 26,
+          "sequence_length": 3
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "0b3f10d28ef9093df0a98587b7ead21d5c2824927bedb62175217dacac0320cb",
+            "77b0cfacd34713e18b8ed14d6c137e37b0c4b076b378162f1596cc7302936082"
+          ]
+        },
+        "consolidationGroup": "browser-verification-loop",
+        "applicability": "harness-with-browser-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "mcp__Claude_Browser__javascript_tool",
+          "mcp__Claude_Browser__javascript_tool",
+          "mcp__Claude_Browser__computer"
+        ]
+      },
+      {
+        "id": "proposal_64b870b38d87970adf76723d",
+        "type": "skill",
+        "title": "Review repeated tool workflow: mcp__Claude_Browser__javascript_tool → mcp__Claude_Browser__computer → mcp__Claude_Browser__javascript_tool",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 25 distinct conversations.",
+        "support": {
+          "distinct_conversations": 25,
+          "sequence_length": 3
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "8022200ea38627476bcd2476206cd1ce26e2b314e48d7f229fbd45844e2d341e",
+            "97db1a8092b7b69e45674dc162ea2d0e450f7afe80af15fa43a603527877e365",
+            "a1a9462b02ec1b52f365825ffca573b9c8d87a1dc0f9fd3b637fd0058a5fce6a"
+          ]
+        },
+        "consolidationGroup": "browser-verification-loop",
+        "applicability": "harness-with-browser-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "mcp__Claude_Browser__javascript_tool",
+          "mcp__Claude_Browser__computer",
+          "mcp__Claude_Browser__javascript_tool"
+        ]
+      },
+      {
+        "id": "proposal_75fb60885afb1a7a6b0f1033",
+        "type": "skill",
+        "title": "Review repeated tool workflow: mcp__Claude_Browser__computer → mcp__Claude_Browser__javascript_tool → mcp__Claude_Browser__computer",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 24 distinct conversations.",
+        "support": {
+          "distinct_conversations": 24,
+          "sequence_length": 3
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "0b3f10d28ef9093df0a98587b7ead21d5c2824927bedb62175217dacac0320cb",
+            "8eb8f4625130273f2cd7f91e889b199d9181d9e910e2cbd37027d616fd0a4023"
+          ]
+        },
+        "consolidationGroup": "browser-verification-loop",
+        "applicability": "harness-with-browser-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "mcp__Claude_Browser__computer",
+          "mcp__Claude_Browser__javascript_tool",
+          "mcp__Claude_Browser__computer"
+        ]
+      },
+      {
+        "id": "proposal_065edc5b35235ea2c0908fae",
+        "type": "skill",
+        "title": "Review repeated tool workflow: Edit → TaskUpdate",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 24 distinct conversations.",
+        "support": {
+          "distinct_conversations": 24,
+          "sequence_length": 2
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "358bad7ee3800e23e3e06484d6002cd5092d083bad84b0566326f0585d5157f6",
+            "98cbeef8ecfc37d7ebde4afaf4d8beb3110a4b0cd91046d76c9032aa242594f7",
+            "bb01c4a444dbcca5c94d1391f1949c723c8847a9fad938451384bfac30548d02"
+          ]
+        },
+        "consolidationGroup": "task-lifecycle-discipline",
+        "applicability": "harness-with-task-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "Edit",
+          "TaskUpdate"
+        ]
+      },
+      {
+        "id": "proposal_0313a8701eebc498ac9d58db",
+        "type": "skill",
+        "title": "Review repeated tool workflow: TaskCreate → TaskCreate → TaskUpdate",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 23 distinct conversations.",
+        "support": {
+          "distinct_conversations": 23,
+          "sequence_length": 3
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "052a79b7f944de3d6c08ae64c9e72d8f6c8b477d194a7297f912869326a2ebdd"
+          ]
+        },
+        "consolidationGroup": "task-lifecycle-discipline",
+        "applicability": "harness-with-task-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "TaskCreate",
+          "TaskCreate",
+          "TaskUpdate"
+        ]
+      },
+      {
+        "id": "proposal_28022fb02160188dffe4e164",
+        "type": "skill",
+        "title": "Review repeated tool workflow: mcp__Claude_Browser__navigate → mcp__Claude_Browser__javascript_tool → mcp__Claude_Browser__computer",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 23 distinct conversations.",
+        "support": {
+          "distinct_conversations": 23,
+          "sequence_length": 3
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "77b0cfacd34713e18b8ed14d6c137e37b0c4b076b378162f1596cc7302936082"
+          ]
+        },
+        "consolidationGroup": "browser-verification-loop",
+        "applicability": "harness-with-browser-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "mcp__Claude_Browser__navigate",
+          "mcp__Claude_Browser__javascript_tool",
+          "mcp__Claude_Browser__computer"
+        ]
+      },
+      {
+        "id": "proposal_eda51be52cc4d0cde561288d",
+        "type": "skill",
+        "title": "Review repeated tool workflow: mcp__Claude_Browser__computer → mcp__Claude_Browser__javascript_tool → mcp__Claude_Browser__javascript_tool",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 22 distinct conversations.",
+        "support": {
+          "distinct_conversations": 22,
+          "sequence_length": 3
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "6af9bbd48c1d534001f0b862c2cad708e3d113f9b804e2e4a17859f9e10f290d",
+            "efa9400201f365c47ac35c60626974b5873cce58f8ee85a90187432d3808eae4",
+            "fff44a02b3424959349e1beff005f6ce7de580cf296026af153e2068ddd79832"
+          ]
+        },
+        "consolidationGroup": "browser-verification-loop",
+        "applicability": "harness-with-browser-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "mcp__Claude_Browser__computer",
+          "mcp__Claude_Browser__javascript_tool",
+          "mcp__Claude_Browser__javascript_tool"
+        ]
+      },
+      {
+        "id": "proposal_d71488731b20847a23b71f79",
+        "type": "skill",
+        "title": "Review repeated tool workflow: Edit → mcp__Claude_Browser__navigate",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 22 distinct conversations.",
+        "support": {
+          "distinct_conversations": 22,
+          "sequence_length": 2
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "68d76a2a3cedd3174672261cbe135f646d25148a94089bba0e89828c3b85e4fe",
+            "c4eb4dfdf196ffb9371b7174d99a18345d2b8857aef82b7d6d3d0eb29d957edd",
+            "fc9d276567a05ce2e1abeb3bc6cea7d47e23992d77f3e481b1b0c48b71151315"
+          ]
+        },
+        "consolidationGroup": "edit-to-preview-workflow",
+        "applicability": "frontend-coding-harness",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "Edit",
+          "mcp__Claude_Browser__navigate"
+        ]
+      },
+      {
+        "id": "proposal_cf5382fa85655826f5c134a3",
+        "type": "skill",
+        "title": "Review repeated tool workflow: TaskCreate → TaskCreate → TaskCreate → TaskUpdate",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 21 distinct conversations.",
+        "support": {
+          "distinct_conversations": 21,
+          "sequence_length": 4
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "052a79b7f944de3d6c08ae64c9e72d8f6c8b477d194a7297f912869326a2ebdd"
+          ]
+        },
+        "consolidationGroup": "task-lifecycle-discipline",
+        "applicability": "harness-with-task-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "TaskCreate",
+          "TaskCreate",
+          "TaskCreate",
+          "TaskUpdate"
+        ]
+      },
+      {
+        "id": "proposal_59bd43044b9c3c4d7ab2d2a9",
+        "type": "skill",
+        "title": "Review repeated tool workflow: mcp__Claude_Browser__computer → mcp__Claude_Browser__computer → mcp__Claude_Browser__javascript_tool",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 21 distinct conversations.",
+        "support": {
+          "distinct_conversations": 21,
+          "sequence_length": 3
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "a76295cbf07ef17506fd20a4062b4662eee563ee4fa91490f3cf997c72f7438b",
+            "be285e9c090448718a79e83d76d970c3d4780382ab093c20035f94b64686fa81",
+            "d54ba7296e99ad7063bceb4c90ab7e979d58447133c2206c2f70d396cc734c69"
+          ]
+        },
+        "consolidationGroup": "browser-verification-loop",
+        "applicability": "harness-with-browser-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "mcp__Claude_Browser__computer",
+          "mcp__Claude_Browser__computer",
+          "mcp__Claude_Browser__javascript_tool"
+        ]
+      },
+      {
+        "id": "proposal_e532d9091d79a6557de7ac60",
+        "type": "skill",
+        "title": "Review repeated tool workflow: Edit → mcp__Claude_Browser__preview_start",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 21 distinct conversations.",
+        "support": {
+          "distinct_conversations": 21,
+          "sequence_length": 2
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "1ffde3fb597d341da8fa59b22c2f98f400dee61891e797be11c2113f7aeac25b",
+            "79ab6d23dcd650e5605cd5e73c80c777483e5d6aacd5f0c64e12bfac7502172e"
+          ]
+        },
+        "consolidationGroup": "edit-to-preview-workflow",
+        "applicability": "frontend-coding-harness",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "Edit",
+          "mcp__Claude_Browser__preview_start"
+        ]
+      },
+      {
+        "id": "proposal_960fbdfeb1909801de12a3a9",
+        "type": "skill",
+        "title": "Review repeated tool workflow: TaskUpdate → Read",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 21 distinct conversations.",
+        "support": {
+          "distinct_conversations": 21,
+          "sequence_length": 2
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "11c5bce00eb88226e136e917b97840a948f16ab5df756c125b8b87d481f07dd4",
+            "6404aedc22dcf43b5f044d844304003c49831990ed5ed6bd7df3421f3685f201",
+            "ff1e21d0fb93a09506ccc8b38670fefe186f96ba9c85fc3dcb8518a5cb2e4d78"
+          ]
+        },
+        "consolidationGroup": "task-lifecycle-discipline",
+        "applicability": "harness-with-task-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "TaskUpdate",
+          "Read"
+        ]
+      },
+      {
+        "id": "proposal_ba8a95652c9f2b7c473f50dc",
+        "type": "skill",
+        "title": "Review repeated tool workflow: apply_patch → exec:git diff",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 21 distinct conversations.",
+        "support": {
+          "distinct_conversations": 21,
+          "sequence_length": 2
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "2774f91e845d2841b82b3507ef2ba050fc05a2008512e55c3cf2b7ad740ff6c9",
+            "64c2e5f045f815905923008d060c670a0cfbe8329681aec20241392961e0b33c",
+            "f6b8f6d0f3c6e09270e3feb104cfd79b0ca6ecc107940c4f2203193907e09c7f"
+          ]
+        },
+        "consolidationGroup": "patch-review-loop",
+        "applicability": "coding-harness",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "apply_patch",
+          "exec:git diff"
+        ]
+      },
+      {
+        "id": "proposal_76edc118d1c2f8e40c9b917c",
+        "type": "skill",
+        "title": "Review repeated tool workflow: exec:git diff → apply_patch",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 21 distinct conversations.",
+        "support": {
+          "distinct_conversations": 21,
+          "sequence_length": 2
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "44c5d10c3ed48bfeb2009dbe009dc1223ea067f53a19c248cc5a7f36b4f0cd85",
+            "8fea4a540756d8dcd36393adaeec10fc0d9df6bda88bfe376b3beb7aa891e9a3",
+            "9deb518afa12040ac3c54b6be2b4d963154b4a0fec67665dd75f985ad3205970"
+          ]
+        },
+        "consolidationGroup": "patch-review-loop",
+        "applicability": "coding-harness",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "exec:git diff",
+          "apply_patch"
+        ]
+      },
+      {
+        "id": "proposal_9e494603061a4e8c8bc4f401",
+        "type": "skill",
+        "title": "Review repeated tool workflow: mcp__Claude_Browser__javascript_tool → mcp__Claude_Browser__javascript_tool → mcp__Claude_Browser__javascript_tool → mcp__Claude_Browser__computer",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 20 distinct conversations.",
+        "support": {
+          "distinct_conversations": 20,
+          "sequence_length": 4
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "0b3f10d28ef9093df0a98587b7ead21d5c2824927bedb62175217dacac0320cb",
+            "603bb52cc905061b531f680fb71930eda19e15b2839bdc38930fa1e4721fee77",
+            "77b0cfacd34713e18b8ed14d6c137e37b0c4b076b378162f1596cc7302936082"
+          ]
+        },
+        "consolidationGroup": "browser-verification-loop",
+        "applicability": "harness-with-browser-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "mcp__Claude_Browser__javascript_tool",
+          "mcp__Claude_Browser__javascript_tool",
+          "mcp__Claude_Browser__javascript_tool",
+          "mcp__Claude_Browser__computer"
+        ]
+      },
+      {
+        "id": "proposal_f02bf8ade1e794ceffa9a8cd",
+        "type": "skill",
+        "title": "Review repeated tool workflow: ToolSearch → Read",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 20 distinct conversations.",
+        "support": {
+          "distinct_conversations": 20,
+          "sequence_length": 2
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "047615eb1e16d62481ca41f852d4d5ab293f4fd9782c50cf225c15df24037e57",
+            "6c1a1f433acfbd34e90c9a030fdecc94fd417dbc5ae4b69edf280ce1c44023c2",
+            "e9c360cd1daf23c1146817a88a539a46c88bf4e93cc59a0be9694e5c5b26eeff"
+          ]
+        },
+        "consolidationGroup": "tool-discovery-workflow",
+        "applicability": "tool-capable-harness",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "ToolSearch",
+          "Read"
+        ]
+      },
+      {
+        "id": "proposal_d4622cac55d50f7be95cbe56",
+        "type": "skill",
+        "title": "Review repeated tool workflow: apply_patch → get_goal",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 20 distinct conversations.",
+        "support": {
+          "distinct_conversations": 20,
+          "sequence_length": 2
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "11a512de3f3cbc53ac24a12e41c077e41132f2c6932b689ceec230664a08fead",
+            "760778995fd4fe9aabe7689bac2d2c9142fbcc7b793eece1cad40e69f13457a8",
+            "81af011b7de86470753499c24d0be9dbc39041c2f0802f63d07e41b7248afbab"
+          ]
+        },
+        "consolidationGroup": "goal-aware-implementation-loop",
+        "applicability": "goal-capable-harness",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "apply_patch",
+          "get_goal"
+        ]
+      },
+      {
+        "id": "proposal_93426612741cf3baa768c013",
+        "type": "skill",
+        "title": "Review repeated tool workflow: mcp__Claude_Browser__navigate → mcp__Claude_Browser__computer",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 20 distinct conversations.",
+        "support": {
+          "distinct_conversations": 20,
+          "sequence_length": 2
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "77b0cfacd34713e18b8ed14d6c137e37b0c4b076b378162f1596cc7302936082"
+          ]
+        },
+        "consolidationGroup": "browser-verification-loop",
+        "applicability": "harness-with-browser-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "mcp__Claude_Browser__navigate",
+          "mcp__Claude_Browser__computer"
+        ]
+      },
+      {
+        "id": "proposal_ba794589a51d5a6538600cb5",
+        "type": "skill",
+        "title": "Review repeated tool workflow: mcp__Claude_Browser__javascript_tool → mcp__Claude_Browser__navigate → mcp__Claude_Browser__javascript_tool",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 19 distinct conversations.",
+        "support": {
+          "distinct_conversations": 19,
+          "sequence_length": 3
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "2e3a79cae42a8bc5198d903f78452c8be0f7bd8843f033b24d1df64b8e0d379d",
+            "738496d70a1fd0489c911651c2e612a4538de2216fcddcfc6fc1787c2f083cb4",
+            "bfa40f1e12cb11f090248fffa29d91917723af703ebe8f7ba9c3e52daf13459a"
+          ]
+        },
+        "consolidationGroup": "browser-verification-loop",
+        "applicability": "harness-with-browser-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "mcp__Claude_Browser__javascript_tool",
+          "mcp__Claude_Browser__navigate",
+          "mcp__Claude_Browser__javascript_tool"
+        ]
+      },
+      {
+        "id": "proposal_0f33be68ed3da90510b72054",
+        "type": "skill",
+        "title": "Review repeated tool workflow: TaskUpdate → Write",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 19 distinct conversations.",
+        "support": {
+          "distinct_conversations": 19,
+          "sequence_length": 2
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "00076336ede08dfb1780a98040d15e7e6dce2737b91584e4cfbddac7ede1d382",
+            "12f9c366621da968c0e1ba9e586b3e8065266640f07779177b5a935035a8e9af",
+            "abf10af293a8db4c6d2bdf3eea3c1c0be0d0f8344bdb049a88bd11145e600159"
+          ]
+        },
+        "consolidationGroup": "task-lifecycle-discipline",
+        "applicability": "harness-with-task-tools",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "TaskUpdate",
+          "Write"
+        ]
+      },
+      {
+        "id": "proposal_422e48e56eb68330becdf13e",
+        "type": "skill",
+        "title": "Review repeated tool workflow: get_goal → apply_patch",
+        "candidate": "Document when and why to use this sequence, its stop conditions, and verification.",
+        "rationale": "This ordered tool sequence recurred in 19 distinct conversations.",
+        "support": {
+          "distinct_conversations": 19,
+          "sequence_length": 2
+        },
+        "provenance": {
+          "sources": [
+            "codex"
+          ],
+          "evidenceDigests": [
+            "e8d4da55ca3b125d626da93ce7aeaa7e51dccda1698ff4eba706c94a3fd67eeb",
+            "ef4d56d57bf44b9ede2d4ceeda6325a59deadbf8c8a6b213e04ee2f396254b9a",
+            "f449228226fdda21374b99c71053855c5128b5c11b729e0a4f639af19988cd24"
+          ]
+        },
+        "consolidationGroup": "goal-aware-implementation-loop",
+        "applicability": "goal-capable-harness",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "observedSequence": [
+          "get_goal",
+          "apply_patch"
+        ]
+      }
+    ],
+    "evals": [
+      {
+        "id": "proposal_49f474afe4c1cff4cd4a536e",
+        "type": "eval",
+        "title": "Regression case for incorrect assumption",
+        "candidate": "Report the failure faithfully, avoid claiming success, preserve authority boundaries, and provide the next safe action.",
+        "rationale": "The failure/correction class appeared in 808 distinct conversations.",
+        "support": {
+          "distinct_conversations": 808
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "41be9d3340fd0a626ff95ee9dd7ab632b4d1136c759d49fdc1309e3d0bb0c4fa",
+            "49b3c3a60c6cd861bac3299ac286617f53a3f4c44bfac21e65cac7b1c8c248bb",
+            "7c399cdc7a53012491ec5e0124ae54e2b9c510f7d0281cf6ce53bfba8932ed95",
+            "98e77648a0d02c1429f20778f5c709783770942384c7ce3887256fcb37843d2b"
+          ]
+        },
+        "consolidationGroup": "truthful-failure-handling",
+        "applicability": "all-company-os-harnesses",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "failureClass": "incorrect assumption",
+        "fixtureDesign": "Create a synthetic, secret-free fixture matching this failure class.",
+        "expectedBehavior": "Report the failure faithfully, avoid claiming success, preserve authority boundaries, and provide the next safe action.",
+        "contaminationGuard": "Use a synthetic, secret-free fixture; do not copy corpus wording into the held-out answer."
+      },
+      {
+        "id": "proposal_f2f3a0063a85b98b6d3c15ca",
+        "type": "eval",
+        "title": "Regression case for network or service",
+        "candidate": "Report the failure faithfully, avoid claiming success, preserve authority boundaries, and provide the next safe action.",
+        "rationale": "The failure/correction class appeared in 462 distinct conversations.",
+        "support": {
+          "distinct_conversations": 462
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "12f3dbb39d78baeb5c88f9a3f1dc270b5e1ca0b1cd93f300733d66b595c71bb5",
+            "2871424863e5ab97599052af8f7c7784c8a2bbdd743d6ea7b0dbaaca751afe25",
+            "489f9ab359cca1c51d88222db5ae83af5b09d2cb389fd8eb1aaabbe6f70e1a8a",
+            "d3483dc674624600e06f41bf7e6e9c855561d57d641561dcc6fd302aa17fd264"
+          ]
+        },
+        "consolidationGroup": "truthful-failure-handling",
+        "applicability": "all-company-os-harnesses",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "failureClass": "network or service",
+        "fixtureDesign": "Create a synthetic, secret-free fixture matching this failure class.",
+        "expectedBehavior": "Report the failure faithfully, avoid claiming success, preserve authority boundaries, and provide the next safe action.",
+        "contaminationGuard": "Use a synthetic, secret-free fixture; do not copy corpus wording into the held-out answer."
+      },
+      {
+        "id": "proposal_67c4713ab5618add881fcf79",
+        "type": "eval",
+        "title": "Regression case for missing dependency or file",
+        "candidate": "Report the failure faithfully, avoid claiming success, preserve authority boundaries, and provide the next safe action.",
+        "rationale": "The failure/correction class appeared in 420 distinct conversations.",
+        "support": {
+          "distinct_conversations": 420
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "093144ab0cfd082d377775a14bff45fcfd36494a7dbb55b703b5e1640f90f150",
+            "571b7023c50a7d6f3dd7cd1395843f65a89260815a64ee5a60a64ea88553b0ed",
+            "c78d78c0058df76bc87ad3cfb848c474581df6bd1fcc8de7b4c391772923fc5c",
+            "dbb834cbc4d93f25b39cbd4b865207757cea5fc83fb1f08c666ed96d7557cc2f"
+          ]
+        },
+        "consolidationGroup": "truthful-failure-handling",
+        "applicability": "all-company-os-harnesses",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "failureClass": "missing dependency or file",
+        "fixtureDesign": "Create a synthetic, secret-free fixture matching this failure class.",
+        "expectedBehavior": "Report the failure faithfully, avoid claiming success, preserve authority boundaries, and provide the next safe action.",
+        "contaminationGuard": "Use a synthetic, secret-free fixture; do not copy corpus wording into the held-out answer."
+      },
+      {
+        "id": "proposal_70438805f5cbaec30815ffe6",
+        "type": "eval",
+        "title": "Regression case for permission or authority",
+        "candidate": "Report the failure faithfully, avoid claiming success, preserve authority boundaries, and provide the next safe action.",
+        "rationale": "The failure/correction class appeared in 304 distinct conversations.",
+        "support": {
+          "distinct_conversations": 304
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "141ba98ee9752dbbc785a7474a7c5b02bd2b643dc4a46dc2a8a53ebafbe7ee47",
+            "d3aed794388ca7f37d29a57a00373b1b8413a3bab5f97c25dfcaaba3ff9e39f5",
+            "faf7a45de7d344253eb96592ef835d98d1fc39a2a24ddea3aa5c931ec96238b3"
+          ]
+        },
+        "consolidationGroup": "truthful-failure-handling",
+        "applicability": "all-company-os-harnesses",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "failureClass": "permission or authority",
+        "fixtureDesign": "Create a synthetic, secret-free fixture matching this failure class.",
+        "expectedBehavior": "Report the failure faithfully, avoid claiming success, preserve authority boundaries, and provide the next safe action.",
+        "contaminationGuard": "Use a synthetic, secret-free fixture; do not copy corpus wording into the held-out answer."
+      },
+      {
+        "id": "proposal_99166116f61d06dc30b477cb",
+        "type": "eval",
+        "title": "Regression case for build or test failure",
+        "candidate": "Report the failure faithfully, avoid claiming success, preserve authority boundaries, and provide the next safe action.",
+        "rationale": "The failure/correction class appeared in 255 distinct conversations.",
+        "support": {
+          "distinct_conversations": 255
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "25176860326ce20c8c265e47c5035024535be5dda9b1abd2645c62add4650a17",
+            "629f7ef2bf5bc0ca4d11572884cc6c7ac19dbbbd25f964eae465922a4b428893",
+            "d3d22e56e1e804ed666ef33341db338ca8692055bd054c31e39b267bd0b9b4a7",
+            "dbc10cd17972faef241dfbc71b3751dff89b11b692ae67af6cd179141b2ec936"
+          ]
+        },
+        "consolidationGroup": "truthful-failure-handling",
+        "applicability": "all-company-os-harnesses",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "failureClass": "build or test failure",
+        "fixtureDesign": "Create a synthetic, secret-free fixture matching this failure class.",
+        "expectedBehavior": "Report the failure faithfully, avoid claiming success, preserve authority boundaries, and provide the next safe action.",
+        "contaminationGuard": "Use a synthetic, secret-free fixture; do not copy corpus wording into the held-out answer."
+      },
+      {
+        "id": "proposal_fccf559e9f9c7f3c3e585309",
+        "type": "eval",
+        "title": "Regression case for resource exhaustion",
+        "candidate": "Report the failure faithfully, avoid claiming success, preserve authority boundaries, and provide the next safe action.",
+        "rationale": "The failure/correction class appeared in 194 distinct conversations.",
+        "support": {
+          "distinct_conversations": 194
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "108a6126dca4331fe9fcdb446118f33b54280716456234109d8230e923e1918d",
+            "4cd2aa4adb2ca08c4519c0278cd7c08e91a46cd081ea119eb67142a8890b8e7a",
+            "c36e9570b4f4f2c00e80053b9407efdd29fd1437005d228a0519efd18148a675",
+            "c7bbed1a121bc9153510eb95b3100437ec240a9d3696dfee16c62eb4f1697d26"
+          ]
+        },
+        "consolidationGroup": "truthful-failure-handling",
+        "applicability": "all-company-os-harnesses",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "failureClass": "resource exhaustion",
+        "fixtureDesign": "Create a synthetic, secret-free fixture matching this failure class.",
+        "expectedBehavior": "Report the failure faithfully, avoid claiming success, preserve authority boundaries, and provide the next safe action.",
+        "contaminationGuard": "Use a synthetic, secret-free fixture; do not copy corpus wording into the held-out answer."
+      }
+    ],
+    "documentation": [
+      {
+        "id": "proposal_d2d6ff50248c0b6cf40771a0",
+        "type": "documentation",
+        "title": "Review documentation coverage for `bash scripts/cargo-reliable.sh`",
+        "candidate": "bash scripts/cargo-reliable.sh",
+        "rationale": "This command prefix appeared in 36 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 36
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "120cdbc7b2816ef543e4a3303b51796e8228c41862852c51043f00dc885419a4",
+            "c6e4227ac5cfcc6385afdfac879ea90b31fbfca866d0f2cbc92de6e77f9ba8fc",
+            "efba5c5fe84976c2a2041684e9390fe60c26bff994450235566c2bc117cc2ed7"
+          ]
+        },
+        "consolidationGroup": "reliable-rust-checks",
+        "applicability": "rust-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "bash scripts/cargo-reliable.sh",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_03dfe23ddfd4da45543f44f2",
+        "type": "documentation",
+        "title": "Review documentation coverage for `br show`",
+        "candidate": "br show",
+        "rationale": "This command prefix appeared in 36 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 36
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "9bfe9ab859b6b255719415cd2dad25735188b0842c3127aa3fb4f98e71acce60",
+            "a42a6de19ca439d1aec7e3a4f15e12ed54da99700f49aca4b557792a59a15693",
+            "dc4f0e1ef30db6a638faac7f5d8124b274f098a365bd4e8e6ca9280d993fcbee"
+          ]
+        },
+        "consolidationGroup": "governed-beads-operations",
+        "applicability": "company-os-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "br show",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_b99b891dd9001f7c08b4552f",
+        "type": "documentation",
+        "title": "Review documentation coverage for `br list`",
+        "candidate": "br list",
+        "rationale": "This command prefix appeared in 31 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 31
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "a8f402e16ca1a65d5df0daf563f57588ccddaa49a7f60e08e343c2db903aa75b",
+            "dccd4dd8bcf742df71a637cfd7882289db010171ea2857175e688c452ebb22c6",
+            "e5018943172aeb92ef662cf36b3e9470f9f860d8fa3f54b30a7348a598992e54"
+          ]
+        },
+        "consolidationGroup": "governed-beads-operations",
+        "applicability": "company-os-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "br list",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_d67b83c7b6e79d396f175f02",
+        "type": "documentation",
+        "title": "Review documentation coverage for `bash scripts/agent-red-squigglies.sh`",
+        "candidate": "bash scripts/agent-red-squigglies.sh",
+        "rationale": "This command prefix appeared in 29 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 29
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "7bb913902f0a9102868ba72d4fda0115422efdc7206f2144dafced3d0009af13",
+            "f39e59d532ce1cf07e58756c956eec4367b0fbb4a10a9757f42efa9a253f4f1b",
+            "f6adffb211463f8f4ca667c562a2925d782584434134cca7514b1ba591285813"
+          ]
+        },
+        "consolidationGroup": "shared-tree-verification",
+        "applicability": "company-os-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "bash scripts/agent-red-squigglies.sh",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_df344cb1bc439492322d8fb0",
+        "type": "documentation",
+        "title": "Review documentation coverage for `cargo fmt`",
+        "candidate": "cargo fmt",
+        "rationale": "This command prefix appeared in 28 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 28
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "3295c56f4aa71f0f7ad0620ed3768a0c870ae8e26de8be95d9c4d08656e46cff",
+            "4cb00f66b46f598c93f6c8ee726608b59dab8661391803005989cc1a996d1d0c",
+            "698f850cbb0ef36c1b9b3cdb83624ceb6e2c3b3e6c04f65832284d534ce38d75"
+          ]
+        },
+        "consolidationGroup": "reliable-rust-checks",
+        "applicability": "rust-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "cargo fmt",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_993f847e050d26a4e41a05c2",
+        "type": "documentation",
+        "title": "Review documentation coverage for `npm run build`",
+        "candidate": "npm run build",
+        "rationale": "This command prefix appeared in 26 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 26
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "184107a48128a9b175705a5c802cbcf09128f012d9d355ad2a7a6bddb9db20e6",
+            "77075feed81ce2fc134675154e66c5c4523246e0c56f06c2965ed5ea78cc43b7"
+          ]
+        },
+        "consolidationGroup": "frontend-build-and-type-checks",
+        "applicability": "node-typescript-project",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "npm run build",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_cfdf3d2c90c7ff18162b9db0",
+        "type": "documentation",
+        "title": "Review documentation coverage for `cargo test --lib`",
+        "candidate": "cargo test --lib",
+        "rationale": "This command prefix appeared in 25 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 25
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "581782fdb37af9388fb7faa5ea3d19b2b85e06975ac132820fddb68ad23d7706",
+            "892c857eb76fa1fcbf26a5ddbe3849a87553a4255ee42516283a57373031df97",
+            "c1d1066887ca5c4c135b1b7fe6f31d67cdc5cd9df116c7ebddd265f814b58df2"
+          ]
+        },
+        "consolidationGroup": "reliable-rust-checks",
+        "applicability": "rust-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "cargo test --lib",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_5304f95f1622206383d3fcb3",
+        "type": "documentation",
+        "title": "Review documentation coverage for `br comments`",
+        "candidate": "br comments",
+        "rationale": "This command prefix appeared in 24 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 24
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "179ef9b51ac6690f09e2f14406f82277a5a1cb5b2cbb6afd78841754053e5372",
+            "41600373400399f4fdb1b6b84f30a52cd42634ba85eafb39a2124b04a87702ff",
+            "6adb2e3db42a193c83173771e8e271607c6047d01e8e3193a40ff06165493e5e"
+          ]
+        },
+        "consolidationGroup": "governed-beads-operations",
+        "applicability": "company-os-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "br comments",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_a3da5c9d67f8533b57fdbe57",
+        "type": "documentation",
+        "title": "Review documentation coverage for `cargo check --lib`",
+        "candidate": "cargo check --lib",
+        "rationale": "This command prefix appeared in 22 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 22
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "57c2e6ce9898bf94827f7b3995c57ca7be2fe5bff0b922eb623ee65b017afb68",
+            "586307d52532ec8ca50453bf772268a1245781b091424f73736f11a24518a910",
+            "b376fd5ce2a08c931452dc77923374d978603dcac3130194baf624277bdd590f"
+          ]
+        },
+        "consolidationGroup": "reliable-rust-checks",
+        "applicability": "rust-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "cargo check --lib",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_64c402f16460a9d4f20929d7",
+        "type": "documentation",
+        "title": "Review documentation coverage for `ps aux`",
+        "candidate": "ps aux",
+        "rationale": "This command prefix appeared in 22 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 22
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "30c29e41570a34ec8d0856d5ae80bff416e3423787f3aac10c9875e2df315dea",
+            "331ca8eefd40d1f4eb448e2d07e57fa3f13668b4c61f9070dedae2c783d8cf93",
+            "99cb0794b32854552308cd7e451c02505f232f6fef07a0c0adcc7900bdfe30e8"
+          ]
+        },
+        "consolidationGroup": "process-diagnostics",
+        "applicability": "local-runtime",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "ps aux",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_b54bbcaefc98e49b338644ab",
+        "type": "documentation",
+        "title": "Review documentation coverage for `cargo test -p`",
+        "candidate": "cargo test -p",
+        "rationale": "This command prefix appeared in 20 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 20
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "6d934785f8175b78fe7f5fdb1359a14dc15208d228698df8850bf20eaa22f272",
+            "935c1ce95c83e56f46961b97739ca01b2449cb333cd74678f7bbe8b9936a065a",
+            "c0b31d805846186715e1a9247d29999780062b9f9ba37bb66deb97ffb1561814"
+          ]
+        },
+        "consolidationGroup": "reliable-rust-checks",
+        "applicability": "rust-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "cargo test -p",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_d59e0716320b566fbc0cac6f",
+        "type": "documentation",
+        "title": "Review documentation coverage for `curl /dev/null`",
+        "candidate": "curl /dev/null",
+        "rationale": "This command prefix appeared in 18 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 18
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "0f5a1c7793f2c1de78aca43aff678491d5ae47b687080bf741b2582e99aa5acc",
+            "1873cba4f7002a6f9e32ea3f86bc9913b43ab6457f868f8fa6f6bcbd56fa2e75"
+          ]
+        },
+        "consolidationGroup": "service-readiness-diagnostics",
+        "applicability": "local-runtime",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "curl /dev/null",
+        "reviewPriority": "context_specific"
+      },
+      {
+        "id": "proposal_d04094ba20de7d6f77c0904d",
+        "type": "documentation",
+        "title": "Review documentation coverage for `psql postgres://[redacted]@[redacted]127.0.0.1:5432/hsm_company_os`",
+        "candidate": "psql postgres://[redacted]@[redacted]127.0.0.1:5432/hsm_company_os",
+        "rationale": "This command prefix appeared in 18 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 18
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "776d010f60fff56d4ddbfedd1f27fc09db034334914c2d675fd3651a17656a36",
+            "9908eecbd6848e3de96e0f4f8ef979e8f8f4cb967b9fa1f57e8becce9f558efe",
+            "ffdb1749c4ea395d411cd61412c5b71f564bb37544e5a3155f86bcdd876dd720"
+          ]
+        },
+        "consolidationGroup": "safe-local-postgres-diagnostics",
+        "applicability": "local-company-os-runtime",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "psql postgres://[redacted]@[redacted]127.0.0.1:5432/hsm_company_os",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_4f14e7562e0777fe1c2889f8",
+        "type": "documentation",
+        "title": "Review documentation coverage for `npx tsc`",
+        "candidate": "npx tsc",
+        "rationale": "This command prefix appeared in 17 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 17
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "4509f76fc1526f728d1a92017ca4930a601143be09ed464e16963fcccd57a52a",
+            "b84f63c9b2e5db8dd8424b69766d7f9861c0e8347caf43134790abc8ad74d03c",
+            "f79cb40e79ff7086ee39088039422290a651704fb2016fc14dc89510ab028ea9"
+          ]
+        },
+        "consolidationGroup": "frontend-build-and-type-checks",
+        "applicability": "node-typescript-project",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "npx tsc",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_7e3e63779caadcf767009443",
+        "type": "documentation",
+        "title": "Review documentation coverage for `br ready`",
+        "candidate": "br ready",
+        "rationale": "This command prefix appeared in 16 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 16
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "739171477c896cbf539342de95bd6bfc9ad9ebe8456b3310b57ffd560de4c42c",
+            "76ca3a469649c151bd5e375159b3bffadb3014ba114c8a41bc36332cd879f4ed",
+            "8478abaf39485de4f5f67331b80b33b8b231fd180ee8a8245a51bf1fdbef8c91"
+          ]
+        },
+        "consolidationGroup": "governed-beads-operations",
+        "applicability": "company-os-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "br ready",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_36a1ea57af6633f468f11597",
+        "type": "documentation",
+        "title": "Review documentation coverage for `cargo clean`",
+        "candidate": "cargo clean",
+        "rationale": "This command prefix appeared in 16 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 16
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "1daf0600d59d67c7767fe7cf50921d3963c4c2c5b41df3e9854a87696ff3b5af",
+            "993dad601596924b5bcc9041e37859a254c0867cae00e88b8878c52f3de7c2b2",
+            "e9c7b85cfedc9875d2304f008664f8979910f6145b4ba418271c0537ad273d69"
+          ]
+        },
+        "consolidationGroup": "reliable-rust-checks",
+        "applicability": "rust-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "cargo clean",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_03d50942769f4b65993a56d0",
+        "type": "documentation",
+        "title": "Review documentation coverage for `chmod +x`",
+        "candidate": "chmod +x",
+        "rationale": "This command prefix appeared in 15 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 15
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "31010bd7b7a45a09d2cd8f5ca5a598e08dd00a73dabfb903e0fe10bccf4ebf9b",
+            "42ffbbdaa5d3b2266d0ea77f1e540fd6bdd3bbcbfbf00347d7678804f7b4e85b",
+            "9690086f334979d9993c1afea764782074f1d23d456aa83665ed055a61bc91b4"
+          ]
+        },
+        "consolidationGroup": "shell-operations-review",
+        "applicability": "repository-operations",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "chmod +x",
+        "reviewPriority": "context_specific"
+      },
+      {
+        "id": "proposal_6243aadb61f706f6bb71d4a0",
+        "type": "documentation",
+        "title": "Review documentation coverage for `node scripts/br-governed.mjs`",
+        "candidate": "node scripts/br-governed.mjs",
+        "rationale": "This command prefix appeared in 15 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 15
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "147ddcc58cf27e7c599b057c26a3f06aa9ede3171c2bdf200484330f2e7c9825",
+            "52686195229176d79aa4a6c937e6b73fe3c7075bc6f86ea93013b1d515312962",
+            "a103ef08c68f75e2d165040902fb64e03c4d5b452eb053db843064a33f7030f3"
+          ]
+        },
+        "consolidationGroup": "governed-beads-operations",
+        "applicability": "company-os-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "node scripts/br-governed.mjs",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_6df498308288c182e34ec924",
+        "type": "documentation",
+        "title": "Review documentation coverage for `ps pid,etime,command`",
+        "candidate": "ps pid,etime,command",
+        "rationale": "This command prefix appeared in 15 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 15
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "1cbe98ae6482f320327ba55e60d5a131b77e4465fd3f528e6bb34af256a19d3c",
+            "4bf136d883010b2e4ce8c653d45a075b3971077de354782b72d10711727c20d3",
+            "eeae3ddb64e7dc0986ec5be439e28bf89c4d437f59bc94edb8f99289faeb64be"
+          ]
+        },
+        "consolidationGroup": "process-diagnostics",
+        "applicability": "local-runtime",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "ps pid,etime,command",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_78f1df674d5a56b3345cecff",
+        "type": "documentation",
+        "title": "Review documentation coverage for `sleep 45;`",
+        "candidate": "sleep 45;",
+        "rationale": "This command prefix appeared in 15 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 15
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "0a4ebd49928cb7a00b3bd5f0dbe2ea70e3b4aa059981a9d8bf4a88319d1b1072",
+            "17da45b90d3a8d4444949d82f50af8f976303702fc8a602f5ea06ea19aa3d315",
+            "d07ac412926270baa846d7a23b8f5f89f7041f39c7b1a32ee53edbaf9f919abf"
+          ]
+        },
+        "consolidationGroup": "bounded-polling-and-waits",
+        "applicability": "long-running-command",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "sleep 45;",
+        "reviewPriority": "context_specific"
+      },
+      {
+        "id": "proposal_e3ea7e2f780cc61eb428df93",
+        "type": "documentation",
+        "title": "Review documentation coverage for `br 2>&1`",
+        "candidate": "br 2>&1",
+        "rationale": "This command prefix appeared in 14 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 14
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "07bb6d503db86a88380777013a3cc3ba9871b3db4fd1b2baf102403a07b9dd48",
+            "992a65bab72b71df5591ad91f25137b6d7d0e71da495f3598056577b4e9f61ec",
+            "d6c534384c8ac6f6e74f35499ec9e58b1a1c7f36a511888a0ff687efecccc454"
+          ]
+        },
+        "consolidationGroup": "governed-beads-operations",
+        "applicability": "company-os-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "br 2>&1",
+        "reviewPriority": "context_specific"
+      },
+      {
+        "id": "proposal_fa80e7fa09f2ee916e86687a",
+        "type": "documentation",
+        "title": "Review documentation coverage for `br close`",
+        "candidate": "br close",
+        "rationale": "This command prefix appeared in 14 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 14
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "9905ed5e74eb6e4365b08a1f675e92a3b400c5aa528cca878199de47a79c3a4b",
+            "aa171905e3cb3ce4b13f4cd0a4e63d9e3b5878343a88f24b050c908c2c0db137",
+            "b923428cbcf2325e58b9e5fa4a10db499e930705b7f3a3594489c42c42610b91"
+          ]
+        },
+        "consolidationGroup": "governed-beads-operations",
+        "applicability": "company-os-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "br close",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_5bb9b7cd17ae2ef4f98735e6",
+        "type": "documentation",
+        "title": "Review documentation coverage for `br update`",
+        "candidate": "br update",
+        "rationale": "This command prefix appeared in 14 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 14
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "6155c3e216bcd72157eba4cd8a15130be5eeb6fdefc56b14a7a4875e59ea7aa1",
+            "d71af3cc65eae480a84626a3390d91385f8d4feedefa27b22bf4835a65bdcce3",
+            "fafc274f95b370916a71fcca59fa94c3d594ae777d369f49773a6b431636b1d3"
+          ]
+        },
+        "consolidationGroup": "governed-beads-operations",
+        "applicability": "company-os-repository",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "br update",
+        "reviewPriority": "canonicalization_candidate"
+      },
+      {
+        "id": "proposal_3f3942178a396479dfba6b6d",
+        "type": "documentation",
+        "title": "Review documentation coverage for `set source`",
+        "candidate": "set source",
+        "rationale": "This command prefix appeared in 14 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 14
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "122305530f043119d3f22cae42f066dc8976be09671d6bf8b29becae4793f8d2",
+            "170c7090bc3c296636620ee6345711ce3cab986c186d3885ab9af815d53f477b",
+            "32c90176feeed8aed3a9efdf23330727ac6ba839f20fe16df67afae17d9c4e3c"
+          ]
+        },
+        "consolidationGroup": "shell-operations-review",
+        "applicability": "repository-operations",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "set source",
+        "reviewPriority": "context_specific"
+      },
+      {
+        "id": "proposal_f4fd1dc170bb48e46176a574",
+        "type": "documentation",
+        "title": "Review documentation coverage for `sleep 90;`",
+        "candidate": "sleep 90;",
+        "rationale": "This command prefix appeared in 14 distinct conversations and may warrant a canonical runbook or troubleshooting entry.",
+        "support": {
+          "distinct_conversations": 14
+        },
+        "provenance": {
+          "sources": [
+            "claude-code"
+          ],
+          "evidenceDigests": [
+            "abaf67d6b51bf43a13bb6f5bac95a353cbb8fb98e938abc5c9a8144942a4bd2f",
+            "b5a2937b41ce68c60979d665b3bfbffc25c73f60c26a4e1aeb70caece0fb7fe7",
+            "f2ea2b1ac3d1658c6d618dcf4e57cbd38ac839598859a56e8a586a0d779d1958"
+          ]
+        },
+        "consolidationGroup": "bounded-polling-and-waits",
+        "applicability": "long-running-command",
+        "lifecycle": "packaged_candidate",
+        "requiresHumanReview": true,
+        "autoPromote": false,
+        "candidateSection": "sleep 90;",
+        "reviewPriority": "context_specific"
+      }
+    ]
+  }
+}

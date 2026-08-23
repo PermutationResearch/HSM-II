@@ -797,7 +797,10 @@ async function handlePost(req: NextRequest) {
   const thin = isThinHarnessModel(chatBackend.model);
 
   const system = await Promise.race([
-    buildSystemPrompt(persona, companyId, detectedSkill, taskId, "operator_chat", thin),
+    buildSystemPrompt(persona, companyId, detectedSkill, taskId, "operator_chat", thin, undefined, {
+      task: lastOperatorText,
+      harness: hostModelBinding.provider,
+    }),
     new Promise<string>((resolve) =>
       setTimeout(() => resolve(`You are ${persona}, an AI agent. Be concise and in-character.`), 7000),
     ),

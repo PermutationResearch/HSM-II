@@ -53,6 +53,7 @@ import {
   contextSectionUsage,
   type ContextSectionUsage,
 } from "@/app/lib/hsm-api-types";
+import { selectCompanyOsQualityContextForPrompt } from "@/app/lib/company-os-quality-context";
 export { planWorkflowEconomicsConversation, planWorkflowEconomicsFromNotes };
 export {
   buildContextWindowUsage,
@@ -2181,6 +2182,7 @@ export async function buildSystemPrompt(
   thin = false,
   /** Optional out-param: receives one accounting row per prompt section pushed. */
   sections?: ContextSectionUsage[],
+  qualityContext?: { task: string; harness?: string },
 ): Promise<string> {
   const now = new Date().toLocaleString("en-US", {
     weekday: "long",
@@ -2191,6 +2193,13 @@ export async function buildSystemPrompt(
     minute: "2-digit",
     timeZoneName: "short",
   });
+  const selectedQualityContext = qualityContext?.task.trim()
+    ? selectCompanyOsQualityContextForPrompt({
+        task: qualityContext.task,
+        harness: qualityContext.harness,
+        thin,
+      })
+    : null;
 
   if (!companyId) {
     const identity = `You are ${persona}, a Company OS agent. Today is ${now}.`;
@@ -2205,6 +2214,12 @@ export async function buildSystemPrompt(
       const guardrails = strictUntrustedContentInstruction();
       base.push(guardrails);
       sections?.push(contextSectionUsage("security", "Security guardrails", guardrails));
+    }
+    if (selectedQualityContext) {
+      base.push(selectedQualityContext.rendered);
+      sections?.push(
+        contextSectionUsage("quality_evidence", "Relevant quality evidence", selectedQualityContext.rendered),
+      );
     }
     return base.join("\n");
   }
@@ -2298,6 +2313,14 @@ export async function buildSystemPrompt(
       "policy",
       "Harness policy",
       `\nThis run was triggered by automation (API or cron), not live chat. Produce a complete, self-contained skill report.`,
+    );
+  }
+
+  if (selectedQualityContext) {
+    push(
+      "quality_evidence",
+      "Relevant quality evidence",
+      `\n${selectedQualityContext.rendered}`,
     );
   }
 
@@ -3332,9 +3355,37 @@ export async function dispatchSkillToWorker(params: {
       : runtimePolicy.source === "file"
         ? "file harness policy (fallback)"
         : "Company OS runtime policy";
-  const finalExecutePrompt = continualAddendum
-    ? `${executePrompt}\n\n## Harness policy (${policyLabel})\n${continualAddendum}`
-    : executePrompt;
+  const selectedQualityContext = selectCompanyOsQualityContextForPrompt({
+    task: executePrompt,
+    harness: hostModelBinding?.provider ?? "company-os-worker",
+  });
+  const promptEvidence = selectedQualityContext?.rendered ?? "";
+  const finalExecutePrompt = [
+    executePrompt,
+    promptEvidence,
+    continualAddendum ? `## Harness policy (${policyLabel})\n${continualAddendum}` : "",
+  ].filter(Boolean).join("\n\n");
+  if (selectedQualityContext) {
+    await fetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          meta: {
+            quality_context: {
+              schema: selectedQualityContext.schema,
+              pack_version: selectedQualityContext.packVersion,
+              read_only: true,
+              harness: selectedQualityContext.harness,
+              candidate_ids: selectedQualityContext.candidateIds,
+              consolidation_groups: selectedQualityContext.consolidationGroups,
+            },
+          },
+        }),
+      },
+    ).catch((error) => logBestEffortFailure("quality context receipt", error));
+  }
   // Optional repository-intelligence enrichment now belongs behind the
   // Company OS worker/tool boundary; Console no longer spawns its Python host.
   const intelPrefix = "";

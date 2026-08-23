@@ -19,3 +19,11 @@ for (const asset of assets) {
   }
   await copyFile(source, resolve(target, asset));
 }
+
+const qualityPack = "company-os-quality-pack.v1.json";
+const qualityPackSource = resolve(repositoryRoot, "config", qualityPack);
+const qualityPackBody = JSON.parse(await readFile(qualityPackSource, "utf8"));
+if (qualityPackBody.schema !== "hsm.company_os_quality_pack.v1" || qualityPackBody.readOnly !== true) {
+  throw new Error(`refusing to package an unrecognized quality pack: ${qualityPackSource}`);
+}
+await copyFile(qualityPackSource, resolve(target, qualityPack));

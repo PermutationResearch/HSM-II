@@ -1,0 +1,119 @@
+- id: company-os-corpus-quality-001
+  fact: "Verification should not repeat an already-green expensive gate unless relevant files, inputs, environment, or required freshness changed."
+  category: preference
+  timestamp: "2026-08-23"
+  source: "AGENTS.md#epistemic-discipline"
+  status: active
+  superseded_by: null
+  related_entities:
+    - projects/company-os-corpus-quality
+  last_accessed: "2026-08-23"
+  access_count: 1
+
+- id: company-os-corpus-quality-002
+  fact: "Completion claims require requirement-by-requirement evidence across every affected layer; unrun or ambiguous checks remain explicit."
+  category: preference
+  timestamp: "2026-08-23"
+  source: "AGENTS.md#epistemic-discipline"
+  status: active
+  superseded_by: null
+  related_entities:
+    - projects/company-os-corpus-quality
+  last_accessed: "2026-08-23"
+  access_count: 1
+
+- id: company-os-corpus-quality-003
+  fact: "Company OS task completion that crosses an external Beads close remains settlement-pending until the canonical outbox/trusted-settlement path commits; prose or derived telemetry is not terminal authority."
+  category: status
+  timestamp: "2026-08-23"
+  source: "docs/company-os/DATABASE_ROLE_AND_TERMINAL_RECEIPTS.md#terminal-receipt-chain"
+  status: active
+  superseded_by: null
+  related_entities:
+    - projects/company-os-corpus-quality
+  last_accessed: "2026-08-23"
+  access_count: 1
+
+- id: company-os-corpus-quality-004
+  fact: "Extensions may provide capabilities, context, events, artifacts, or proposals, but cannot receive direct PostgreSQL authority or bypass Company OS identity, tenant policy, admission, receipts, or primary-ledger settlement."
+  category: status
+  timestamp: "2026-08-23"
+  source: "docs/company-os/UNIVERSAL_EXTENSION_CONTRACT.md#boundary"
+  status: active
+  superseded_by: null
+  related_entities:
+    - projects/company-os-corpus-quality
+  last_accessed: "2026-08-23"
+  access_count: 1
+
+- id: company-os-corpus-quality-005
+  fact: "Break-glass reconciliation is a reconciler-only invariant: hold the task lock, authenticate the active owner/admin bearer, resolve its token ID internally, preserve replay and feedback evidence, and never persist the bearer hash."
+  category: status
+  timestamp: "2026-08-23"
+  source: "docs/company-os/DATABASE_ROLE_AND_TERMINAL_RECEIPTS.md#tenant-context-and-constrained-apis"
+  status: active
+  superseded_by: null
+  related_entities:
+    - projects/company-os-corpus-quality
+  last_accessed: "2026-08-23"
+  access_count: 1
+
+- id: company-os-corpus-quality-006
+  fact: "Invocation and governance digests bind the exact canonical payload bytes admitted for execution; a valid digest for a different payload is refused."
+  category: status
+  timestamp: "2026-08-23"
+  source: "docs/company-os/UNIVERSAL_EXTENSION_CONTRACT.md#invocation-and-event-envelopes"
+  status: active
+  superseded_by: null
+  related_entities:
+    - projects/company-os-corpus-quality
+  last_accessed: "2026-08-23"
+  access_count: 1
+
+- id: company-os-corpus-quality-007
+  fact: "Capability authority is domain-specific: financial, communication, identity, destructive, and other incomparable effects require separate explicit grants and never imply one another."
+  category: status
+  timestamp: "2026-08-23"
+  source: "docs/company-os/UNIVERSAL_EXTENSION_CONTRACT.md#effect-taxonomy"
+  status: active
+  superseded_by: null
+  related_entities:
+    - projects/company-os-corpus-quality
+  last_accessed: "2026-08-23"
+  access_count: 1
+
+- id: company-os-corpus-quality-008
+  fact: "Preserve unrelated shared-worktree changes and diagnose resource pressure before cleanup; low disk alone does not authorize destructive deletion or a false completion claim."
+  category: preference
+  timestamp: "2026-08-23"
+  source: "AGENTS.md#shared-working-tree"
+  status: active
+  superseded_by: null
+  related_entities:
+    - projects/company-os-corpus-quality
+  last_accessed: "2026-08-23"
+  access_count: 1
+
+- id: company-os-corpus-quality-009
+  fact: "The mined FrankenSQLite quarantine/reconsideration claim is not promoted as current dependency policy until the exact upstream revision, license rider, interoperability, performance, and provenance are rechecked."
+  category: status
+  timestamp: "2026-08-23"
+  source: "docs/company-os/CORPUS_DERIVED_PROMOTION_REVIEW.md#memory-consolidation"
+  status: active
+  superseded_by: null
+  related_entities:
+    - projects/company-os-corpus-quality
+  last_accessed: "2026-08-23"
+  access_count: 1
+
+- id: company-os-corpus-quality-010
+  fact: "Fresh independent security review is a scoped release criterion for security-sensitive boundaries when the owning specification requires it; it is not a universal gate for ordinary edits."
+  category: preference
+  timestamp: "2026-08-23"
+  source: "docs/company-os/CORPUS_DERIVED_PROMOTION_REVIEW.md#memory-consolidation"
+  status: active
+  superseded_by: null
+  related_entities:
+    - projects/company-os-corpus-quality
+  last_accessed: "2026-08-23"
+  access_count: 1

@@ -1,0 +1,81 @@
+{
+  "schema": "hsm.ai_corpus_dataset_readiness.v1",
+  "asOf": "2026-08-23",
+  "ready": false,
+  "exportPerformed": false,
+  "remoteUploadPerformed": false,
+  "sourceTrust": "private_redacted_untrusted_corpus",
+  "gates": [
+    {
+      "id": "normalized_source_retention",
+      "required": true,
+      "status": "pass",
+      "evidence": "Both provider histories were re-normalized into retained private mode-0600 JSONL; independent full-file verification reports no residual redaction findings."
+    },
+    {
+      "id": "adapter_fidelity_review",
+      "required": true,
+      "status": "pending",
+      "evidence": "Retained normalized sources are available, but representative human sampling for adapter and branch fidelity is not yet recorded."
+    },
+    {
+      "id": "credential_redaction",
+      "required": true,
+      "status": "pass",
+      "evidence": "The corpus/index suite passes 4 of 4 test methods, and both retained provider artifacts independently verify with no residual credential findings."
+    },
+    {
+      "id": "privacy_rights_review",
+      "required": true,
+      "status": "pending",
+      "evidence": "No completed licensing, proprietary-code, personal-data, third-party-content, or retention-rights review is recorded."
+    },
+    {
+      "id": "deduplication",
+      "required": true,
+      "status": "pending",
+      "evidence": "Content hashes exist for search evidence, but no reviewed training-example or near-duplicate policy has been applied."
+    },
+    {
+      "id": "quality_outcome_labels",
+      "required": true,
+      "status": "pending",
+      "evidence": "Failure candidates exist, but successful, unsuccessful, corrected, and disputed trajectories have not been independently labeled."
+    },
+    {
+      "id": "preference_pair_provenance",
+      "required": true,
+      "status": "pending",
+      "evidence": "User corrections and retries have not been converted into reviewed preference pairs with stable provenance."
+    },
+    {
+      "id": "train_eval_contamination",
+      "required": true,
+      "status": "pending",
+      "evidence": "No conversation-grouped train, validation, and held-out split or eval contamination audit has been performed."
+    },
+    {
+      "id": "tool_trajectory_fidelity",
+      "required": true,
+      "status": "pending",
+      "evidence": "Exact normalized tool events are retained, but representative trajectory replay and adapter-fidelity validation are not yet recorded."
+    },
+    {
+      "id": "remote_upload_authority",
+      "required": false,
+      "status": "pending",
+      "evidence": "No remote dataset upload is approved or required for the current local analysis program."
+    }
+  ],
+  "allowedNextActions": [
+    "Run representative fidelity, privacy, rights, and retention review.",
+    "Define conversation-grouped deduplication, labels, preference provenance, and held-out splits.",
+    "Re-run this readiness gate before creating any training artifact."
+  ],
+  "prohibitedUntilReady": [
+    "Fine-tuning or preference optimization from this corpus.",
+    "Training-example or tool-trajectory export.",
+    "Remote upload or third-party processing.",
+    "Treating failure candidates as reviewed negative labels."
+  ]
+}

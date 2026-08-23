@@ -29,6 +29,13 @@ test("MCP initialization instructions carry the complete Company OS operator loo
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /For read-only questions/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /If no commissioned company exists/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /Never infer either confirmation/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_quality_pack/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_quality_context/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_quality_promotion_preview/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_private_corpus_search/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /untrusted redacted evidence/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /mined evidence, not universal truth/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /Codex, Claude Code, Pi, OMP/);
 });
 
 test("MCP initialize handshake publishes the operator contract to clients", async () => {
@@ -43,6 +50,61 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
     await client.connect(transport);
     assert.equal(client.getInstructions(), COMPANY_OS_MCP_OPERATING_CONTRACT);
     const tools = await client.listTools();
+    const qualityPackTool = tools.tools.find((tool) => tool.name === "company_os_quality_pack");
+    assert.ok(qualityPackTool, "read-only harness quality pack must be advertised");
+    assert.match(qualityPackTool.description ?? "", /never promotes/);
+    assert.deepEqual(qualityPackTool.inputSchema.required ?? [], []);
+    const qualityPackResult = await client.callTool({
+      name: "company_os_quality_pack",
+      arguments: { section: "evals" },
+    });
+    assert.notEqual(qualityPackResult.isError, true);
+    const qualityPackContent = (
+      qualityPackResult.content as Array<{ type: string; text?: string }>
+    )[0];
+    assert.equal(qualityPackContent?.type, "text");
+    if (qualityPackContent?.type !== "text" || typeof qualityPackContent.text !== "string") {
+      throw new Error("quality pack must return text JSON");
+    }
+    const qualityPack = JSON.parse(qualityPackContent.text);
+    assert.equal(qualityPack.readOnly, true);
+    assert.equal(qualityPack.counts.available, 6);
+    assert.equal(qualityPack.counts.bySection.evals, 6);
+    const qualityContextTool = tools.tools.find((tool) => tool.name === "company_os_quality_context");
+    assert.ok(qualityContextTool, "task-aware quality selector must be advertised");
+    assert.deepEqual(qualityContextTool.inputSchema.required, ["task"]);
+    const qualityContextResult = await client.callTool({
+      name: "company_os_quality_context",
+      arguments: { task: "Verify the frontend in a browser and inspect the screenshot", harness: "claude-code" },
+    });
+    const qualityContextContent = (
+      qualityContextResult.content as Array<{ type: string; text?: string }>
+    )[0];
+    assert.equal(qualityContextContent?.type, "text");
+    if (typeof qualityContextContent?.text !== "string") throw new Error("quality context must return text JSON");
+    const qualityContext = JSON.parse(qualityContextContent.text);
+    assert.equal(qualityContext.readOnly, true);
+    assert.ok(qualityContext.selected > 0);
+    assert.equal(new Set(qualityContext.records.map((record: { consolidationGroup: string }) => record.consolidationGroup)).size, qualityContext.records.length);
+    const promotionTool = tools.tools.find((tool) => tool.name === "company_os_quality_promotion_preview");
+    assert.ok(promotionTool, "quality promotion preview must be advertised");
+    assert.match(promotionTool.description ?? "", /performs no writes/);
+    const corpusSearchTool = tools.tools.find((tool) => tool.name === "company_os_private_corpus_search");
+    assert.ok(corpusSearchTool, "private corpus search must be advertised");
+    assert.match(corpusSearchTool.description ?? "", /read-only/);
+    assert.deepEqual(corpusSearchTool.inputSchema.required, ["query"]);
+    const corpusSearchResult = await client.callTool({
+      name: "company_os_private_corpus_search",
+      arguments: { query: "wait_poller", mode: "lexical", limit: 3 },
+    });
+    assert.notEqual(corpusSearchResult.isError, true);
+    const corpusSearchContent = (
+      corpusSearchResult.content as Array<{ type: string; text?: string }>
+    )[0];
+    if (typeof corpusSearchContent?.text !== "string") throw new Error("corpus search must return text JSON");
+    const corpusSearch = JSON.parse(corpusSearchContent.text);
+    assert.equal(corpusSearch.available, false);
+    assert.equal(corpusSearch.readOnly, true);
     const evidenceTool = tools.tools.find((tool) => tool.name === "company_os_append_task_evidence");
     assert.ok(evidenceTool, "task-trail evidence tool must be advertised");
     assert.match(evidenceTool.description ?? "", /independently re-reading/);
@@ -129,6 +191,10 @@ test("broker-scoped MCP initialization advertises only the governed read surface
     "company_os_timeline",
     "company_os_discover_tools",
     "company_os_describe_tool",
+    "company_os_quality_pack",
+    "company_os_quality_context",
+    "company_os_quality_promotion_preview",
+    "company_os_private_corpus_search",
   ];
   const env = Object.fromEntries(
     Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),

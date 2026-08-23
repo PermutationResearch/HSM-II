@@ -96,6 +96,17 @@ browser smoke, and MCP-before-skill/script overreach.
 
 The design note is **`docs/company-os/AGENT_CONTEXT_AND_RED_SQUIGGLIES.md`**.
 
+## Engineering command runbooks
+
+- [`GOVERNED_BEADS_OPERATIONS.md`](./GOVERNED_BEADS_OPERATIONS.md)
+- [`RELIABLE_RUST_VERIFICATION.md`](./RELIABLE_RUST_VERIFICATION.md)
+- [`AGENT_CONTEXT_AND_RED_SQUIGGLIES.md`](./AGENT_CONTEXT_AND_RED_SQUIGGLIES.md)
+- [`FRONTEND_BUILD_AND_PREVIEW.md`](./FRONTEND_BUILD_AND_PREVIEW.md)
+- [`SAFE_LOCAL_POSTGRES_DIAGNOSTICS.md`](./SAFE_LOCAL_POSTGRES_DIAGNOSTICS.md)
+- [`CORPUS_QUALITY_BASELINE_2026-08-23.md`](./CORPUS_QUALITY_BASELINE_2026-08-23.md)
+- [`CORPUS_DATASET_READINESS.md`](./CORPUS_DATASET_READINESS.md)
+- [`CORPUS_PROGRAM_STATUS.md`](./CORPUS_PROGRAM_STATUS.md)
+
 ## Execution Harness
 
 Use **`docs/company-os/EXECUTION_HARNESS.md`** as the reliability and ownership discipline for Company OS work. The machine-readable checklist is **`config/company-os-execution-harness.json`**. It keeps success questions, done criteria, value links, proactive communication, shipping cadence, accountability, and anti-pattern responses outside beginner routes while making them reusable by agents and operators.

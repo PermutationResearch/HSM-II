@@ -301,5 +301,6 @@ If `company_task_requires_human` is unavailable, ask the user before destructive
 - If blocked, report the blocker and the next runnable command.
 - Prefer elegant minimal changes.
 - Avoid patch stacking when a cleaner approach is obvious.
+- After each coherent implementation slice, inspect the scoped diff before a corrective patch and re-inspect it after correction; patch acceptance alone is not review evidence.
 - Treat bug reports as autonomous fix tasks: reproduce, gather evidence, fix, verify.
 - After user corrections, capture the pattern and new guardrail in `tasks/lessons.md`.

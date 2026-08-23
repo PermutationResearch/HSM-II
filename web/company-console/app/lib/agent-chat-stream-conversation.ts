@@ -72,7 +72,10 @@ export async function handleConversationalTurn(params: {
     await write({ type: "phase", phase: "thin_harness", model: chatBackend.model });
   }
   const system = await Promise.race([
-    buildSystemPrompt(persona, companyId, detectedSkill, taskId, "operator_chat", thin),
+    buildSystemPrompt(persona, companyId, detectedSkill, taskId, "operator_chat", thin, undefined, {
+      task: lastOperatorText,
+      harness: chatBackend.hostModelBinding?.provider ?? chatBackend.provider,
+    }),
     new Promise<string>((resolve) =>
       setTimeout(
         () =>

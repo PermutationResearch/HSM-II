@@ -80,6 +80,9 @@ scoping, idempotency, spend, settlement, and receipts remain server-owned.
 - `HSM_COMPANY_PRINCIPAL_COMPANY_ID`: optional explicit company binding for the principal credential; defaults to `HSM_COMPANY_ID`.
 - `OUROBOROS_ACTOR_ID` or `HSM_COMPANY_TASK_ACTOR`: actor recorded for approval and HITL calls.
 - `HSM_COMPANY_MCP_APPROVAL_MODE`: `strict` by default. Set `permissive` only for trusted local automation.
+- `HSM_AI_CORPUS_INDEX`: optional absolute mode-0600 private Codex/Claude corpus index. A durable operator location is `$HOME/.hsmii/private-corpus/<name>.sqlite3`; expand it to an absolute path before launch. When absent, `company_os_private_corpus_search` reports `available=false`.
+- `HSM_AI_CORPUS_SEARCH_SCRIPT`: optional absolute path to the fixed local search adapter for packaged layouts.
+- `HSM_AI_CORPUS_PYTHON`: optional Python executable used with the fixed argument-only search adapter; defaults to `python3`.
 
 ## Lifecycle convergence proof
 

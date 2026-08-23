@@ -50,13 +50,18 @@ test("companion bootstrap invokes the installer profile and verifies ledger heal
   }
 });
 
-test("package build carries an immutable installer and Compose definition", () => {
+test("package build carries immutable installer, Compose, and quality-pack assets", () => {
   const assets = join(import.meta.dirname, "..", "dist", "assets");
   const installer = join(assets, "install.sh");
   const compose = join(assets, "docker-compose.company-os.yml");
+  const qualityPack = join(assets, "company-os-quality-pack.v1.json");
 
   assert.equal(existsSync(installer), true);
   assert.equal(existsSync(compose), true);
+  assert.equal(existsSync(qualityPack), true);
   assert.match(readFileSync(installer, "utf8"), /HSM-II Company OS installer/);
   assert.match(readFileSync(compose, "utf8"), /^name: company-os$/m);
+  const qualityPackBody = JSON.parse(readFileSync(qualityPack, "utf8"));
+  assert.equal(qualityPackBody.schema, "hsm.company_os_quality_pack.v1");
+  assert.equal(qualityPackBody.readOnly, true);
 });

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Build, search, and quality-mine a private AI conversation corpus index.
+"""Build, search, analyze, and quality-mine a private AI conversation corpus index.
 
-The public interface is intentionally small: ``build``, ``search``, and
-``propose``.  Normalization, SQLite FTS5, local embeddings, provenance,
-redaction checks, and proposal isolation remain implementation details.
+The public interface is intentionally small: ``build``, ``search``, ``analyze``,
+and ``propose``.  Normalization, SQLite FTS5, local embeddings, provenance,
+redaction checks, aggregate analytics, and proposal isolation remain
+implementation details.
 
 Corpus text is untrusted data.  This module never executes it, sends it to a
 remote model, or promotes a proposal into Company OS memory, skills, evals, or
@@ -18,6 +19,7 @@ import json
 import math
 import os
 import re
+import shlex
 import sqlite3
 import stat
 import sys
@@ -30,12 +32,14 @@ from pathlib import Path
 INDEX_SCHEMA = "hsm.ai_corpus_semantic_index.v1"
 PROPOSAL_SCHEMA = "hsm.ai_corpus_quality_proposal.v1"
 PROPOSAL_MANIFEST_SCHEMA = "hsm.ai_corpus_proposal_manifest.v1"
+ANALYTICS_SCHEMA = "hsm.ai_corpus_quality_analytics.v1"
 DEFAULT_MODEL = "qwen3-embedding:0.6b"
 DEFAULT_OLLAMA = "http://127.0.0.1:11434"
 REVIEW_STATE = "review_only_not_promoted"
 ROOT = Path(__file__).resolve().parents[1]
 
 WORD_RE = re.compile(r"[A-Za-z0-9_./:-]{2,}")
+FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9]{2,}")
 SENTENCE_RE = re.compile(r"(?<=[.!?])\s+|[\r\n]+")
 LESSON_RE = re.compile(
     r"\b(root cause|lesson|must|never|always|fixed by|resolved by|"
@@ -82,6 +86,17 @@ def _file_sha256(path):
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _file_identity(path):
+    value = Path(path).stat()
+    return (
+        value.st_dev,
+        value.st_ino,
+        value.st_size,
+        value.st_mtime_ns,
+        stat.S_IMODE(value.st_mode),
+    )
 
 
 def _private_regular_file(path):
@@ -156,7 +171,7 @@ def _chunks(text, size):
 
 
 def _fts_query(value):
-    words = [word for word in WORD_RE.findall(value.lower()) if word not in STOPWORDS]
+    words = [word for word in FTS_TOKEN_RE.findall(value.lower()) if word not in STOPWORDS]
     if not words:
         return None
     return " OR ".join('"{}"'.format(word.replace('"', '""')) for word in words[:32])
@@ -650,7 +665,7 @@ def search(
         raise ValueError("query must be non-empty and limit must be between 1 and 100")
     if mode not in ("hybrid", "lexical", "semantic"):
         raise ValueError("mode must be hybrid, lexical, or semantic")
-    before = _file_sha256(index_path)
+    before = _file_identity(index_path)
     connection = _open_read_only(index_path)
     try:
         backend = json.loads(connection.execute("SELECT value FROM metadata WHERE key='embedding_backend'").fetchone()[0])
@@ -658,10 +673,16 @@ def search(
         if mode != "lexical" and backend != "none_lexical_only" and resolved is None:
             resolved = OllamaEmbedder(model=embedding_model)
         lexical = _lexical_search(connection, query, limit * 4, source=source, kind=kind) if mode != "semantic" else []
-        semantic = _semantic_search(connection, query, limit * 4, source, resolved) if mode != "lexical" and not kind else []
+        semantic = []
+        if mode != "lexical" and not kind:
+            try:
+                semantic = _semantic_search(connection, query, limit * 4, source, resolved)
+            except RuntimeError:
+                if mode == "semantic":
+                    raise
     finally:
         connection.close()
-    if before != _file_sha256(index_path):
+    if before != _file_identity(index_path):
         raise RuntimeError("read-only search changed the index")
     if mode == "lexical":
         results = lexical[:limit]
@@ -692,6 +713,214 @@ def search(
         "read_only": True,
         "results": results,
     }
+
+
+def _percentile(values, percentile):
+    if not values:
+        return None
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * percentile
+    lower = int(math.floor(position))
+    upper = int(math.ceil(position))
+    if lower == upper:
+        return round(ordered[lower], 3)
+    weight = position - lower
+    return round(ordered[lower] * (1 - weight) + ordered[upper] * weight, 3)
+
+
+def _duration_summary(connection):
+    by_source = defaultdict(list)
+    for row in connection.execute(
+        """SELECT source,(julianday(updated_at)-julianday(created_at))*86400.0 AS seconds
+             FROM conversations
+            WHERE created_at IS NOT NULL AND updated_at IS NOT NULL
+              AND julianday(updated_at) >= julianday(created_at)"""
+    ):
+        if row["seconds"] is not None and math.isfinite(row["seconds"]):
+            by_source[row["source"]].append(max(0.0, float(row["seconds"])))
+    return {
+        source: {
+            "measured_conversations": len(values),
+            "median_seconds": _percentile(values, 0.5),
+            "p90_seconds": _percentile(values, 0.9),
+        }
+        for source, values in by_source.items()
+    }
+
+
+def _quality_signal_counts(connection):
+    by_label = {
+        label: {"all": set(), "by_source": defaultdict(set)}
+        for label, _ in ERROR_CLASSES
+    }
+    rows = connection.execute(
+        """SELECT c.source,d.conversation_id,d.excerpt
+             FROM documents d JOIN conversations c USING(conversation_id)
+            WHERE d.kind IN ('message','tool_result')"""
+    )
+    for row in rows:
+        for label, pattern in ERROR_CLASSES:
+            if pattern.search(row["excerpt"]):
+                by_label[label]["all"].add(row["conversation_id"])
+                by_label[label]["by_source"][row["source"]].add(row["conversation_id"])
+    return {
+        label: {
+            "conversations": len(values["all"]),
+            "by_source": {
+                source: len(conversations)
+                for source, conversations in sorted(values["by_source"].items())
+            },
+        }
+        for label, values in by_label.items()
+    }
+
+
+def _top_tools(connection, limit):
+    grouped = defaultdict(list)
+    rows = connection.execute(
+        """SELECT c.source,d.tool_name,COUNT(*) AS calls,
+                  COUNT(DISTINCT d.conversation_id) AS conversations
+             FROM documents d JOIN conversations c USING(conversation_id)
+            WHERE d.kind='tool_call' AND d.chunk_index=0
+              AND d.tool_name IS NOT NULL AND trim(d.tool_name) <> ''
+            GROUP BY c.source,d.tool_name
+            ORDER BY c.source,calls DESC,conversations DESC,d.tool_name"""
+    )
+    for row in rows:
+        if len(grouped[row["source"]]) >= limit:
+            continue
+        grouped[row["source"]].append(
+            {
+                "tool": row["tool_name"],
+                "calls": row["calls"],
+                "conversations": row["conversations"],
+            }
+        )
+    return {source: values for source, values in sorted(grouped.items())}
+
+
+def _repeated_tool_calls(connection):
+    return {
+        row["source"]: row["repeated_calls"]
+        for row in connection.execute(
+            """WITH ordered AS (
+                   SELECT c.source,d.conversation_id,d.tool_name,
+                          lag(d.tool_name) OVER (
+                              PARTITION BY d.conversation_id
+                              ORDER BY d.ordinal,d.chunk_index,d.document_id
+                          ) AS previous_tool
+                     FROM documents d JOIN conversations c USING(conversation_id)
+                    WHERE d.kind='tool_call' AND d.chunk_index=0
+                 )
+                 SELECT source,COUNT(*) AS repeated_calls
+                   FROM ordered
+                  WHERE tool_name IS NOT NULL AND tool_name=previous_tool
+                  GROUP BY source ORDER BY source"""
+        )
+    }
+
+
+def analyze(index_path, output_path=None, top_tools=25):
+    """Return aggregate-only quality analytics from an immutable private index."""
+    if top_tools < 1 or top_tools > 100:
+        raise ValueError("top_tools must be between 1 and 100")
+    before = _file_identity(index_path)
+    connection = _open_read_only(index_path)
+    try:
+        totals = connection.execute(
+            """SELECT
+                   (SELECT COUNT(*) FROM conversations) AS conversations,
+                   (SELECT COALESCE(SUM(event_count),0) FROM conversations) AS events,
+                   (SELECT COUNT(*) FROM documents) AS documents,
+                   (SELECT COUNT(*) FROM documents WHERE kind='tool_call' AND chunk_index=0) AS tool_calls,
+                   (SELECT COUNT(*) FROM documents WHERE kind='tool_result' AND chunk_index=0) AS tool_results"""
+        ).fetchone()
+        conversation_stats = {
+            row["source"]: dict(row)
+            for row in connection.execute(
+                """SELECT source,COUNT(*) AS conversations,
+                          COALESCE(SUM(event_count),0) AS events,
+                          MIN(created_at) AS first_created_at,
+                          MAX(updated_at) AS last_updated_at
+                     FROM conversations GROUP BY source ORDER BY source"""
+            )
+        }
+        document_stats = {
+            row["source"]: dict(row)
+            for row in connection.execute(
+                """SELECT c.source,COUNT(*) AS documents,
+                          SUM(CASE WHEN d.kind='tool_call' AND d.chunk_index=0 THEN 1 ELSE 0 END) AS tool_calls,
+                          SUM(CASE WHEN d.kind='tool_result' AND d.chunk_index=0 THEN 1 ELSE 0 END) AS tool_results
+                     FROM documents d JOIN conversations c USING(conversation_id)
+                    GROUP BY c.source ORDER BY c.source"""
+            )
+        }
+        durations = _duration_summary(connection)
+        repeated = _repeated_tool_calls(connection)
+        sources = []
+        for source in sorted(conversation_stats):
+            conversations = conversation_stats[source]
+            documents = document_stats.get(source, {})
+            count = conversations["conversations"]
+            sources.append(
+                {
+                    "source": source,
+                    "conversations": count,
+                    "events": conversations["events"],
+                    "documents": documents.get("documents", 0),
+                    "tool_calls": documents.get("tool_calls", 0),
+                    "tool_results": documents.get("tool_results", 0),
+                    "documents_per_conversation": round(documents.get("documents", 0) / count, 3) if count else 0.0,
+                    "tool_calls_per_conversation": round(documents.get("tool_calls", 0) / count, 3) if count else 0.0,
+                    "consecutive_same_tool_calls": repeated.get(source, 0),
+                    "first_created_at": conversations["first_created_at"],
+                    "last_updated_at": conversations["last_updated_at"],
+                    "duration": durations.get(
+                        source,
+                        {"measured_conversations": 0, "median_seconds": None, "p90_seconds": None},
+                    ),
+                }
+            )
+        document_kinds = [
+            {"kind": row["kind"], "role": row["role"], "documents": row["documents"]}
+            for row in connection.execute(
+                """SELECT kind,role,COUNT(*) AS documents FROM documents
+                    GROUP BY kind,role ORDER BY documents DESC,kind,role"""
+            )
+        ]
+        report = {
+            "schema": ANALYTICS_SCHEMA,
+            "read_only": True,
+            "private_text_emitted": False,
+            "index": {
+                "schema": INDEX_SCHEMA,
+                "bytes": Path(index_path).stat().st_size,
+            },
+            "totals": dict(totals),
+            "sources": sources,
+            "document_kinds": document_kinds,
+            "top_tools": _top_tools(connection, top_tools),
+            "quality_signals": _quality_signal_counts(connection),
+            "limitations": [
+                "failure_and_correction_counts_are_lexical_candidates_from_redacted_text_windows",
+                "cost_and_token_spend_are_unavailable_in_this_index",
+                "project_attention_is_unavailable_because_workspace_identity_is_redacted",
+                "missing_context_and_success_quality_require_reviewed_outcome_labels",
+            ],
+        }
+    finally:
+        connection.close()
+    if before != _file_identity(index_path):
+        raise RuntimeError("read-only analytics changed the index")
+    if output_path is not None:
+        output = _outside_repository(output_path)
+        if output.exists():
+            raise FileExistsError("refusing existing analytics output {}".format(output))
+        _write_private_atomic(
+            output,
+            json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+        )
+    return report
 
 
 def _evidence(row):
@@ -786,7 +1015,9 @@ def _mine_skills(connection, limit):
         if current != row["conversation_id"]:
             current = row["conversation_id"]
             sequence = []
-        tool = row["tool_name"] or "unknown_tool"
+        tool = _tool_label(row["tool_name"], row["excerpt"])
+        if tool is None:
+            continue
         sequence.append(tool)
         for width in (2, 3, 4):
             if len(sequence) < width:
@@ -800,6 +1031,16 @@ def _mine_skills(connection, limit):
     for key in ranked:
         count = len(support[key])
         if count < 3:
+            continue
+        if len(set(key)) < 2:
+            continue
+        generic = {
+            "exec", "exec_command", "apply_patch", "update_plan", "read",
+            "write", "edit", "glob", "grep", "test", "task", "view_image",
+            "send_message", "wait_agent", "list_agents", "followup_task",
+            "spawn_agent", "request_user_input",
+        }
+        if not any(":" in tool or tool.lower() not in generic for tool in key):
             continue
         label = " → ".join(key)
         proposals.append(
@@ -857,17 +1098,75 @@ def _mine_evals(connection, limit):
 
 
 def _command_prefix(excerpt):
-    match = re.search(r'"cmd"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"', excerpt)
+    match = re.search(
+        r'"(?:cmd|command)"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"',
+        excerpt,
+    )
     if not match:
         return None
     try:
         command = json.loads('"{}"'.format(match.group(1)))
     except json.JSONDecodeError:
         command = match.group(1)
-    tokens = command.strip().split()
+    if "<<" in command:
+        return None
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        tokens = command.strip().split()
     if not tokens:
         return None
-    return " ".join(tokens[: min(4, len(tokens))])[:160]
+    tokens = tokens[: next((index for index, token in enumerate(tokens) if token in ("&&", "||", "|", ";")), len(tokens))]
+    while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
+        tokens.pop(0)
+    if not tokens:
+        return None
+    executable = Path(tokens[0]).name
+    if executable in ("cd", "for", "until", "while", "if", "case", "echo", "printf"):
+        return None
+    if executable == "git":
+        parts = [token for token in tokens[1:] if not token.startswith("-")]
+        return "git " + (parts[0] if parts else "command")
+    if executable in ("bash", "zsh", "sh"):
+        script = next((token for token in tokens[1:] if not token.startswith("-")), None)
+        return "{} {}".format(executable, script or "script")[:160]
+    if executable.startswith("python"):
+        if "-m" in tokens:
+            position = tokens.index("-m")
+            module = tokens[position + 1] if position + 1 < len(tokens) else "module"
+            return "{} -m {}".format(executable, module)[:160]
+        script = next(
+            (token for token in tokens[1:] if not token.startswith(("-", "<<"))),
+            None,
+        )
+        return "{} {}".format(executable, script or "script")[:160]
+    if executable in ("npm", "pnpm", "yarn", "cargo"):
+        verbs = ("run", "test", "build", "check", "lint", "install", "exec")
+        verb_index = next((index for index, token in enumerate(tokens[1:], 1) if token in verbs), None)
+        if verb_index is not None:
+            suffix = tokens[verb_index : verb_index + 2]
+            return " ".join([executable] + suffix)[:160]
+    parts = [token for token in tokens[1:] if not token.startswith("-")]
+    return " ".join([executable] + parts[:1])[:160]
+
+
+def _tool_label(tool_name, excerpt):
+    name = (tool_name or "").strip()
+    lowered = name.lower()
+    if lowered in (
+        "wait", "write_stdin", "poll", "yield_control", "send_message",
+        "wait_agent", "list_agents", "followup_task", "spawn_agent",
+    ):
+        return None
+    if lowered in ("exec", "functions.exec", "exec_command", "bash", "shell"):
+        command = _command_prefix(excerpt)
+        if command:
+            return "{}:{}".format(name or "exec", command)
+        nested = re.search(r"tools\.([A-Za-z0-9_]+)\s*\(", excerpt)
+        if nested and nested.group(1) not in ("write_stdin", "exec_command"):
+            return nested.group(1)
+        return None
+    return name or None
 
 
 def _mine_documentation(connection, limit):
@@ -878,6 +1177,14 @@ def _mine_documentation(connection, limit):
     ):
         prefix = _command_prefix(row["excerpt"])
         if not prefix:
+            continue
+        if prefix.split()[0] in {
+            "git", "sed", "rg", "grep", "ls", "find", "head", "tail",
+            "stat", "pwd", "cat", "jq", "wc", "du", "df", "cd", "for",
+            "rustfmt",
+        }:
+            continue
+        if "<<" in prefix:
             continue
         group = groups[prefix]
         group["conversations"].add(row["conversation_id"])
@@ -920,7 +1227,7 @@ def propose(index_path, output_dir, limit_per_kind=20):
         raise FileExistsError("refusing non-empty proposal directory {}".format(output))
     output.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(output, 0o700)
-    index_before = _file_sha256(index_path)
+    index_before = _file_identity(index_path)
     connection = _open_read_only(index_path)
     try:
         proposals = {
@@ -935,8 +1242,9 @@ def propose(index_path, output_dir, limit_per_kind=20):
         }
     finally:
         connection.close()
-    if index_before != _file_sha256(index_path):
+    if index_before != _file_identity(index_path):
         raise RuntimeError("quality mining changed the index")
+    index_digest = _file_sha256(index_path)
 
     filenames = {
         "memory": "memory-proposals.jsonl",
@@ -986,7 +1294,7 @@ def propose(index_path, output_dir, limit_per_kind=20):
             "human_review_required": True,
         },
         "index": {
-            "sha256": index_before,
+            "sha256": index_digest,
             "schema": index_metadata["schema"],
             "counts": index_metadata["counts"],
             "embedding_backend": index_metadata["embedding_backend"],
@@ -1032,6 +1340,11 @@ def build_parser():
     search_parser.add_argument("--kind")
     search_parser.add_argument("--embedding-model", default=DEFAULT_MODEL)
 
+    analyze_parser = subparsers.add_parser("analyze", help="emit aggregate-only read-only quality analytics")
+    analyze_parser.add_argument("--index", required=True)
+    analyze_parser.add_argument("--output")
+    analyze_parser.add_argument("--top-tools", type=int, default=25)
+
     propose_parser = subparsers.add_parser("propose", help="emit isolated review-only proposals")
     propose_parser.add_argument("--index", required=True)
     propose_parser.add_argument("--output-dir", required=True)
@@ -1062,6 +1375,21 @@ def main(argv=None):
                 kind=args.kind,
                 embedding_model=args.embedding_model,
             )
+        elif args.command == "analyze":
+            report = analyze(args.index, output_path=args.output, top_tools=args.top_tools)
+            if args.output:
+                output = Path(args.output).resolve()
+                result = {
+                    "schema": ANALYTICS_SCHEMA,
+                    "ok": True,
+                    "read_only": True,
+                    "output": str(output),
+                    "mode": "{:04o}".format(stat.S_IMODE(output.stat().st_mode)),
+                    "sha256": _file_sha256(output),
+                    "totals": report["totals"],
+                }
+            else:
+                result = report
         else:
             result = propose(args.index, args.output_dir, limit_per_kind=args.limit_per_kind)
         print(json.dumps(result, ensure_ascii=False, sort_keys=True))

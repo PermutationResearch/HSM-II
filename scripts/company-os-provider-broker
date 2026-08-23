@@ -218,7 +218,7 @@ if (( mcp_mode == 1 )); then
   [[ -x "$mcp_server" ]] || fail 'Company OS MCP server executable is not installed'
   export HSM_COMPANY_OS_BINDING_FILE="$binding_file"
   export HSM_COMPANY_API_BEARER_FILE="$bearer_file"
-  export HSM_COMPANY_OS_MCP_TOOLS="${COMPANY_OS_BROKER_MCP_TOOLS:-company_os_health,company_os_dashboard,company_os_ps,company_os_inspect,company_os_timeline,company_os_discover_tools,company_os_describe_tool}"
+  export HSM_COMPANY_OS_MCP_TOOLS="${COMPANY_OS_BROKER_MCP_TOOLS:-company_os_health,company_os_dashboard,company_os_ps,company_os_inspect,company_os_timeline,company_os_discover_tools,company_os_describe_tool,company_os_quality_pack,company_os_quality_context,company_os_quality_promotion_preview,company_os_private_corpus_search}"
   audit_root="$HOME/.hsmii/company-os/runs"
   export HSM_COMPANY_OS_MCP_AUDIT_PATH="$audit_root/$run_id.mcp.jsonl"
   export HSM_COMPANY_OS_MCP_AUDIT_REQUIRED=1
@@ -885,7 +885,7 @@ prepare_pi_mcp_bridge() {
   config="$bridge_root/agent/mcp.json"
   session="$bridge_root/governed-session.jsonl"
   wrapper="$bridge_root/pi-company-os"
-  tool_scope="${COMPANY_OS_BROKER_MCP_TOOLS:-company_os_health,company_os_dashboard,company_os_ps,company_os_inspect,company_os_timeline,company_os_discover_tools,company_os_describe_tool}"
+  tool_scope="${COMPANY_OS_BROKER_MCP_TOOLS:-company_os_health,company_os_dashboard,company_os_ps,company_os_inspect,company_os_timeline,company_os_discover_tools,company_os_describe_tool,company_os_quality_pack,company_os_quality_context,company_os_quality_promotion_preview,company_os_private_corpus_search}"
 
   # Build a one-provider credential snapshot for the exact selected model.
   # Never copy a whole profile or a refresh token into the temporary runtime:
@@ -1176,7 +1176,7 @@ case "$provider" in
     # Read-only Company OS surfaces are the default scope. A deployment may
     # narrow this list further, but widening it must be an explicit broker
     # configuration rather than a provider/model decision.
-    export HSM_ACP_MCP_TOOLS="${COMPANY_OS_BROKER_MCP_TOOLS:-company_os_health,company_os_dashboard,company_os_ps,company_os_inspect,company_os_timeline,company_os_discover_tools,company_os_describe_tool}"
+    export HSM_ACP_MCP_TOOLS="${COMPANY_OS_BROKER_MCP_TOOLS:-company_os_health,company_os_dashboard,company_os_ps,company_os_inspect,company_os_timeline,company_os_discover_tools,company_os_describe_tool,company_os_quality_pack,company_os_quality_context,company_os_quality_promotion_preview,company_os_private_corpus_search}"
     ;;
   company-os)
     if [[ -n "${COMPANY_OS_BROKER_COMPANY_OS_EXECUTABLE:-}" ]]; then
