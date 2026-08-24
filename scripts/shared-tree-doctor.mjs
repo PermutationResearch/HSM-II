@@ -211,14 +211,13 @@ for (const path of untrackedMigrations) {
 }
 
 // ---------------------------------------------------------------------------
-// CHECK 4 — a gating workflow that is not on the default branch (never runs)
+// CHECK 4 — a branch-gating workflow that is not on the default branch
 //
-// Bead hsm-i75c. GitHub registers a workflow from the DEFAULT branch. One that
-// exists only on feature branches is never registered, so it never runs however
-// correct its triggers are — and reviewing the trigger config cannot tell you,
-// because the config is right. `.github/workflows/committed-tree-compiles.yml`
-// was the compile gate itself: it did not run once in its entire life, and
-// hsm-q9sc shipped through the window it was believed to be guarding.
+// Bead hsm-i75c. A branch push/PR workflow that exists only on a feature branch
+// does not yet gate the default branch. GitHub does resolve `push` workflows
+// from the pushed ref, though, including tag-filtered release workflows that
+// are not on the default branch. Do not report those as unregistered: that was
+// a false positive for hsm-agent-release.yml.
 //
 // WARN, not FATAL, deliberately: a branch that ADDS a workflow legitimately has
 // it absent from main until it lands, and failing that would make new workflows
@@ -231,6 +230,21 @@ const defaultBranch = (() => {
   if (head) return head.replace('refs/remotes/', '')
   return git('rev-parse', '--verify', '--quiet', 'origin/main').trim() ? 'origin/main' : ''
 })()
+
+function pushIsTagOnly(source) {
+  const lines = source.split('\n')
+  const start = lines.findIndex((line) => /^\s{2}push:\s*(?:#.*)?$/.test(line))
+  if (start === -1) return false
+  const block = []
+  for (const line of lines.slice(start + 1)) {
+    if (/^\s{2}\S[^:]*:/.test(line)) break
+    block.push(line)
+  }
+  const body = block.join('\n')
+  const hasTags = /^\s{4}tags(?:-ignore)?:/m.test(body)
+  const hasBranches = /^\s{4}branches(?:-ignore)?:/m.test(body)
+  return hasTags && !hasBranches
+}
 
 if (defaultBranch && existsSync(workflowsDir)) {
   const onDefault = new Set(
@@ -247,16 +261,17 @@ if (defaultBranch && existsSync(workflowsDir)) {
     // Only workflows that claim to gate on repository events. A
     // workflow_dispatch- or schedule-only lane is not silently failing to gate.
     const source = readFileSync(join(workflowsDir, name), 'utf8')
-    const gatesOn = /^on:.*\b(push|pull_request)\b/m.test(source)
-      || /^\s{2}(push|pull_request):/m.test(source)
+    const hasPullRequest = /^on:.*\bpull_request\b/m.test(source)
+      || /^\s{2}pull_request:/m.test(source)
+    const hasPush = /^on:.*\bpush\b/m.test(source) || /^\s{2}push:/m.test(source)
+    const gatesOn = hasPullRequest || (hasPush && !pushIsTagOnly(source))
     if (!gatesOn) continue
     add(
       'warn',
       'workflow-absent-from-default-branch',
-      `.github/workflows/${name} declares push/pull_request triggers but does not exist on `
-      + `${defaultBranch}. GitHub registers workflows from the default branch, so this one is `
-      + 'not registered and will never run — reviewing its triggers cannot reveal that. It '
-      + `counts as a gate only once it lands on ${defaultBranch}`,
+      `.github/workflows/${name} declares branch push/pull_request gating but does not exist on `
+      + `${defaultBranch}. It may run for an eligible feature ref, but it does not gate the `
+      + `default branch until it lands on ${defaultBranch}`,
       { file: `.github/workflows/${name}`, default_branch: defaultBranch },
     )
   }

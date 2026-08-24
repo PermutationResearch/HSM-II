@@ -489,3 +489,13 @@ a held drag beyond the visible window edge against a long rendered response.
   an outage. Preserve exact reset timestamps and never silently substitute another composition.
 - Verification rule: pair typed readiness parser tests with a picker default/ranking presentation
   test and a fake-broker execution test that succeeds only when refusal occurs before admission.
+
+## 2026-08-24 — Distinguish pushed-ref workflows from default-branch gates
+
+- Evidence: `shared-tree-doctor` claimed a tag-only release workflow absent from `origin/main` was
+  unregistered and could never run. GitHub's official `push` event documentation explicitly says
+  pushed commits and tags include workflows not merged into the default branch. The warning was a
+  false positive, while branch-push/PR workflows absent from default still do not gate default.
+- Guardrail: classify workflow provenance by trigger scope. Exempt explicit tag-only `push` blocks
+  from default-branch gate warnings; retain the warning for branch pushes and pull requests, and
+  pin both behaviors with real temporary-Git-repository tests.

@@ -166,13 +166,14 @@ function withGitTree(build, run, { publish = true } = {}) {
 }
 
 const GATING_WORKFLOW = 'name: Committed tree compiles\non:\n  push:\n    branches: [main, "feat/**"]\n'
+const TAG_RELEASE_WORKFLOW = 'name: Release\non:\n  push:\n    tags:\n      - "hsm-agent-v*"\n  workflow_dispatch:\n'
 const DISPATCH_ONLY_WORKFLOW = 'name: Manual\non:\n  workflow_dispatch:\n'
 
-test('a gating workflow absent from the default branch warns (hsm-i75c: it can never run)', () => {
+test('a branch-gating workflow absent from the default branch warns', () => {
   withGitTree((fixture, { publish }) => {
     publish()
-    // Written AFTER the publish, so it exists on disk and not on origin/main —
-    // the exact shape of committed-tree-compiles.yml, which never ran once.
+    // Written AFTER the publish, so it exists on disk and not on origin/main.
+    // It may run for an eligible feature push but does not yet gate main.
     writeFile(fixture, '.github/workflows/committed-tree-compiles.yml', GATING_WORKFLOW)
   }, (report) => {
     const finding = report.findings.find((f) => f.check === 'workflow-absent-from-default-branch')
@@ -202,6 +203,22 @@ test('a workflow_dispatch-only lane absent from the default branch is not report
   withGitTree((fixture, { publish }) => {
     publish()
     writeFile(fixture, '.github/workflows/manual.yml', DISPATCH_ONLY_WORKFLOW)
+  }, (report) => {
+    assert.equal(
+      report.findings.filter((f) => f.check === 'workflow-absent-from-default-branch').length,
+      0,
+      JSON.stringify(report.findings),
+    )
+  })
+})
+
+test('a tag-push release absent from the default branch is not reported', () => {
+  // GitHub resolves push workflows from the pushed commit or tag, including
+  // workflows not merged into the default branch. A tag-only release lane is
+  // therefore runnable and must not inherit the branch-gate warning.
+  withGitTree((fixture, { publish }) => {
+    publish()
+    writeFile(fixture, '.github/workflows/release.yml', TAG_RELEASE_WORKFLOW)
   }, (report) => {
     assert.equal(
       report.findings.filter((f) => f.check === 'workflow-absent-from-default-branch').length,
