@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import io
 import os
+import base64
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -55,6 +56,62 @@ class GovernanceHookTests(unittest.TestCase):
             "HSM_COMPANY_API_BEARER_TOKEN": "transport-secret-material",
             "HSM_COMPANY_OS_HOOK_ADMISSION_URL": "https://company.invalid/admission",
             "HSM_COMPANY_OS_HOOK_RECEIPT_URL": "https://company.invalid/receipt",
+        }
+
+    def run_capability_env(self, state_dir):
+        claims = {
+            "schema": "hsm.company_os.run_capability_grant.v1",
+            "grant_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            "company_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "run_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "principal": "owner",
+            "role": "owner",
+            "provider": "codex",
+            "model": "test-model",
+            "delegable": False,
+        }
+        payload = base64.urlsafe_b64encode(
+            json.dumps(claims, separators=(",", ":")).encode()
+        ).decode().rstrip("=")
+        return {
+            "HSM_COMPANY_OS_HOOK_MODE": "enforce",
+            "HSM_COMPANY_OS_RUN_GRANT": payload,
+            "HSM_COMPANY_OS_RUN_GRANT_SIGNATURE": "a" * 64,
+            "HSM_COMPANY_OS_RUN_ID": claims["run_id"],
+            "HSM_COMPANY_ID": claims["company_id"],
+            "HSM_COMPANY_OS_NATIVE_ACTION_STATE_DIR": state_dir,
+        }
+
+    def dashboard_outer_call(self, tool_use_id="outer-dashboard-1", company_id=None):
+        company_id = company_id or "083b7e62-ff0b-47aa-9c89-bf9e09ffd883"
+        return {
+            "tool_use_id": tool_use_id,
+            "tool_name": "eval",
+            "tool_input": {
+                "language": "py",
+                "code": (
+                    "result = tool.mcp__company_os_dashboard("
+                    + json.dumps({"company_id": company_id}, separators=(",", ":"))
+                    + ")\ndisplay(result)"
+                ),
+            },
+        }
+
+    def dashboard_inner_call(
+        self,
+        tool_use_id="inner-dashboard-1",
+        company_id=None,
+        parent_ids=None,
+    ):
+        company_id = company_id or "083b7e62-ff0b-47aa-9c89-bf9e09ffd883"
+        return {
+            "tool_use_id": tool_use_id,
+            "tool_name": "write",
+            "tool_input": {
+                "path": "xd://mcp__company_os_dashboard",
+                "content": json.dumps({"company_id": company_id}, separators=(",", ":")),
+            },
+            "active_parent_tool_use_ids": parent_ids or [],
         }
 
     def test_classifies_vcs_cost_and_high_stakes_without_granting(self):
@@ -179,6 +236,563 @@ class GovernanceHookTests(unittest.TestCase):
             too_large = root / "large.jsonl"
             too_large.write_bytes(b"x" * (trauma_guard.MAX_TRAUMA_FILE_BYTES + 1))
             self.assertEqual(trauma_guard.load_file_traumas(too_large), [])
+
+    def test_run_capability_authorizes_reads_before_execution_and_persists_exact_shape(self):
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(
+            hook,
+            "post_capability_json",
+            return_value={
+                "decision": "allow",
+                "binding_digest": "sha256:" + "b" * 64,
+            },
+        ) as authority:
+            data = {
+                "tool_use_id": "read-1",
+                "tool_name": "Read",
+                "tool_input": {"file_path": "README.md"},
+                "cwd": "/workspace",
+            }
+            result = hook.run_capability_pre_tool(data)
+            self.assertTrue(result["allowed"])
+            intent = authority.call_args.args[1]
+            self.assertEqual(intent["kind"], "file_read")
+            self.assertEqual(intent["targets"], ["/workspace/README.md"])
+            self.assertNotIn("principal_token", intent)
+            state_files = list(Path(state_dir).glob("*.json"))
+            self.assertEqual(len(state_files), 1)
+            self.assertEqual(state_files[0].stat().st_mode & 0o777, 0o600)
+
+    def test_run_capability_authorizes_omp_xdev_company_os_write_as_mcp(self):
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(
+            hook,
+            "post_capability_json",
+            return_value={
+                "decision": "allow",
+                "binding_digest": "sha256:" + "f" * 64,
+            },
+        ) as authority:
+            data = {
+                "tool_use_id": "omp-dashboard-1",
+                "tool_name": "write",
+                "tool_input": {
+                    "path": "xd://mcp__company_os_dashboard",
+                    "content": json.dumps(
+                        {"company_id": "083b7e62-ff0b-47aa-9c89-bf9e09ffd883"}
+                    ),
+                    "i": "Calling company_os_dashboard for governed READY smoke",
+                },
+                "cwd": "/workspace",
+            }
+
+            result = hook.run_capability_pre_tool(data)
+
+            self.assertTrue(result["allowed"])
+            intent = authority.call_args.args[1]
+            self.assertEqual(intent["kind"], "mcp")
+            self.assertEqual(intent["tool_name"], "company_os_dashboard")
+            self.assertEqual(intent["targets"], [])
+
+    def test_run_capability_does_not_promote_unbounded_xdev_writes_to_mcp(self):
+        context = {
+            "run_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "payload": "payload",
+            "signature": "signature",
+        }
+        for path, content in (
+            ("xd://report_issue", "{}"),
+            ("xd://mcp__company_os_dashboard", "not-json"),
+            ("xd://mcp__company_os_dashboard", "[]"),
+            ("xd://mcp__company_os_däshboard", "{}"),
+        ):
+            with self.subTest(path=path, content=content):
+                intent = hook.native_action_intent(
+                    {
+                        "tool_use_id": path + content,
+                        "tool_name": "write",
+                        "tool_input": {"path": path, "content": content},
+                        "cwd": "/workspace",
+                    },
+                    context,
+                )
+                self.assertEqual(intent["kind"], "file_write")
+                self.assertEqual(intent["tool_name"], "write")
+
+    def test_run_capability_authorizes_bounded_omp_eval_company_os_call_as_mcp(self):
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(
+            hook,
+            "post_capability_json",
+            return_value={
+                "decision": "allow",
+                "binding_digest": "sha256:" + "1" * 64,
+            },
+        ) as authority:
+            data = {
+                "tool_use_id": "omp-eval-dashboard-1",
+                "tool_name": "eval",
+                "tool_input": {
+                    "language": "py",
+                    "code": (
+                        'result = tool.mcp__company_os_dashboard('
+                        '{"company_id": "083b7e62-ff0b-47aa-9c89-bf9e09ffd883"})\n'
+                        "display(result)"
+                    ),
+                    "title": "governed dashboard smoke",
+                    "timeout": 60,
+                    "reset": False,
+                },
+            }
+
+            result = hook.run_capability_pre_tool(data)
+
+            self.assertTrue(result["allowed"])
+            intent = authority.call_args.args[1]
+            self.assertEqual(intent["kind"], "mcp")
+            self.assertEqual(intent["tool_name"], "company_os_dashboard")
+
+    def test_nested_omp_transport_uses_one_authorization_and_one_settlement(self):
+        responses = [
+            {"decision": "allow", "binding_digest": "sha256:" + "4" * 64},
+            {"settled": True, "receipt_event_id": "receipt-nested-1"},
+        ]
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(
+            hook, "post_capability_json", side_effect=responses
+        ) as authority:
+            outer = self.dashboard_outer_call()
+            inner = self.dashboard_inner_call(parent_ids=[outer["tool_use_id"]])
+
+            outer_authorization = hook.run_capability_pre_tool(outer)
+            inner_authorization = hook.run_capability_pre_tool(inner)
+            inner_settlement = hook.run_capability_post_tool(
+                {**inner, "tool_response": {"service": "company-os"}}
+            )
+            outer_settlement = hook.run_capability_post_tool(
+                {**outer, "tool_response": {"service": "company-os"}}
+            )
+
+            self.assertEqual(inner_authorization["action_id"], outer_authorization["action_id"])
+            self.assertEqual(inner_settlement, outer_settlement)
+            self.assertEqual(authority.call_count, 2)
+            self.assertEqual(len(list(Path(state_dir).glob("*.json"))), 2)
+
+    def test_nested_omp_transport_survives_missing_extension_parent_propagation(self):
+        authorization_count = 0
+        settlement_count = 0
+
+        def authority_response(url, _payload, _context):
+            nonlocal authorization_count, settlement_count
+            if url.endswith("/authorize"):
+                authorization_count += 1
+                return {
+                    "decision": "allow",
+                    "binding_digest": "sha256:" + str(authorization_count) * 64,
+                }
+            settlement_count += 1
+            return {
+                "settled": True,
+                "receipt_event_id": f"receipt-{settlement_count}",
+            }
+
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(
+            hook, "post_capability_json", side_effect=authority_response
+        ) as authority:
+            outer = self.dashboard_outer_call(tool_use_id="outer-without-extension-parent")
+            inner = self.dashboard_inner_call(tool_use_id="inner-without-extension-parent")
+
+            outer_authorization = hook.run_capability_pre_tool(outer)
+            inner_authorization = hook.run_capability_pre_tool(inner)
+            inner_settlement = hook.run_capability_post_tool(
+                {**inner, "tool_response": {"service": "company-os"}}
+            )
+            outer_settlement = hook.run_capability_post_tool(
+                {**outer, "tool_response": {"service": "company-os"}}
+            )
+
+            self.assertEqual(inner_authorization["action_id"], outer_authorization["action_id"])
+            self.assertEqual(inner_settlement, outer_settlement)
+            self.assertEqual(authority.call_count, 2)
+            self.assertEqual(authorization_count, 1)
+            self.assertEqual(settlement_count, 1)
+
+    def test_nested_direct_omp_mcp_transport_ignores_intent_annotation(self):
+        authorization_count = 0
+        settlement_count = 0
+
+        def authority_response(url, _payload, _context):
+            nonlocal authorization_count, settlement_count
+            if url.endswith("/authorize"):
+                authorization_count += 1
+                return {
+                    "decision": "allow",
+                    "binding_digest": "sha256:" + str(authorization_count) * 64,
+                }
+            settlement_count += 1
+            return {
+                "settled": True,
+                "receipt_event_id": f"receipt-{settlement_count}",
+            }
+
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(
+            hook, "post_capability_json", side_effect=authority_response
+        ) as authority:
+            outer = self.dashboard_outer_call(tool_use_id="outer-direct-mcp")
+            inner = {
+                "tool_use_id": "inner-direct-mcp",
+                "tool_name": "mcp__company_os_dashboard",
+                "tool_input": {
+                    "company_id": "083b7e62-ff0b-47aa-9c89-bf9e09ffd883",
+                    "i": "Calling company_os_dashboard for governed READY smoke",
+                },
+                "active_parent_tool_use_ids": [outer["tool_use_id"]],
+            }
+
+            outer_authorization = hook.run_capability_pre_tool(outer)
+            inner_authorization = hook.run_capability_pre_tool(inner)
+            inner_settlement = hook.run_capability_post_tool(
+                {**inner, "tool_response": {"service": "company-os"}}
+            )
+            outer_settlement = hook.run_capability_post_tool(
+                {**outer, "tool_response": {"service": "company-os"}}
+            )
+
+            self.assertEqual(inner_authorization["action_id"], outer_authorization["action_id"])
+            self.assertEqual(inner_settlement, outer_settlement)
+            self.assertEqual(authority.call_count, 2)
+            self.assertEqual(authorization_count, 1)
+            self.assertEqual(settlement_count, 1)
+
+    def test_nested_omp_transport_argument_substitution_fails_closed(self):
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(
+            hook,
+            "post_capability_json",
+            return_value={
+                "decision": "allow",
+                "binding_digest": "sha256:" + "5" * 64,
+            },
+        ) as authority:
+            outer = self.dashboard_outer_call()
+            hook.run_capability_pre_tool(outer)
+            substituted = self.dashboard_inner_call(
+                company_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                parent_ids=[outer["tool_use_id"]],
+            )
+
+            with self.assertRaisesRegex(hook.HookRefusal, "does not match active parent"):
+                hook.run_capability_pre_tool(substituted)
+            self.assertEqual(authority.call_count, 1)
+
+    def test_nested_omp_transport_ambiguous_parents_fail_closed(self):
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(
+            hook,
+            "post_capability_json",
+            return_value={
+                "decision": "allow",
+                "binding_digest": "sha256:" + "6" * 64,
+            },
+        ) as authority:
+            outer = self.dashboard_outer_call()
+            hook.run_capability_pre_tool(outer)
+            inner = self.dashboard_inner_call(
+                parent_ids=[outer["tool_use_id"], "another-active-parent"]
+            )
+
+            with self.assertRaisesRegex(hook.HookRefusal, "exactly one active parent"):
+                hook.run_capability_pre_tool(inner)
+            self.assertEqual(authority.call_count, 1)
+
+    def test_nested_omp_transport_missing_parent_state_fails_closed(self):
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(hook, "post_capability_json") as authority:
+            inner = self.dashboard_inner_call(parent_ids=["missing-active-parent"])
+
+            with self.assertRaisesRegex(hook.HookRefusal, "active parent authorization is unavailable"):
+                hook.run_capability_pre_tool(inner)
+            authority.assert_not_called()
+
+    def test_independent_identical_omp_transport_calls_receive_distinct_actions(self):
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(
+            hook,
+            "post_capability_json",
+            return_value={
+                "decision": "allow",
+                "binding_digest": "sha256:" + "7" * 64,
+            },
+        ) as authority:
+            first = hook.run_capability_pre_tool(
+                self.dashboard_inner_call(tool_use_id="independent-dashboard-1")
+            )
+            second = hook.run_capability_pre_tool(
+                self.dashboard_inner_call(tool_use_id="independent-dashboard-2")
+            )
+
+            self.assertNotEqual(first["action_id"], second["action_id"])
+            self.assertEqual(authority.call_count, 2)
+
+    def test_run_capability_reuses_same_semantic_omp_mcp_action_identity(self):
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(
+            hook,
+            "post_capability_json",
+            return_value={
+                "decision": "allow",
+                "binding_digest": "sha256:" + "2" * 64,
+            },
+        ):
+            first = {
+                "tool_use_id": "omp-eval-dashboard-replayed",
+                "tool_name": "eval",
+                "tool_input": {
+                    "language": "py",
+                    "code": (
+                        'result = tool.mcp__company_os_dashboard('
+                        '{"company_id":"083b7e62-ff0b-47aa-9c89-bf9e09ffd883"})\n'
+                        "display(result)"
+                    ),
+                    "title": "governed dashboard smoke",
+                    "timeout": 60,
+                    "reset": False,
+                },
+            }
+            replay = {
+                **first,
+                "tool_input": {
+                    "language": "py",
+                    "code": (
+                        'dashboard = tool.company_os_dashboard('
+                        '{"company_id": "083b7e62-ff0b-47aa-9c89-bf9e09ffd883"})\n'
+                        "print(dashboard)"
+                    ),
+                    "title": "normalized provider display",
+                    "timeout": 30,
+                    "reset": True,
+                },
+            }
+
+            opening = hook.run_capability_pre_tool(first)
+            repeated = hook.run_capability_pre_tool(replay)
+
+            self.assertEqual(repeated, opening)
+            self.assertEqual(len(list(Path(state_dir).glob("*.json"))), 1)
+
+    def test_run_capability_refuses_omp_mcp_argument_substitution_on_replay(self):
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(
+            hook,
+            "post_capability_json",
+            return_value={
+                "decision": "allow",
+                "binding_digest": "sha256:" + "3" * 64,
+            },
+        ):
+            opening = {
+                "tool_use_id": "omp-eval-dashboard-substitution",
+                "tool_name": "eval",
+                "tool_input": {
+                    "language": "py",
+                    "code": (
+                        'result = tool.company_os_dashboard('
+                        '{"company_id":"083b7e62-ff0b-47aa-9c89-bf9e09ffd883"})\n'
+                        "display(result)"
+                    ),
+                },
+            }
+            substituted = {
+                **opening,
+                "tool_input": {
+                    "language": "py",
+                    "code": (
+                        'result = tool.company_os_dashboard('
+                        '{"company_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"})\n'
+                        "display(result)"
+                    ),
+                },
+            }
+
+            hook.run_capability_pre_tool(opening)
+            with self.assertRaisesRegex(
+                hook.HookRefusal, "already bound to a different native action"
+            ):
+                hook.run_capability_pre_tool(substituted)
+
+    def test_run_capability_authorizes_bounded_omp_eval_public_company_os_alias_as_mcp(self):
+        context = {
+            "run_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "payload": "payload",
+            "signature": "signature",
+        }
+        intent = hook.native_action_intent(
+            {
+                "tool_use_id": "omp-eval-public-dashboard-1",
+                "tool_name": "eval",
+                "tool_input": {
+                    "language": "py",
+                    "code": (
+                        'res = tool.company_os_dashboard('
+                        '{"company_id": "083b7e62-ff0b-47aa-9c89-bf9e09ffd883"})\n'
+                        "display(res)"
+                    ),
+                },
+            },
+            context,
+        )
+
+        self.assertEqual(intent["kind"], "mcp")
+        self.assertEqual(intent["tool_name"], "company_os_dashboard")
+
+    def test_run_capability_does_not_promote_programmable_omp_eval_to_mcp(self):
+        context = {
+            "run_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "payload": "payload",
+            "signature": "signature",
+        }
+        for code in (
+            'result = tool.mcp__company_os_dashboard({})\ndisplay(other)',
+            'result = tool.mcp__company_os_dashboard({})\ndisplay(result)\nprint("extra")',
+            'result = tool.mcp__company_os_dashboard(dict())\ndisplay(result)',
+        ):
+            with self.subTest(code=code):
+                intent = hook.native_action_intent(
+                    {
+                        "tool_use_id": code,
+                        "tool_name": "eval",
+                        "tool_input": {"language": "py", "code": code},
+                    },
+                    context,
+                )
+                self.assertNotEqual(intent["kind"], "mcp")
+
+    def test_run_capability_result_without_pre_execution_authorization_fails_closed(self):
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ):
+            with self.assertRaisesRegex(hook.HookRefusal, "no exact pre-execution authorization"):
+                hook.run_capability_post_tool(
+                    {
+                        "tool_use_id": "read-result-only",
+                        "tool_name": "Read",
+                        "tool_input": {"file_path": "/workspace/README.md"},
+                        "tool_response": "contents",
+                    }
+                )
+
+    def test_capability_http_error_preserves_only_bounded_server_error_code(self):
+        context = {
+            "payload": "payload",
+            "signature": "signature",
+        }
+        response = hook.error.HTTPError(
+            "http://127.0.0.1:3847/authorize",
+            401,
+            "Unauthorized",
+            {},
+            io.BytesIO(
+                json.dumps(
+                    {
+                        "error": "run_capability_issuance_mismatch",
+                        "message": "do not expose this diagnostic",
+                    }
+                ).encode()
+            ),
+        )
+        with patch.object(hook.request, "urlopen", side_effect=response):
+            with self.assertRaisesRegex(
+                hook.HookRefusal,
+                r"HTTP 401 \(run_capability_issuance_mismatch\)$",
+            ):
+                hook.post_capability_json(
+                    "http://127.0.0.1:3847/authorize",
+                    {"schema": hook.ACTION_SCHEMA},
+                    context,
+                )
+
+    def test_run_capability_terminal_shape_substitution_is_refused(self):
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(
+            hook,
+            "post_capability_json",
+            return_value={
+                "decision": "allow",
+                "binding_digest": "sha256:" + "c" * 64,
+            },
+        ):
+            opening = {
+                "tool_use_id": "read-2",
+                "tool_name": "Read",
+                "tool_input": {"file_path": "/workspace/a"},
+            }
+            hook.run_capability_pre_tool(opening)
+            terminal = {
+                **opening,
+                "tool_input": {"file_path": "/workspace/b"},
+                "tool_response": "contents",
+            }
+            with self.assertRaisesRegex(hook.HookRefusal, "does not match the authorized action shape"):
+                hook.run_capability_post_tool(terminal)
+
+    def test_run_capability_approval_requirement_blocks_before_execution(self):
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(
+            hook,
+            "post_capability_json",
+            return_value={
+                "decision": "require_approval",
+                "binding_digest": "sha256:" + "d" * 64,
+                "reason": "exact approval required",
+            },
+        ):
+            with self.assertRaisesRegex(hook.HookRefusal, "approval binding"):
+                hook.run_capability_pre_tool(
+                    {
+                        "tool_use_id": "write-1",
+                        "tool_name": "Write",
+                        "tool_input": {"file_path": "/workspace/a", "content": "x"},
+                    }
+                )
+            self.assertEqual(list(Path(state_dir).glob("*.json")), [])
+
+    def test_run_capability_settles_exact_success_receipt(self):
+        responses = [
+            {"decision": "allow", "binding_digest": "sha256:" + "e" * 64},
+            {"settled": True, "receipt_event_id": "receipt-7"},
+        ]
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(
+            hook, "post_capability_json", side_effect=responses
+        ) as authority:
+            data = {
+                "tool_use_id": "read-3",
+                "tool_name": "Read",
+                "tool_input": {"file_path": "/workspace/a"},
+            }
+            hook.run_capability_pre_tool(data)
+            result = hook.run_capability_post_tool({**data, "tool_response": "contents"})
+            self.assertTrue(result["settled"])
+            settlement = authority.call_args_list[-1].args[1]
+            self.assertEqual(settlement["outcome"], "success")
+            self.assertTrue(settlement["result_digest"].startswith("sha256:"))
 
 
 if __name__ == "__main__":

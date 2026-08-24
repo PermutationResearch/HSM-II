@@ -169,6 +169,15 @@ export class CompanyOsMcpClient {
     if (!resolved) {
       throw new Error("company_id is required. Pass company_id or set HSM_COMPANY_ID.");
     }
+    if (
+      this.principalToken &&
+      this.principalCompanyId &&
+      this.normalizeCompanyId(resolved) !== this.normalizeCompanyId(this.principalCompanyId)
+    ) {
+      throw new Error(
+        `Company OS principal is bound to ${this.principalCompanyId}; refusing company ${resolved}.`,
+      );
+    }
     return resolved;
   }
 
@@ -635,16 +644,31 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       );
     },
 
-    company_os_list_companies: () => client.get("/api/company/companies"),
+    company_os_list_companies: async () => {
+      if (!client.principalToken || !client.principalCompanyId) {
+        return client.get("/api/company/companies");
+      }
+      const companyId = client.requireCompanyId(client.principalCompanyId);
+      const result = await client.get<{ company: JsonValue }>(
+        `/api/company/companies/${encode(companyId)}`,
+      );
+      return { companies: [result.company] };
+    },
 
     company_os_get_company: (params: WithCompany) => {
       const companyId = client.requireCompanyId(params.company_id);
       return client.get(`/api/company/companies/${encode(companyId)}`);
     },
 
-    company_os_dashboard: (params: WithCompany) => {
+    company_os_dashboard: async (params: WithCompany) => {
       const companyId = client.requireCompanyId(params.company_id);
-      return client.get(`/api/company/companies/${encode(companyId)}/dashboard`);
+      const snapshot = await client.get<JsonObject>(
+        `/api/company/companies/${encode(companyId)}/dashboard`,
+      );
+      if (!("service" in snapshot)) return snapshot;
+      // OMP bounds displayed tool output by columns. Keep the server-authored
+      // identity visible without dropping or inventing any dashboard fields.
+      return { service: snapshot.service, ...snapshot };
     },
 
     company_os_list_tasks: (params: WithCompany & { state?: string; agent?: string; limit?: number; offset?: number }) => {
@@ -680,6 +704,44 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
         dedupe_keys: params.dedupe_keys,
         actor: client.actor,
       });
+    },
+
+    company_os_delegate_subagent: (
+      params: WithConfirm &
+        WithCompany & {
+          parent_run_id: string;
+          role: "scout" | "researcher" | "reviewer" | "oracle" | "worker";
+          directive: string;
+          spawn_key?: string;
+          approval_event_id?: string;
+          dispatch?: boolean;
+        },
+    ) => {
+      requireConfirmation(client, "delegating a governed subagent", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return (async () => {
+        const spawn = await client.post<{ spawn_id?: unknown } & JsonObject>(
+          `/api/company/companies/${encode(companyId)}/runs/${encode(params.parent_run_id)}/subagents`,
+          {
+            role: params.role,
+            directive: params.directive,
+            spawn_key: params.spawn_key,
+            approval_event_id: params.approval_event_id,
+            confirm: params.confirm === true,
+          },
+          { principalCompanyId: companyId },
+        );
+        if (typeof spawn.spawn_id !== "string" || !spawn.spawn_id.trim()) {
+          throw new Error("Company OS subagent preparation returned no spawn_id");
+        }
+        if (params.dispatch === false) return { spawn };
+        const dispatch = await client.post<JsonValue>(
+          `/api/company/companies/${encode(companyId)}/subagent-spawns/${encode(spawn.spawn_id)}/execute`,
+          { resume_if_stale: false },
+          { principalCompanyId: companyId },
+        );
+        return { spawn, dispatch };
+      })();
     },
 
     company_os_list_task_events: (

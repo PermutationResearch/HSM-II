@@ -1,0 +1,138 @@
+#!/bin/bash
+set -euo pipefail
+
+# Test-only signed-grant adapter for the legacy provider-broker matrix. The
+# production broker never recognizes a testing bypass: this wrapper signs the
+# same bounded claim shape that a live Company OS admission returns, then
+# invokes the real broker unchanged.
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+REAL_BROKER="$ROOT/scripts/company-os-provider-broker"
+
+case "${1:-}" in
+  --readiness|--readiness-batch)
+    exec "$REAL_BROKER" "$@"
+    ;;
+esac
+
+if [[ -n "${COMPANY_OS_BROKER_RUN_GRANT:-}" || -n "${COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE:-}" ]]; then
+  exec "$REAL_BROKER" "$@"
+fi
+
+auth_root="${HSM_COMPANY_OS_AUTH_HOME:-${HOME:?}/.hsmii}"
+signing_key_file="${HSM_RUN_CAPABILITY_SIGNING_KEY_FILE:-$auth_root/company-os-run-capability-signing.key}"
+verifying_key_file="${HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE:-$auth_root/company-os-run-capability-signing.pub}"
+node "$ROOT/scripts/company-os-run-capability-keygen.mjs" "$signing_key_file" "$verifying_key_file"
+signed_file="$(mktemp "${TMPDIR:-/tmp}/company-os-test-grant.XXXXXX")"
+trap 'rm -f "$signed_file"' EXIT
+
+node - \
+  "$signing_key_file" \
+  "${COMPANY_OS_BROKER_COMPANY_ID:-}" \
+  "${COMPANY_OS_BROKER_PRINCIPAL:-}" \
+  "${COMPANY_OS_BROKER_RUN_ID:-}" \
+  "${COMPANY_OS_BROKER_PROVIDER:-}" \
+  "${COMPANY_OS_BROKER_MODEL:-}" \
+  "${COMPANY_OS_BROKER_SCOPES:-}" \
+  "${COMPANY_OS_TEST_EXPECTED_WORKSPACE:-$PWD}" \
+  "${COMPANY_OS_BROKER_MCP_TOOLS:-}" \
+  "${COMPANY_OS_BROKER_ENV_FILE:-}" \
+  "${COMPANY_OS_TEST_EXTRA_SCOPES:-}" >"$signed_file" <<'JS'
+const { createPrivateKey, randomUUID, sign } = require("node:crypto");
+const { existsSync, readFileSync } = require("node:fs");
+
+let [
+  signingKeyFile,
+  companyId,
+  principal,
+  runId,
+  provider,
+  model,
+  scopesCsv,
+  workspaceRoot,
+  toolsCsv,
+  envFile,
+  extraScopesCsv,
+] = process.argv.slice(2);
+
+if (!toolsCsv && envFile && existsSync(envFile)) {
+  for (const rawLine of readFileSync(envFile, "utf8").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.startsWith("COMPANY_OS_BROKER_MCP_TOOLS=")) {
+      toolsCsv = line.split("=", 2)[1].trim().replace(/^['"]|['"]$/g, "");
+      break;
+    }
+  }
+}
+if (!toolsCsv) {
+  toolsCsv = [
+    "company_os_health",
+    "company_os_get_company",
+    "company_os_dashboard",
+    "company_os_list_tasks",
+    "company_os_list_task_events",
+    "company_os_ps",
+    "company_os_inspect",
+    "company_os_timeline",
+    "company_os_discover_tools",
+    "company_os_describe_tool",
+    "company_os_quality_context",
+  ].join(",");
+}
+
+const now = Math.floor(Date.now() / 1000);
+const claims = {
+  schema: "hsm.company_os.run_capability_grant.v1",
+  grant_id: randomUUID(),
+  company_id: companyId,
+  principal,
+  role: "owner",
+  run_id: runId,
+  task_id: null,
+  provider,
+  model,
+  scopes: [...new Set(
+    scopesCsv.split(",").concat(extraScopesCsv.split(",")).filter(Boolean)
+  )],
+  mcp_tools: toolsCsv.split(",").filter(Boolean),
+  workspace_roots: [workspaceRoot],
+  command_prefixes: ["git status", "git diff", "git log", "rg"],
+  egress_domains: ["127.0.0.1", "localhost"],
+  native_tools: ["read_file", "search_files", "finalize_response"],
+  allow_subagents: false,
+  risk_ceiling: 0.65,
+  policy_version: "provider-broker-test-v1",
+  issued_at_unix: now - 1,
+  expires_at_unix: now + 300,
+  delegable: false,
+};
+const payload = Buffer.from(JSON.stringify(claims), "utf8");
+const seedMaterial = readFileSync(signingKeyFile, "utf8").trim();
+if (!seedMaterial.startsWith("base64:")) process.exit(1);
+const seed = Buffer.from(seedMaterial.slice(7), "base64");
+if (seed.length !== 32) process.exit(1);
+const pkcs8Prefix = Buffer.from("302e020100300506032b657004220420", "hex");
+const privateKey = createPrivateKey({
+  key: Buffer.concat([pkcs8Prefix, seed]),
+  format: "der",
+  type: "pkcs8",
+});
+const signedBytes = Buffer.concat([
+  Buffer.from("hsm.company_os.run_capability_grant.v1\0", "utf8"),
+  payload,
+]);
+process.stdout.write(payload.toString("base64url") + "\n");
+process.stdout.write(sign(null, signedBytes, privateKey).toString("base64url") + "\n");
+JS
+
+if [[ -n "${COMPANY_OS_BROKER_TEST_SIGN_ONLY_FILE:-}" ]]; then
+  cp "$signed_file" "$COMPANY_OS_BROKER_TEST_SIGN_ONLY_FILE"
+  chmod 600 "$COMPANY_OS_BROKER_TEST_SIGN_ONLY_FILE"
+  exit 0
+fi
+
+export COMPANY_OS_BROKER_RUN_GRANT="$(sed -n '1p' "$signed_file")"
+export COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE="$(sed -n '2p' "$signed_file")"
+export HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE="$verifying_key_file"
+unset HSM_RUN_CAPABILITY_SIGNING_KEY HSM_RUN_CAPABILITY_SIGNING_KEY_FILE signing_key_file
+exec "$REAL_BROKER" "$@"

@@ -52,7 +52,73 @@ test("resolveConfig normalizes API base, token, default company, actor, and appr
   assert.equal(config.approvalMode, "strict");
 });
 
-test("client sends principal identity only to the configured origin and exact company scope", async () => {
+test("tenant-bound tools refuse a different company before making a request", async () => {
+  const { fetchImpl, requests } = mockFetch({ company: { id: "company-2" } });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    bearerToken: "service-token",
+    defaultCompanyId: "company-1",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+
+  assert.throws(
+    () => tools.company_os_get_company({ company_id: "company-2" }),
+    /bound to company-1/,
+  );
+  assert.equal(requests.length, 0);
+});
+
+test("tenant-bound company discovery returns only the verified company", async () => {
+  const company = { id: "company-1", display_name: "Gestion Velora" };
+  const { fetchImpl, requests } = mockFetch({ company });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    bearerToken: "service-token",
+    defaultCompanyId: "company-1",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+
+  assert.deepEqual(await tools.company_os_list_companies(), { companies: [company] });
+  assert.equal(requests[0].url, "http://company.test/api/company/companies/company-1");
+  assert.equal(requests[0].headers["x-hsm-principal-token"], "principal-secret");
+  assert.equal(requests[0].headers["x-hsm-principal-company-id"], "company-1");
+});
+
+test("dashboard serialization puts the real service identity before large projections", async () => {
+  const dashboard = {
+    active_agents: [],
+    company_id: "company-1",
+    recent_completions: Array.from({ length: 20 }, (_, index) => ({
+      id: `task-${index}`,
+      title: "x".repeat(120),
+    })),
+    service: "company-os",
+    stuck_tasks: 0,
+  };
+  const { fetchImpl } = mockFetch(dashboard);
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({
+      apiBase: "http://company.test",
+      defaultCompanyId: "company-1",
+      fetchImpl,
+    }),
+  );
+
+  const result = await tools.company_os_dashboard({ company_id: "company-1" });
+  const serialized = JSON.stringify(result);
+
+  assert.equal(Object.keys(result as Record<string, unknown>)[0], "service");
+  assert.match(serialized.slice(0, 64), /^\{"service":"company-os"/);
+  assert.deepEqual(result, dashboard);
+});
+
+test("client sends principal identity to bound company routes but not global health", async () => {
   const { fetchImpl, requests } = mockFetch({ company: { id: "company-1" } });
   const client = new CompanyOsMcpClient({
     apiBase: "http://company.test",
@@ -65,7 +131,6 @@ test("client sends principal identity only to the configured origin and exact co
 
   await tools.company_os_health();
   await tools.company_os_list_companies();
-  await tools.company_os_get_company({ company_id: "company-2" });
   await tools.company_os_get_company({ company_id: "company-1" });
   await tools.company_os_record_task_decision({
     task_id: "task-1",
@@ -74,10 +139,9 @@ test("client sends principal identity only to the configured origin and exact co
   });
 
   assert.equal(requests[0].headers["x-hsm-principal-token"], undefined);
-  assert.equal(requests[1].headers["x-hsm-principal-token"], undefined);
-  assert.equal(requests[2].headers["x-hsm-principal-token"], undefined);
+  assert.equal(requests[1].headers["x-hsm-principal-token"], "principal-secret");
+  assert.equal(requests[2].headers["x-hsm-principal-token"], "principal-secret");
   assert.equal(requests[3].headers["x-hsm-principal-token"], "principal-secret");
-  assert.equal(requests[4].headers["x-hsm-principal-token"], "principal-secret");
   assert.equal(requests.every((request) => new URL(request.url).origin === "http://company.test"), true);
 });
 
@@ -427,6 +491,85 @@ test("steer alias uses the governed live-run route and strict confirmation", asy
   assert.equal(requests[0].method, "POST");
   assert.deepEqual(requests[0].body, { text: "use the approved fallback" });
   assert.equal(requests[0].headers["x-hsm-principal-token"], "principal-secret");
+});
+
+test("governed subagent delegation requires confirmation and dispatches the server-owned child", async () => {
+  const responses = [
+    {
+      spawn_id: "spawn-1",
+      child_task_id: "task-child",
+      parent_run_id: "run-parent",
+      role: "reviewer",
+    },
+    {
+      run_id: "run-child",
+      run_capability_grant: {
+        claims: { run_id: "run-child", delegable: false },
+      },
+    },
+  ];
+  const requests: RecordedRequest[] = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const headers = new Headers(init?.headers);
+    requests.push({
+      url: input.toString(),
+      method: init?.method ?? "GET",
+      headers: Object.fromEntries(headers.entries()),
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    });
+    return new Response(JSON.stringify(responses.shift()), {
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({
+      apiBase: "http://company.test",
+      defaultCompanyId: "company-1",
+      principalToken: "principal-secret",
+      principalCompanyId: "company-1",
+      fetchImpl,
+    }),
+  );
+  const params = {
+    parent_run_id: "run-parent",
+    role: "reviewer" as const,
+    directive: "Review the focused patch and report ranked findings.",
+    spawn_key: `sha256:${"a".repeat(64)}`,
+  };
+
+  assert.throws(() => tools.company_os_delegate_subagent(params), ApprovalRequiredError);
+  const result = await tools.company_os_delegate_subagent({ ...params, confirm: true });
+
+  assert.equal(requests.length, 2);
+  assert.equal(
+    requests[0].url,
+    "http://company.test/api/company/companies/company-1/runs/run-parent/subagents",
+  );
+  assert.deepEqual(requests[0].body, {
+    role: "reviewer",
+    directive: params.directive,
+    spawn_key: params.spawn_key,
+    confirm: true,
+  });
+  assert.equal(
+    requests[1].url,
+    "http://company.test/api/company/companies/company-1/subagent-spawns/spawn-1/execute",
+  );
+  assert.deepEqual(requests[1].body, { resume_if_stale: false });
+  assert.deepEqual(result, {
+    spawn: {
+      spawn_id: "spawn-1",
+      child_task_id: "task-child",
+      parent_run_id: "run-parent",
+      role: "reviewer",
+    },
+    dispatch: {
+      run_id: "run-child",
+      run_capability_grant: {
+        claims: { run_id: "run-child", delegable: false },
+      },
+    },
+  });
 });
 
 test("governed successor and Gate adapters require confirmation and preserve proof inputs", async () => {

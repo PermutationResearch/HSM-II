@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "description": "Audited additive extensions for the Company OS Oh My Pi harness",
+  "scripts": {
+    "test:company-os-governance": "bun test tests/company-os-governance.test.ts"
+  },
   "pi": {
     "extensions": [
       "./extensions/unified-edit.ts",

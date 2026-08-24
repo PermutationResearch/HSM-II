@@ -2,12 +2,23 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BROKER="$ROOT/scripts/company-os-provider-broker"
+REAL_BROKER="$ROOT/scripts/company-os-provider-broker"
+BROKER="$ROOT/scripts/company-os-provider-broker-test-signer"
+REAL_NODE="$(command -v node 2>/dev/null || true)"
+REAL_CLAUDE_ACP_LIB="$(find "$HOME/.npm/_npx" -path '*/node_modules/@agentclientprotocol/claude-agent-acp/dist/lib.js' -type f 2>/dev/null | head -1 || true)"
 TEST_TMP="$(mktemp -d)"
 trap 'rm -rf "$TEST_TMP"' EXIT
 
 mkdir -p "$TEST_TMP/bin" "$TEST_TMP/home" "$TEST_TMP/codex" "$TEST_TMP/claude"
 mkdir -p "$TEST_TMP/home/.pi/agent"
+mkdir -p "$TEST_TMP/home/.hsmii"
+if [[ -z "$REAL_NODE" ]]; then
+  echo 'company-os-provider-broker tests require Node.js' >&2
+  exit 1
+fi
+ln -s "$REAL_NODE" "$TEST_TMP/bin/node"
+printf '%s\n' 'provider-broker-test-signing-secret' >"$TEST_TMP/home/.hsmii/company-os-api.bearer"
+chmod 600 "$TEST_TMP/home/.hsmii/company-os-api.bearer"
 printf '%s\n' '{"test_provider_login":"must-remain-private"}' >"$TEST_TMP/home/.pi/agent/auth.json"
 chmod 600 "$TEST_TMP/home/.pi/agent/auth.json"
 cat >"$TEST_TMP/codex/auth.json" <<'EOF'
@@ -28,6 +39,14 @@ apply_fake_adapter() {
   cat >"$path" <<'EOF'
 #!/bin/bash
 set -euo pipefail
+if [[ "${1:-}" == "--version" ]]; then
+  case "$(basename -- "$0")" in
+    codex-acp) printf 'codex-acp %s\n' "${COMPANY_OS_TEST_ADAPTER_VERSION:-1.1.14}" ;;
+    claude-agent-acp) printf '%s\n' "${COMPANY_OS_TEST_ADAPTER_VERSION:-0.66.0}" ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
 if [[ "${1:-}" == "auth-broker" && "${2:-}" == "import" ]]; then
   auth_file="${3:-}"
   [[ -f "$auth_file" ]] || exit 1
@@ -41,11 +60,30 @@ assert document["account_id"] == "00000000-0000-4000-8000-000000000003"
 assert document["access_token"] and document["refresh_token"]
 assert stat.S_IMODE(__import__("os").stat(sys.argv[1]).st_mode) == 0o600
 PY
-  touch "$(dirname "$0")/import-seen"
+  mkdir -p "${HOME:?}/.omp"
+  touch "$(dirname "$0")/import-seen" "$HOME/.omp/imported-openai-codex"
   exit 0
 fi
+if [[ "$*" == "token anthropic" ]]; then
+  [[ ! -e "$(dirname "$0")/token-unavailable" ]] || exit 1
+  touch "$(dirname "$0")/token-seen"
+  printf '%s\n' 'sk-ant-oat-omp-bridge-test-token'
+  exit 0
+fi
+if [[ "$*" == "token anthropic --list" ]]; then
+  [[ ! -e "$(dirname "$0")/token-unavailable" ]] || exit 1
+  printf '%s\n' '1. redacted-test-account'
+  exit 0
+fi
+if [[ "${1:-}" == "token" ]]; then
+  echo 'unexpected OMP token arguments' >&2
+  exit 1
+fi
 if [[ "$*" == "usage --json --provider openai-codex --redact" ]]; then
-  if [[ -e "$(dirname "$0")/usage-exhausted" ]]; then
+  [[ ! -e "$(dirname "$0")/usage-slow" ]] || sleep 2
+  if [[ -e "$HOME/.omp/imported-openai-codex" ]]; then
+    printf '%s\n' '{"reports":[{"provider":"openai-codex","limits":[{"status":"ok"}],"metadata":{"allowed":true,"limitReached":false}}]}'
+  elif [[ -e "$(dirname "$0")/usage-exhausted" ]]; then
     printf '%s\n' '{"reports":[{"provider":"openai-codex","limits":[{"status":"exhausted","window":{"resetsAt":1787456934000}}],"metadata":{"allowed":false,"limitReached":true}}]}'
   else
     printf '%s\n' '{"reports":[{"provider":"openai-codex","limits":[{"status":"ok"}],"metadata":{"allowed":true,"limitReached":false}}]}'
@@ -53,13 +91,62 @@ if [[ "$*" == "usage --json --provider openai-codex --redact" ]]; then
   exit 0
 fi
 if [[ "$*" == "usage --json --provider anthropic --redact" ]]; then
-  printf '%s\n' '{"reports":[{"provider":"anthropic","limits":[{"status":"ok"}],"metadata":{"allowed":true,"limitReached":false}}]}'
+  [[ ! -e "$(dirname "$0")/usage-slow" ]] || sleep 2
+  if [[ -n "${ANTHROPIC_OAUTH_TOKEN:-}" ]]; then
+    printf '%s\n' '{"reports":[{"provider":"anthropic","limits":[{"status":"ok"}],"metadata":{"allowed":true,"limitReached":false}}]}'
+  elif [[ -e "$(dirname "$0")/usage-exhausted" ]]; then
+    printf '%s\n' '{"reports":[{"provider":"anthropic","limits":[{"status":"exhausted","window":{"resetsAt":1787456934000}}],"metadata":{"allowed":false,"limitReached":true}}]}'
+  else
+    printf '%s\n' '{"reports":[{"provider":"anthropic","limits":[{"status":"ok"}],"metadata":{"allowed":true,"limitReached":false}}]}'
+  fi
   exit 0
 fi
 if [[ "$*" == *"fault/provider-error"* ]]; then
   echo 'synthetic provider transport failure' >&2
   exit 42
 fi
+if [[ "$(basename -- "$0")" == "codex-acp" ]]; then
+  [[ -n "${CODEX_PATH:-}" && -x "$CODEX_PATH" ]] || {
+    echo 'governed Codex path override is missing' >&2
+    exit 1
+  }
+  "$CODEX_PATH" app-server
+fi
+if [[ "$(basename -- "$0")" == "claude-agent-acp" && -n "${COMPANY_OS_TEST_REAL_CLAUDE_ACP_LIB:-}" ]]; then
+  [[ -x "${COMPANY_OS_TEST_NODE:-}" ]]
+  "$COMPANY_OS_TEST_NODE" --input-type=module - "$COMPANY_OS_TEST_REAL_CLAUDE_ACP_LIB" <<'JS'
+import { pathToFileURL } from "node:url";
+
+const modulePath = process.argv[2];
+const { SettingsManager } = await import(pathToFileURL(modulePath).href);
+const manager = new SettingsManager(process.cwd());
+await manager.initialize();
+const settings = manager.getSettings();
+manager.dispose();
+const encoded = JSON.stringify(settings.hooks ?? {});
+if (!encoded.includes("company_os_governance_hook.py") ||
+    !encoded.includes(" pre") || !encoded.includes(" post")) {
+  throw new Error("real Claude ACP settings loader did not resolve both governance hooks");
+}
+process.stdout.write("claude_settings_loader=real-acp-sdk\n");
+JS
+fi
+if [[ -n "${HSM_COMPANY_OS_RUN_GRANT:-}" ]]; then
+  [[ -n "${HSM_COMPANY_OS_RUN_GRANT_SIGNATURE:-}" ]]
+  [[ -n "${HSM_COMPANY_OS_RUN_ID:-}" ]]
+  [[ -d "${HSM_COMPANY_OS_NATIVE_ACTION_STATE_DIR:-}" ]]
+  [[ -f "${HSM_COMPANY_OS_NATIVE_GUARD_HOOK:-}" ]]
+fi
+case "${CODEX_HOME:-}" in
+  *company-os-native-guard.*)
+    [[ -f "$CODEX_HOME/auth.json" && -f "$CODEX_HOME/hooks.json" ]]
+    ;;
+esac
+case "${CLAUDE_CONFIG_DIR:-}" in
+  *company-os-native-guard.*)
+    [[ -f "$CLAUDE_CONFIG_DIR/settings.json" ]]
+    ;;
+esac
 printf 'adapter provider=%s model=%s company=%s principal=%s scopes=%s run=%s args=%s\n' \
   "${COMPANY_OS_BROKER_PROVIDER:-absent}" \
   "${COMPANY_OS_BROKER_MODEL:-absent}" \
@@ -74,14 +161,50 @@ printf 'openrouter_key=%s gemini_key=%s xai_key=%s\n' \
   "${OPENROUTER_API_KEY:+present}" "${GEMINI_API_KEY:+present}" "${XAI_API_KEY:+present}"
 printf 'anthropic_oauth=%s anthropic_api=%s\n' \
   "${ANTHROPIC_OAUTH_TOKEN:+present}" "${ANTHROPIC_API_KEY:+present}"
+printf 'claude_code_oauth=%s anthropic_auth=%s\n' \
+  "${CLAUDE_CODE_OAUTH_TOKEN:+present}" "${ANTHROPIC_AUTH_TOKEN:+present}"
 printf 'omp_agent=%s codex_home=%s\n' \
   "${PI_CODING_AGENT_DIR:-absent}" "${CODEX_HOME:-absent}"
 printf 'provider_home=%s company_auth_home=%s\n' \
   "${HOME:-absent}" "${HSM_COMPANY_OS_AUTH_HOME:-absent}"
+printf 'native_guard_grant=%s native_guard_signature=%s native_guard_run=%s native_guard_state=%s\n' \
+  "${HSM_COMPANY_OS_RUN_GRANT:+present}" \
+  "${HSM_COMPANY_OS_RUN_GRANT_SIGNATURE:+present}" \
+  "${HSM_COMPANY_OS_RUN_ID:-absent}" \
+  "${HSM_COMPANY_OS_NATIVE_ACTION_STATE_DIR:-absent}"
+printf 'native_guard_hook=%s codex_hooks=%s claude_settings=%s\n' \
+  "${HSM_COMPANY_OS_NATIVE_GUARD_HOOK:-absent}" \
+  "${CODEX_HOME:-absent}/hooks.json" \
+  "${CLAUDE_CONFIG_DIR:-absent}/settings.json"
+printf 'signer_material=signing:%s signing_file:%s verifying:%s verifying_file:%s\n' \
+  "${HSM_RUN_CAPABILITY_SIGNING_KEY:+present}" \
+  "${HSM_RUN_CAPABILITY_SIGNING_KEY_FILE:+present}" \
+  "${HSM_RUN_CAPABILITY_VERIFYING_KEY:+present}" \
+  "${HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE:+present}"
+printf 'codex_path=%s\n' "${CODEX_PATH:-absent}"
 EOF
   chmod +x "$path"
 }
 apply_fake_adapter "$TEST_TMP/bin/omp"
+apply_fake_adapter "$TEST_TMP/bin/claude-agent-acp"
+apply_fake_adapter "$TEST_TMP/bin/codex-acp"
+cat >"$TEST_TMP/bin/codex" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+if [[ "${1:-}" == "--help" ]]; then
+  if [[ "${COMPANY_OS_TEST_CODEX_NO_HOOK_BYPASS:-0}" != "1" ]]; then
+    printf '%s\n' '--dangerously-bypass-hook-trust'
+  fi
+  exit 0
+fi
+[[ "$#" -eq 2 ]]
+[[ "$1" == "--dangerously-bypass-hook-trust" ]]
+[[ "$2" == "app-server" ]]
+[[ "${CODEX_HOME:-}" == *company-os-native-guard.* ]]
+[[ -f "$CODEX_HOME/hooks.json" ]]
+printf 'codex_hook_trust=bypassed-for-broker-vetted-source\n'
+EOF
+chmod +x "$TEST_TMP/bin/codex"
 cat >"$TEST_TMP/bin/security" <<'EOF'
 #!/bin/bash
 exit 44
@@ -160,20 +283,25 @@ common_binding_env=(
   'COMPANY_OS_BROKER_HOST_MODEL_BINDING_REFERENCE=broker-test-attestation'
   'COMPANY_OS_BROKER_HOST_MODEL_BINDING_FALLBACK_POLICY=deny'
 )
+readonly CLAUDE_READY_FIXTURE='{"limits":[{"kind":"session","percent":0,"scope":null,"severity":"normal","is_active":false,"resets_at":null}]}'
 
 assert_readiness() {
   local label="$1" harness="$2" selected_model="$3" expected_status="$4"
   local codex_dir="${5:-$TEST_TMP/codex}" claude_dir="${6:-$TEST_TMP/claude}"
+  local claude_usage_fixture="${7:-$CLAUDE_READY_FIXTURE}"
   local readiness_output="$TEST_TMP/readiness-$label.json"
   env -i \
     "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
     "HOME=$TEST_TMP/home" \
     "CODEX_HOME=$codex_dir" \
     "CLAUDE_CONFIG_DIR=$claude_dir" \
+    "COMPANY_OS_BROKER_USAGE_TIMEOUT_SECONDS=${COMPANY_OS_BROKER_USAGE_TIMEOUT_SECONDS:-8}" \
+    'COMPANY_OS_BROKER_TESTING=1' \
+    "COMPANY_OS_BROKER_TEST_CLAUDE_USAGE_JSON=$claude_usage_fixture" \
     "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
     "COMPANY_OS_BROKER_OMP_EXECUTABLE=$TEST_TMP/bin/omp" \
     "$BROKER" --readiness "$harness" --model "$selected_model" >"$readiness_output"
-  /usr/bin/python3 - "$readiness_output" "$harness" "$selected_model" "$expected_status" <<'PY'
+  /usr/bin/python3 - "$readiness_output" "$harness" "$selected_model" "$expected_status" "$label" <<'PY'
 import json
 import sys
 
@@ -181,7 +309,7 @@ document = json.load(open(sys.argv[1], encoding="utf-8"))
 assert document["schema"] == "hsm.company_os.provider_readiness.v1"
 assert document["harness"] == sys.argv[2]
 assert document["model"] == sys.argv[3]
-assert document["status"] == sys.argv[4]
+assert document["status"] == sys.argv[4], (sys.argv[5], document["status"], sys.argv[4])
 assert isinstance(document["message"], str) and document["message"]
 assert set(document) == {"schema", "harness", "model", "status", "message", "retryAt"}
 PY
@@ -194,10 +322,82 @@ assert_readiness codex-ready omp openai-codex/gpt-5.5 ready
 assert_readiness claude-omp omp anthropic/claude-opus-4-7 ready
 assert_readiness claude-pi-missing pi anthropic/claude-opus-4-7 login_required \
   "$TEST_TMP/codex" "$TEST_TMP/missing-claude"
+assert_readiness claude-direct-omp-bridge claude-code claude-opus-4-7 ready \
+  "$TEST_TMP/codex" "$TEST_TMP/missing-claude"
+touch "$TEST_TMP/bin/token-unavailable"
+assert_readiness claude-direct-stale-omp claude-code claude-opus-4-7 login_required \
+  "$TEST_TMP/codex" "$TEST_TMP/missing-claude"
+rm -f "$TEST_TMP/bin/token-unavailable"
+claude_fable_exhausted_fixture='{"limits":[{"kind":"session","percent":0,"scope":null,"severity":"normal","is_active":false,"resets_at":null},{"kind":"weekly_all","percent":64,"scope":null,"severity":"normal","is_active":false,"resets_at":"2026-08-25T04:00:00+00:00"},{"kind":"weekly_scoped","percent":100,"scope":{"model":{"id":null,"display_name":"Fable"},"surface":null},"severity":"critical","is_active":true,"resets_at":"2026-08-25T04:00:00+00:00"}]}'
+assert_readiness claude-fable-exhausted claude-code claude-fable-5 quota_exhausted \
+  "$TEST_TMP/codex" "$TEST_TMP/claude" "$claude_fable_exhausted_fixture"
+assert_readiness claude-opus-ignores-fable-limit claude-code claude-opus-5 ready \
+  "$TEST_TMP/codex" "$TEST_TMP/claude" "$claude_fable_exhausted_fixture"
+claude_batch_output="$TEST_TMP/readiness-claude-batch.json"
+env -i \
+  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HOME=$TEST_TMP/home" \
+  "CLAUDE_CONFIG_DIR=$TEST_TMP/claude" \
+  'COMPANY_OS_BROKER_TESTING=1' \
+  "COMPANY_OS_BROKER_TEST_CLAUDE_USAGE_JSON=$claude_fable_exhausted_fixture" \
+  "COMPANY_OS_BROKER_READINESS_CACHE_DIR=$TEST_TMP/readiness-cache" \
+  "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
+  "$BROKER" --readiness-batch claude-code \
+  --models claude-fable-5,claude-opus-5 >"$claude_batch_output"
+/usr/bin/python3 - "$claude_batch_output" <<'PY'
+import json
+import sys
+
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+assert document["schema"] == "hsm.company_os.provider_readiness_batch.v1"
+assert document["harness"] == "claude-code"
+reports = {report["model"]: report for report in document["reports"]}
+assert reports["claude-fable-5"]["status"] == "quota_exhausted"
+assert reports["claude-fable-5"]["retryAt"] == "2026-08-25T04:00:00+00:00"
+assert reports["claude-opus-5"]["status"] == "ready"
+assert reports["claude-opus-5"]["retryAt"] is None
+PY
+env -i \
+  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HOME=$TEST_TMP/home" \
+  "CLAUDE_CONFIG_DIR=$TEST_TMP/claude" \
+  'COMPANY_OS_BROKER_TESTING=1' \
+  'COMPANY_OS_BROKER_TEST_CLAUDE_USAGE_JSON={' \
+  "COMPANY_OS_BROKER_READINESS_CACHE_DIR=$TEST_TMP/readiness-cache" \
+  "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
+  "$BROKER" --readiness-batch claude-code \
+  --models claude-fable-5,claude-opus-5 >"$TEST_TMP/readiness-claude-batch-cached.json"
+/usr/bin/python3 - "$TEST_TMP/readiness-claude-batch-cached.json" <<'PY'
+import json
+import sys
+
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+reports = {report["model"]: report for report in document["reports"]}
+assert reports["claude-fable-5"]["status"] == "quota_exhausted"
+assert reports["claude-opus-5"]["status"] == "ready"
+PY
 touch "$TEST_TMP/bin/usage-exhausted"
-assert_readiness codex-exhausted omp openai-codex/gpt-5.5 quota_exhausted
-grep -q '"retryAt":"2026-08-23T03:48:54+00:00"' "$TEST_TMP/readiness-codex-exhausted.json"
+for harness in omp pi codex; do
+  if [[ "$harness" == codex ]]; then
+    readiness_model=gpt-5.5
+  else
+    readiness_model=openai-codex/gpt-5.5
+  fi
+  assert_readiness "codex-exact-$harness" "$harness" "$readiness_model" ready
+done
+for harness in omp pi claude-code; do
+  if [[ "$harness" == claude-code ]]; then
+    readiness_model=claude-opus-4-7
+  else
+    readiness_model=anthropic/claude-opus-4-7
+  fi
+  assert_readiness "claude-exact-$harness" "$harness" "$readiness_model" ready
+done
 rm -f "$TEST_TMP/bin/usage-exhausted"
+touch "$TEST_TMP/bin/usage-slow"
+COMPANY_OS_BROKER_USAGE_TIMEOUT_SECONDS=0.2 \
+  assert_readiness codex-bounded-timeout omp openai-codex/gpt-5.5 unknown
+rm -f "$TEST_TMP/bin/usage-slow"
 
 env -i \
   "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
@@ -232,10 +432,116 @@ env -i \
   'COMPANY_OS_BROKER_HOST_MODEL_BINDING_MODEL=openai/gpt-5.5' \
   'COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL=openai/gpt-5.5' \
   "$BROKER" --provider omp --protocol acp >"$output"
-grep -q 'adapter provider=absent model=absent company=absent principal=absent scopes=absent run=absent args=--model openai/gpt-5.5 acp' "$output"
+grep -q "adapter provider=absent model=absent company=absent principal=absent scopes=absent run=absent args=--model openai/gpt-5.5 --no-extensions --extension $ROOT/tools/omp-extensions/extensions/company-os-governance.ts acp" "$output"
+grep -q "^native_guard_grant=present native_guard_signature=present native_guard_run=$run_id native_guard_state=.*company-os-native-guard.*\/state$" "$output"
+grep -q '^signer_material=signing: signing_file: verifying: verifying_file:$' "$output"
 grep -q 'provider_key=present company_token=' "$output"
 grep -q 'omp_agent=absent codex_home=absent' "$output"
 [[ ! -e "$TEST_TMP/should-not-run" ]]
+
+# Capture one valid test grant so the real broker can be challenged directly.
+# This proves Ed25519 acceptance plus rejection of payload tampering, a wrong
+# public key, and the historical 32-byte bearer-HMAC signature shape.
+signed_grant_fixture="$TEST_TMP/signed-grant"
+env -i \
+  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HOME=$TEST_TMP/home" \
+  "COMPANY_OS_BROKER_TEST_SIGN_ONLY_FILE=$signed_grant_fixture" \
+  "COMPANY_OS_BROKER_PROVIDER=omp" \
+  "COMPANY_OS_BROKER_COMPANY_ID=$company_id" \
+  "COMPANY_OS_BROKER_PRINCIPAL=test-owner" \
+  "COMPANY_OS_BROKER_SCOPES=company_os:tasks" \
+  "COMPANY_OS_BROKER_RUN_ID=$run_id" \
+  "COMPANY_OS_BROKER_MODEL=openai/gpt-5.5" \
+  "COMPANY_OS_TEST_EXPECTED_WORKSPACE=$ROOT" \
+  "$BROKER" --provider omp --protocol acp
+valid_grant="$(sed -n '1p' "$signed_grant_fixture")"
+valid_signature="$(sed -n '2p' "$signed_grant_fixture")"
+
+"$TEST_TMP/bin/node" - "$valid_grant" <<'JS'
+const claims = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
+if (Object.hasOwn(claims, "budget_monthly_cents")) process.exit(1);
+JS
+
+validate_grant_fixture() {
+  local grant="$1" signature="$2" verifying_key_file="$3"
+  env -i \
+    "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+    "HOME=$TEST_TMP/home" \
+    "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
+    "COMPANY_OS_BROKER_OMP_EXECUTABLE=$TEST_TMP/bin/omp" \
+    "COMPANY_OS_BROKER_PROVIDER=omp" \
+    "COMPANY_OS_BROKER_COMPANY_ID=$company_id" \
+    "COMPANY_OS_BROKER_PRINCIPAL=test-owner" \
+    "COMPANY_OS_BROKER_SCOPES=company_os:tasks" \
+    "COMPANY_OS_BROKER_RUN_ID=$run_id" \
+    "COMPANY_OS_BROKER_MODEL=openai/gpt-5.5" \
+    "COMPANY_OS_BROKER_RUN_GRANT=$grant" \
+    "COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE=$signature" \
+    "HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE=$verifying_key_file" \
+    "COMPANY_OS_BROKER_HOST_MODEL_BINDING_SCHEMA=hsm.company_os.host_model_binding.v1" \
+    "COMPANY_OS_BROKER_HOST_MODEL_BINDING_PROVIDER=omp" \
+    "COMPANY_OS_BROKER_HOST_MODEL_BINDING_MODEL=openai/gpt-5.5" \
+    "COMPANY_OS_BROKER_HOST_MODEL_BINDING_SOURCE=zeron_selected" \
+    "COMPANY_OS_BROKER_HOST_MODEL_BINDING_AUTHORITY=zeron" \
+    "COMPANY_OS_BROKER_HOST_MODEL_BINDING_REFERENCE=broker-ed25519-test" \
+    "COMPANY_OS_BROKER_HOST_MODEL_BINDING_FALLBACK_POLICY=deny" \
+    "COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL=openai/gpt-5.5" \
+    "COMPANY_OS_BROKER_VALIDATE_ONLY=1" \
+    "$REAL_BROKER" --provider omp --protocol acp
+}
+
+validate_grant_fixture \
+  "$valid_grant" "$valid_signature" \
+  "$TEST_TMP/home/.hsmii/company-os-run-capability-signing.pub"
+
+tampered_grant="$("$TEST_TMP/bin/node" - "$valid_grant" <<'JS'
+const claims = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
+claims.principal = "tampered-owner";
+process.stdout.write(Buffer.from(JSON.stringify(claims), "utf8").toString("base64url"));
+JS
+)"
+if validate_grant_fixture \
+  "$tampered_grant" "$valid_signature" \
+  "$TEST_TMP/home/.hsmii/company-os-run-capability-signing.pub" \
+  >"$TEST_TMP/tampered-grant-output" 2>"$TEST_TMP/tampered-grant-error"; then
+  echo 'expected a tampered Ed25519 grant to fail closed' >&2
+  exit 1
+fi
+grep -q 'run capability grant signature is invalid or its claims are unusable' \
+  "$TEST_TMP/tampered-grant-error"
+
+"$TEST_TMP/bin/node" "$ROOT/scripts/company-os-run-capability-keygen.mjs" \
+  "$TEST_TMP/wrong-signing.key" "$TEST_TMP/wrong-signing.pub"
+if validate_grant_fixture \
+  "$valid_grant" "$valid_signature" "$TEST_TMP/wrong-signing.pub" \
+  >"$TEST_TMP/wrong-key-output" 2>"$TEST_TMP/wrong-key-error"; then
+  echo 'expected a grant verified with the wrong Ed25519 key to fail closed' >&2
+  exit 1
+fi
+grep -q 'run capability grant signature is invalid or its claims are unusable' \
+  "$TEST_TMP/wrong-key-error"
+
+historical_hmac_signature="$("$TEST_TMP/bin/node" - "$valid_grant" <<'JS'
+const { createHmac } = require("node:crypto");
+const payload = Buffer.from(process.argv[2], "base64url");
+const signedBytes = Buffer.concat([
+  Buffer.from("hsm.company_os.run_capability_grant.v1\0", "utf8"),
+  payload,
+]);
+process.stdout.write(createHmac("sha256", "provider-broker-test-signing-secret")
+  .update(signedBytes).digest("base64url"));
+JS
+)"
+if validate_grant_fixture \
+  "$valid_grant" "$historical_hmac_signature" \
+  "$TEST_TMP/home/.hsmii/company-os-run-capability-signing.pub" \
+  >"$TEST_TMP/historical-hmac-output" 2>"$TEST_TMP/historical-hmac-error"; then
+  echo 'expected a historical bearer-HMAC grant to fail closed' >&2
+  exit 1
+fi
+grep -q 'run capability grant signature is invalid or its claims are unusable' \
+  "$TEST_TMP/historical-hmac-error"
 
 openrouter_output="$TEST_TMP/openrouter-output"
 env -i \
@@ -253,7 +559,7 @@ env -i \
   'COMPANY_OS_BROKER_HOST_MODEL_BINDING_MODEL=openrouter/stealth/ox-alpha' \
   'COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL=openrouter/stealth/ox-alpha' \
   "$BROKER" --provider omp --protocol acp >"$openrouter_output"
-grep -q 'args=--model openrouter/stealth/ox-alpha acp' "$openrouter_output"
+grep -q "args=--model openrouter/stealth/ox-alpha --no-extensions --extension $ROOT/tools/omp-extensions/extensions/company-os-governance.ts acp" "$openrouter_output"
 grep -q '^openrouter_key=present gemini_key= xai_key=$' "$openrouter_output"
 grep -q '^provider_key= company_token=$' "$openrouter_output"
 grep -q '^anthropic_oauth= anthropic_api=$' "$openrouter_output"
@@ -310,7 +616,7 @@ grep -q 'malformed or has no usable subscription token' "$TEST_TMP/malformed-cod
 [[ -z "$(find "$TEST_TMP" -maxdepth 1 -type d -name 'company-os-omp-codex.*' -print -quit)" ]]
 
 touch "$TEST_TMP/bin/usage-exhausted"
-if env -i \
+env -i \
   "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
   "HOME=$TEST_TMP/home" \
   "CODEX_HOME=$TEST_TMP/codex" \
@@ -326,13 +632,11 @@ if env -i \
   'COMPANY_OS_BROKER_HOST_MODEL_BINDING_MODEL=openai-codex/gpt-5.5' \
   'COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL=openai-codex/gpt-5.5' \
   "TMPDIR=$TEST_TMP" \
-  "$BROKER" --provider omp --protocol acp >"$TEST_TMP/exhausted-output" 2>"$TEST_TMP/exhausted-error"; then
-  echo 'expected exhausted OMP Codex usage to fail before ACP startup' >&2
-  exit 1
-fi
-grep -q 'Codex subscription usage is exhausted' "$TEST_TMP/exhausted-error"
-[[ ! -s "$TEST_TMP/exhausted-output" ]]
-[[ ! -e "$TEST_TMP/bin/import-seen" ]]
+  "$BROKER" --provider omp --protocol acp >"$TEST_TMP/exhausted-output" 2>"$TEST_TMP/exhausted-error"
+[[ -s "$TEST_TMP/exhausted-output" ]]
+[[ -e "$TEST_TMP/bin/import-seen" ]]
+! grep -q 'Codex subscription usage is exhausted' "$TEST_TMP/exhausted-error"
+rm -f "$TEST_TMP/bin/import-seen"
 rm -f "$TEST_TMP/bin/usage-exhausted"
 
 bridge_output="$TEST_TMP/bridge-output"
@@ -376,11 +680,11 @@ if env -i \
   "COMPANY_OS_BROKER_SCOPES=company_os:tasks" \
   "COMPANY_OS_BROKER_RUN_ID=$run_id" \
   "TMPDIR=$TEST_TMP" \
-  "$BROKER" --provider omp --protocol acp >"$late_model_output" 2>"$late_model_error"; then
-  echo 'expected a missing selected model binding to fail closed' >&2
+  "$REAL_BROKER" --provider omp --protocol acp >"$late_model_output" 2>"$late_model_error"; then
+  echo 'expected a missing signed run grant to fail closed' >&2
   exit 1
 fi
-grep -q 'server grant has no selected model binding' "$late_model_error"
+grep -q 'signed run capability grant is required' "$late_model_error"
 [[ ! -s "$late_model_output" ]]
 [[ ! -e "$TEST_TMP/bin/import-seen" ]]
 
@@ -403,7 +707,175 @@ env -i \
   "TMPDIR=$TEST_TMP" \
   "$BROKER" --provider omp --protocol acp >"$claude_output"
 grep -q 'anthropic_oauth=present anthropic_api=' "$claude_output"
-grep -q 'args=--model anthropic/claude-opus-5 acp' "$claude_output"
+grep -q "args=--model anthropic/claude-opus-5 --no-extensions --extension $ROOT/tools/omp-extensions/extensions/company-os-governance.ts acp" "$claude_output"
+
+# Direct Claude Code remains the execution harness. OMP contributes only its
+# current Anthropic OAuth token, once, through Claude Code's documented
+# process-environment contract; the value must not appear in broker output.
+rm -f "$TEST_TMP/bin/token-seen"
+direct_claude_output="$TEST_TMP/direct-claude-output"
+real_claude_probe_env=()
+if [[ -n "$REAL_NODE" && -n "$REAL_CLAUDE_ACP_LIB" ]]; then
+  real_claude_probe_env=(
+    "COMPANY_OS_TEST_NODE=$REAL_NODE"
+    "COMPANY_OS_TEST_REAL_CLAUDE_ACP_LIB=$REAL_CLAUDE_ACP_LIB"
+  )
+fi
+env -i \
+  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HOME=$TEST_TMP/home" \
+  "CLAUDE_CONFIG_DIR=$TEST_TMP/missing-claude" \
+  "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
+  "COMPANY_OS_BROKER_OMP_EXECUTABLE=$TEST_TMP/bin/omp" \
+  "COMPANY_OS_BROKER_CLAUDE_ACP_EXECUTABLE=$TEST_TMP/bin/claude-agent-acp" \
+  'COMPANY_OS_BROKER_PROVIDER=claude-code' \
+  "COMPANY_OS_BROKER_COMPANY_ID=$company_id" \
+  'COMPANY_OS_BROKER_PRINCIPAL=test-owner' \
+  'COMPANY_OS_BROKER_SCOPES=company_os:tasks' \
+  "COMPANY_OS_BROKER_RUN_ID=$run_id" \
+  'COMPANY_OS_BROKER_MODEL=claude-opus-4-7' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_SCHEMA=hsm.company_os.host_model_binding.v1' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_PROVIDER=claude-code' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_MODEL=claude-opus-4-7' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_SOURCE=zeron_selected' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_AUTHORITY=zeron' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_REFERENCE=broker-test-attestation' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_FALLBACK_POLICY=deny' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL=claude-opus-4-7' \
+  ${real_claude_probe_env[@]+"${real_claude_probe_env[@]}"} \
+  "TMPDIR=$TEST_TMP" \
+  "$BROKER" --provider claude-code --protocol acp >"$direct_claude_output"
+grep -q '^claude_code_oauth=present anthropic_auth=$' "$direct_claude_output"
+grep -q '^anthropic_oauth= anthropic_api=$' "$direct_claude_output"
+grep -q 'adapter provider=absent model=absent company=absent principal=absent scopes=absent run=absent args=$' "$direct_claude_output"
+grep -q "^native_guard_grant=present native_guard_signature=present native_guard_run=$run_id native_guard_state=.*company-os-native-guard.*\/state$" "$direct_claude_output"
+if (( ${#real_claude_probe_env[@]} > 0 )); then
+  grep -q '^claude_settings_loader=real-acp-sdk$' "$direct_claude_output"
+fi
+claude_settings="$(sed -n 's/^native_guard_hook=.* claude_settings=//p' "$direct_claude_output")"
+[[ -n "$claude_settings" && ! -e "${claude_settings%/settings.json}" ]]
+[[ -e "$TEST_TMP/bin/token-seen" ]]
+if grep -q 'sk-ant-oat-omp-bridge-test-token' "$direct_claude_output"; then
+  echo 'direct Claude bridge leaked the provider token' >&2
+  exit 1
+fi
+
+if env -i \
+  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HOME=$TEST_TMP/home" \
+  "CLAUDE_CONFIG_DIR=$TEST_TMP/missing-claude" \
+  "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
+  "COMPANY_OS_BROKER_OMP_EXECUTABLE=$TEST_TMP/bin/omp" \
+  "COMPANY_OS_BROKER_CLAUDE_ACP_EXECUTABLE=$TEST_TMP/bin/claude-agent-acp" \
+  'COMPANY_OS_TEST_ADAPTER_VERSION=0.65.0' \
+  'COMPANY_OS_BROKER_PROVIDER=claude-code' \
+  "COMPANY_OS_BROKER_COMPANY_ID=$company_id" \
+  'COMPANY_OS_BROKER_PRINCIPAL=test-owner' \
+  'COMPANY_OS_BROKER_SCOPES=company_os:tasks' \
+  "COMPANY_OS_BROKER_RUN_ID=$run_id" \
+  'COMPANY_OS_BROKER_MODEL=claude-opus-4-7' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_SCHEMA=hsm.company_os.host_model_binding.v1' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_PROVIDER=claude-code' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_MODEL=claude-opus-4-7' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_SOURCE=zeron_selected' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_AUTHORITY=zeron' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_REFERENCE=broker-claude-version-refusal-test' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_FALLBACK_POLICY=deny' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL=claude-opus-4-7' \
+  "TMPDIR=$TEST_TMP" \
+  "$BROKER" --provider claude-code --protocol acp \
+    >"$TEST_TMP/outdated-claude-output" 2>"$TEST_TMP/outdated-claude-error"; then
+  echo 'expected an unproven Claude ACP version to fail closed' >&2
+  exit 1
+fi
+grep -q 'Claude ACP adapter version cannot prove governed hook loading' "$TEST_TMP/outdated-claude-error"
+[[ ! -s "$TEST_TMP/outdated-claude-output" ]]
+
+direct_codex_output="$TEST_TMP/direct-codex-output"
+env -i \
+  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HOME=$TEST_TMP/home" \
+  "CODEX_HOME=$TEST_TMP/codex" \
+  "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
+  "COMPANY_OS_BROKER_CODEX_ACP_EXECUTABLE=$TEST_TMP/bin/codex-acp" \
+  "COMPANY_OS_BROKER_CODEX_EXECUTABLE=$TEST_TMP/bin/codex" \
+  'COMPANY_OS_BROKER_PROVIDER=codex' \
+  "COMPANY_OS_BROKER_COMPANY_ID=$company_id" \
+  'COMPANY_OS_BROKER_PRINCIPAL=test-owner' \
+  'COMPANY_OS_BROKER_SCOPES=company_os:tasks' \
+  "COMPANY_OS_BROKER_RUN_ID=$run_id" \
+  'COMPANY_OS_BROKER_MODEL=codex/model' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_SCHEMA=hsm.company_os.host_model_binding.v1' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_PROVIDER=codex' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_MODEL=codex/model' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_SOURCE=zeron_selected' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_AUTHORITY=zeron' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_REFERENCE=broker-codex-guard-test' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_FALLBACK_POLICY=deny' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL=codex/model' \
+  "TMPDIR=$TEST_TMP" \
+  "$BROKER" --provider codex --protocol acp >"$direct_codex_output"
+grep -q "^native_guard_grant=present native_guard_signature=present native_guard_run=$run_id native_guard_state=.*company-os-native-guard.*\/state$" "$direct_codex_output"
+grep -q '^codex_hook_trust=bypassed-for-broker-vetted-source$' "$direct_codex_output"
+codex_path="$(sed -n 's/^codex_path=//p' "$direct_codex_output")"
+[[ -n "$codex_path" && ! -e "$codex_path" ]]
+codex_hooks="$(sed -n 's/^native_guard_hook=.* codex_hooks=\([^ ]*\) claude_settings=.*/\1/p' "$direct_codex_output")"
+[[ -n "$codex_hooks" && ! -e "${codex_hooks%/hooks.json}" ]]
+
+if env -i \
+  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HOME=$TEST_TMP/home" \
+  "CODEX_HOME=$TEST_TMP/codex" \
+  "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
+  "COMPANY_OS_BROKER_CODEX_ACP_EXECUTABLE=$TEST_TMP/bin/codex-acp" \
+  "COMPANY_OS_BROKER_CODEX_EXECUTABLE=$TEST_TMP/bin/codex" \
+  'COMPANY_OS_TEST_CODEX_NO_HOOK_BYPASS=1' \
+  'COMPANY_OS_BROKER_PROVIDER=codex' \
+  "COMPANY_OS_BROKER_COMPANY_ID=$company_id" \
+  'COMPANY_OS_BROKER_PRINCIPAL=test-owner' \
+  'COMPANY_OS_BROKER_SCOPES=company_os:tasks' \
+  "COMPANY_OS_BROKER_RUN_ID=$run_id" \
+  'COMPANY_OS_BROKER_MODEL=codex/model' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_SCHEMA=hsm.company_os.host_model_binding.v1' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_PROVIDER=codex' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_MODEL=codex/model' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_SOURCE=zeron_selected' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_AUTHORITY=zeron' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_REFERENCE=broker-codex-hook-trust-refusal-test' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_FALLBACK_POLICY=deny' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL=codex/model' \
+  "TMPDIR=$TEST_TMP" \
+  "$BROKER" --provider codex --protocol acp \
+    >"$TEST_TMP/untrusted-codex-output" 2>"$TEST_TMP/untrusted-codex-error"; then
+  echo 'expected Codex without broker-vetted hook trust support to fail closed' >&2
+  exit 1
+fi
+grep -q 'Codex executable cannot prove broker-vetted hook trust support' "$TEST_TMP/untrusted-codex-error"
+[[ ! -s "$TEST_TMP/untrusted-codex-output" ]]
+
+if env -i \
+  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HOME=$TEST_TMP/home" \
+  "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
+  "COMPANY_OS_BROKER_OMP_EXECUTABLE=$TEST_TMP/bin/omp" \
+  "COMPANY_OS_BROKER_NATIVE_GUARD_EXTENSION=$TEST_TMP/missing-governance-extension.ts" \
+  'COMPANY_OS_BROKER_PROVIDER=omp' \
+  "COMPANY_OS_BROKER_COMPANY_ID=$company_id" \
+  'COMPANY_OS_BROKER_PRINCIPAL=test-owner' \
+  'COMPANY_OS_BROKER_SCOPES=company_os:tasks' \
+  "COMPANY_OS_BROKER_RUN_ID=$run_id" \
+  'COMPANY_OS_BROKER_MODEL=openrouter/stealth/ox-alpha' \
+  "${common_binding_env[@]}" \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_MODEL=openrouter/stealth/ox-alpha' \
+  'COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL=openrouter/stealth/ox-alpha' \
+  "$BROKER" --provider omp --protocol acp \
+    >"$TEST_TMP/missing-native-guard-output" \
+    2>"$TEST_TMP/missing-native-guard-error"; then
+  echo 'expected governed launch without the native-action extension to fail closed' >&2
+  exit 1
+fi
+grep -q 'native-action extension is not installed' "$TEST_TMP/missing-native-guard-error"
+[[ ! -s "$TEST_TMP/missing-native-guard-output" ]]
 
 set +e
 env -i \
@@ -445,7 +917,7 @@ if env -i \
   echo 'expected provider mismatch to fail closed' >&2
   exit 1
 fi
-grep -q 'does not match' "$TEST_TMP/mismatch"
+grep -q 'run capability grant provider contradicts the selected provider' "$TEST_TMP/mismatch"
 
 if env -i \
   "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
@@ -466,7 +938,7 @@ if env -i \
   echo 'expected missing task scope to fail closed' >&2
   exit 1
 fi
-grep -q 'required company_os:tasks scope' "$TEST_TMP/scope"
+grep -q 'run capability grant signature is invalid or its claims are unusable' "$TEST_TMP/scope"
 
 run_pi_case() {
   local label="$1" selected_model="$2" expected_auth_provider="$3"
@@ -502,7 +974,7 @@ run_pi_case() {
     "COMPANY_OS_TEST_EXPECTED_AUTH_PROVIDER=$expected_auth_provider" \
     "TMPDIR=$TEST_TMP" \
     "$BROKER" --provider pi --protocol acp >"$pi_output"
-  grep -q "^pi_args=--no-extensions --extension $TEST_TMP/pi-mcp-adapter/index.ts --session .* --model $selected_model --mode rpc$" "$pi_output"
+  grep -q "^pi_args=--no-extensions --extension $TEST_TMP/pi-mcp-adapter/index.ts --extension $ROOT/tools/omp-extensions/extensions/company-os-governance.ts --session .* --model $selected_model --mode rpc$" "$pi_output"
   pi_agent="$(sed -n 's/^pi_agent=//p' "$pi_output")"
   [[ -n "$pi_agent" && "$pi_agent" != absent && ! -e "${pi_agent%/agent}" ]]
   pi_home="$(sed -n 's/^pi_home=//p' "$pi_output")"
@@ -565,7 +1037,7 @@ done
 # must not even load provider credentials from the broker env file.
 mcp_binding="$TEST_TMP/company.binding"
 mcp_bearer="$TEST_TMP/company.bearer"
-printf 'HSM_COMPANY_ID=%s\n' "$company_id" >"$mcp_binding"
+printf 'HSM_COMPANY_ID=%s\nHSM_PRINCIPAL_TOKEN=test-principal\n' "$company_id" >"$mcp_binding"
 printf '%s\n' 'test-bearer' >"$mcp_bearer"
 chmod 600 "$mcp_binding" "$mcp_bearer"
 cat >"$TEST_TMP/bin/company-os-mcp-test" <<'EOF'
@@ -606,5 +1078,33 @@ for mcp_provider in claude-code codex pi omp openrouter; do
     "$BROKER" --mcp >"$mcp_output"
   grep -q "^scope=company_os_health,company_os_dashboard provider_key= company_token= audit_required=1 audit_path=$TEST_TMP/home/.hsmii/company-os/runs/$run_id.mcp.jsonl$" "$mcp_output"
 done
+
+# With no deployment override, every provider receives the same narrow,
+# read-oriented server-issued tool ceiling. Mutating tools require a separately
+# issued task-specific grant and are never inferred by the broker.
+: >"$TEST_TMP/default-provider.env"
+env -i \
+  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HOME=$TEST_TMP/home" \
+  "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/default-provider.env" \
+  "COMPANY_OS_BROKER_MCP_SERVER_EXECUTABLE=$TEST_TMP/bin/company-os-mcp-test" \
+  "COMPANY_OS_BROKER_PROVIDER=codex" \
+  "COMPANY_OS_BROKER_COMPANY_ID=$company_id" \
+  "COMPANY_OS_BROKER_PRINCIPAL=test-owner" \
+  "COMPANY_OS_BROKER_SCOPES=company_os:tasks" \
+  "COMPANY_OS_BROKER_RUN_ID=$run_id" \
+  "COMPANY_OS_BROKER_MODEL=codex/model" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_SCHEMA=hsm.company_os.host_model_binding.v1" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_PROVIDER=codex" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_MODEL=codex/model" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_SOURCE=zeron_selected" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_AUTHORITY=zeron" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_REFERENCE=broker-default-mcp-test" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_FALLBACK_POLICY=deny" \
+  "COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL=codex/model" \
+  "HSM_COMPANY_OS_BINDING_FILE=$mcp_binding" \
+  "HSM_COMPANY_API_BEARER_FILE=$mcp_bearer" \
+  "$BROKER" --mcp >"$TEST_TMP/mcp-default-scope"
+grep -q "^scope=company_os_health,company_os_get_company,company_os_dashboard,company_os_list_tasks,company_os_list_task_events,company_os_ps,company_os_inspect,company_os_timeline,company_os_discover_tools,company_os_describe_tool,company_os_quality_context provider_key= company_token= audit_required=1 audit_path=$TEST_TMP/home/.hsmii/company-os/runs/$run_id.mcp.jsonl$" "$TEST_TMP/mcp-default-scope"
 
 echo 'company-os-provider-broker tests passed'
