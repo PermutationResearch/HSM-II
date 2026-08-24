@@ -34,6 +34,7 @@ use crate::{
     },
     retry::{ProviderRetryPolicy, RecoveryCapability},
     spill::{spill_tool_result, SpillStore},
+    tool_loop::{ToolLoopGuard, ToolLoopPolicy},
 };
 
 /// Default attempt budget per model call, matching upstream's max attempts.
@@ -144,6 +145,7 @@ where
     max_model_calls: u32,
     max_tool_calls_per_response: usize,
     max_prompt_bytes: usize,
+    tool_loop_policy: ToolLoopPolicy,
     recovery_capability: RecoveryCapability,
     event_detail: EventDetail,
 }
@@ -182,6 +184,7 @@ where
             max_model_calls: DEFAULT_MAX_MODEL_CALLS,
             max_tool_calls_per_response: MAX_TOOL_CALLS_PER_RESPONSE,
             max_prompt_bytes: MAX_PROMPT_BYTES,
+            tool_loop_policy: ToolLoopPolicy::default(),
             recovery_capability: capability,
             event_detail: EventDetail::default(),
         }
@@ -282,6 +285,14 @@ where
         self
     }
 
+    /// Installs trusted repeated-call/cycle thresholds for one accepted turn.
+    /// Exemptions are configuration, never model arguments.
+    #[must_use]
+    pub fn tool_loop_policy(mut self, policy: ToolLoopPolicy) -> Self {
+        self.tool_loop_policy = policy;
+        self
+    }
+
     fn messages_for(&self, pending: &[ChatMessage]) -> Vec<ChatMessage> {
         let items = self.context.prompt_items();
         let mut messages = Vec::with_capacity(items.len() + pending.len() + 1);
@@ -372,6 +383,8 @@ where
                 self.max_prompt_bytes
             )));
         }
+        let mut tool_loop = ToolLoopGuard::new(self.tool_loop_policy.clone())
+            .map_err(|error| AgentError::Turn(format!("invalid tool-loop policy: {error}")))?;
         let mut pending_messages = vec![ChatMessage::text(ChatRole::User, &prompt.instruction)];
         let mut pending_transcript = vec![TranscriptItem::user(prompt.instruction)];
 
@@ -510,6 +523,21 @@ where
                     }
                     tool_call
                 }));
+                let loop_token = match tool_loop.admit(&call.name, &call.arguments) {
+                    Ok(token) => token,
+                    Err(error) => {
+                        drop(events.emit_lazy(AgentEventKind::ToolResult, || {
+                            serde_json::json!({
+                                "call_id": call.id,
+                                "name": call.name,
+                                "status": "blocked",
+                                "reason_code": "tool_loop_detected",
+                                "reason": error.to_string(),
+                            })
+                        }));
+                        return Err(AgentError::Turn(error.to_string()));
+                    }
+                };
                 pending_transcript.push(TranscriptItem::ToolCall {
                     call_id: call.id.clone(),
                     name: call.name.clone(),
@@ -597,6 +625,7 @@ where
                 } else {
                     "failed"
                 };
+                tool_loop.complete(loop_token, execution.success, &execution.output);
                 drop(events.emit_lazy(AgentEventKind::ToolResult, || {
                     let mut tool_result = serde_json::json!({
                         "call_id": call.id,

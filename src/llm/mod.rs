@@ -11,6 +11,7 @@ pub mod engine;
 pub mod eval_cache;
 pub mod model;
 pub mod policy;
+mod provider_guardrails;
 pub mod streaming;
 pub mod tokenizer;
 

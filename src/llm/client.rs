@@ -7,6 +7,10 @@
 //! list: `openai`, `openrouter`, `sglang`, `vllm`, `xai`, `gemini`, `anthropic`, `ollama` (case-insensitive). Example:
 //! `HSM_LLM_PROVIDER_ORDER=ollama,openai` tries local Ollama first, then OpenAI. When unset,
 //! available cloud providers are tried first, then Ollama (always included by default).
+//! `HSM_LLM_PROVIDER_REVERSION=next_request|sticky` makes fallback reversion explicit.
+//! `HSM_LLM_PROVIDER_MAX_CONCURRENCY` and `HSM_LLM_PROVIDER_CONCURRENCY=provider=limit,...`
+//! bound in-process calls per provider. Streaming waits for a semantic first event and then
+//! enforces an event-to-event idle watchdog before accepting continued output.
 
 use anyhow::{anyhow, Result};
 use company_os_core::step_policy::RetryPolicy;
@@ -20,6 +24,11 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::sleep;
 use tracing::{debug, error, info, instrument, warn};
+
+use super::provider_guardrails::{
+    prepend_and_watch_idle, wait_for_first_event, ProviderGuardrailConfig, StreamWatchdogPolicy,
+};
+use hsm_agent_transport::ProviderRouter;
 
 const MAX_LLM_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -57,8 +66,10 @@ const RETRY_AFTER_CAP_MS: u64 = 60_000;
 
 /// Next retry delay: exponential backoff floored by the provider's
 /// (capped) `Retry-After` hint.
-fn effective_retry_delay(backoff_ms: u64, retry_after_ms: Option<u64>) -> u64 {
-    backoff_ms.max(retry_after_ms.unwrap_or(0).min(RETRY_AFTER_CAP_MS))
+fn effective_retry_delay(backoff_ms: u64, retry_after_ms: Option<u64>, max_delay_ms: u64) -> u64 {
+    backoff_ms
+        .max(retry_after_ms.unwrap_or(0).min(RETRY_AFTER_CAP_MS))
+        .min(max_delay_ms)
 }
 
 impl std::fmt::Display for LlmHttpError {
@@ -195,6 +206,8 @@ struct ProviderSlot {
 /// from the runtime which actually boots.
 pub(crate) fn canonical_provider_composition() -> Vec<Value> {
     let slots = LlmProvider::slots_from_env();
+    let guardrails = ProviderGuardrailConfig::from_env();
+    let retry = crate::llm::policy::retry_config_from_env();
     let governed_provider = GovernedModelPolicy::from_environment()
         .ok()
         .flatten()
@@ -209,6 +222,23 @@ pub(crate) fn canonical_provider_composition() -> Vec<Value> {
             let effective = governed_provider
                 .as_deref()
                 .is_none_or(|provider| provider == slot.label);
+            let provider_guardrails = match &guardrails {
+                Ok(config) => json!({
+                    "status": "valid",
+                    "reversion_policy": config.route.reversion,
+                    "max_concurrency": config.max_concurrency_for(slot.label),
+                    "stream_first_event_timeout_ms": config.stream.first_event_timeout.as_millis(),
+                    "stream_idle_timeout_ms": config.stream.idle_event_timeout.as_millis(),
+                    "retry_max_attempts": retry.max_retries.saturating_add(1),
+                    "retry_max_delay_ms": retry.max_delay_ms,
+                    "source": "deployment configuration",
+                }),
+                Err(error) => json!({
+                    "status": "invalid",
+                    "error": error.to_string(),
+                    "source": "deployment configuration",
+                }),
+            };
             json!({
                 "order": order,
                 "id": slot.label,
@@ -220,6 +250,7 @@ pub(crate) fn canonical_provider_composition() -> Vec<Value> {
                 "endpoint": redact_provider_endpoint(&slot.base_url),
                 "model": default_model,
                 "transport": format!("{:?}", slot.transport),
+                "guardrails": provider_guardrails,
                 "source": "src/llm/client.rs::LlmProvider::slots_from_env",
             })
         })
@@ -780,6 +811,8 @@ pub struct LlmClient {
     /// Long-timeout client for streaming bodies (whole response can exceed default `http` timeout).
     http_stream: Client,
     providers: Vec<ProviderSlot>,
+    provider_router: ProviderRouter,
+    stream_watchdogs: StreamWatchdogPolicy,
     retry_config: RetryConfig,
     default_model: String,
     /// Immutable exact-model policy captured only for the Governed Analytics profile.
@@ -914,6 +947,9 @@ fn validate_host_model_response(
 impl LlmClient {
     #[cfg(test)]
     pub(crate) fn openai_compatible_for_test(base_url: String) -> Self {
+        let provider_router = ProviderGuardrailConfig::default()
+            .build_router(["test"])
+            .expect("test provider route");
         Self {
             http: Client::new(),
             http_stream: Client::new(),
@@ -923,6 +959,8 @@ impl LlmClient {
                 api_key: "test-key".to_string(),
                 base_url,
             }],
+            provider_router,
+            stream_watchdogs: StreamWatchdogPolicy::default(),
             retry_config: RetryConfig {
                 max_retries: 0,
                 ..RetryConfig::default()
@@ -950,22 +988,29 @@ impl LlmClient {
         }
     }
 
-    fn selected_provider_slots(&self) -> impl Iterator<Item = &ProviderSlot> {
+    fn selected_provider_indices(&self) -> Vec<usize> {
         let host_binding = crate::company_os::model_gateway::active_host_model_binding();
-        self.providers.iter().filter(move |slot| {
-            self.governed_model_policy
-                .as_ref()
-                .is_none_or(|policy| slot.label == policy.provider)
-                && host_binding
+        self.providers
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| {
+                (self
+                    .governed_model_policy
                     .as_ref()
-                    .is_none_or(|binding| provider_slot_matches_binding(slot.label, binding))
-        })
+                    .is_none_or(|policy| slot.label == policy.provider)
+                    && host_binding
+                        .as_ref()
+                        .is_none_or(|binding| provider_slot_matches_binding(slot.label, binding)))
+                .then_some(index)
+            })
+            .collect()
     }
 
     #[cfg(test)]
     fn selected_provider_labels(&self) -> Vec<&'static str> {
-        self.selected_provider_slots()
-            .map(|slot| slot.label)
+        self.selected_provider_indices()
+            .into_iter()
+            .map(|index| self.providers[index].label)
             .collect()
     }
 
@@ -1009,10 +1054,16 @@ impl LlmClient {
             .pool_max_idle_per_host(10)
             .build()?;
 
+        let provider_guardrails = ProviderGuardrailConfig::from_env()?;
+        let provider_router =
+            provider_guardrails.build_router(providers.iter().map(|slot| slot.label))?;
+
         Ok(Self {
             http,
             http_stream,
             providers,
+            provider_router,
+            stream_watchdogs: provider_guardrails.stream,
             retry_config: crate::llm::policy::retry_config_from_env(),
             default_model: std::env::var("DEFAULT_LLM_MODEL")
                 .unwrap_or_else(|_| crate::model_config::resolve_model_from_env("gpt-4o-mini")),
@@ -1101,11 +1152,18 @@ impl LlmClient {
         let start = std::time::Instant::now();
         let mut last_error = None;
 
-        // Try each provider in order
-        for slot in self.selected_provider_slots() {
+        // Resolve one route plan per logical request. `NextRequest` starts at
+        // the configured primary; `Sticky` starts at the last successful
+        // fallback. Governed selection can narrow the candidates but cannot
+        // introduce or reorder providers on its own.
+        let eligible = self.selected_provider_indices();
+        let route = self.provider_router.plan(&eligible).await?;
+        for index in route {
+            let slot = &self.providers[index];
             match self
                 .try_provider(
                     request.clone(),
+                    index,
                     &slot.transport,
                     slot.label,
                     &slot.api_key,
@@ -1137,6 +1195,10 @@ impl LlmClient {
                                 )
                             })?;
                     }
+                    // A contradictory or unverified response never becomes
+                    // the sticky route merely because its HTTP request
+                    // completed.
+                    self.provider_router.record_success(index).await?;
                     self.breaker_failures.store(0, Ordering::SeqCst);
                     let latency_ms = start.elapsed().as_millis() as u64;
                     let tokens = response.usage.total_tokens;
@@ -1281,15 +1343,19 @@ impl LlmClient {
             }
         }
 
-        if self
-            .selected_provider_slots()
-            .any(|slot| slot.label != "ollama")
+        let eligible = self.selected_provider_indices();
+        if eligible
+            .iter()
+            .any(|index| self.providers[*index].label != "ollama")
         {
             observe_sensitive_external_model_request(&self.http, &request).await;
         }
 
         let mut last_error = None;
-        for slot in self.selected_provider_slots() {
+        let route = self.provider_router.plan(&eligible).await?;
+        for index in route {
+            let permit = self.provider_router.acquire(index).await?;
+            let slot = &self.providers[index];
             match self
                 .post_stream_request(
                     &request,
@@ -1314,8 +1380,7 @@ impl LlmClient {
                         last_error = Some(anyhow!("HTTP {}: {}", status, body));
                         continue;
                     }
-                    self.breaker_failures.store(0, Ordering::SeqCst);
-                    let stream: Pin<
+                    let mut stream: Pin<
                         Box<
                             dyn Stream<Item = anyhow::Result<crate::llm::streaming::LlmStreamEvent>>
                                 + Send,
@@ -1334,7 +1399,33 @@ impl LlmClient {
                             crate::llm::streaming::ollama_ndjson_stream(response)
                         }
                     };
-                    return Ok(stream);
+                    let first = match wait_for_first_event(
+                        &mut stream,
+                        self.stream_watchdogs,
+                        slot.label,
+                    )
+                    .await
+                    {
+                        Ok(first) => first,
+                        Err(error) => {
+                            warn!(
+                                provider = %slot.label,
+                                error = %error,
+                                "stream failed before first semantic event; trying next provider"
+                            );
+                            last_error = Some(error);
+                            continue;
+                        }
+                    };
+                    self.provider_router.record_success(index).await?;
+                    self.breaker_failures.store(0, Ordering::SeqCst);
+                    return Ok(prepend_and_watch_idle(
+                        first,
+                        stream,
+                        self.stream_watchdogs,
+                        slot.label.to_owned(),
+                        permit,
+                    ));
                 }
                 Err(e) => {
                     warn!(provider = %slot.label, error = %e, "streaming open failed, trying next");
@@ -1495,6 +1586,7 @@ impl LlmClient {
     async fn try_provider(
         &self,
         request: LlmRequest,
+        provider_index: usize,
         provider: &LlmProvider,
         provider_label: &str,
         api_key: &str,
@@ -1503,10 +1595,14 @@ impl LlmClient {
         let mut last_error = None;
         let mut retry_after_hint: Option<u64> = None;
 
-        for attempt in 0..=self.retry_config.max_retries {
+        let retry_policy = self.declared_retry_policy();
+        for attempt in 0..retry_policy.max_attempts {
             if attempt > 0 {
-                let delay =
-                    effective_retry_delay(self.calculate_backoff(attempt), retry_after_hint.take());
+                let delay = effective_retry_delay(
+                    retry_policy.backoff_for(attempt.saturating_add(1)),
+                    retry_after_hint.take(),
+                    retry_policy.max_backoff_ms,
+                );
                 warn!(
                     provider = %provider_label,
                     attempt = attempt,
@@ -1516,6 +1612,9 @@ impl LlmClient {
                 sleep(Duration::from_millis(delay)).await;
             }
 
+            // Do not occupy provider capacity while sleeping between retry
+            // attempts. The permit covers exactly one external request.
+            let _permit = self.provider_router.acquire(provider_index).await?;
             match self
                 .send_request(request.clone(), provider, provider_label, api_key, base_url)
                 .await
@@ -1566,6 +1665,7 @@ impl LlmClient {
     /// One deliberate difference: the policy clamps a multiplier below 1.0 up
     /// to 1.0, so a misconfigured `exponential_base` can no longer produce a
     /// *shrinking* backoff that retries harder the worse things get.
+    #[cfg(test)]
     fn calculate_backoff(&self, attempt: usize) -> u64 {
         self.declared_retry_policy()
             .backoff_for(u32::try_from(attempt).unwrap_or(u32::MAX).saturating_add(1))
@@ -1573,14 +1673,10 @@ impl LlmClient {
 
     /// This client's retry configuration expressed as the canonical policy.
     ///
-    /// Only the backoff schedule is consumed today: the retry loop is still
-    /// bounded by `retry_config.max_retries` and still decides retryability
-    /// from the HTTP status (4xx never retries except 429). `max_attempts` and
-    /// `retryable` are declared so the policy is a complete description of this
-    /// call site, not so the loop reads them — moving attempt counting and
-    /// failure classification over is a separate change with its own
-    /// behavioural risk, and doing it silently here would alter provider
-    /// failover.
+    /// The retry loop consumes this policy's attempt ceiling and backoff
+    /// schedule. HTTP status classification remains transport-owned (4xx does
+    /// not retry, while 429 fails over immediately); `retryable` is therefore
+    /// left unset rather than claiming a second failure-classification owner.
     fn declared_retry_policy(&self) -> RetryPolicy {
         RetryPolicy {
             max_attempts: u32::try_from(self.retry_config.max_retries)
@@ -2226,10 +2322,15 @@ mod tests {
     }
 
     fn test_client() -> LlmClient {
+        let provider_router = ProviderGuardrailConfig::default()
+            .build_router(["test"])
+            .expect("test provider route");
         LlmClient {
             http: Client::new(),
             http_stream: Client::new(),
             providers: Vec::<ProviderSlot>::new(),
+            provider_router,
+            stream_watchdogs: StreamWatchdogPolicy::default(),
             retry_config: RetryConfig::default(),
             default_model: "test".to_string(),
             governed_model_policy: None,
@@ -2361,8 +2462,9 @@ mod tests {
         });
 
         let selected: Vec<_> = client
-            .selected_provider_slots()
-            .map(|slot| slot.base_url.as_str())
+            .selected_provider_indices()
+            .into_iter()
+            .map(|index| client.providers[index].base_url.as_str())
             .collect();
         assert_eq!(
             selected,
@@ -2552,12 +2654,9 @@ mod tests {
 
     #[test]
     fn retry_after_floors_backoff_and_is_capped() {
-        assert_eq!(effective_retry_delay(1000, Some(2500)), 2500);
-        assert_eq!(effective_retry_delay(4000, Some(2500)), 4000);
-        assert_eq!(
-            effective_retry_delay(1000, Some(600_000)),
-            RETRY_AFTER_CAP_MS
-        );
-        assert_eq!(effective_retry_delay(1000, None), 1000);
+        assert_eq!(effective_retry_delay(1000, Some(2500), 30_000), 2500);
+        assert_eq!(effective_retry_delay(4000, Some(2500), 30_000), 4000);
+        assert_eq!(effective_retry_delay(1000, Some(600_000), 30_000), 30_000);
+        assert_eq!(effective_retry_delay(1000, None, 30_000), 1000);
     }
 }

@@ -320,11 +320,6 @@ async fn dispatch<C: HttpCodec>(
                 "provider accepted the request but the response was unreadable: {error}"
             ))
         })?;
-        if response.message.is_empty() && response.tool_calls.is_empty() {
-            return Err(TransportError::ambiguous(
-                "provider accepted the request but returned neither message content nor tool calls",
-            ));
-        }
         if let Some(journal) = &inner.journal {
             let response_sha256 = digest_bytes(&bytes);
             journal
@@ -348,6 +343,12 @@ async fn dispatch<C: HttpCodec>(
                         "provider response was accepted but durable completion evidence failed: {error}"
                     ))
                 })?;
+        }
+        if response.message.is_empty() && response.tool_calls.is_empty() {
+            return Err(TransportError::provider_rejected(
+                "provider completed the request but returned neither message content nor tool calls",
+                false,
+            ));
         }
         return Ok(response);
     }
@@ -534,11 +535,6 @@ async fn read_streaming_response<C: HttpCodec>(
         decoder.finish().map_err(stream_decode_error)?;
     }
     let response = accumulator.finish().map_err(stream_decode_error)?;
-    if response.message.is_empty() && response.tool_calls.is_empty() {
-        return Err(TransportError::ambiguous(
-            "provider accepted the request but returned neither message content nor tool calls",
-        ));
-    }
     if let Some(journal) = &inner.journal {
         let response_sha256 = format!("{:x}", digest.finalize());
         journal
@@ -562,6 +558,12 @@ async fn read_streaming_response<C: HttpCodec>(
                     "provider response was accepted but durable completion evidence failed: {error}"
                 ))
             })?;
+    }
+    if response.message.is_empty() && response.tool_calls.is_empty() {
+        return Err(TransportError::provider_rejected(
+            "provider completed the request but returned neither message content nor tool calls",
+            false,
+        ));
     }
     Ok(response)
 }

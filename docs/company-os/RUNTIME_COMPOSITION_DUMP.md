@@ -33,6 +33,13 @@ configured order from providers whose credentials or local endpoint are
 configured. Reachability is not claimed by this static dump; use the existing
 health and provider smoke checks for that evidence.
 
+Each configured provider also includes its redacted deployment-resolved
+guardrails: explicit fallback reversion policy, process-local concurrency
+ceiling, first-event and idle-stream watchdogs, and retry attempt/delay
+ceilings. Invalid guardrail configuration is reported as invalid and prevents
+`LlmClient` construction; no secret value is rendered. See
+`docs/company-os/RUNTIME_GUARDRAILS.md` for authority and enforcement semantics.
+
 For profile-layer inspection, use `hsm_console --dump-profile`. It prints the
 canonical composition, deployment-profile layer, and reserved operator-overlay
 layer with per-layer digests and a governance block. This is a review/diff

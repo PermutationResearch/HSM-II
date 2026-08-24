@@ -1,0 +1,115 @@
+# Company OS runtime guardrails
+
+Company OS resolves runtime controls at existing execution seams rather than
+adding a second agent runtime. The target authority chain is:
+
+```text
+constitutional and deployment ceilings
+  -> active company RuntimePolicy
+  -> task/workflow declarations
+  -> immutable run capability grant
+  -> admitted, digest-addressed run contract
+```
+
+Later layers may narrow authority. Browser preferences, model output, tool
+arguments, and project files cannot widen it. RuntimePolicy activation remains
+the only company-policy writer; runtime modules consume typed policy slices.
+
+## Implemented provider-resilience slice
+
+The portable provider router lives in
+`crates/hsm-agent-transport/src/route.rs`. It preserves the configured provider
+order while making reversion explicit:
+
+- `next_request` starts every logical request at the first eligible provider;
+- `sticky` starts later requests at the last provider that returned a validated
+  response, then follows the configured circular order;
+- host/model governance may narrow eligible providers but cannot introduce or
+  reorder them;
+- duplicate slots for one provider share the same process-local concurrency
+  pool.
+
+The production `LlmClient` deployment adapter accepts:
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `HSM_LLM_PROVIDER_REVERSION` | `next_request` or `sticky` | `next_request` |
+| `HSM_LLM_PROVIDER_MAX_CONCURRENCY` | Default in-process permit count per provider | `8` |
+| `HSM_LLM_PROVIDER_CONCURRENCY` | Comma-separated overrides such as `openai=4,anthropic=2` | none |
+| `HSM_LLM_STREAM_FIRST_EVENT_TIMEOUT_MS` | Time to the first decoded semantic stream event | `30000` |
+| `HSM_LLM_STREAM_IDLE_TIMEOUT_MS` | Maximum gap between decoded semantic stream events | `60000` |
+
+Configuration is validated fail-closed. Watchdog limits must be 1 ms through
+10 minutes; provider concurrency must be 1 through 1024. A provider permit is
+held for one actual non-streaming attempt, not during retry backoff. Streaming
+holds its permit through the body lifetime. A stream that fails before its
+first semantic event may fall through to the next provider because no output
+has escaped; after output begins, an idle watchdog emits an error rather than
+silently switching providers mid-response.
+
+Retry count and delay remain controlled by `HSM_LLM_MAX_RETRIES` and
+`HSM_LLM_RETRY_MAX_MS`, now with deployment ceilings of 20 retries and 120
+seconds. Provider `Retry-After` is clamped by both its 60-second trust ceiling
+and the configured maximum delay. The declared `RetryPolicy` now owns attempt
+counting as well as the backoff schedule.
+
+The runtime composition projector includes the effective non-secret provider
+guardrails. Because admitted runs already carry the runtime-composition digest,
+the provider guardrail configuration participates in run evidence without
+creating a new configuration writer.
+
+## Implemented transport guardrails
+
+`crates/hsm-agent-transport` also provides:
+
+- a progress-aware tool-loop guard that refuses a fourth identical call only
+  when its result digest is also unchanged, repeated failed calls, and short
+  oscillating call/result cycles before another tool effect is admitted;
+- trusted tool-name exemptions, never model-supplied exemptions;
+- full-result persistence before model projection;
+- UTF-8-safe head/tail previews with the omitted byte count, digest, size, and
+  private locator.
+
+The existing transport retains its independent hard ceilings for model calls,
+tool calls per response, prompt bytes, provider attempts, and context-managed
+tool output.
+
+## Existing canonical controls to preserve
+
+| Control | Canonical owner |
+|---|---|
+| Context window, compaction threshold, output cap, semantic compaction gate | `crates/hsm-agent-context` |
+| Crash-safe tool admission and replay | `ToolExecutionJournal` in `crates/hsm-agent-transport` |
+| Deferred/on-demand tool schemas | `crates/hsm-agent-tools/src/tool_search.rs` |
+| Company tool authority, effects, approvals, and receipts | `src/tools/registry.rs` and `src/company_os/tool_catalog.rs` |
+| Company/task capacity and spend | `src/company_os/admission_control.rs` and `company_capacity.rs` |
+| Subagent depth, roles, lanes, and grants | `src/company_os/subagent_delegation.rs` |
+| Seen-line freshness, generation, digest, and lease fencing | `crates/hsm-hashline` and Company OS workspace hashline adapters |
+
+These modules should consume admitted policy slices. They should not be
+reimplemented inside a general-purpose guardrail dispatcher.
+
+## Remaining convergence slices
+
+1. Seal a versioned effective guardrail contract during Company OS run
+   admission. Resolve numerical ceilings by minimum, allowed sets by
+   intersection, and deny over allow. Persist its digest and source references.
+2. Compile exact per-tool `allow`, `prompt`, or `deny` decisions into that
+   contract and bind approval revalidation immediately before execution.
+3. Move context thresholds from deployment/build defaults into the sealed
+   contract while preserving the existing semantic compaction gate.
+4. Implement transcript projection that supersedes only exact versioned stale
+   reads and elides only explicitly ephemeral, unconsumed results. Raw journal
+   evidence remains immutable.
+5. Unite request, attempt, tool, token, wall-time, effort, subagent, recursion,
+   and spend counters behind one durable run-budget owner.
+6. Replace process-local provider permits with tenant/provider/model-scoped
+   leased capacity when Company OS runs across multiple server instances.
+7. Generalize deferred tool discovery across native worker and catalog tools,
+   while keeping activation distinct from execution authorization.
+8. Require read receipts for edited ranges and refuse generated-file edits
+   before writing unless a trusted generator path or governed approval applies.
+
+Each slice requires focused interface tests and runtime receipts before it can
+become an active RuntimePolicy field. Eval and meta-harness configurations may
+produce candidates, but they do not activate live behavior directly.

@@ -35,7 +35,9 @@ pub mod executor;
 pub mod model;
 pub mod replay;
 pub mod retry;
+pub mod route;
 pub mod spill;
+pub mod tool_loop;
 
 /// Re-exported so base-service implementors compile against the exact tower
 /// version this crate's `Retry` stack uses; the monolith pins tower 0.4 for
@@ -56,6 +58,8 @@ pub use replay::{
     ReplayProvider, ReplayRecording, ReplayResponse,
 };
 pub use retry::{ProviderRetryPolicy, RecoveryCapability};
+pub use route::{ProviderRouteError, ProviderRoutePolicy, ProviderRouter, ReversionPolicy};
 pub use spill::{
     spill_tool_result, MemorySpillStore, SpillError, SpillScope, SpillStore, SpilledToolResult,
 };
+pub use tool_loop::{ToolLoopError, ToolLoopGuard, ToolLoopPolicy, ToolLoopToken};

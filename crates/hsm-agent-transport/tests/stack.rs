@@ -481,6 +481,38 @@ async fn registered_tool_result_is_correlated_into_the_continuation_request() {
 }
 
 #[tokio::test]
+async fn identical_tool_loop_is_refused_before_a_fourth_effect() {
+    let provider = ScriptedProvider::new(vec![
+        tool_call("loop-1", "double", r#"{"value":21}"#),
+        tool_call("loop-2", "double", r#"{"value":21}"#),
+        tool_call("loop-3", "double", r#"{"value":21}"#),
+        tool_call("loop-4", "double", r#"{"value":21}"#),
+    ]);
+    let tools = Tools::builder().tool(double).build().unwrap();
+    let journal = Arc::new(RecordingToolJournal::default());
+    let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly)
+        .tools(tools)
+        .tool_journal(journal.clone());
+    let (agent, _events) = spawn_agent(executor).unwrap();
+
+    let outcome = agent.prompt("loop").await.unwrap().result().await;
+    assert!(
+        matches!(outcome, Err(AgentError::Turn(message)) if message.contains("tool loop detected"))
+    );
+    assert_eq!(
+        provider.seen().len(),
+        4,
+        "four model calls requested the loop"
+    );
+    assert_eq!(
+        journal.admissions.lock().unwrap().len(),
+        3,
+        "the fourth effect must be refused before durable admission"
+    );
+    assert_eq!(journal.completions.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
 async fn oversized_tool_result_is_journaled_and_continuation_receives_spill_locator() {
     let provider = ScriptedProvider::new(vec![
         tool_call("call-spill", "double", r#"{"value":21}"#),

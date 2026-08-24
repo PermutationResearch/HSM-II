@@ -2,8 +2,8 @@
 //!
 //! The transport crate does not own Postgres or object storage. It owns the
 //! narrow contract: a tool result larger than the model budget is persisted
-//! before the model sees a preview, and the preview carries an opaque locator
-//! rather than silently destroying the full result.
+//! before the model sees a UTF-8-safe head/tail preview, and the preview
+//! carries an opaque locator rather than silently destroying the full result.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -134,7 +134,14 @@ pub async fn spill_tool_result(
         .put(&locator, session_id, call_id, content)
         .await
         .map_err(SpillError::Store)?;
-    let preview = safe_prefix(content, preview_bytes);
+    let head_budget = preview_bytes.saturating_add(1) / 2;
+    let tail_budget = preview_bytes / 2;
+    let head = safe_prefix(content, head_budget);
+    let tail = safe_suffix(content, tail_budget);
+    let omitted = bytes
+        .len()
+        .saturating_sub(head.len().saturating_add(tail.len()));
+    let preview = format!("{head}\n[... {omitted} bytes omitted ...]\n{tail}");
     Ok(SpilledToolResult {
         preview,
         locator,
@@ -160,6 +167,17 @@ fn safe_prefix(value: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     value[..end].to_owned()
+}
+
+fn safe_suffix(value: &str, max_bytes: usize) -> String {
+    if max_bytes == 0 {
+        return String::new();
+    }
+    let mut start = value.len().saturating_sub(max_bytes);
+    while start < value.len() && !value.is_char_boundary(start) {
+        start += 1;
+    }
+    value[start..].to_owned()
 }
 
 fn encode_segment(value: &str) -> String {
@@ -193,12 +211,25 @@ mod tests {
         )
         .await
         .expect("spill result");
-        assert_eq!(result.preview, "abcdefgh");
+        assert!(result.preview.starts_with("abcd"));
+        assert!(result.preview.ends_with("wxyz"));
+        assert!(result.preview.contains("18 bytes omitted"));
         assert!(result.locator.starts_with("hsm-spill://session-1/"));
         assert_eq!(result.byte_size, 26);
         assert_eq!(
             store.get(&result.locator).as_deref(),
             Some("abcdefghijklmnopqrstuvwxyz")
         );
+    }
+
+    #[tokio::test]
+    async fn head_tail_preview_never_splits_utf8() {
+        let store = Arc::new(MemorySpillStore::default());
+        let result = spill_tool_result(store, "session-utf8", 1, "call-utf8", "αβγδεζηθ", 7)
+            .await
+            .expect("spill unicode result");
+        assert!(std::str::from_utf8(result.preview.as_bytes()).is_ok());
+        assert!(result.preview.starts_with('α'));
+        assert!(result.preview.ends_with('θ'));
     }
 }

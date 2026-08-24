@@ -256,6 +256,36 @@ async fn timeout_and_malformed_success_are_ambiguous() {
 }
 
 #[tokio::test]
+async fn completed_empty_sse_is_retryable_and_durably_settled() {
+    let base_url = serve(Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            (
+                [("content-type", "text/event-stream")],
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+            )
+        }),
+    ))
+    .await;
+    let journal = Arc::new(JournalState::default());
+    let mut model = OpenAiCompatibleModel::with_journal(config(base_url), journal.clone()).unwrap();
+
+    let error = model.call(attempt()).await.unwrap_err();
+
+    assert_eq!(
+        error.boundary,
+        BoundaryOutcome::ProviderRejected { permanent: false }
+    );
+    assert!(error
+        .message
+        .contains("neither message content nor tool calls"));
+    assert_eq!(
+        *journal.records.lock().unwrap(),
+        ["intent", "accepted", "finish"]
+    );
+}
+
+#[tokio::test]
 async fn sse_emits_first_delta_before_completion_and_orders_journal_evidence() {
     let base_url = serve(Router::new().route(
         "/v1/chat/completions",
