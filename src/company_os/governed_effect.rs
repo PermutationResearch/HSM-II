@@ -1,0 +1,471 @@
+//! One Company OS authority boundary for catalog-backed tool effects.
+//!
+//! A prepared effect is a durable, immutable authorization claim. The claim is
+//! committed only after tenant binding, the canonical company-authority lock,
+//! principal/delegation revalidation, and an active-catalog re-read have all
+//! succeeded in one transaction. External or native execution starts only
+//! after that commit. Revocation therefore prevents new claims without making
+//! an already-dispatched external effect unknowable or unsafe to reconcile.
+
+use axum::http::{HeaderMap, StatusCode};
+use axum::Json;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::types::Json as SqlxJson;
+use uuid::Uuid;
+
+use super::http_api::VerifiedMutationAdmission;
+
+pub(crate) type HttpError = (StatusCode, Json<Value>);
+
+#[derive(Clone, Debug)]
+pub(crate) struct PreparedGovernedEffect {
+    pub execution_id: Uuid,
+    pub company_id: Uuid,
+    pub actor: String,
+    pub governance: Value,
+    pub tool_key: String,
+    pub catalog_meta: Value,
+    pub effect_class: String,
+    pub input_digest: String,
+    pub catalog_digest: String,
+    pub descriptor_digest: String,
+}
+
+fn canonicalize(value: &Value) -> Value {
+    match value {
+        Value::Object(object) => {
+            let mut keys: Vec<_> = object.keys().collect();
+            keys.sort();
+            Value::Object(
+                keys.into_iter()
+                    .map(|key| (key.clone(), canonicalize(&object[key])))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonicalize).collect()),
+        other => other.clone(),
+    }
+}
+
+pub(crate) fn canonical_digest(value: &Value) -> String {
+    let canonical = canonicalize(value);
+    let bytes = serde_json::to_vec(&canonical).expect("JSON values are serializable");
+    format!("sha256:{:x}", Sha256::digest(bytes))
+}
+
+/// Tool status records whether the adapter returned, while settlement state
+/// states what that return can honestly prove about the effect itself.
+pub(crate) fn settlement_state(effect_class: &str, succeeded: bool) -> &'static str {
+    if succeeded {
+        "committed"
+    } else if matches!(effect_class, "read_only" | "network_request") {
+        "failed"
+    } else {
+        "reconcile_required"
+    }
+}
+
+fn effect_binding(
+    company_id: Uuid,
+    tool_key: &str,
+    args: &Value,
+    effect_class: &str,
+    catalog_digest: &str,
+    descriptor_digest: &str,
+) -> Value {
+    json!({
+        "schema": "hsm.company_os.governed_effect.binding.v1",
+        "company_id": company_id,
+        "tool_key": tool_key,
+        "args": args,
+        "effect_class": effect_class,
+        "catalog_digest": catalog_digest,
+        "descriptor_digest": descriptor_digest,
+    })
+}
+
+impl PreparedGovernedEffect {
+    /// Refuse dispatch if any server-owned adapter changed the bound call after
+    /// the authority claim was committed.
+    pub(crate) fn verify_dispatch(&self, company_id: Uuid, args: &Value) -> Result<(), HttpError> {
+        let actual = canonical_digest(&effect_binding(
+            company_id,
+            &self.tool_key,
+            args,
+            &self.effect_class,
+            &self.catalog_digest,
+            &self.descriptor_digest,
+        ));
+        if actual == self.input_digest {
+            Ok(())
+        } else {
+            Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "governed tool dispatch binding changed after preparation",
+                    "expected_input_digest": self.input_digest,
+                    "actual_input_digest": actual,
+                    "execution_id": self.execution_id,
+                })),
+            ))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn prepare_catalog_effect(
+    pool: &sqlx::PgPool,
+    headers: &HeaderMap,
+    admission: &VerifiedMutationAdmission,
+    company_id: Uuid,
+    tool_key: &str,
+    args: &Value,
+    caller_flow: &Value,
+    required_scope: &str,
+    effect_class: &str,
+    descriptor_digest: &str,
+    idempotency_key: Option<&str>,
+) -> Result<PreparedGovernedEffect, HttpError> {
+    admission.require_company(company_id)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| super::db_err("governed effect prepare", error))?;
+    super::http_api::lock_mutation_authority_tx(&mut tx, company_id, required_scope).await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        headers,
+        admission,
+        required_scope,
+    )
+    .await?;
+
+    // This re-read is part of the authority transaction. A discovery result or
+    // earlier catalog lookup is diagnostic only and cannot authorize dispatch.
+    let catalog: Option<(SqlxJson<Value>, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT schema, meta
+             FROM company_tool_catalog
+            WHERE company_id=$1 AND tool_key=$2 AND active=TRUE
+            FOR SHARE"#,
+    )
+    .bind(company_id)
+    .bind(tool_key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("governed effect catalog", error))?;
+    let Some((schema, meta)) = catalog else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"tool not found or inactive at effect preparation"})),
+        ));
+    };
+    let catalog_digest = canonical_digest(&json!({
+        "tool_key": tool_key,
+        "schema": schema.0.clone(),
+        "meta": meta.0.clone(),
+    }));
+    let (effect_class, descriptor_digest, idempotency_key) = if effect_class == "openapi_auto" {
+        let method = meta
+            .0
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or("GET")
+            .trim()
+            .to_ascii_uppercase();
+        let mutating = matches!(method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE");
+        let key = idempotency_key
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if mutating && key.is_none() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"idempotency_key is required for mutating OpenAPI calls"})),
+            ));
+        }
+        if key.is_some_and(|value| value.len() > 256 || value.chars().any(char::is_control)) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"idempotency_key must be at most 256 printable characters"})),
+            ));
+        }
+        (
+            if method == "GET" {
+                "network_request".to_string()
+            } else {
+                "external_mutation".to_string()
+            },
+            canonical_digest(&json!({
+                "adapter":"openapi_http",
+                "tool_key":tool_key,
+                "method":method,
+                "base_url":meta.0.get("base_url"),
+                "path":meta.0.get("path"),
+                "catalog_digest":catalog_digest.clone(),
+            })),
+            key,
+        )
+    } else {
+        (
+            effect_class.to_string(),
+            descriptor_digest.to_string(),
+            idempotency_key,
+        )
+    };
+    let input_digest = canonical_digest(&effect_binding(
+        company_id,
+        tool_key,
+        args,
+        &effect_class,
+        &catalog_digest,
+        &descriptor_digest,
+    ));
+    let execution_id = Uuid::new_v4();
+    let mut flow = super::work_package_governance::redact_value(caller_flow);
+    if !flow.is_object() {
+        flow = json!({"caller_flow": flow});
+    }
+    flow["governance"] = governance.clone();
+    flow["governed_effect"] = json!({
+        "schema": "hsm.company_os.governed_effect.prepared.v1",
+        "state": "prepared",
+        "effect_class": effect_class.clone(),
+        "input_digest": input_digest.clone(),
+        "catalog_digest": catalog_digest.clone(),
+        "descriptor_digest": descriptor_digest.clone(),
+        "prepared_at": chrono::Utc::now().to_rfc3339(),
+    });
+
+    let inserted: Option<Uuid> = sqlx::query_scalar(
+        r#"INSERT INTO company_tool_executions
+              (id,company_id,tool_key,status,args,flow,idempotency_key)
+            VALUES($1,$2,$3,'running',$4,$5,$6)
+            ON CONFLICT (company_id,tool_key,idempotency_key)
+              WHERE idempotency_key IS NOT NULL
+            DO NOTHING
+            RETURNING id"#,
+    )
+    .bind(execution_id)
+    .bind(company_id)
+    .bind(tool_key)
+    .bind(SqlxJson(super::work_package_governance::redact_value(args)))
+    .bind(SqlxJson(&flow))
+    .bind(idempotency_key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("governed effect intent", error))?;
+    if inserted.is_none() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"idempotency key already owns a governed effect; dispatch will not replay",
+                "tool_key":tool_key,
+            })),
+        ));
+    }
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "authored_tool_effect_prepared",
+        "tool_execution",
+        &execution_id.to_string(),
+        json!({
+            "tool_key":tool_key,
+            "effect_class":effect_class.clone(),
+            "input_digest":input_digest.clone(),
+            "catalog_digest":catalog_digest.clone(),
+            "descriptor_digest":descriptor_digest.clone(),
+            "execution_authority_created":true,
+        }),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("governed effect prepare commit", error))?;
+
+    Ok(PreparedGovernedEffect {
+        execution_id,
+        company_id,
+        actor,
+        governance,
+        tool_key: tool_key.to_string(),
+        catalog_meta: meta.0,
+        effect_class,
+        input_digest,
+        catalog_digest,
+        descriptor_digest,
+    })
+}
+
+/// Bind an already-persisted paused execution to the same immutable effect
+/// identity when its one-shot resume capability is claimed. The caller owns
+/// the surrounding authority/claim transaction.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn bind_existing_catalog_effect_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    execution_id: Uuid,
+    tool_key: &str,
+    args: &Value,
+    actor: &str,
+    governance: &Value,
+    effect_class: &str,
+    descriptor_digest: &str,
+) -> Result<PreparedGovernedEffect, HttpError> {
+    let catalog: Option<(SqlxJson<Value>, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT schema,meta FROM company_tool_catalog
+            WHERE company_id=$1 AND tool_key=$2 AND active=TRUE FOR SHARE"#,
+    )
+    .bind(company_id)
+    .bind(tool_key)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| super::db_err("governed resume catalog", error))?;
+    let Some((schema, meta)) = catalog else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"paused tool is inactive or missing at resume preparation"})),
+        ));
+    };
+    let catalog_digest = canonical_digest(&json!({
+        "tool_key":tool_key,
+        "schema":schema.0,
+        "meta":meta.0.clone(),
+    }));
+    let input_digest = canonical_digest(&effect_binding(
+        company_id,
+        tool_key,
+        args,
+        effect_class,
+        &catalog_digest,
+        descriptor_digest,
+    ));
+    let updated = sqlx::query(
+        r#"UPDATE company_tool_executions
+              SET flow=jsonb_set(flow,'{governed_effect}',$3::jsonb,true),updated_at=NOW()
+            WHERE id=$1 AND company_id=$2 AND status IN ('paused_auth','paused_approval','running')"#,
+    )
+    .bind(execution_id)
+    .bind(company_id)
+    .bind(SqlxJson(json!({
+        "schema":"hsm.company_os.governed_effect.prepared.v1",
+        "state":"prepared",
+        "effect_class":effect_class,
+        "input_digest":input_digest,
+        "catalog_digest":catalog_digest,
+        "descriptor_digest":descriptor_digest,
+        "prepared_at":chrono::Utc::now().to_rfc3339(),
+        "resume":true,
+    })))
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| super::db_err("governed resume binding", error))?;
+    if updated.rows_affected() != 1 {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"paused governed effect changed before resume claim"})),
+        ));
+    }
+    super::tool_catalog::record_governed_receipt_tx(
+        tx,
+        company_id,
+        actor,
+        "authored_tool_effect_prepared",
+        "tool_execution",
+        &execution_id.to_string(),
+        json!({
+            "tool_key":tool_key,
+            "effect_class":effect_class,
+            "input_digest":input_digest,
+            "catalog_digest":catalog_digest,
+            "descriptor_digest":descriptor_digest,
+            "execution_authority_created":true,
+            "resume":true,
+        }),
+        governance,
+    )
+    .await?;
+    Ok(PreparedGovernedEffect {
+        execution_id,
+        company_id,
+        actor: actor.to_string(),
+        governance: governance.clone(),
+        tool_key: tool_key.to_string(),
+        catalog_meta: meta.0,
+        effect_class: effect_class.to_string(),
+        input_digest,
+        catalog_digest,
+        descriptor_digest: descriptor_digest.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prepared(args: &Value) -> PreparedGovernedEffect {
+        let company_id = Uuid::from_u128(7);
+        let catalog_digest = "sha256:catalog".to_string();
+        let descriptor_digest = "sha256:descriptor".to_string();
+        let input_digest = canonical_digest(&effect_binding(
+            company_id,
+            "write",
+            args,
+            "file_modification",
+            &catalog_digest,
+            &descriptor_digest,
+        ));
+        PreparedGovernedEffect {
+            execution_id: Uuid::nil(),
+            company_id,
+            actor: "owner".into(),
+            governance: json!({}),
+            tool_key: "write".into(),
+            catalog_meta: json!({}),
+            effect_class: "file_modification".into(),
+            input_digest,
+            catalog_digest,
+            descriptor_digest,
+        }
+    }
+
+    #[test]
+    fn canonical_digest_is_key_order_independent() {
+        assert_eq!(
+            canonical_digest(&json!({"a":1,"b":2})),
+            canonical_digest(&json!({"b":2,"a":1}))
+        );
+    }
+
+    #[test]
+    fn prepared_effect_rejects_dispatch_input_drift() {
+        let company_id = Uuid::from_u128(7);
+        let effect = prepared(&json!({"path":"a","content":"one"}));
+        assert!(effect
+            .verify_dispatch(company_id, &json!({"content":"one","path":"a"}))
+            .is_ok());
+        assert!(effect
+            .verify_dispatch(company_id, &json!({"path":"a","content":"two"}))
+            .is_err());
+        assert!(effect
+            .verify_dispatch(Uuid::from_u128(8), &json!({"path":"a","content":"one"}))
+            .is_err());
+    }
+
+    #[test]
+    fn failed_mutations_require_reconciliation_but_read_only_failures_do_not() {
+        assert_eq!(
+            settlement_state("database_mutation", false),
+            "reconcile_required"
+        );
+        assert_eq!(
+            settlement_state("external_mutation", false),
+            "reconcile_required"
+        );
+        assert_eq!(settlement_state("read_only", false), "failed");
+        assert_eq!(settlement_state("network_request", false), "failed");
+        assert_eq!(settlement_state("external_mutation", true), "committed");
+    }
+}

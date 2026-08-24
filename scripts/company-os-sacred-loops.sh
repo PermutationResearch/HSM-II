@@ -24,10 +24,8 @@ if [[ -z "${HSM_COMPANY_OS_DATABASE_URL:-}" ]]; then
 fi
 
 export HSM_SACRED_LOOPS_TEST=1
-export HSM_RUNTIME_POLICY_SKIP_VERIFY=1
 export HSM_TRACE2SKILL_AUTO_PROPOSE=1
 export HSM_TASK_MEMORY_AUTO_PROMOTE=1
-export HSM_TRACE_ROUTER_SKIP_VERIFY=1
 
 echo "=== Company OS sacred loops (Postgres integration) ==="
 echo "DATABASE: ${HSM_COMPANY_OS_DATABASE_URL%%@*}@…"

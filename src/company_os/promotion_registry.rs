@@ -12,6 +12,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -72,6 +73,191 @@ pub struct DecideBody {
     pub rollback: Value,
 }
 
+#[derive(sqlx::FromRow)]
+struct PromotionExperimentGateRow {
+    candidate_slug: String,
+    candidate_version: String,
+    baseline_version: Option<String>,
+    status: String,
+    held_out_snapshot_ids: Vec<Uuid>,
+}
+
+fn version_digest(candidate_slug: &str, version: &str) -> String {
+    super::governed_effect::canonical_digest(&json!({
+        "candidate_slug":candidate_slug,
+        "version":version,
+    }))
+}
+
+fn rollback_plan_present(rollback: &Value) -> bool {
+    rollback.get("plan").is_some_and(|plan| match plan {
+        Value::String(value) => !value.trim().is_empty(),
+        Value::Array(values) => !values.is_empty(),
+        Value::Object(values) => !values.is_empty(),
+        _ => false,
+    })
+}
+
+async fn require_registry_activation_evidence_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    experiment_id: Uuid,
+    actor: &str,
+    body: &DecideBody,
+    experiment: &PromotionExperimentGateRow,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    if experiment.status != "candidate" {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"only a candidate experiment can be promoted"})),
+        ));
+    }
+    let baseline_version = experiment.baseline_version.as_deref().ok_or_else(|| {
+        super::promotion_gates::gate_error(
+            "promotion_baseline_required",
+            "An activation-capable experiment requires a rollback baseline",
+            json!({}),
+        )
+    })?;
+    if experiment.held_out_snapshot_ids.is_empty() {
+        return Err(super::promotion_gates::gate_error(
+            "promotion_held_out_snapshots_required",
+            "Promotion requires at least one held-out snapshot",
+            json!({}),
+        ));
+    }
+    let snapshot_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM company_snapshots WHERE company_id=$1 AND id=ANY($2)",
+    )
+    .bind(company_id)
+    .bind(&experiment.held_out_snapshot_ids)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal)?;
+    if snapshot_count != experiment.held_out_snapshot_ids.len() as i64 {
+        return Err(super::promotion_gates::gate_error(
+            "promotion_held_out_snapshot_mismatch",
+            "Every held-out snapshot must exist in the same company",
+            json!({"expected":experiment.held_out_snapshot_ids.len(),"found":snapshot_count}),
+        ));
+    }
+
+    let eval_run_id = body
+        .metrics
+        .get("eval_run_id")
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or_else(|| {
+            super::promotion_gates::gate_error(
+                "promotion_eval_run_required",
+                "Promotion requires a server-recorded eval_run_id",
+                json!({}),
+            )
+        })?;
+    let eval: Option<(String, bool, i32)> = sqlx::query_as(
+        "SELECT candidate,passed,n_tasks FROM company_eval_runs WHERE company_id=$1 AND id=$2",
+    )
+    .bind(company_id)
+    .bind(eval_run_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(internal)?;
+    let Some((eval_candidate, eval_passed, eval_tasks)) = eval else {
+        return Err(super::promotion_gates::gate_error(
+            "promotion_eval_run_not_found",
+            "The cited evaluation run does not exist in this company",
+            json!({"eval_run_id":eval_run_id}),
+        ));
+    };
+    if eval_candidate != experiment.candidate_version
+        || !eval_passed
+        || eval_tasks < experiment.held_out_snapshot_ids.len() as i32
+    {
+        return Err(super::promotion_gates::gate_error(
+            "promotion_eval_run_not_eligible",
+            "The exact candidate must pass enough held-out evaluation tasks",
+            json!({
+                "expected_candidate":experiment.candidate_version,
+                "eval_candidate":eval_candidate,
+                "passed":eval_passed,
+                "n_tasks":eval_tasks,
+                "held_out_snapshots":experiment.held_out_snapshot_ids.len(),
+            }),
+        ));
+    }
+
+    let proposer: Option<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT actor,payload->>'proposer_principal_id'
+             FROM governance_events
+            WHERE company_id=$1 AND action='promotion_experiment_created'
+              AND subject_type='promotion_experiment' AND subject_id=$2
+              AND origin='system'
+            ORDER BY created_at ASC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(experiment_id.to_string())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(internal)?;
+    let Some((proposer_actor, proposer_principal_id)) = proposer else {
+        return Err(super::promotion_gates::gate_error(
+            "promotion_proposer_receipt_required",
+            "Promotion requires the immutable experiment creation receipt",
+            json!({}),
+        ));
+    };
+    let proposer_principal_id = proposer_principal_id
+        .and_then(|value| Uuid::parse_str(&value).ok())
+        .ok_or_else(|| {
+            super::promotion_gates::gate_error(
+                "promotion_proposer_principal_required",
+                "The creation receipt predates immutable proposer identity and cannot activate",
+                json!({"proposer":proposer_actor}),
+            )
+        })?;
+    let verifier_principal_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active'",
+    )
+    .bind(company_id)
+    .bind(actor)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(internal)?;
+    let verifier_principal_id = verifier_principal_id.ok_or_else(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"active verifier principal identity required"})),
+        )
+    })?;
+    let candidate_digest =
+        version_digest(&experiment.candidate_slug, &experiment.candidate_version);
+    let baseline_digest = version_digest(&experiment.candidate_slug, baseline_version);
+    let rollback_target_digest = body
+        .rollback
+        .get("target_version")
+        .and_then(Value::as_str)
+        .map(|version| version_digest(&experiment.candidate_slug, version));
+    super::promotion_gates::require_activation_evidence(
+        super::promotion_gates::PromotionDomain::ExperimentRegistry,
+        &super::promotion_gates::ActivationEvidence {
+            candidate_digest,
+            baseline_digest: Some(baseline_digest),
+            proposer_principal_id,
+            verifier_principal_id,
+            held_out_evaluation: super::promotion_gates::EvidenceDisposition::Verified {
+                receipt_id: eval_run_id,
+            },
+            // This registry changes only an inert experiment status. A domain
+            // actuator must run its own canary gate before consuming it.
+            canary: super::promotion_gates::EvidenceDisposition::NotApplicable {
+                reason: "experiment registry status creates no runtime authority".into(),
+            },
+            rollback_target_digest,
+            rollback_plan_present: rollback_plan_present(&body.rollback),
+        },
+    )
+}
+
 async fn create_experiment(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -109,6 +295,20 @@ async fn create_experiment(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
+    let proposer_principal_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active'",
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let proposer_principal_id = proposer_principal_id.ok_or_else(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"active proposer principal identity required"})),
+        )
+    })?;
     let row = sqlx::query_scalar::<_, SqlxJson<Value>>(
         r#"INSERT INTO company_promotion_experiments
            (company_id, candidate_slug, candidate_version, baseline_version,
@@ -138,6 +338,7 @@ async fn create_experiment(
             "candidate_slug": body.candidate_slug.trim(),
             "candidate_version": body.candidate_version.trim(),
             "baseline_version": body.baseline_version.as_deref(),
+            "proposer_principal_id": proposer_principal_id,
         }),
         &governance,
     )
@@ -257,11 +458,53 @@ async fn decide_experiment(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
+    let experiment = sqlx::query_as::<_, PromotionExperimentGateRow>(
+        r#"SELECT candidate_slug,candidate_version,baseline_version,status,held_out_snapshot_ids
+             FROM company_promotion_experiments
+            WHERE company_id=$1 AND id=$2
+            FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(experiment_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"promotion experiment not found"})),
+        )
+    })?;
+    let gate_verdict = if status == "promoted" {
+        Some(
+            require_registry_activation_evidence_tx(
+                &mut tx,
+                company_id,
+                experiment_id,
+                &actor,
+                &body,
+                &experiment,
+            )
+            .await?,
+        )
+    } else {
+        if experiment.status != "promoted" {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({"error":"only a promoted experiment can be rolled back"})),
+            ));
+        }
+        None
+    };
+    let claimed_actor = body.actor.clone();
     let decision = json!({
-        "actor": body.actor.unwrap_or_else(|| "operator".to_string()),
+        "actor": actor.clone(),
+        "claimed_actor": claimed_actor,
         "reason": body.reason,
         "decided_at": chrono::Utc::now().to_rfc3339(),
         "status": status,
+        "activation_gate": gate_verdict.clone(),
+        "runtime_authority_created": false,
     });
     let row = sqlx::query_scalar::<_, SqlxJson<Value>>(
         r#"UPDATE company_promotion_experiments
@@ -299,7 +542,13 @@ async fn decide_experiment(
                 },
                 "promotion_experiment",
                 &experiment_id.to_string(),
-                json!({ "status": status, "claimed_actor": decision.get("actor") }),
+                json!({
+                    "status": status,
+                    "authenticated_actor": actor.clone(),
+                    "claimed_actor": decision.get("claimed_actor"),
+                    "activation_gate": gate_verdict.clone(),
+                    "runtime_authority_created": false,
+                }),
                 &governance,
             )
             .await?;
@@ -323,4 +572,161 @@ fn internal(e: sqlx::Error) -> (StatusCode, Json<Value>) {
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": e.to_string() })),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn principal_headers(pool: &sqlx::PgPool, company_id: Uuid, name: &str) -> HeaderMap {
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let token = format!("hsmp_{}_promotion_test", Uuid::new_v4());
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,$2,$3,$2,'company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            &token,
+        ))
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        headers
+    }
+
+    fn admission(
+        company_id: Uuid,
+        actor: &str,
+    ) -> super::super::http_api::VerifiedMutationAdmission {
+        super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: actor.into(),
+            platform_authority: false,
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn registry_promotion_requires_server_evidence_and_a_distinct_verifier(
+        pool: sqlx::PgPool,
+    ) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('gated-registry-promotion','Gated registry promotion') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let proposer_headers = principal_headers(&pool, company_id, "proposer").await;
+        let verifier_headers = principal_headers(&pool, company_id, "verifier").await;
+        let snapshot_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_snapshots(company_id,version,hash,state)
+               VALUES($1,1,'held-out-1','{}') RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/gated-registry-promotion"),
+            Some(pool.clone()),
+        );
+        let created = create_experiment(
+            State(state.clone()),
+            Path(company_id),
+            proposer_headers.clone(),
+            Extension(admission(company_id, "proposer")),
+            Json(CreateExperimentBody {
+                candidate_slug: "routing-policy".into(),
+                candidate_version: "candidate-v2".into(),
+                baseline_version: Some("candidate-v1".into()),
+                held_out_snapshot_ids: vec![snapshot_id],
+                metrics: json!({}),
+                decision: json!({}),
+                rollback: json!({}),
+            }),
+        )
+        .await
+        .expect("candidate experiment created");
+        let experiment_id =
+            Uuid::parse_str(created["experiment"]["id"].as_str().expect("experiment id")).unwrap();
+
+        let missing = decide_experiment(
+            &state,
+            &verifier_headers,
+            &admission(company_id, "verifier"),
+            company_id,
+            experiment_id,
+            "promoted",
+            DecideBody {
+                actor: Some("forged-operator".into()),
+                reason: Some("missing evidence must fail".into()),
+                metrics: json!({}),
+                rollback: json!({}),
+            },
+        )
+        .await
+        .expect_err("caller-authored JSON cannot promote directly");
+        assert_eq!(missing.1 .0["error"], "promotion_eval_run_required");
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM company_promotion_experiments WHERE id=$1")
+                .bind(experiment_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "candidate");
+
+        let eval_run_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_eval_runs
+               (company_id,candidate,n_tasks,mean_score,passed)
+               VALUES($1,'candidate-v2',1,0.95,TRUE) RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let promoted = decide_experiment(
+            &state,
+            &verifier_headers,
+            &admission(company_id, "verifier"),
+            company_id,
+            experiment_id,
+            "promoted",
+            DecideBody {
+                actor: Some("forged-operator".into()),
+                reason: Some("all server evidence is present".into()),
+                metrics: json!({"eval_run_id":eval_run_id}),
+                rollback: json!({
+                    "target_version":"candidate-v1",
+                    "plan":["restore baseline","verify receipts"]
+                }),
+            },
+        )
+        .await
+        .expect("distinct verifier can promote with complete evidence");
+        assert_eq!(promoted["experiment"]["status"], "promoted");
+        assert_eq!(
+            promoted["experiment"]["decision"]["runtime_authority_created"],
+            false
+        );
+        assert_eq!(promoted["experiment"]["decision"]["actor"], "verifier");
+        assert_eq!(
+            promoted["experiment"]["decision"]["claimed_actor"],
+            "forged-operator"
+        );
+    }
 }

@@ -44,6 +44,14 @@ pub fn router() -> Router<ConsoleState> {
             post(activate_trace_router_delta_route),
         )
         .route(
+            "/api/company/companies/:company_id/trace-router/deltas/:delta_id/review",
+            post(review_trace_router_delta),
+        )
+        .route(
+            "/api/company/companies/:company_id/trace-router/versions/:version_id/rollback",
+            post(rollback_trace_router_version),
+        )
+        .route(
             "/api/company/companies/:company_id/trace-router/export",
             post(post_export_traces),
         )
@@ -55,10 +63,6 @@ pub fn router() -> Router<ConsoleState> {
 
 pub fn trace_router_enabled() -> bool {
     env_flags::trace_router_enabled()
-}
-
-pub fn skip_delta_verify() -> bool {
-    env_flags::trace_router_skip_verify()
 }
 
 fn confidence_threshold(policy: &Value) -> f64 {
@@ -130,6 +134,20 @@ pub fn policy_has_learned_weights(policy: &Value) -> bool {
                 .zip(wp.get("substantive_rlm").and_then(|s| s.get("weights")))
         })
         .is_some()
+}
+
+fn trace_router_policy_digest(policy: &Value) -> String {
+    super::governed_effect::canonical_digest(&json!({
+        "schema":"hsm.company_os.trace_router_policy.v1",
+        "policy":policy,
+    }))
+}
+
+fn trace_router_no_active_digest() -> String {
+    super::governed_effect::canonical_digest(&json!({
+        "schema":"hsm.company_os.trace_router_baseline.v1",
+        "state":"no_active_policy",
+    }))
 }
 
 pub fn frontier_model_for_escalation(current_model: &str) -> String {
@@ -723,8 +741,9 @@ pub async fn nightly_export_tick(pool: &PgPool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-/// Run offline train + activate (invoked from automation_jobs handler).
-pub async fn train_and_activate_from_export(
+/// Run offline training and record an inert candidate (invoked from the
+/// automation-jobs handler). Training never creates routing authority.
+pub async fn train_and_propose_from_export(
     pool: &PgPool,
     company_id: Uuid,
     export_path: &str,
@@ -773,17 +792,20 @@ pub async fn train_and_activate_from_export(
         "export_path": export_path,
         "script": "scripts/trace-router/train_router.py",
     });
-    activate_policy_version(
-        pool,
-        company_id,
-        &policy,
-        &format!("Nightly train from {export_path}"),
-        "nightly_train_tick",
-        &evidence,
-        None,
+    sqlx::query_scalar(
+        r#"INSERT INTO trace_router_deltas
+           (company_id,source,source_ref,title,rationale,policy,evidence,proposed_by,status)
+           VALUES($1,'nightly_train',$2,$3,'Offline training candidate; requires governed review, evaluation, canary, and activation',$4,$5,'nightly_train_tick','pending_review')
+           RETURNING id"#,
     )
+    .bind(company_id)
+    .bind(export_path)
+    .bind(format!("Nightly train from {export_path}"))
+    .bind(SqlxJson(policy))
+    .bind(SqlxJson(evidence))
+    .fetch_one(pool)
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|error| error.to_string())
 }
 
 fn run_trace_router_train(cmd: &mut std::process::Command) -> Result<std::process::Output, String> {
@@ -831,7 +853,7 @@ fn trace_router_train_timeout() -> Duration {
 
 /// Transaction-bound activation: deactivating the previous version and inserting the new one
 /// must commit atomically with the authority revalidation that admitted the request.
-pub async fn activate_policy_version_tx(
+async fn activate_policy_version_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     policy: &Value,
@@ -840,7 +862,9 @@ pub async fn activate_policy_version_tx(
     evidence: &Value,
     source_delta_id: Option<Uuid>,
 ) -> Result<Uuid, sqlx::Error> {
-    let version = format!("router-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
+    let version = source_delta_id
+        .map(|delta_id| format!("router-{delta_id}"))
+        .unwrap_or_else(|| format!("router-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ")));
     sqlx::query(
         "UPDATE trace_router_versions SET is_active = false WHERE company_id = $1 AND is_active",
     )
@@ -870,189 +894,25 @@ pub async fn activate_policy_version_tx(
     Ok(id)
 }
 
-pub async fn activate_policy_version(
-    pool: &PgPool,
-    company_id: Uuid,
-    policy: &Value,
-    title: &str,
-    activated_by: &str,
-    evidence: &Value,
-    source_delta_id: Option<Uuid>,
-) -> Result<Uuid, sqlx::Error> {
-    let version = format!("router-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
-    sqlx::query(
-        "UPDATE trace_router_versions SET is_active = false WHERE company_id = $1 AND is_active",
-    )
-    .bind(company_id)
-    .execute(pool)
-    .await?;
-    let mut evidence_with_delta = evidence.clone();
-    if let Some(did) = source_delta_id {
-        if let Some(obj) = evidence_with_delta.as_object_mut() {
-            obj.insert("source_delta_id".into(), json!(did));
-        }
-    }
-    let id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO trace_router_versions
-           (company_id, version, title, policy, evidence, activated_by)
-           VALUES ($1,$2,$3,$4,$5,$6)
-           RETURNING id"#,
-    )
-    .bind(company_id)
-    .bind(&version)
-    .bind(title)
-    .bind(SqlxJson(policy))
-    .bind(SqlxJson(&evidence_with_delta))
-    .bind(activated_by)
-    .fetch_one(pool)
-    .await?;
-    Ok(id)
-}
-
-/// Transaction-bound core of `activate_trace_router_delta`, so an admitted route can commit this work in
-/// the same transaction that revalidated its authority. `activate_trace_router_delta` remains a pool
-/// wrapper so every existing caller is unchanged.
-pub async fn activate_trace_router_delta_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    company_id: Uuid,
-    delta_id: Uuid,
-    activated_by: &str,
-) -> Result<Uuid, String> {
-    #[derive(sqlx::FromRow)]
-    struct DeltaRow {
-        status: String,
-        title: String,
-        policy: SqlxJson<Value>,
-        evidence: SqlxJson<Value>,
-    }
-    let row: DeltaRow = sqlx::query_as(
-        r#"SELECT status, title, policy, evidence FROM trace_router_deltas
-           WHERE id = $1 AND company_id = $2"#,
-    )
-    .bind(delta_id)
-    .bind(company_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|e| e.to_string())?
-    .ok_or_else(|| "delta not found".to_string())?;
-    if row.status != "approved_review" && !skip_delta_verify() {
-        return Err(format!(
-            "delta status is {} (need approved_review)",
-            row.status
-        ));
-    }
-    activate_policy_version_tx(
-        &mut *tx,
-        company_id,
-        &row.policy.0,
-        &row.title,
-        activated_by,
-        &row.evidence.0,
-        Some(delta_id),
-    )
-    .await
-    .map_err(|e| e.to_string())
-}
-
-pub async fn activate_trace_router_delta(
-    pool: &PgPool,
-    company_id: Uuid,
-    delta_id: Uuid,
-    activated_by: &str,
-) -> Result<Uuid, String> {
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    let version_id =
-        activate_trace_router_delta_tx(&mut tx, company_id, delta_id, activated_by).await?;
-    tx.commit().await.map_err(|e| e.to_string())?;
-    Ok(version_id)
-}
-
-#[derive(Deserialize)]
-struct ActivateBody {
-    policy: Value,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default)]
-    activated_by: Option<String>,
-    #[serde(default)]
-    evidence: Option<Value>,
-}
-
 async fn activate_trace_router(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
-    Json(body): Json<ActivateBody>,
+    Json(_body): Json<Value>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    if !body.policy.is_object() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "policy must be a JSON object" })),
-        ));
-    }
-    let activated_by = body.activated_by.as_deref().unwrap_or("trace_router_train");
-    let mut tx = pool.begin().await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": error.to_string() })),
-        )
-    })?;
     admission.require_company(company_id)?;
-    super::http_api::lock_mutation_authority_tx(
-        &mut tx,
-        company_id,
-        super::work_package_governance::SCOPE_TRACE_PROMOTION,
-    )
-    .await?;
-    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
-        &mut tx,
-        &headers,
-        &admission,
-        super::work_package_governance::SCOPE_TRACE_PROMOTION,
-    )
-    .await?;
-    let id = activate_policy_version_tx(
-        &mut tx,
-        company_id,
-        &body.policy,
-        body.title.as_deref().unwrap_or("Trace router activation"),
-        activated_by,
-        &body.evidence.clone().unwrap_or(json!({})),
-        None,
-    )
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    super::tool_catalog::record_governed_receipt_tx(
-        &mut tx,
-        company_id,
-        &actor,
-        "trace_router_activated",
-        "trace_router_version",
-        &id.to_string(),
-        json!({ "activated_by": activated_by, "is_active": true }),
-        &governance,
-    )
-    .await?;
-    tx.commit().await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": error.to_string() })),
-        )
-    })?;
-    Ok(Json(json!({
-        "ok": true,
-        "router_version_id": id,
-        "is_active": true,
-    })))
+    let _ = (pool, headers);
+    Err((
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "error":"direct_trace_router_activation_disabled",
+            "message":"Create a delta, obtain independent review plus eval/canary evidence, then use the governed delta activation route",
+        })),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1072,6 +932,105 @@ struct CreateDeltaBody {
     auto_approve: Option<bool>,
 }
 
+#[derive(Deserialize)]
+struct ReviewTraceRouterBody {
+    decision: String,
+    #[serde(default)]
+    notes: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ActivateTraceRouterDeltaBody {
+    evaluation_run_id: Uuid,
+    canary_run_id: Uuid,
+    rollback_plan: Value,
+}
+
+#[derive(Deserialize)]
+struct RollbackTraceRouterBody {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+fn nonempty_plan(plan: &Value) -> bool {
+    match plan {
+        Value::String(value) => !value.trim().is_empty(),
+        Value::Array(values) => !values.is_empty(),
+        Value::Object(values) => !values.is_empty(),
+        _ => false,
+    }
+}
+
+async fn require_trace_router_eval_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    kind: &str,
+    candidate_digest: &str,
+    baseline_digest: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let row: Option<(
+        String,
+        Option<String>,
+        i32,
+        bool,
+        SqlxJson<Value>,
+        Option<String>,
+    )> = sqlx::query_as(
+        r#"SELECT candidate,scorer_version,n_tasks,passed,summary,dataset_content_hash
+                 FROM company_eval_runs WHERE company_id=$1 AND id=$2"#,
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| super::db_err("trace router eval", error))?;
+    let Some((candidate, scorer, n_tasks, passed, summary, dataset_hash)) = row else {
+        return Err(super::promotion_gates::gate_error(
+            "trace_router_eval_not_found",
+            "The cited selector evaluation run does not exist in this company",
+            json!({"run_id":run_id,"evaluation_kind":kind}),
+        ));
+    };
+    let current_dataset_hash: String =
+        sqlx::query_scalar("SELECT company_eval_dataset_content_hash($1)")
+            .bind(company_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| super::db_err("trace router eval dataset", error))?;
+    let summary = summary.0;
+    let common = candidate == candidate_digest
+        && passed
+        && n_tasks > 0
+        && scorer
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        && dataset_hash.as_deref() == Some(current_dataset_hash.as_str())
+        && summary.get("promotion_domain").and_then(Value::as_str) == Some("trace_router")
+        && summary.get("evaluation_kind").and_then(Value::as_str) == Some(kind)
+        && summary.get("candidate_digest").and_then(Value::as_str) == Some(candidate_digest);
+    let canary = kind != "bounded_canary"
+        || (summary.get("baseline_digest").and_then(Value::as_str) == Some(baseline_digest)
+            && summary
+                .get("rollback_target_digest")
+                .and_then(Value::as_str)
+                == Some(baseline_digest)
+            && summary.get("bounded").and_then(Value::as_bool) == Some(true)
+            && summary.get("rollback_ready").and_then(Value::as_bool) == Some(true)
+            && summary
+                .get("traffic_bps")
+                .and_then(Value::as_u64)
+                .is_some_and(|value| (1..=1000).contains(&value)));
+    if !common || !canary {
+        return Err(super::promotion_gates::gate_error(
+            "trace_router_eval_not_eligible",
+            "Selector activation requires current, passed, digest-bound evaluation evidence",
+            json!({"run_id":run_id,"evaluation_kind":kind}),
+        ));
+    }
+    Ok(())
+}
+
 async fn create_trace_router_delta(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -1082,13 +1041,13 @@ async fn create_trace_router_delta(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let auto = body.auto_approve.unwrap_or(false) || skip_delta_verify();
-    let status = if auto {
-        "approved_review"
-    } else {
-        "pending_review"
-    };
-    let review_decision = if auto { Some("approve") } else { None };
+    if body.auto_approve == Some(true) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"trace router candidates cannot auto-approve"})),
+        ));
+    }
+    let status = "pending_review";
     let mut tx = pool.begin().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1109,6 +1068,25 @@ async fn create_trace_router_delta(
         super::work_package_governance::SCOPE_TRACE_PROMOTION,
     )
     .await?;
+    if body
+        .proposed_by
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|claimed| !claimed.is_empty() && claimed != actor)
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"proposed_by does not match authenticated principal"})),
+        ));
+    }
+    let proposer_principal_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active'",
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("trace router proposer", error))?;
     let id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO trace_router_deltas
            (company_id, source, source_ref, title, rationale, policy, evidence, proposed_by, status, review_decision, reviewed_by, reviewed_at)
@@ -1122,10 +1100,10 @@ async fn create_trace_router_delta(
     .bind(body.rationale.as_deref().unwrap_or("trace router promotion"))
     .bind(SqlxJson(&body.policy))
     .bind(SqlxJson(&body.evidence.clone().unwrap_or(json!({}))))
-    .bind(body.proposed_by.as_deref().unwrap_or("meta_harness"))
+    .bind(&actor)
     .bind(status)
-    .bind(review_decision)
-    .bind(if auto { Some("auto") } else { None::<&str> })
+    .bind(None::<&str>)
+    .bind(None::<&str>)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
@@ -1141,7 +1119,13 @@ async fn create_trace_router_delta(
         "trace_router_delta_created",
         "trace_router_delta",
         &id.to_string(),
-        json!({ "status": status, "source": body.source }),
+        json!({
+            "status":status,
+            "source":body.source,
+            "proposer_principal_id":proposer_principal_id,
+            "candidate_digest":trace_router_policy_digest(&body.policy),
+            "activation":"none",
+        }),
         &governance,
     )
     .await?;
@@ -1151,9 +1135,126 @@ async fn create_trace_router_delta(
             Json(json!({ "error": error.to_string() })),
         )
     })?;
-    Ok(Json(
-        json!({ "ok": true, "delta_id": id, "status": status }),
-    ))
+    Ok(Json(json!({
+        "ok":true,
+        "delta_id":id,
+        "status":status,
+        "candidate_digest":trace_router_policy_digest(&body.policy),
+    })))
+}
+
+async fn review_trace_router_delta(
+    State(st): State<ConsoleState>,
+    Path((company_id, delta_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<ReviewTraceRouterBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let decision = body.decision.trim();
+    let (next_status, stored_decision) = match decision {
+        "approve" => ("approved_review", "approve"),
+        "reject" => ("rejected", "reject"),
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"decision must be approve or reject"})),
+            ));
+        }
+    };
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| super::db_err("trace router review", error))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TRACE_PROMOTION,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TRACE_PROMOTION,
+    )
+    .await?;
+    let reviewer_principal_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active'",
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("trace router reviewer", error))?;
+    let proposer_principal_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT (payload->>'proposer_principal_id')::uuid FROM governance_events
+            WHERE company_id=$1 AND action='trace_router_delta_created'
+              AND subject_type='trace_router_delta' AND subject_id=$2 AND origin='system'
+            ORDER BY created_at ASC,id ASC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(delta_id.to_string())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("trace router proposer receipt", error))?;
+    let proposer_principal_id = proposer_principal_id.ok_or_else(|| {
+        super::promotion_gates::gate_error(
+            "trace_router_proposer_receipt_required",
+            "Trace router review requires immutable proposer identity",
+            json!({}),
+        )
+    })?;
+    if proposer_principal_id == reviewer_principal_id {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"trace router proposer cannot review its own candidate"})),
+        ));
+    }
+    let updated = sqlx::query(
+        r#"UPDATE trace_router_deltas
+              SET status=$3,review_decision=$4,reviewed_by=$5,reviewed_at=now(),
+                  review_notes=$6,updated_at=now()
+            WHERE id=$1 AND company_id=$2 AND status='pending_review'"#,
+    )
+    .bind(delta_id)
+    .bind(company_id)
+    .bind(next_status)
+    .bind(stored_decision)
+    .bind(&actor)
+    .bind(body.notes.as_deref())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("trace router review", error))?;
+    if updated.rows_affected() != 1 {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"trace router candidate is not pending review"})),
+        ));
+    }
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "trace_router_delta_reviewed",
+        "trace_router_delta",
+        &delta_id.to_string(),
+        json!({
+            "decision":stored_decision,
+            "status":next_status,
+            "reviewer_principal_id":reviewer_principal_id,
+            "activation":"none",
+        }),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("trace router review commit", error))?;
+    Ok(Json(json!({"delta_id":delta_id,"status":next_status})))
 }
 
 async fn list_trace_router_deltas(
@@ -1163,8 +1264,8 @@ async fn list_trace_router_deltas(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
-        r#"SELECT id, source, title, status FROM trace_router_deltas
+    let rows: Vec<(Uuid, String, String, String, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT id, source, title, status, policy FROM trace_router_deltas
            WHERE company_id = $1 ORDER BY created_at DESC LIMIT 50"#,
     )
     .bind(company_id)
@@ -1177,8 +1278,12 @@ async fn list_trace_router_deltas(
         )
     })?;
     Ok(Json(json!({
-        "deltas": rows.iter().map(|(id, src, title, status)| json!({
-            "id": id, "source": src, "title": title, "status": status,
+        "deltas": rows.iter().map(|(id, src, title, status, policy)| json!({
+            "id":id,
+            "source":src,
+            "title":title,
+            "status":status,
+            "candidate_digest":trace_router_policy_digest(&policy.0),
         })).collect::<Vec<_>>(),
     })))
 }
@@ -1188,6 +1293,7 @@ async fn activate_trace_router_delta_route(
     Path((company_id, delta_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<ActivateTraceRouterDeltaBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
@@ -1212,9 +1318,143 @@ async fn activate_trace_router_delta_route(
         super::work_package_governance::SCOPE_TRACE_PROMOTION,
     )
     .await?;
-    let id = activate_trace_router_delta_tx(&mut tx, company_id, delta_id, "operator")
-        .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    let delta: Option<(String, String, SqlxJson<Value>, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT status,title,policy,evidence FROM trace_router_deltas
+            WHERE id=$1 AND company_id=$2 FOR UPDATE"#,
+    )
+    .bind(delta_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("trace router activation", error))?;
+    let Some((status, title, policy, proposal_evidence)) = delta else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"trace router delta not found"})),
+        ));
+    };
+    if status != "approved_review" {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"trace router delta requires approved review"})),
+        ));
+    }
+    let identities: Option<(Uuid, Uuid, Uuid, Uuid)> = sqlx::query_as(
+        r#"SELECT proposed.id,(proposed.payload->>'proposer_principal_id')::uuid,
+                  reviewed.id,(reviewed.payload->>'reviewer_principal_id')::uuid
+             FROM LATERAL (
+                    SELECT id,payload FROM governance_events
+                     WHERE company_id=$1 AND action='trace_router_delta_created'
+                       AND subject_type='trace_router_delta' AND subject_id=$2 AND origin='system'
+                     ORDER BY created_at ASC,id ASC LIMIT 1
+                  ) proposed
+             CROSS JOIN LATERAL (
+                    SELECT id,payload FROM governance_events
+                     WHERE company_id=$1 AND action='trace_router_delta_reviewed'
+                       AND subject_type='trace_router_delta' AND subject_id=$2 AND origin='system'
+                       AND payload->>'decision'='approve'
+                     ORDER BY created_at DESC,id DESC LIMIT 1
+                  ) reviewed"#,
+    )
+    .bind(company_id)
+    .bind(delta_id.to_string())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("trace router activation identities", error))?;
+    let Some((
+        proposal_receipt_id,
+        proposer_principal_id,
+        review_receipt_id,
+        reviewer_principal_id,
+    )) = identities
+    else {
+        return Err(super::promotion_gates::gate_error(
+            "trace_router_identity_receipts_required",
+            "Selector activation requires immutable proposer and independent review receipts",
+            json!({}),
+        ));
+    };
+    let baseline: Option<(Uuid, String, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT id,version,policy FROM trace_router_versions
+            WHERE company_id=$1 AND is_active=true
+            ORDER BY activated_at DESC LIMIT 1 FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("trace router activation baseline", error))?;
+    let candidate_digest = trace_router_policy_digest(&policy.0);
+    let baseline_digest = baseline
+        .as_ref()
+        .map(|(_, _, policy)| trace_router_policy_digest(&policy.0))
+        .unwrap_or_else(trace_router_no_active_digest);
+    require_trace_router_eval_tx(
+        &mut tx,
+        company_id,
+        body.evaluation_run_id,
+        "held_out",
+        &candidate_digest,
+        &baseline_digest,
+    )
+    .await?;
+    require_trace_router_eval_tx(
+        &mut tx,
+        company_id,
+        body.canary_run_id,
+        "bounded_canary",
+        &candidate_digest,
+        &baseline_digest,
+    )
+    .await?;
+    if body.evaluation_run_id == body.canary_run_id {
+        return Err(super::promotion_gates::gate_error(
+            "trace_router_distinct_canary_required",
+            "Held-out evaluation and bounded canary must be distinct runs",
+            json!({}),
+        ));
+    }
+    let gate = super::promotion_gates::require_activation_evidence(
+        super::promotion_gates::PromotionDomain::Selector,
+        &super::promotion_gates::ActivationEvidence {
+            candidate_digest,
+            baseline_digest: Some(baseline_digest.clone()),
+            proposer_principal_id,
+            verifier_principal_id: reviewer_principal_id,
+            held_out_evaluation: super::promotion_gates::EvidenceDisposition::Verified {
+                receipt_id: body.evaluation_run_id,
+            },
+            canary: super::promotion_gates::EvidenceDisposition::Verified {
+                receipt_id: body.canary_run_id,
+            },
+            rollback_target_digest: Some(baseline_digest),
+            rollback_plan_present: nonempty_plan(&body.rollback_plan),
+        },
+    )?;
+    let activation_evidence = json!({
+        "schema":"hsm.company_os.trace_router_activation.v1",
+        "proposal_evidence":proposal_evidence.0,
+        "gate":gate,
+        "proposal_receipt_id":proposal_receipt_id,
+        "review_receipt_id":review_receipt_id,
+        "evaluation_run_id":body.evaluation_run_id,
+        "canary_run_id":body.canary_run_id,
+        "rollback":{
+            "target_version_id":baseline.as_ref().map(|row| row.0),
+            "target_version":baseline.as_ref().map(|row| row.1.as_str()),
+            "plan":body.rollback_plan,
+        },
+    });
+    let id = activate_policy_version_tx(
+        &mut tx,
+        company_id,
+        &policy.0,
+        &title,
+        &actor,
+        &activation_evidence,
+        Some(delta_id),
+    )
+    .await
+    .map_err(|error| super::db_err("trace router activation", error))?;
     super::tool_catalog::record_governed_receipt_tx(
         &mut tx,
         company_id,
@@ -1222,7 +1462,11 @@ async fn activate_trace_router_delta_route(
         "trace_router_delta_activated",
         "trace_router_version",
         &id.to_string(),
-        json!({ "source_delta_id": delta_id, "is_active": true }),
+        json!({
+            "source_delta_id":delta_id,
+            "is_active":true,
+            "activation_evidence":activation_evidence,
+        }),
         &governance,
     )
     .await?;
@@ -1233,6 +1477,110 @@ async fn activate_trace_router_delta_route(
         )
     })?;
     Ok(Json(json!({ "ok": true, "router_version_id": id })))
+}
+
+async fn rollback_trace_router_version(
+    State(st): State<ConsoleState>,
+    Path((company_id, version_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<RollbackTraceRouterBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let reason = body
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("operator rollback");
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| super::db_err("trace router rollback", error))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TRACE_PROMOTION,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TRACE_PROMOTION,
+    )
+    .await?;
+    let evidence: Option<SqlxJson<Value>> = sqlx::query_scalar(
+        "SELECT evidence FROM trace_router_versions WHERE id=$1 AND company_id=$2 AND is_active=true FOR UPDATE",
+    )
+    .bind(version_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("trace router rollback", error))?;
+    let evidence = evidence.ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"active trace router version not found"})),
+        )
+    })?;
+    let rollback_target = evidence
+        .0
+        .pointer("/rollback/target_version_id")
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok());
+    sqlx::query(
+        r#"UPDATE trace_router_versions
+              SET is_active=false,rolled_back_at=now(),rollback_reason=$3
+            WHERE id=$1 AND company_id=$2 AND is_active=true"#,
+    )
+    .bind(version_id)
+    .bind(company_id)
+    .bind(reason)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("trace router rollback", error))?;
+    if let Some(target_id) = rollback_target {
+        let restored: Option<Uuid> = sqlx::query_scalar(
+            r#"UPDATE trace_router_versions SET is_active=true
+                WHERE id=$1 AND company_id=$2 AND is_active=false AND rolled_back_at IS NULL
+                RETURNING id"#,
+        )
+        .bind(target_id)
+        .bind(company_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| super::db_err("trace router rollback baseline", error))?;
+        if restored.is_none() {
+            return Err(super::promotion_gates::gate_error(
+                "trace_router_rollback_target_unavailable",
+                "The exact recorded selector baseline is no longer restorable",
+                json!({"target_version_id":target_id}),
+            ));
+        }
+    }
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "trace_router_version_rolled_back",
+        "trace_router_version",
+        &version_id.to_string(),
+        json!({"reason":reason,"restored_version_id":rollback_target}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("trace router rollback commit", error))?;
+    Ok(Json(json!({
+        "router_version_id":version_id,
+        "rolled_back":true,
+        "restored_version_id":rollback_target,
+    })))
 }
 
 async fn get_active_trace_router(
@@ -1260,11 +1608,16 @@ async fn get_active_trace_router(
             "active": true,
             "router_version_id": id,
             "version": ver,
-            "policy": pol.0,
+            "policy":pol.0.clone(),
+            "active_policy_digest":trace_router_policy_digest(&pol.0),
             "learned_weights": policy_has_learned_weights(&pol.0),
             "enabled_env": trace_router_enabled(),
         }),
-        None => json!({ "active": false, "enabled_env": trace_router_enabled() }),
+        None => json!({
+            "active":false,
+            "active_policy_digest":trace_router_no_active_digest(),
+            "enabled_env":trace_router_enabled(),
+        }),
     }))
 }
 

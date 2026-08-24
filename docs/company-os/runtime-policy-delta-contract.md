@@ -23,7 +23,10 @@ RuntimePolicyDelta lane gives them one durable, audited inbox:
 ```text
 eval or harness artifact
   -> RuntimePolicyDelta
-  -> human / verifier review
+  -> distinct authenticated verification and approved review
+  -> digest-bound held-out evaluation
+  -> bounded canary against the exact active baseline
+  -> rollback plan bound to that baseline
   -> RuntimePolicy activation path
   -> worker context cites active policy version
   -> terminal task-run telemetry cites active policy version
@@ -93,11 +96,42 @@ Valid decisions:
 | `reject` | `rejected` |
 | `supersede` | `superseded` |
 
+Verification is a distinct authenticated action and must precede approval:
+
+```http
+POST /api/company/companies/{company_id}/runtime-policy/deltas/{delta_id}/verify
+```
+
 Activate an approved delta:
 
 ```http
 POST /api/company/companies/{company_id}/runtime-policy/deltas/{delta_id}/activate
 ```
+
+Body:
+
+```json
+{
+  "version": "planning-policy-v2",
+  "evaluation_run_id": "00000000-0000-0000-0000-000000000101",
+  "canary_run_id": "00000000-0000-0000-0000-000000000102",
+  "rollback_plan": {
+    "steps": ["Restore the activation-bound baseline version"]
+  }
+}
+```
+
+Both cited rows must be passed, current-dataset `company_eval_runs` records for
+the canonical policy digest. The held-out run declares
+`evaluation_kind=held_out`. The distinct canary run declares
+`evaluation_kind=bounded_canary`, binds the exact baseline and rollback digest,
+records rollback readiness, and has a blast radius no greater than 10%. Request
+JSON cannot assert these results in place of the persisted runs.
+
+Create/import responses and delta-list rows expose `candidate_digest`. The
+active-policy response exposes `active_runtime_policy_digest`, including the
+canonical no-active-policy digest before the first activation, so evaluators
+can bind evidence without reimplementing canonical JSON hashing.
 
 Read the active policy:
 
@@ -122,7 +156,7 @@ Important fields:
 | `source` | Origin lane, e.g. `meta_harness`, `hsm_eval`, `manual`, `self_improvement`, `trace2skill`. |
 | `source_ref` | Optional artifact path, run id, URL, or external identifier. |
 | `delta` | Structured proposed change. This is not interpreted by live runtime yet. |
-| `evidence` | Scores, traces, links, evaluator notes, or other proof. |
+| `evidence` | Proposal context only; it is never sufficient activation evidence. |
 | `status` | `pending_review`, `approved_review`, `rejected`, or `superseded`. |
 | `review_*` | Reviewer decision metadata. |
 
@@ -136,14 +170,22 @@ Important fields:
 |-------|---------|
 | `source_delta_id` | Approved delta that produced this live version. |
 | `version` | Operator-provided version string or generated `runtime-policy-{delta_id}`. |
-| `policy` | JSON copied from the approved delta. |
+| `policy` | JSON copied from the approved and gated delta. |
+| `evidence` | Server-owned activation verdict, immutable identity/review receipts, eval and canary run ids, and the exact rollback baseline and plan. |
 | `is_active` | Exactly one active version per company. |
 | `rolled_back_at` | Rollback timestamp when deactivated by operator. |
 
-Activation and rollback write `governance_events` rows.
+Activation and rollback write system-origin `governance_events` rows. Rollback
+restores the exact prior version recorded at activation. A first activation is
+bound to the explicit no-active-policy bootstrap baseline and rollback returns
+the company to that state.
 
 ## Runtime effects
 
 - Worker context includes the active policy id, version, title, and source delta.
 - Terminal task-run telemetry events include `active_runtime_policy`.
-- Approval alone does not alter runtime behavior; activation is the boundary.
+- Proposal, verification, approval, evaluation, and canary records are inert on
+  their own. Only the fail-closed activation transaction changes runtime
+  authority.
+- No environment variable can skip runtime-policy verification or activation
+  evidence gates.

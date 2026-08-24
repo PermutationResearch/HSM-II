@@ -471,7 +471,7 @@ async fn get_contract() -> Json<Value> {
         ],
         "lifecycles": ["imported", "candidate", "promoted", "retired"],
         "trust_states": ["reviewed", "trusted", "quarantined"],
-        "lifecycle_actions": ["review", "promote", "trust", "enable", "disable", "reload", "quarantine"],
+        "lifecycle_actions": ["review", "trust", "enable", "disable", "reload", "quarantine"],
         "immutable_versioning": "content_sha256 plus governance receipt; new versions never overwrite a signed receipt",
         "promoted_requires": [
             "permissions",
@@ -548,6 +548,14 @@ async fn put_company_skill(
     contract
         .validate()
         .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+    if contract.lifecycle == SkillLifecycle::Promoted {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error":"direct promoted-skill writes are disabled; create an imported/candidate skill and use a server-evidenced promotion lane"
+            })),
+        ));
+    }
     let Some(ref pool) = st.company_db else {
         return Err(super::no_db());
     };
@@ -839,11 +847,11 @@ async fn post_skill_lifecycle(
     let action = body.action.trim().to_ascii_lowercase();
     if !matches!(
         action.as_str(),
-        "review" | "promote" | "trust" | "enable" | "disable" | "reload" | "quarantine"
+        "review" | "trust" | "enable" | "disable" | "reload" | "quarantine"
     ) {
         return Err(skill_lifecycle_error(
             StatusCode::BAD_REQUEST,
-            "action must be review|promote|trust|enable|disable|reload|quarantine",
+            "action must be review|trust|enable|disable|reload|quarantine; promotion requires a server-evidenced promotion lane",
         ));
     }
     if body.expected_version.trim().is_empty() || body.expected_version.len() > 128 {
@@ -943,7 +951,7 @@ async fn post_skill_lifecycle(
         .get("reload_generation")
         .and_then(Value::as_i64)
         .unwrap_or(0);
-    let mut next_lifecycle = lifecycle.clone();
+    let next_lifecycle = lifecycle.clone();
     let mut next_trust = metadata
         .get("trust_state")
         .and_then(Value::as_str)
@@ -962,15 +970,6 @@ async fn post_skill_lifecycle(
 
     match action.as_str() {
         "review" => next_trust = SkillTrustState::Reviewed.as_str().into(),
-        "promote" => {
-            if !matches!(lifecycle.as_str(), "imported" | "candidate") {
-                return Err(skill_lifecycle_error(
-                    StatusCode::CONFLICT,
-                    "only imported or candidate skills can be promoted",
-                ));
-            }
-            next_lifecycle = SkillLifecycle::Promoted.as_str().into();
-        }
         "trust" => {
             let Some(signature) = signature.as_ref() else {
                 return Err(skill_lifecycle_error(

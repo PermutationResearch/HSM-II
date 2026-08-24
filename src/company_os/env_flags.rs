@@ -38,16 +38,8 @@ pub fn task_memory_auto_promote_enabled() -> bool {
     !env_falsy("HSM_TASK_MEMORY_AUTO_PROMOTE", true)
 }
 
-pub fn runtime_policy_skip_verify() -> bool {
-    env_truthy("HSM_RUNTIME_POLICY_SKIP_VERIFY", false)
-}
-
 pub fn trace_router_enabled() -> bool {
     env_truthy("HSM_TRACE_ROUTER", false)
-}
-
-pub fn trace_router_skip_verify() -> bool {
-    env_truthy("HSM_TRACE_ROUTER_SKIP_VERIFY", false)
 }
 
 /// Distill PEEK-style context map proposals from successful agent traces (default on).

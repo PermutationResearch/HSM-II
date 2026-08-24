@@ -25,8 +25,6 @@ use crate::skill_markdown::{enumerate_skill_md_under_root, external_skill_dir_ro
 use super::no_db;
 use super::{db_err, verify_company};
 
-const MAX_SKILL_PROPOSAL_BYTES: u64 = 1024 * 1024;
-
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
@@ -1577,6 +1575,7 @@ fn repo_root_guess() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Deserialize)]
 struct PromoteSkillProposalBody {
     slug: String,
@@ -1596,363 +1595,32 @@ struct PromoteSkillProposalBody {
     min_runs: Option<i64>,
 }
 
-fn clamp_slug(raw: &str) -> String {
-    normalize_skill_ref(raw)
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '/')
-        .take(120)
-        .collect::<String>()
-}
-
-fn read_workspace_proposal_markdown(
-    company_home: &str,
-    raw_path: &str,
-) -> Result<String, (StatusCode, Json<Value>)> {
-    let requested = raw_path.trim();
-    if requested.is_empty() || requested.starts_with('/') {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "proposal_path must be relative to company hsmii_home" })),
-        ));
-    }
-    let base = std::fs::canonicalize(company_home).map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "company hsmii_home is invalid" })),
-        )
-    })?;
-    let joined = PathBuf::from(company_home).join(requested);
-    let resolved = std::fs::canonicalize(&joined).map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "proposal_path unreadable" })),
-        )
-    })?;
-    if !resolved.starts_with(&base) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "proposal_path escapes company workspace" })),
-        ));
-    }
-    if resolved.extension().and_then(|e| e.to_str()) != Some("md") {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "proposal_path must point to a markdown file" })),
-        ));
-    }
-    let meta = std::fs::metadata(&resolved).map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "proposal_path unreadable" })),
-        )
-    })?;
-    if meta.len() > MAX_SKILL_PROPOSAL_BYTES {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(
-                json!({ "error": format!("proposal_path larger than {MAX_SKILL_PROPOSAL_BYTES} bytes") }),
-            ),
-        ));
-    }
-    std::fs::read_to_string(&resolved).map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "proposal_path unreadable" })),
-        )
-    })
-}
-
 async fn promote_skill_proposal_governed(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
-    headers: HeaderMap,
+    _headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
-    Json(body): Json<PromoteSkillProposalBody>,
+    Json(_body): Json<PromoteSkillProposalBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let slug = clamp_slug(&body.slug);
-    // The authenticated admission principal, not this legacy compatibility
-    // field, owns the promotion receipt.
-    let _requested_actor = body.actor.as_deref();
-    if slug.is_empty() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "slug required" })),
-        ));
-    }
-    let min_runs = body.min_runs.unwrap_or(3).clamp(1, 50);
-    let company_home =
-        sqlx::query_scalar::<_, Option<String>>("SELECT hsmii_home FROM companies WHERE id = $1")
-            .bind(company_id)
-            .fetch_one(pool)
-            .await
-            .map_err(|e| db_err("promote_skill_proposal_company_home", &e))?;
-
-    let proposal_markdown = if let Some(md) = body
-        .proposal_markdown
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        md.to_string()
-    } else if let Some(path) = body
-        .proposal_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let Some(home) = company_home
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "proposal_path requires company hsmii_home" })),
-            ));
-        };
-        read_workspace_proposal_markdown(home, path)?
-    } else {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "proposal_markdown or proposal_path required" })),
-        ));
-    };
-
-    let name = body
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| {
-            slug.split('/')
-                .next_back()
-                .unwrap_or("skill")
-                .replace('-', " ")
-        });
-    let description = body
-        .description
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| "Promoted from governed proposal".to_string());
-
     admission.require_company(company_id)?;
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| db_err("promote_skill_proposal.begin", &e))?;
-    super::http_api::lock_mutation_authority_tx(
-        &mut tx,
-        company_id,
-        super::work_package_governance::SCOPE_TOOLS,
-    )
-    .await?;
-    let (actor, _) = super::http_api::revalidate_mutation_admission_tx(
-        &mut tx,
-        &headers,
-        &admission,
-        super::work_package_governance::SCOPE_TOOLS,
-    )
-    .await?;
-
-    let mut gate_reasons = Vec::<String>::new();
-    let mut verification_ok = false;
-    let mut policy_ok = true;
-    if let Some(task_id) = body.from_task_id {
-        let snap = sqlx::query_as::<_, (String, String, i32)>(
-            r#"SELECT run_status, COALESCE(log_tail,''), tool_calls
-               FROM task_run_snapshots
-               WHERE task_id = $1"#,
-        )
-        .bind(task_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| db_err("promote_skill_proposal_snap", &e))?;
-        if let Some((status, log_tail, tool_calls)) = snap {
-            verification_ok = status == "success"
-                && tool_calls > 0
-                && !log_tail.contains("verification bundle missing")
-                && !log_tail.contains("changed-file summary missing")
-                && !log_tail.contains("retrieval bundle missing");
-            if !verification_ok {
-                gate_reasons.push("from_task_id snapshot lacks verification evidence".to_string());
-            }
-        } else {
-            gate_reasons.push("from_task_id has no task_run_snapshot".to_string());
-        }
-        let policy_violations: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)::bigint
-               FROM governance_events
-               WHERE company_id = $1
-                 AND action = 'worker_run_event'
-                 AND subject_id = $2
-                 -- origin='system' only: without this a caller could POST a
-                 -- forged external 'failed' worker_run_event for a victim task
-                 -- to block a legitimate skill promotion (denial-of-promotion).
-                 AND origin = 'system'
-                 AND COALESCE(payload->>'event','') IN ('failed','preflight_blocked')"#,
-        )
-        .bind(company_id)
-        .bind(task_id.to_string())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| db_err("promote_skill_proposal_policy", &e))?;
-        policy_ok = policy_violations == 0;
-        if !policy_ok {
-            gate_reasons.push("policy violations found on referenced task".to_string());
-        }
-    } else {
-        gate_reasons.push("from_task_id not provided for verification/policy gates".to_string());
-    }
-
-    let baseline = sqlx::query_scalar::<_, f64>(
-        r#"SELECT COALESCE(
-               AVG(CASE WHEN s.run_status = 'success' THEN 1.0 ELSE 0.0 END), 0.0)
-           FROM task_run_snapshots s
-           JOIN tasks t ON t.id = s.task_id
-           WHERE t.company_id = $1
-             AND s.updated_at >= NOW() - INTERVAL '30 days'"#,
-    )
-    .bind(company_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| db_err("promote_skill_proposal_baseline", &e))?;
-    let (skill_runs, skill_success): (i64, f64) = sqlx::query_as(
-        r#"SELECT COUNT(*)::bigint,
-                  COALESCE(AVG(CASE WHEN s.run_status = 'success' THEN 1.0 ELSE 0.0 END), 0.0)
-           FROM task_run_snapshots s
-           JOIN tasks t ON t.id = s.task_id
-           WHERE t.company_id = $1
-             AND s.updated_at >= NOW() - INTERVAL '30 days'
-             AND t.capability_refs::text ILIKE $2"#,
-    )
-    .bind(company_id)
-    .bind(format!("%{}%", slug))
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| db_err("promote_skill_proposal_skill_outcomes", &e))?;
-    let outcome_ok = skill_runs >= min_runs && skill_success >= baseline;
-    if !outcome_ok {
-        gate_reasons.push(format!(
-            "outcome gate failed (runs={skill_runs}, min_runs={min_runs}, skill_success={skill_success:.3}, baseline={baseline:.3})"
-        ));
-    }
-
-    if !(verification_ok && policy_ok && outcome_ok) {
-        return Err((
-            StatusCode::FAILED_DEPENDENCY,
-            Json(json!({
-                "error": "promotion gate failed",
-                "gate": {
-                    "verification_ok": verification_ok,
-                    "policy_ok": policy_ok,
-                    "outcome_ok": outcome_ok,
-                    "baseline_success": baseline,
-                    "skill_runs": skill_runs,
-                    "skill_success": skill_success,
-                    "min_runs": min_runs,
-                    "reasons": gate_reasons
-                }
-            })),
-        ));
-    }
-
-    let existing = sqlx::query_as::<_, (Option<String>, Option<String>)>(
-        r#"SELECT body, skill_path
-           FROM company_skills
-           WHERE company_id = $1 AND slug = $2
-           LIMIT 1"#,
-    )
-    .bind(company_id)
-    .bind(&slug)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| db_err("promote_skill_proposal_existing", &e))?;
-    let mut rollback_path: Option<String> = None;
-    if let (Some((Some(old_body), _old_path)), Some(home)) =
-        (existing.clone(), company_home.clone())
-    {
-        let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-        let backup_dir = PathBuf::from(home)
-            .join("skills")
-            .join("_versions")
-            .join(slug.replace('/', "__"));
-        let backup_path = backup_dir.join(format!("{ts}.md"));
-        if std::fs::create_dir_all(&backup_dir).is_ok()
-            && std::fs::write(&backup_path, old_body.as_bytes()).is_ok()
-        {
-            rollback_path = Some(backup_path.display().to_string());
-        }
-    }
-
-    let skill_path = format!("skills/{}/", slug);
-    sqlx::query(
-        r#"INSERT INTO company_skills (company_id, slug, name, description, body, skill_path, source)
-           VALUES ($1,$2,$3,$4,$5,$6,'promotion_governed')
-           ON CONFLICT (company_id, slug) DO UPDATE SET
-              name = EXCLUDED.name,
-              description = EXCLUDED.description,
-              body = EXCLUDED.body,
-              skill_path = EXCLUDED.skill_path,
-              source = EXCLUDED.source,
-              updated_at = NOW()"#,
-    )
-    .bind(company_id)
-    .bind(&slug)
-    .bind(&name)
-    .bind(&description)
-    .bind(&proposal_markdown)
-    .bind(&skill_path)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| db_err("promote_skill_proposal_upsert", &e))?;
-
-    let _ = sqlx::query(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, $2, 'skill_promoted_governed', 'skill', $3, $4, 'info')"#,
-    )
-    .bind(company_id)
-    .bind(&actor)
-    .bind(slug.clone())
-    .bind(SqlxJson(json!({
-        "slug": slug,
-        "name": name,
-        "skill_path": skill_path,
-        "source": "promotion_governed",
-        "rollback_path": rollback_path,
-        "baseline_success": baseline,
-        "skill_runs": skill_runs,
-        "skill_success": skill_success,
-        "min_runs": min_runs,
-        "from_task_id": body.from_task_id
-    })))
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| db_err("promote_skill_proposal_receipt", &e))?;
-    tx.commit()
-        .await
-        .map_err(|e| db_err("promote_skill_proposal.commit", &e))?;
-
-    Ok(Json(json!({
-        "promoted": true,
-        "slug": slug,
-        "rollback_path": rollback_path,
-        "gate": {
-            "verification_ok": verification_ok,
-            "policy_ok": policy_ok,
-            "outcome_ok": outcome_ok,
-            "baseline_success": baseline,
-            "skill_runs": skill_runs,
-            "skill_success": skill_success,
-            "min_runs": min_runs
-        }
-    })))
+    Err((
+        StatusCode::CONFLICT,
+        Json(json!({
+            "error": "direct_skill_promotion_disabled",
+            "message": "Skill activation requires an inert trace-to-skill proposal, exact re-run and held-out eval evidence, and an authenticated independent verifier",
+            "proposal_endpoint": format!(
+                "/api/company/companies/{company_id}/traces/:trace_id/skill-proposals"
+            ),
+            "verification_endpoint": format!(
+                "/api/company/companies/{company_id}/trace-skill-promotions/:promotion_id/verify"
+            ),
+            "activation": "none",
+        })),
+    ))
 }
 
 fn collect_skill_markdowns(root: &StdPath, out: &mut Vec<PathBuf>) {

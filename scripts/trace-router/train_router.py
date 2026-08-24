@@ -3,9 +3,8 @@
 
 Usage:
   python3 scripts/trace-router/train_router.py ~/.hsm/trace-router/exports/<company_id>/traces_*.jsonl
-  python3 scripts/trace-router/train_router.py export.jsonl --activate http://127.0.0.1:3847 <company_uuid>
 
-Output: policy JSON suitable for POST .../trace-router/activate
+Output: policy JSON suitable for an inert trace-router delta proposal.
 """
 from __future__ import annotations
 
@@ -13,7 +12,6 @@ import argparse
 import json
 import math
 import sys
-import urllib.request
 from pathlib import Path
 
 MAX_TRACE_ROUTER_EXPORT_BYTES = 32 * 1024 * 1024
@@ -98,26 +96,10 @@ def build_policy(rows: list[dict], threshold: float = 0.72) -> dict:
     }
 
 
-def activate(base_url: str, company_id: str, policy: dict, title: str) -> dict:
-    url = f"{base_url.rstrip('/')}/api/company/companies/{company_id}/trace-router/activate"
-    body = json.dumps(
-        {
-            "policy": policy,
-            "title": title,
-            "activated_by": "trace_router_train",
-            "evidence": {"script": "scripts/trace-router/train_router.py"},
-        }
-    ).encode()
-    req = urllib.request.Request(url, data=body, method="POST", headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        return json.loads(resp.read().decode())
-
-
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("jsonl", type=Path, help="Export JSONL from trace-router export")
     ap.add_argument("--threshold", type=float, default=0.72)
-    ap.add_argument("--activate", nargs=2, metavar=("BASE_URL", "COMPANY_ID"), help="POST policy to Company OS")
     ap.add_argument("-o", "--out", type=Path, help="Write policy JSON to file")
     args = ap.parse_args()
 
@@ -132,10 +114,6 @@ def main() -> int:
         print(f"wrote {args.out}")
     else:
         print(text)
-    if args.activate:
-        base, cid = args.activate
-        res = activate(base, cid, policy, f"Trained from {args.jsonl.name}")
-        print(json.dumps(res, indent=2))
     return 0
 
 

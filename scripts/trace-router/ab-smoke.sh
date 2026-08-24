@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A/B smoke: activate policy A vs B and compare route preview decisions.
+# A/B smoke: record two inert candidates for later governed evaluation.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
@@ -26,22 +26,9 @@ base['heads']['worker_path'] = {'thin_local': thin2, 'substantive_rlm': sub2}
 open('$POL_B','w').write(json.dumps(base))
 "
 
-route_one() {
-  local label="$1"
-  curl -sfS -X POST "$BASE/api/company/companies/$CID/trace-router/route" \
-    -H 'Content-Type: application/json' \
-    -d '{"operator_text":"what are your capabilities?","risk_level":"medium"}' \
-    | python3 -c "import json,sys; d=json.load(sys.stdin); print(f'{label}: decision={d[\"decision\"]} conf={d[\"confidence\"]:.3f} escalate={d[\"escalate_to_frontier\"]}')"
-}
+python3 "$ROOT/scripts/meta-harness/company_os_promote_trace_router.py" \
+  --company-id "$CID" --policy "$POL_A" --title "A/B candidate A" --post
+python3 "$ROOT/scripts/meta-harness/company_os_promote_trace_router.py" \
+  --company-id "$CID" --policy "$POL_B" --title "A/B candidate B" --post
 
-curl -sfS -X POST "$BASE/api/company/companies/$CID/trace-router/activate" \
-  -H 'Content-Type: application/json' \
-  -d "$(python3 -c "import json; print(json.dumps({'policy': json.load(open('$POL_A')), 'title': 'AB A', 'activated_by': 'ab_smoke'}))")" >/dev/null
-route_one "policy_A"
-
-curl -sfS -X POST "$BASE/api/company/companies/$CID/trace-router/activate" \
-  -H 'Content-Type: application/json' \
-  -d "$(python3 -c "import json; print(json.dumps({'policy': json.load(open('$POL_B')), 'title': 'AB B', 'activated_by': 'ab_smoke'}))")" >/dev/null
-route_one "policy_B"
-
-echo "trace-router A/B smoke OK"
+echo "trace-router A/B candidate smoke OK — no routing authority activated"

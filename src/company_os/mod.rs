@@ -125,6 +125,7 @@ mod gepa_service;
 pub mod goal_graph;
 mod governed_analytics;
 pub mod governed_diff_review;
+pub(crate) mod governed_effect;
 mod grounded_answer;
 mod hitl_scheduler;
 pub mod host_model_binding;

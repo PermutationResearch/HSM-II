@@ -862,6 +862,7 @@ async fn verify_trace_skill_promotion_inner(
         proposed_memory_title: Option<String>,
         proposed_memory_body: Option<String>,
         proposed_memory_tags: Vec<String>,
+        proposed_by: String,
         status: String,
         re_run_task_id: Option<Uuid>,
         re_run_expected_run_id: Option<Uuid>,
@@ -913,7 +914,7 @@ async fn verify_trace_skill_promotion_inner(
                   promotion.proposed_body, promotion.skill_content_digest,
                   promotion.proposed_memory_title,
                   promotion.proposed_memory_body, promotion.proposed_memory_tags,
-                  promotion.status, promotion.re_run_task_id,
+                  promotion.proposed_by, promotion.status, promotion.re_run_task_id,
                   promotion.re_run_expected_run_id, promotion.re_run_trace_id,
                   promotion.re_run_outcome, promotion.source_outcome,
                   trace.outcome AS trace_outcome,
@@ -982,6 +983,68 @@ async fn verify_trace_skill_promotion_inner(
         tx.commit().await.map_err(db_err)?;
         return Ok(Json(
             json!({ "trace_skill_promotion_id": promotion_id, "status": "rejected" }),
+        ));
+    }
+
+    let verifier_token_id = auth
+        .as_ref()
+        .and_then(|value| value.get("principal_token_id"))
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "error":"trace promotion verifier receipt lacks an immutable principal token id",
+                    "code":"trace_skill_verifier_principal_id_required",
+                })),
+            )
+        })?;
+    let principal_ids = sqlx::query_as::<_, (Uuid, Uuid)>(
+        r#"SELECT proposer_token.principal_id, verifier_token.principal_id
+             FROM governance_events proposal_receipt
+             JOIN company_principal_tokens proposer_token
+               ON proposer_token.company_id=proposal_receipt.company_id
+              AND proposer_token.id=(proposal_receipt.payload #>> '{governance,principal_token_id}')::uuid
+             JOIN company_principal_tokens verifier_token
+               ON verifier_token.company_id=proposal_receipt.company_id
+              AND verifier_token.id=$4
+            WHERE proposal_receipt.company_id=$1
+              AND proposal_receipt.action='trace_skill_proposed'
+              AND proposal_receipt.subject_type='trace_skill_promotion'
+              AND proposal_receipt.subject_id=$2
+              AND proposal_receipt.actor=$3
+              AND proposal_receipt.origin='system'
+            ORDER BY proposal_receipt.created_at ASC
+            LIMIT 1
+            FOR SHARE OF proposer_token,verifier_token"#,
+    )
+    .bind(company_id)
+    .bind(promotion_id.to_string())
+    .bind(&row.proposed_by)
+    .bind(verifier_token_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"skill activation requires an immutable authenticated proposer receipt",
+                "code":"trace_skill_proposer_principal_id_required",
+            })),
+        )
+    })?;
+    let (proposer_principal_id, verifier_principal_id) = principal_ids;
+    if proposer_principal_id == verifier_principal_id {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error":"skill activation requires a verifier principal distinct from the proposer",
+                "code":"trace_skill_separate_verifier_required",
+                "proposer_principal_id":proposer_principal_id,
+                "verifier_principal_id":verifier_principal_id,
+            })),
         ));
     }
 
@@ -1220,6 +1283,8 @@ async fn verify_trace_skill_promotion_inner(
             "evidence_trace_ids": evidence_trace_ids,
             "evidence_task_ids": evidence_task_ids,
             "regression_eval_run_id": regression_eval_run_id,
+            "proposer_principal_id": proposer_principal_id,
+            "verifier_principal_id": verifier_principal_id,
         }),
         permissions: vec![super::company_skills::SkillPermission {
             permission: "company_context.read".into(),
@@ -1403,6 +1468,8 @@ async fn verify_trace_skill_promotion_inner(
             "evidence_trace_ids": evidence_trace_ids,
             "evidence_task_ids": evidence_task_ids,
             "regression_eval_run_id": regression_eval_run_id,
+            "proposer_principal_id": proposer_principal_id,
+            "verifier_principal_id": verifier_principal_id,
         }),
         &governance,
     )

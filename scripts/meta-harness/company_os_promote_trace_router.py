@@ -67,8 +67,7 @@ def build_delta_payload(*, policy_path: Path, policy: dict[str, Any], title: str
             "gate_passed": True,
             "trained_rows": policy.get("trained_rows"),
         },
-        "proposed_by": "meta_harness",
-        "auto_approve": os.environ.get("HSM_TRACE_ROUTER_SKIP_VERIFY", "").strip() in ("1", "true", "yes"),
+        "auto_approve": False,
     }
 
 
@@ -78,7 +77,10 @@ def main() -> int:
     ap.add_argument("--policy", type=Path, required=True)
     ap.add_argument("--title", default="Meta-harness trace router promotion")
     ap.add_argument("--post", action="store_true", help="POST delta to Company OS")
-    ap.add_argument("--activate", action="store_true", help="Activate delta after create (requires --post)")
+    ap.add_argument("--activate", action="store_true", help="Activate after independent review (requires evidence ids)")
+    ap.add_argument("--evaluation-run-id")
+    ap.add_argument("--canary-run-id")
+    ap.add_argument("--rollback-plan")
     args = ap.parse_args()
 
     policy = read_json_capped(args.policy)
@@ -94,9 +96,19 @@ def main() -> int:
     print(json.dumps(created, indent=2))
     delta_id = created.get("delta_id")
     if args.activate and delta_id:
+        if not args.evaluation_run_id or not args.canary_run_id or not args.rollback_plan:
+            print(
+                "--activate requires --evaluation-run-id, --canary-run-id, and --rollback-plan",
+                file=sys.stderr,
+            )
+            return 2
         activated = post_json(
             f"{base}/api/company/companies/{cid}/trace-router/deltas/{delta_id}/activate",
-            {},
+            {
+                "evaluation_run_id": args.evaluation_run_id,
+                "canary_run_id": args.canary_run_id,
+                "rollback_plan": {"steps": [args.rollback_plan]},
+            },
         )
         print(json.dumps(activated, indent=2))
     return 0

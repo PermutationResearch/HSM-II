@@ -736,14 +736,10 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/skills/agentskills/import-from-fs"),
     MutationRoutePattern::template("/api/company/companies/*/skills/bootstrap/prune"),
     MutationRoutePattern::template("/api/company/companies/*/skills/import-hermes"),
-    MutationRoutePattern::template("/api/company/companies/*/skills/proposals/promote"),
     // Canonical Company Skill persistence takes the SCOPE_TOOLS authority
     // lock and revalidates the admitted principal in the same transaction as
     // the immutable row and governance receipt.
-    MutationRoutePattern::method_template(
-        "PUT",
-        "/api/company/companies/*/company-skills",
-    ),
+    MutationRoutePattern::method_template("PUT", "/api/company/companies/*/company-skills"),
     MutationRoutePattern::method_template(
         "POST",
         "/api/company/companies/*/company-skills/*/lifecycle",
@@ -1178,6 +1174,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/sentinel/baseline"),
     MutationRoutePattern::template("/api/company/companies/*/tools/discover"),
     MutationRoutePattern::template("/api/company/companies/*/trace-router/deltas"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/openapi/execute"),
     MutationRoutePattern::template("/api/company/companies/*/external-adapter/*/migrate-agent"),
     MutationRoutePattern::template("/api/company/companies/*/external-adapter/install"),
     MutationRoutePattern::template("/api/company/companies/*/external-adapter/reconcile"),
@@ -1204,6 +1201,8 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     ),
     MutationRoutePattern::template("/api/company/companies/*/self-improvement/proposals/*/replay"),
     MutationRoutePattern::template("/api/company/companies/*/trace-router/deltas/*/activate"),
+    MutationRoutePattern::template("/api/company/companies/*/trace-router/deltas/*/review"),
+    MutationRoutePattern::template("/api/company/companies/*/trace-router/versions/*/rollback"),
     MutationRoutePattern::template("/api/company/companies/*/sentinel/events"),
     MutationRoutePattern::template("/api/company/companies/*"),
     MutationRoutePattern::template("/api/company/companies/*/context-repo/ensure"),
@@ -1212,7 +1211,6 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/execution-events"),
     MutationRoutePattern::template("/api/company/companies/*/trace-router/export"),
     MutationRoutePattern::template("/api/company/companies/*/intelligence/business-data/sources"),
-    MutationRoutePattern::template("/api/company/companies/*/trace-router/activate"),
     MutationRoutePattern::template(
         "/api/company/companies/*/self-improvement/applies/*/check-effectiveness",
     ),
@@ -1464,6 +1462,8 @@ const NON_MUTATING_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/models/test"),
     MutationRoutePattern::template("/api/company/companies/*/sentinel/do-not-revert-check"),
     MutationRoutePattern::template("/api/company/companies/*/trace-router/route"),
+    MutationRoutePattern::template("/api/company/companies/*/trace-router/activate"),
+    MutationRoutePattern::template("/api/company/companies/*/skills/proposals/promote"),
     MutationRoutePattern::template("/api/company/companies/*/workflows/preview"),
     MutationRoutePattern::template("/api/company/companies/*/workflow-definitions/validate"),
     MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/rewind-points"),
@@ -1474,11 +1474,6 @@ const NON_MUTATING_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // variant, loads the policy, and performs only the external provider call
     // for this POST. The egress-policy POST remains handler-owned below.
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/web-run"),
-    // zwzy: OpenAPI execution persists a unique running claim before the
-    // outbound call and settles it afterward; holding the company lock across
-    // arbitrary provider I/O would serialize unrelated tools and add no
-    // correctness beyond that idempotency/receipt ledger.
-    MutationRoutePattern::method_template("POST", "/api/company/companies/*/openapi/execute"),
     // zwzy D1: the Beads executor liveness ping. It authenticates the executor
     // credential and then updates PROCESS-LOCAL supervisor state — no SQL at
     // all. Releasing early is not just permissible here, it is required for
@@ -3558,7 +3553,7 @@ async fn run_trace_router_train_job(
         return Err(format!("export file not found: {export_path}"));
     }
     let _version_id =
-        trace_router::train_and_activate_from_export(pool, company_id, export_path).await?;
+        trace_router::train_and_propose_from_export(pool, company_id, export_path).await?;
     Ok(())
 }
 

@@ -101,7 +101,15 @@ async fn list_runtime_policy_deltas(
     .await
     .map_err(|e| db_err("runtime_policy_deltas", e))?
     .into_iter()
-    .map(|row| row.0)
+    .map(|row| {
+        let mut row = row.0;
+        if let Some(policy) = row.get("delta") {
+            row["candidate_digest"] = Value::String(
+                super::runtime_policy_activation::runtime_policy_digest(policy),
+            );
+        }
+        row
+    })
     .collect::<Vec<_>>();
 
     Ok(Json(json!({
@@ -149,6 +157,7 @@ async fn create_runtime_policy_delta(
         body.proposed_by.as_deref(),
         "runtime_policy_delta_propose",
     )?;
+    let candidate_digest = super::runtime_policy_activation::runtime_policy_digest(&body.delta);
     let delta_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO runtime_policy_deltas
            (company_id, source, source_ref, title, rationale, delta, evidence, proposed_by)
@@ -193,6 +202,7 @@ async fn create_runtime_policy_delta(
 
     Ok(Json(json!({
         "runtime_policy_delta_id": delta_id,
+        "candidate_digest":candidate_digest,
         "status": "pending_review",
         "activation": "none",
         "message": "RuntimePolicyDelta recorded for review; live worker behavior is unchanged."
@@ -327,8 +337,8 @@ async fn verify_runtime_policy_delta(
 
     sqlx::query(
         r#"INSERT INTO governance_events
-           (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, $2, 'runtime_policy_delta_verified', 'runtime_policy_delta', $3, $4, 'medium')"#,
+           (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, 'runtime_policy_delta_verified', 'runtime_policy_delta', $3, $4, 'medium', 'system')"#,
     )
     .bind(company_id)
     .bind(verifier)
@@ -420,10 +430,7 @@ async fn review_runtime_policy_delta(
         ));
     }
 
-    if decision == "approve"
-        && !super::env_flags::runtime_policy_skip_verify()
-        && verified_at.is_none()
-    {
+    if decision == "approve" && verified_at.is_none() {
         return Err((
             StatusCode::CONFLICT,
             Json(json!({
@@ -461,8 +468,8 @@ async fn review_runtime_policy_delta(
 
     sqlx::query(
         r#"INSERT INTO governance_events
-           (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, $2, 'runtime_policy_delta_reviewed', 'runtime_policy_delta', $3, $4, 'medium')"#,
+           (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, 'runtime_policy_delta_reviewed', 'runtime_policy_delta', $3, $4, 'medium', 'system')"#,
     )
     .bind(company_id)
     .bind(reviewed_by)

@@ -25,7 +25,7 @@
 //! | POST | `…/openapi/execute` | Execute any ingested operation (sandboxed HTTP) |
 
 use axum::{
-    extract::{Path, State},
+    extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -623,44 +623,44 @@ async fn execute_openapi_tool(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ExecuteBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let (_, governance) = super::tool_catalog::require_governed_principal(
-        pool,
+    admission.require_company(company_id)?;
+    let mut authority_tx = pool
+        .begin()
+        .await
+        .map_err(|error| super::db_err("OpenAPI handler admission", error))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut authority_tx,
         company_id,
-        &headers,
-        "company_os:openapi",
+        super::work_package_governance::SCOPE_OPENAPI,
     )
     .await?;
-
-    let tk = sanitize_tool_key(&body.tool_key);
-    let row: Option<(String, SqlxJson<Value>)> = sqlx::query_as(
-        "SELECT tool_key, meta FROM company_tool_catalog WHERE company_id = $1 AND tool_key = $2 AND active = TRUE",
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut authority_tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_OPENAPI,
     )
-    .bind(company_id)
-    .bind(&tk)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
-
-    let Some((_tool_key, meta)) = row else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "tool not found" })),
-        ));
-    };
-
+    .await?;
+    authority_tx
+        .commit()
+        .await
+        .map_err(|error| super::db_err("OpenAPI handler admission commit", error))?;
+    let tk = sanitize_tool_key(&body.tool_key);
     let args = body.args.unwrap_or_else(|| json!({}));
-    let (_, Json(response)) = execute_http_tool(
+    let (_, Json(response)) = execute_governed_http_tool(
         pool,
+        &headers,
+        &admission,
         company_id,
         &tk,
-        &meta.0,
         args,
-        json!({"governance":governance.clone(),"idempotency_key":body.idempotency_key}),
+        json!({"idempotency_key":body.idempotency_key}),
     )
     .await?;
     Ok(Json(response))
@@ -668,14 +668,48 @@ async fn execute_openapi_tool(
 
 /// Called from `tool_catalog::call_tool` when `meta.source_kind == "openapi_http"`.
 /// Performs a sandboxed outbound HTTP call with just-in-time credential lookup.
-pub async fn execute_http_tool(
+pub async fn execute_governed_http_tool(
     pool: &sqlx::PgPool,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
     company_id: Uuid,
     tool_key: &str,
-    meta: &Value,
     args: Value,
-    flow: Value,
+    mut flow: Value,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    if !flow.is_object() {
+        flow = json!({"caller_flow":flow});
+    }
+    let requested_idempotency_key = flow
+        .get("idempotency_key")
+        .and_then(Value::as_str)
+        .or_else(|| args.get("idempotency_key").and_then(Value::as_str))
+        .map(str::to_owned);
+    let prepared = super::governed_effect::prepare_catalog_effect(
+        pool,
+        headers,
+        admission,
+        company_id,
+        tool_key,
+        &args,
+        &flow,
+        super::work_package_governance::SCOPE_OPENAPI,
+        "openapi_auto",
+        "openapi_auto",
+        requested_idempotency_key.as_deref(),
+    )
+    .await?;
+    prepared.verify_dispatch(company_id, &args)?;
+    flow["governance"] = prepared.governance.clone();
+    flow["governed_effect"] = json!({
+        "execution_id":prepared.execution_id,
+        "state":"prepared",
+        "input_digest":prepared.input_digest.clone(),
+        "catalog_digest":prepared.catalog_digest.clone(),
+        "descriptor_digest":prepared.descriptor_digest.clone(),
+        "effect_class":prepared.effect_class.clone(),
+    });
+    let meta = &prepared.catalog_meta;
     let base_url = meta
         .get("base_url")
         .and_then(|v| v.as_str())
@@ -716,12 +750,14 @@ pub async fn execute_http_tool(
         .and_then(|v| v.as_str())
         .unwrap_or("application/json")
         .to_string();
-    let requested_idempotency_key = flow
-        .get("idempotency_key")
-        .and_then(Value::as_str)
-        .or_else(|| args.get("idempotency_key").and_then(Value::as_str));
-    let idempotency_key = validated_idempotency_key(&method, requested_idempotency_key)
-        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({"error":error}))))?;
+    let idempotency_key =
+        match validated_idempotency_key(&method, requested_idempotency_key.as_deref()) {
+            Ok(key) => key,
+            Err(message) => {
+                reject_prepared_openapi_effect(pool, &prepared, &message).await?;
+                return Err((StatusCode::BAD_REQUEST, Json(json!({"error":message}))));
+            }
+        };
 
     // Separate path params, query params, and body args
     let path_params: Vec<String> = meta
@@ -778,12 +814,11 @@ pub async fn execute_http_tool(
     }
 
     // SSRF check on the final outbound URL
-    is_safe_url(&url).map_err(|e| {
-        (
-            StatusCode::FORBIDDEN,
-            Json(json!({ "error": format!("outbound URL blocked: {e}") })),
-        )
-    })?;
+    if let Err(error) = is_safe_url(&url) {
+        let message = format!("outbound URL blocked: {error}");
+        reject_prepared_openapi_effect(pool, &prepared, &message).await?;
+        return Err((StatusCode::FORBIDDEN, Json(json!({"error":message}))));
+    }
     if auth_scheme != "none"
         && url::Url::parse(&url)
             .ok()
@@ -791,6 +826,12 @@ pub async fn execute_http_tool(
             .as_deref()
             != Some("https")
     {
+        reject_prepared_openapi_effect(
+            pool,
+            &prepared,
+            "credential-bearing OpenAPI calls require HTTPS",
+        )
+        .await?;
         return Err((
             StatusCode::FORBIDDEN,
             Json(json!({"error":"credential-bearing OpenAPI calls require HTTPS"})),
@@ -798,9 +839,9 @@ pub async fn execute_http_tool(
     }
 
     // Resolve credential just-in-time
-    let secret = resolve_credential(pool, company_id, &credential_key, &url)
-        .await
-        .map_err(|error| {
+    let secret = match resolve_credential(pool, company_id, &credential_key, &url).await {
+        Ok(secret) => secret,
+        Err(error) => {
             tracing::warn!(
                 target: "hsm.openapi_connector",
                 %company_id,
@@ -808,12 +849,20 @@ pub async fn execute_http_tool(
                 %error,
                 "credential lookup failed"
             );
-            (
+            reject_prepared_openapi_effect(pool, &prepared, "credential lookup failed").await?;
+            return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error":"credential lookup failed"})),
-            )
-        })?;
+            ));
+        }
+    };
     if auth_scheme != "none" && secret.is_none() {
+        reject_prepared_openapi_effect(
+            pool,
+            &prepared,
+            "company credential is missing or not authorized for this host",
+        )
+        .await?;
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({
@@ -822,12 +871,17 @@ pub async fn execute_http_tool(
         ));
     }
 
-    let client = pinned_public_client(&url).await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    let client = match pinned_public_client(&url).await {
+        Ok(client) => client,
+        Err(error) => {
+            let message = error.to_string();
+            reject_prepared_openapi_effect(pool, &prepared, &message).await?;
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":message})),
+            ));
+        }
+    };
 
     let mut req = match method.as_str() {
         "GET" => client.get(&url),
@@ -836,10 +890,9 @@ pub async fn execute_http_tool(
         "PATCH" => client.patch(&url),
         "DELETE" => client.delete(&url),
         other => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": format!("unsupported method: {other}") })),
-            ));
+            let message = format!("unsupported method: {other}");
+            reject_prepared_openapi_effect(pool, &prepared, &message).await?;
+            return Err((StatusCode::BAD_REQUEST, Json(json!({"error":message}))));
         }
     };
 
@@ -882,8 +935,8 @@ pub async fn execute_http_tool(
         }
     }
 
-    // Persist a redacted running receipt before dispatch. If the process dies
-    // after the remote side effect, the ledger still shows an incomplete call.
+    // The governed-effect boundary already committed a redacted, digest-bound
+    // prepared claim before any credential was resolved or request dispatched.
     let audit_url = url::Url::parse(&base_url)
         .ok()
         .and_then(|base| {
@@ -895,47 +948,24 @@ pub async fn execute_http_tool(
             ))
         })
         .unwrap_or_else(|| "[redacted]".to_string());
-    let execution_id: Option<Uuid> = sqlx::query_scalar(
-        r#"INSERT INTO company_tool_executions(company_id,tool_key,status,args,flow,idempotency_key)
-           VALUES($1,$2,'running',$3,$4,$5)
-           ON CONFLICT (company_id,tool_key,idempotency_key) WHERE idempotency_key IS NOT NULL
-           DO NOTHING RETURNING id"#,
+    let execution_id = prepared.execution_id;
+    let dispatch_metadata = sqlx::query(
+        r#"UPDATE company_tool_executions
+              SET flow = flow || $2::jsonb
+            WHERE id=$1 AND status='running'"#,
     )
-    .bind(company_id)
-    .bind(tool_key)
-    .bind(SqlxJson(super::work_package_governance::redact_value(
-        &args,
-    )))
+    .bind(execution_id)
     .bind(SqlxJson(json!({
         "source_kind":"openapi_http", "url":audit_url, "method":method,
-        "sandbox":"outbound_http",
-        "governance":flow.get("governance").cloned().unwrap_or(Value::Null)
+        "sandbox":"outbound_http"
     })))
-    .bind(idempotency_key.as_deref())
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":e.to_string()})),
-        )
-    })?;
-    let Some(execution_id) = execution_id else {
-        let existing: Option<(Uuid,String)> = sqlx::query_as(
-            "SELECT id,status FROM company_tool_executions WHERE company_id=$1 AND tool_key=$2 AND idempotency_key=$3",
-        )
-        .bind(company_id).bind(tool_key).bind(idempotency_key.as_deref())
-        .fetch_optional(pool).await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":e.to_string()}))))?;
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error":"idempotency key already used; remote mutation will not be replayed",
-                "execution_id":existing.as_ref().map(|row| row.0),
-                "status":existing.as_ref().map(|row| row.1.as_str())
-            })),
-        ));
-    };
+    .execute(pool)
+    .await;
+    if let Err(error) = dispatch_metadata {
+        reject_prepared_openapi_effect(pool, &prepared, "dispatch metadata persistence failed")
+            .await?;
+        return Err(super::db_err("governed OpenAPI dispatch metadata", error));
+    }
 
     if let Some(key) = idempotency_key.as_deref() {
         req = req.header("Idempotency-Key", key);
@@ -971,6 +1001,8 @@ pub async fn execute_http_tool(
     let public_result = super::work_package_governance::redact_value(&result);
 
     let exec_status = if succeeded { "success" } else { "error" };
+    let settlement_state =
+        super::governed_effect::settlement_state(&prepared.effect_class, succeeded);
 
     let mut tx = pool.begin().await.map_err(|e| {
         (
@@ -981,7 +1013,10 @@ pub async fn execute_http_tool(
     let exec = sqlx::query_as::<_, ExecRow>(
         r#"UPDATE company_tool_executions
            SET status=$2, result=$3, error=$4,
-               flow=jsonb_set(flow,'{http_status}',$5::jsonb,true), updated_at=NOW()
+               flow=jsonb_set(
+                    jsonb_set(flow,'{http_status}',$5::jsonb,true),
+                    '{governed_effect,state}',to_jsonb($6::text),true
+               ), updated_at=NOW()
            WHERE id=$1
            RETURNING id, company_id, tool_key, status, args, flow, result, error, resume_token, resumed_from,
                      created_at::text, updated_at::text"#,
@@ -993,6 +1028,7 @@ pub async fn execute_http_tool(
     ))))
     .bind(if succeeded { None } else { Some(format!("HTTP {}", http_status.as_u16())) })
     .bind(SqlxJson(json!(http_status.as_u16())))
+    .bind(settlement_state)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
@@ -1008,7 +1044,7 @@ pub async fn execute_http_tool(
             "authored_openapi_tool_executed",
             "tool_execution",
             &execution_id.to_string(),
-            json!({"tool_key":tool_key,"status":exec_status}),
+            json!({"tool_key":tool_key,"status":exec_status,"settlement_state":settlement_state}),
             governance,
         )
         .await?;
@@ -1049,11 +1085,21 @@ async fn finalize_openapi_failure(
             Json(json!({"error":e.to_string()})),
         )
     })?;
+    let effect_class = flow
+        .pointer("/governed_effect/effect_class")
+        .and_then(Value::as_str)
+        .unwrap_or("unclassified_mutation");
+    let settlement_state = super::governed_effect::settlement_state(effect_class, false);
     sqlx::query(
-        "UPDATE company_tool_executions SET status='error',error=$2,updated_at=NOW() WHERE id=$1",
+        r#"UPDATE company_tool_executions
+              SET status='error',error=$2,
+                  flow=jsonb_set(flow,'{governed_effect,state}',to_jsonb($3::text),true),
+                  updated_at=NOW()
+            WHERE id=$1"#,
     )
     .bind(execution_id)
     .bind(message)
+    .bind(settlement_state)
     .execute(&mut *tx)
     .await
     .map_err(|e| {
@@ -1074,7 +1120,7 @@ async fn finalize_openapi_failure(
             "authored_openapi_tool_failed",
             "tool_execution",
             &execution_id.to_string(),
-            json!({"tool_key":tool_key,"error":message}),
+            json!({"tool_key":tool_key,"error":message,"settlement_state":settlement_state}),
             governance,
         )
         .await?;
@@ -1085,6 +1131,57 @@ async fn finalize_openapi_failure(
             Json(json!({"error":e.to_string()})),
         )
     })?;
+    Ok(())
+}
+
+async fn reject_prepared_openapi_effect(
+    pool: &sqlx::PgPool,
+    prepared: &super::governed_effect::PreparedGovernedEffect,
+    message: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let message = super::work_package_governance::redact_secret_text(message);
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| super::db_err("OpenAPI prepared-effect rejection", error))?;
+    let updated = sqlx::query(
+        r#"UPDATE company_tool_executions
+              SET status='error',error=$2,
+                  flow=jsonb_set(flow,'{governed_effect,state}',to_jsonb('failed'::text),true),
+                  updated_at=NOW()
+            WHERE id=$1 AND company_id=$3 AND status='running'"#,
+    )
+    .bind(prepared.execution_id)
+    .bind(&message)
+    .bind(prepared.company_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("OpenAPI prepared-effect rejection", error))?;
+    if updated.rows_affected() != 1 {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"prepared OpenAPI effect changed before rejection settlement"})),
+        ));
+    }
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        prepared.company_id,
+        &prepared.actor,
+        "authored_tool_effect_rejected",
+        "tool_execution",
+        &prepared.execution_id.to_string(),
+        json!({
+            "tool_key":prepared.tool_key,
+            "settlement_state":"failed",
+            "dispatch_attempted":false,
+            "reason":message,
+        }),
+        &prepared.governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("OpenAPI prepared-effect rejection commit", error))?;
     Ok(())
 }
 
@@ -1511,24 +1608,11 @@ mod security_tests {
         .await
         .expect("break only the credential account lookup");
 
-        let error = execute_http_tool(
-            &pool,
-            company_id,
-            "billing_lookup",
-            &json!({
-                "base_url":"https://api.example.com",
-                "path":"/v1",
-                "method":"GET",
-                "credential_key":"billing",
-                "auth_scheme":"bearer"
-            }),
-            json!({}),
-            json!({}),
-        )
-        .await
-        .expect_err("credential database failure must stop before dispatch");
+        let error = resolve_credential(&pool, company_id, "billing", "https://api.example.com/v1")
+            .await
+            .expect_err("credential database failure must not become missing authentication");
 
-        assert_eq!(error.0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(error.to_string().contains("credential_provider_key"));
     }
 }
 

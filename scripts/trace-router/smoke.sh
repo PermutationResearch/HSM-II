@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Trace router smoke: export → train → route preview
+# Trace router smoke: export → train → governed inert proposal → route preview
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
@@ -19,9 +19,8 @@ echo "export_path=$EXP"
 echo "=== train ==="
 POL="$(mktemp /tmp/trace-router-policy.XXXX.json)"
 python3 "$ROOT/scripts/trace-router/train_router.py" "$EXP" -o "$POL" --threshold 0.72
-curl -sfS -X POST "$BASE/api/company/companies/$CID/trace-router/activate" \
-  -H 'Content-Type: application/json' \
-  -d "$(python3 -c "import json; print(json.dumps({'policy': json.load(open('$POL')), 'title': 'smoke train', 'activated_by': 'smoke'}))")" | python3 -m json.tool
+python3 "$ROOT/scripts/meta-harness/company_os_promote_trace_router.py" \
+  --company-id "$CID" --policy "$POL" --title "Smoke train candidate" --post
 
 echo "=== route preview ==="
 curl -sfS -X POST "$BASE/api/company/companies/$CID/trace-router/route" \
@@ -32,4 +31,4 @@ curl -sfS -X POST "$BASE/api/company/companies/$CID/trace-router/route" \
   -H 'Content-Type: application/json' \
   -d '{"operator_text":"implement bash grep across src and fix failing tests","risk_level":"medium"}' | python3 -m json.tool
 
-echo "trace-router smoke OK"
+echo "trace-router proposal/preview smoke OK"

@@ -1007,10 +1007,43 @@ struct CallBody {
     simulate_pause: Option<String>,
 }
 
+fn native_tool_contract(tool_key: &str, args: &Value) -> Option<(String, String)> {
+    let mut registry = crate::tools::ToolRegistry::new();
+    crate::tools::register_all_tools(&mut registry);
+    let schema = registry.get_schemas().into_iter().find(|schema| {
+        schema.pointer("/function/name").and_then(Value::as_str) == Some(tool_key)
+    })?;
+    let effect = schema
+        .pointer("/function/annotations/effect")
+        .and_then(Value::as_str)
+        .unwrap_or("unclassified_mutation")
+        .to_string();
+    let descriptor_digest = schema
+        .pointer("/function/descriptor_hash")
+        .and_then(Value::as_str)
+        .map(|digest| format!("sha256:{digest}"))
+        .unwrap_or_else(|| {
+            super::governed_effect::canonical_digest(&json!({
+                "tool_key":tool_key,
+                "args_shape":crate::tools::ToolAnnotations::for_tool(tool_key,args),
+            }))
+        });
+    Some((effect, descriptor_digest))
+}
+
 async fn execute_registered_native_tool(
     tool_key: &str,
     args: Value,
+    prepared: &super::governed_effect::PreparedGovernedEffect,
 ) -> Option<crate::tools::ToolOutput> {
+    if prepared
+        .verify_dispatch(prepared.company_id, &args)
+        .is_err()
+    {
+        return Some(crate::tools::ToolOutput::error(
+            "governed tool dispatch binding changed after preparation",
+        ));
+    }
     let mut registry = crate::tools::ToolRegistry::new();
     crate::tools::register_all_tools(&mut registry);
     let exists = registry
@@ -1020,6 +1053,19 @@ async fn execute_registered_native_tool(
     if !exists {
         return None;
     }
+    let turn_context = super::http_ops::verified_turn_context_from_governance(
+        &prepared.actor,
+        &prepared.governance,
+        false,
+        true,
+    );
+    let mut harness = crate::harness::HarnessRunEnvelope::lead_thread(format!(
+        "company-tool-effect-{}",
+        prepared.execution_id
+    ));
+    harness.principal = Some(turn_context.principal);
+    registry.set_harness_context(Some(harness));
+    registry.set_principal_scope_enforcement(turn_context.enforce_scopes);
     let result = registry
         .execute(crate::tools::ToolCall {
             name: tool_key.to_string(),
@@ -1087,24 +1133,11 @@ async fn call_tool(
         .unwrap_or("");
 
     if source_kind == "openapi_http" && !dry_run {
-        let (openapi_actor, openapi_governance) = require_governed_principal(
-            pool,
-            company_id,
-            &headers,
-            super::work_package_governance::SCOPE_OPENAPI,
+        flow["tool_governance"] = governance.clone();
+        let (status, Json(response)) = super::openapi_connector::execute_governed_http_tool(
+            pool, &headers, &admission, company_id, &tk, args, flow,
         )
         .await?;
-        if openapi_actor != actor {
-            return Err((
-                StatusCode::FORBIDDEN,
-                Json(json!({"error":"tool and OpenAPI principals differ"})),
-            ));
-        }
-        flow["tool_governance"] = governance.clone();
-        flow["governance"] = openapi_governance;
-        let (status, Json(response)) =
-            super::openapi_connector::execute_http_tool(pool, company_id, &tk, &meta.0, args, flow)
-                .await?;
         return Ok((status, Json(response)));
     }
 
@@ -1160,14 +1193,25 @@ async fn call_tool(
         None
     };
     if status == "running" {
-        let running_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO company_tool_executions(company_id,tool_key,status,args,flow) VALUES($1,$2,'running',$3,$4) RETURNING id",
+        let (effect_class, descriptor_digest) = native_tool_contract(&tk, &args)
+            .unwrap_or_else(|| ("unclassified_mutation".into(), "sha256:unregistered".into()));
+        let prepared = super::governed_effect::prepare_catalog_effect(
+            pool,
+            &headers,
+            &admission,
+            company_id,
+            &tk,
+            &args,
+            &flow,
+            super::work_package_governance::SCOPE_TOOLS,
+            &effect_class,
+            &descriptor_digest,
+            None,
         )
-        .bind(company_id).bind(&tk)
-        .bind(SqlxJson(super::work_package_governance::redact_value(&args)))
-        .bind(SqlxJson(super::work_package_governance::redact_value(&flow)))
-        .fetch_one(pool).await.map_err(|e| db_err("native tool intent", e))?;
-        let output = execute_registered_native_tool(&tk, args.clone()).await;
+        .await?;
+        prepared.verify_dispatch(company_id, &args)?;
+        let running_id = prepared.execution_id;
+        let output = execute_registered_native_tool(&tk, args.clone(), &prepared).await;
         let (terminal, result, error) = match output {
             Some(output) => (
                 if output.success { "success" } else { "error" },
@@ -1189,20 +1233,25 @@ async fn call_tool(
             .begin()
             .await
             .map_err(|e| db_err("native tool terminal", e))?;
+        let settlement_state =
+            super::governed_effect::settlement_state(&prepared.effect_class, terminal == "success");
         let exec = sqlx::query_as::<_, ToolExecRow>(
-            r#"UPDATE company_tool_executions SET status=$2,result=$3,error=$4,updated_at=NOW()
+            r#"UPDATE company_tool_executions
+               SET status=$2,result=$3,error=$4,
+                   flow=jsonb_set(flow,'{governed_effect,state}',to_jsonb($5::text),true),
+                   updated_at=NOW()
                WHERE id=$1 RETURNING id,company_id,tool_key,status,args,flow,result,error,resume_token,resumed_from,created_at::text,updated_at::text"#,
-        ).bind(running_id).bind(terminal).bind(SqlxJson(result)).bind(error)
+        ).bind(running_id).bind(terminal).bind(SqlxJson(result)).bind(error).bind(settlement_state)
             .fetch_one(&mut *tx).await.map_err(|e| db_err("native tool terminal", e))?;
         record_governed_receipt_tx(
             &mut tx,
             company_id,
-            &actor,
+            &prepared.actor,
             "authored_tool_executed",
             "tool_execution",
             &running_id.to_string(),
-            json!({"tool_key":tk,"status":terminal}),
-            &governance,
+            json!({"tool_key":tk,"status":terminal,"settlement_state":settlement_state}),
+            &prepared.governance,
         )
         .await?;
         tx.commit()
@@ -1221,19 +1270,9 @@ async fn call_tool(
         }
         return Ok((StatusCode::CREATED, Json(json!({"execution":execution}))));
     }
-    let native_output = if status == "running" {
-        let Some(output) = execute_registered_native_tool(&tk, args.clone()).await else {
-            return Err((
-                StatusCode::NOT_IMPLEMENTED,
-                Json(json!({
-                    "error": "tool source has no executable runtime"
-                })),
-            ));
-        };
-        Some(output)
-    } else {
-        None
-    };
+    // Running calls return from the prepared-effect branch above. The
+    // remaining states are inert dry-run or pause records.
+    let native_output: Option<crate::tools::ToolOutput> = None;
     let final_status = native_output
         .as_ref()
         .map(|output| if output.success { "success" } else { "error" })
@@ -1559,6 +1598,20 @@ async fn resume_execution(
             Json(json!({"error":format!("paused operand escrow is invalid: {error}")})),
         )
     })?;
+    let (effect_class, descriptor_digest) = native_tool_contract(&row.tool_key, &execution_args)
+        .unwrap_or_else(|| ("unclassified_mutation".into(), "sha256:unregistered".into()));
+    let prepared = super::governed_effect::bind_existing_catalog_effect_tx(
+        &mut tx,
+        company_id,
+        execution_id,
+        &row.tool_key,
+        &execution_args,
+        &principal,
+        &governance,
+        &effect_class,
+        &descriptor_digest,
+    )
+    .await?;
     let claim_generation: Option<i64> = sqlx::query_scalar(
         r#"UPDATE company_tool_executions
            SET status='running', resume_claimed_by=$4,
@@ -1597,7 +1650,8 @@ async fn resume_execution(
         )
     })?;
 
-    let output = execute_registered_native_tool(&row.tool_key, execution_args).await;
+    prepared.verify_dispatch(company_id, &execution_args)?;
+    let output = execute_registered_native_tool(&row.tool_key, execution_args, &prepared).await;
     let (final_status, result, error) = match output {
         Some(output) => {
             let status = if output.success { "success" } else { "error" };
@@ -1620,10 +1674,14 @@ async fn resume_execution(
         .begin()
         .await
         .map_err(|e| db_err("tool resume terminal", e))?;
+    let settlement_state =
+        super::governed_effect::settlement_state(&prepared.effect_class, final_status == "success");
     let final_row = sqlx::query_as::<_, ToolExecRow>(
         r#"UPDATE company_tool_executions
            SET status=$3, result=$4, error=$5, resume_token=NULL, encrypted_args=NULL,
-               resume_lease_expires_at=NULL, updated_at=NOW()
+               resume_lease_expires_at=NULL,
+               flow=jsonb_set(flow,'{governed_effect,state}',to_jsonb($9::text),true),
+               updated_at=NOW()
            WHERE id=$1 AND company_id=$2 AND status='running'
              AND resume_token=$6 AND resume_claimed_by=$7 AND resume_claim_generation=$8
            RETURNING id, company_id, tool_key, status, args, flow, result, error, resume_token, resumed_from,
@@ -1637,6 +1695,7 @@ async fn resume_execution(
     .bind(&resume_token_hash)
     .bind(&principal)
     .bind(claim_generation)
+    .bind(settlement_state)
     .fetch_optional(&mut *terminal_tx)
     .await
     .map_err(|e| {
@@ -1661,7 +1720,7 @@ async fn resume_execution(
         "authored_tool_execution_resumed",
         "tool_execution",
         &execution_id.to_string(),
-        json!({"status": final_status}),
+        json!({"status":final_status,"settlement_state":settlement_state}),
         &governance,
     )
     .await?;
@@ -1973,6 +2032,67 @@ mod tests {
                 .await
                 .unwrap_err();
         assert_eq!(error.0, StatusCode::UNAUTHORIZED);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn effect_preparation_rechecks_authority_after_earlier_admission(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('tool-effect-recheck','Tool effect recheck') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_tool_catalog(company_id,tool_key,display_name) VALUES($1,'uuid','UUID')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let headers = governed_headers(&pool, company_id).await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/tool-effect-recheck"),
+            Some(pool.clone()),
+        );
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "tool-owner".into(),
+            platform_authority: false,
+        };
+        admit_call_tool(&state, &headers, &admission, company_id)
+            .await
+            .expect("earlier request admission passes");
+        sqlx::query(
+            "UPDATE company_agents SET status='paused' WHERE company_id=$1 AND name='tool-owner'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let denied = super::super::governed_effect::prepare_catalog_effect(
+            &pool,
+            &headers,
+            &admission,
+            company_id,
+            "uuid",
+            &json!({}),
+            &json!({}),
+            super::super::work_package_governance::SCOPE_TOOLS,
+            "read_only",
+            "sha256:test-descriptor",
+            None,
+        )
+        .await
+        .expect_err("effect-time authority recheck must see the paused principal");
+        assert_eq!(denied.0, StatusCode::UNAUTHORIZED);
+        let executions: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM company_tool_executions WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(executions, 0, "denied effect must not acquire a claim");
     }
 
     #[test]

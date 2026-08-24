@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -153,13 +154,12 @@ async fn import_best_config_runtime_policy(
         ));
     }
 
-    let actor = body
+    let claimed_actor = body
         .activated_by
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("operator")
-        .to_string();
+        .map(str::to_string);
     let title = body
         .title
         .as_deref()
@@ -175,6 +175,7 @@ async fn import_best_config_runtime_policy(
         .unwrap_or("best_config.json")
         .to_string();
     let mapping = policy_from_best_config(&body.best_config, &source_ref);
+    let candidate_digest = runtime_policy_digest(&mapping.policy);
     let evidence = json!({
         "source": "meta_harness",
         "source_ref": source_ref,
@@ -191,13 +192,36 @@ async fn import_best_config_runtime_policy(
         super::work_package_governance::SCOPE_POLICY,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::work_package_governance::SCOPE_POLICY,
     )
     .await?;
+    if claimed_actor
+        .as_deref()
+        .is_some_and(|claimed| claimed != actor)
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"activated_by does not match authenticated principal"})),
+        ));
+    }
+    let proposer_principal_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active'",
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"active proposer principal identity required"})),
+        )
+    })?;
     let delta_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO runtime_policy_deltas
            (company_id, source, source_ref, title, rationale, delta, evidence, proposed_by)
@@ -219,19 +243,44 @@ async fn import_best_config_runtime_policy(
 
     sqlx::query(
         r#"INSERT INTO governance_events
-           (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, $2, 'runtime_policy_best_config_mapped', 'runtime_policy_delta', $3, $4, 'info')"#,
+           (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES($1,$2,'runtime_policy_delta_proposed','runtime_policy_delta',$3,$4,'info','system')"#,
     )
     .bind(company_id)
     .bind(&actor)
     .bind(delta_id.to_string())
-    .bind(SqlxJson(json!({
-        "title": title,
-        "source_ref": source_ref,
-        "mapping_receipt": mapping.receipt.clone(),
-        "status": "pending_review",
-        "activation": "none",
-    })))
+    .bind(SqlxJson(super::work_package_governance::with_governance(
+        json!({
+            "source":"meta_harness",
+            "source_ref":source_ref,
+            "status":"pending_review",
+            "activation":"none",
+            "proposed_by_principal_id":proposer_principal_id,
+        }),
+        &governance,
+    )))
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, 'runtime_policy_best_config_mapped', 'runtime_policy_delta', $3, $4, 'info', 'system')"#,
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .bind(delta_id.to_string())
+    .bind(SqlxJson(super::work_package_governance::with_governance(
+        json!({
+            "title":title,
+            "source_ref":source_ref,
+            "mapping_receipt":mapping.receipt.clone(),
+            "status":"pending_review",
+            "activation":"none",
+        }),
+        &governance,
+    )))
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
@@ -240,6 +289,7 @@ async fn import_best_config_runtime_policy(
 
     Ok(Json(json!({
         "runtime_policy_delta_id": delta_id,
+        "candidate_digest":candidate_digest,
         "status": "pending_review",
         "active": false,
         "activation": "none",
@@ -255,6 +305,149 @@ struct ActivatePolicyBody {
     activated_by: Option<String>,
     #[serde(default)]
     version: Option<String>,
+    #[serde(default)]
+    evaluation_run_id: Option<Uuid>,
+    #[serde(default)]
+    canary_run_id: Option<Uuid>,
+    #[serde(default)]
+    rollback_plan: Value,
+}
+
+#[derive(sqlx::FromRow)]
+struct RuntimePolicyActivationRow {
+    title: String,
+    policy: SqlxJson<Value>,
+    proposal_evidence: SqlxJson<Value>,
+    status: String,
+    verified_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(sqlx::FromRow)]
+struct RuntimePolicyBaselineRow {
+    id: Uuid,
+    version: String,
+    policy: SqlxJson<Value>,
+}
+
+#[derive(sqlx::FromRow)]
+struct RuntimePolicyEvalRow {
+    candidate: String,
+    scorer_version: Option<String>,
+    n_tasks: i32,
+    passed: bool,
+    summary: SqlxJson<Value>,
+    dataset_content_hash: Option<String>,
+}
+
+pub(crate) fn runtime_policy_digest(policy: &Value) -> String {
+    super::governed_effect::canonical_digest(&json!({
+        "schema":"hsm.company_os.runtime_policy.v1",
+        "policy":policy,
+    }))
+}
+
+pub(crate) fn no_active_policy_digest() -> String {
+    super::governed_effect::canonical_digest(&json!({
+        "schema":"hsm.company_os.runtime_policy_baseline.v1",
+        "state":"no_active_policy",
+    }))
+}
+
+fn rollback_plan_present(plan: &Value) -> bool {
+    match plan {
+        Value::String(value) => !value.trim().is_empty(),
+        Value::Array(values) => !values.is_empty(),
+        Value::Object(values) => !values.is_empty(),
+        _ => false,
+    }
+}
+
+async fn require_runtime_policy_eval_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    run_id: Option<Uuid>,
+    evaluation_kind: &'static str,
+    candidate_digest: &str,
+    baseline_digest: &str,
+) -> Result<Uuid, (StatusCode, Json<Value>)> {
+    let run_id = run_id.ok_or_else(|| {
+        super::promotion_gates::gate_error(
+            if evaluation_kind == "held_out" {
+                "runtime_policy_evaluation_required"
+            } else {
+                "runtime_policy_canary_required"
+            },
+            if evaluation_kind == "held_out" {
+                "Runtime policy activation requires a server-recorded held-out evaluation run"
+            } else {
+                "Runtime policy activation requires a server-recorded bounded canary run"
+            },
+            json!({"evaluation_kind":evaluation_kind}),
+        )
+    })?;
+    let run = sqlx::query_as::<_, RuntimePolicyEvalRow>(
+        r#"SELECT candidate,scorer_version,n_tasks,passed,summary,dataset_content_hash
+             FROM company_eval_runs
+            WHERE company_id=$1 AND id=$2"#,
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| {
+        super::promotion_gates::gate_error(
+            "runtime_policy_eval_run_not_found",
+            "The cited evaluation run does not exist in this company",
+            json!({"run_id":run_id,"evaluation_kind":evaluation_kind}),
+        )
+    })?;
+    let current_dataset_hash: String =
+        sqlx::query_scalar("SELECT company_eval_dataset_content_hash($1)")
+            .bind(company_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db_err)?;
+    let summary = &run.summary.0;
+    let common_binding_valid = run.candidate == candidate_digest
+        && run.passed
+        && run.n_tasks > 0
+        && run
+            .scorer_version
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        && run.dataset_content_hash.as_deref() == Some(current_dataset_hash.as_str())
+        && summary.get("promotion_domain").and_then(Value::as_str) == Some("runtime_policy")
+        && summary.get("evaluation_kind").and_then(Value::as_str) == Some(evaluation_kind)
+        && summary.get("candidate_digest").and_then(Value::as_str) == Some(candidate_digest);
+    let canary_binding_valid = evaluation_kind != "bounded_canary"
+        || (summary.get("baseline_digest").and_then(Value::as_str) == Some(baseline_digest)
+            && summary
+                .get("rollback_target_digest")
+                .and_then(Value::as_str)
+                == Some(baseline_digest)
+            && summary.get("bounded").and_then(Value::as_bool) == Some(true)
+            && summary.get("rollback_ready").and_then(Value::as_bool) == Some(true)
+            && summary
+                .get("traffic_bps")
+                .and_then(Value::as_u64)
+                .is_some_and(|value| (1..=1000).contains(&value)));
+    if !common_binding_valid || !canary_binding_valid {
+        return Err(super::promotion_gates::gate_error(
+            "runtime_policy_eval_run_not_eligible",
+            "The exact candidate must have current, passed, digest-bound evaluation evidence",
+            json!({
+                "run_id":run_id,
+                "evaluation_kind":evaluation_kind,
+                "expected_candidate_digest":candidate_digest,
+                "expected_baseline_digest":baseline_digest,
+                "passed":run.passed,
+                "n_tasks":run.n_tasks,
+                "dataset_current":run.dataset_content_hash.as_deref() == Some(current_dataset_hash.as_str()),
+            }),
+        ));
+    }
+    Ok(run_id)
 }
 
 #[derive(Deserialize)]
@@ -317,10 +510,6 @@ pub async fn active_runtime_policy_document(
     }))
 }
 
-fn skip_policy_verify_gate() -> bool {
-    super::env_flags::runtime_policy_skip_verify()
-}
-
 async fn get_active_runtime_policy(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -341,8 +530,15 @@ async fn get_active_runtime_policy(
     .await
     .map_err(db_err)?;
 
+    let active_runtime_policy = row.map(|row| row.0);
+    let active_runtime_policy_digest = active_runtime_policy
+        .as_ref()
+        .and_then(|row| row.get("policy"))
+        .map(runtime_policy_digest)
+        .unwrap_or_else(no_active_policy_digest);
     Ok(Json(json!({
-        "active_runtime_policy": row.map(|r| r.0),
+        "active_runtime_policy":active_runtime_policy,
+        "active_runtime_policy_digest":active_runtime_policy_digest,
         "worker_context": "active policy metadata is injected into execute-worker prompts",
         "telemetry": "terminal task_run telemetry governance events cite the active policy version"
     })))
@@ -358,52 +554,6 @@ async fn activate_runtime_policy_delta(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-
-    let actor = clean_actor(body.activated_by.as_deref(), "operator");
-    let delta = sqlx::query_as::<_, (String, String, SqlxJson<Value>, SqlxJson<Value>, String)>(
-        r#"SELECT title, rationale, delta, evidence, status
-           FROM runtime_policy_deltas
-           WHERE id = $1 AND company_id = $2"#,
-    )
-    .bind(delta_id)
-    .bind(company_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(db_err)?;
-
-    let Some((title, _rationale, policy, evidence, status)) = delta else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"error": "runtime policy delta not found"})),
-        ));
-    };
-    if status != "approved_review" {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error": format!("delta must be approved_review before activation; current status: {status}")
-            })),
-        ));
-    }
-
-    if !skip_policy_verify_gate() {
-        let verified: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
-            "SELECT verified_at FROM runtime_policy_deltas WHERE id = $1 AND company_id = $2",
-        )
-        .bind(delta_id)
-        .bind(company_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(db_err)?;
-        if verified.is_none() {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "delta must be verified before activation; POST .../verify first or set HSM_RUNTIME_POLICY_SKIP_VERIFY=1 for dev"
-                })),
-            ));
-        }
-    }
 
     let version = body
         .version
@@ -421,13 +571,181 @@ async fn activate_runtime_policy_delta(
         super::work_package_governance::SCOPE_POLICY,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::work_package_governance::SCOPE_POLICY,
     )
     .await?;
+    if body
+        .activated_by
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|claimed| !claimed.is_empty() && claimed != actor)
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"activated_by does not match authenticated principal"})),
+        ));
+    }
+    let delta = sqlx::query_as::<_, RuntimePolicyActivationRow>(
+        r#"SELECT title,delta AS policy,evidence AS proposal_evidence,status,verified_at
+             FROM runtime_policy_deltas
+            WHERE id=$1 AND company_id=$2
+            FOR UPDATE"#,
+    )
+    .bind(delta_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"runtime policy delta not found"})),
+        )
+    })?;
+    if delta.status != "approved_review" || delta.verified_at.is_none() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"delta must have completed verification and approved review before activation",
+                "status":delta.status,
+                "verified":delta.verified_at.is_some(),
+            })),
+        ));
+    }
+    let proposer_and_verifier: Option<(Uuid, Uuid, Uuid, Uuid)> = sqlx::query_as(
+        r#"SELECT proposed.id,
+                  (proposed.payload->>'proposed_by_principal_id')::uuid,
+                  verified.id,
+                  (verified.payload->>'verifier_principal_id')::uuid
+             FROM LATERAL (
+                    SELECT id,payload FROM governance_events
+                     WHERE company_id=$1 AND action='runtime_policy_delta_proposed'
+                       AND subject_type='runtime_policy_delta' AND subject_id=$2
+                       AND origin='system'
+                     ORDER BY created_at ASC,id ASC LIMIT 1
+                  ) proposed
+             CROSS JOIN LATERAL (
+                    SELECT id,payload FROM governance_events
+                     WHERE company_id=$1 AND action='runtime_policy_delta_verified'
+                       AND subject_type='runtime_policy_delta' AND subject_id=$2
+                       AND origin='system'
+                     ORDER BY created_at DESC,id DESC LIMIT 1
+                  ) verified"#,
+    )
+    .bind(company_id)
+    .bind(delta_id.to_string())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let Some((
+        proposal_receipt_id,
+        proposer_principal_id,
+        verification_receipt_id,
+        verifier_principal_id,
+    )) = proposer_and_verifier
+    else {
+        return Err(super::promotion_gates::gate_error(
+            "runtime_policy_identity_receipts_required",
+            "Activation requires immutable system receipts for the proposer and verifier",
+            json!({}),
+        ));
+    };
+    let review_receipt_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT id FROM governance_events
+            WHERE company_id=$1 AND action='runtime_policy_delta_reviewed'
+              AND subject_type='runtime_policy_delta' AND subject_id=$2
+              AND origin='system' AND payload->>'decision'='approve'
+            ORDER BY created_at DESC,id DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(delta_id.to_string())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let review_receipt_id = review_receipt_id.ok_or_else(|| {
+        super::promotion_gates::gate_error(
+            "runtime_policy_review_receipt_required",
+            "Activation requires an authenticated approved-review receipt",
+            json!({}),
+        )
+    })?;
+    let baseline = sqlx::query_as::<_, RuntimePolicyBaselineRow>(
+        r#"SELECT id,version,policy FROM runtime_policy_versions
+            WHERE company_id=$1 AND is_active=true
+            ORDER BY activated_at DESC LIMIT 1
+            FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let candidate_digest = runtime_policy_digest(&delta.policy.0);
+    let baseline_digest = baseline
+        .as_ref()
+        .map(|row| runtime_policy_digest(&row.policy.0))
+        .unwrap_or_else(no_active_policy_digest);
+    let evaluation_receipt_id = require_runtime_policy_eval_tx(
+        &mut tx,
+        company_id,
+        body.evaluation_run_id,
+        "held_out",
+        &candidate_digest,
+        &baseline_digest,
+    )
+    .await?;
+    let canary_receipt_id = require_runtime_policy_eval_tx(
+        &mut tx,
+        company_id,
+        body.canary_run_id,
+        "bounded_canary",
+        &candidate_digest,
+        &baseline_digest,
+    )
+    .await?;
+    if body.evaluation_run_id == body.canary_run_id {
+        return Err(super::promotion_gates::gate_error(
+            "runtime_policy_distinct_canary_required",
+            "Held-out evaluation and bounded canary must be distinct recorded runs",
+            json!({}),
+        ));
+    }
+    let gate_verdict = super::promotion_gates::require_activation_evidence(
+        super::promotion_gates::PromotionDomain::RuntimePolicy,
+        &super::promotion_gates::ActivationEvidence {
+            candidate_digest: candidate_digest.clone(),
+            baseline_digest: Some(baseline_digest.clone()),
+            proposer_principal_id,
+            verifier_principal_id,
+            held_out_evaluation: super::promotion_gates::EvidenceDisposition::Verified {
+                receipt_id: evaluation_receipt_id,
+            },
+            canary: super::promotion_gates::EvidenceDisposition::Verified {
+                receipt_id: canary_receipt_id,
+            },
+            rollback_target_digest: Some(baseline_digest.clone()),
+            rollback_plan_present: rollback_plan_present(&body.rollback_plan),
+        },
+    )?;
+    let activation_evidence = json!({
+        "schema":"hsm.company_os.runtime_policy_activation.v1",
+        "proposal_evidence":delta.proposal_evidence.0,
+        "gate":gate_verdict,
+        "proposal_receipt_id":proposal_receipt_id,
+        "verification_receipt_id":verification_receipt_id,
+        "review_receipt_id":review_receipt_id,
+        "evaluation_run_id":evaluation_receipt_id,
+        "canary_run_id":canary_receipt_id,
+        "rollback":{
+            "target_version_id":baseline.as_ref().map(|row| row.id),
+            "target_version":baseline.as_ref().map(|row| row.version.as_str()),
+            "target_digest":baseline_digest,
+            "plan":body.rollback_plan,
+        },
+    });
     sqlx::query(
         "UPDATE runtime_policy_versions SET is_active = false WHERE company_id = $1 AND is_active = true",
     )
@@ -445,9 +763,9 @@ async fn activate_runtime_policy_delta(
     .bind(company_id)
     .bind(delta_id)
     .bind(&version)
-    .bind(&title)
-    .bind(policy)
-    .bind(evidence)
+    .bind(&delta.title)
+    .bind(delta.policy)
+    .bind(SqlxJson(activation_evidence.clone()))
     .bind(&actor)
     .fetch_one(&mut *tx)
     .await
@@ -455,17 +773,21 @@ async fn activate_runtime_policy_delta(
 
     sqlx::query(
         r#"INSERT INTO governance_events
-           (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, $2, 'runtime_policy_activated', 'runtime_policy_version', $3, $4, 'high')"#,
+           (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, 'runtime_policy_activated', 'runtime_policy_version', $3, $4, 'high', 'system')"#,
     )
     .bind(company_id)
     .bind(&actor)
     .bind(version_id.to_string())
-    .bind(SqlxJson(json!({
-        "source_delta_id": delta_id,
-        "version": version,
-        "title": title
-    })))
+    .bind(SqlxJson(super::work_package_governance::with_governance(
+        json!({
+            "source_delta_id":delta_id,
+            "version":version,
+            "title":delta.title,
+            "activation_evidence":activation_evidence,
+        }),
+        &governance,
+    )))
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
@@ -513,6 +835,27 @@ async fn rollback_runtime_policy_version(
         super::work_package_governance::SCOPE_POLICY,
     )
     .await?;
+    let target: Option<(SqlxJson<Value>,)> = sqlx::query_as(
+        r#"SELECT evidence FROM runtime_policy_versions
+            WHERE id=$1 AND company_id=$2 AND is_active=true
+            FOR UPDATE"#,
+    )
+    .bind(version_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let Some((target_evidence,)) = target else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "active runtime policy version not found"})),
+        ));
+    };
+    let rollback_target_version_id = target_evidence
+        .0
+        .pointer("/rollback/target_version_id")
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok());
     let affected = sqlx::query(
         r#"UPDATE runtime_policy_versions
            SET is_active = false, rolled_back_at = now(), rollback_reason = $1
@@ -526,23 +869,44 @@ async fn rollback_runtime_policy_version(
     .map_err(db_err)?
     .rows_affected();
 
-    if affected == 0 {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"error": "active runtime policy version not found"})),
-        ));
-    }
+    debug_assert_eq!(affected, 1);
+    let restored_version_id = if let Some(rollback_target_version_id) = rollback_target_version_id {
+        let restored: Option<Uuid> = sqlx::query_scalar(
+            r#"UPDATE runtime_policy_versions
+                  SET is_active=true
+                WHERE id=$1 AND company_id=$2 AND is_active=false AND rolled_back_at IS NULL
+                RETURNING id"#,
+        )
+        .bind(rollback_target_version_id)
+        .bind(company_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        Some(restored.ok_or_else(|| {
+            super::promotion_gates::gate_error(
+                "runtime_policy_rollback_target_unavailable",
+                "The exact recorded rollback baseline is no longer restorable",
+                json!({"rollback_target_version_id":rollback_target_version_id}),
+            )
+        })?)
+    } else {
+        None
+    };
 
     sqlx::query(
         r#"INSERT INTO governance_events
-           (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, $2, 'runtime_policy_rolled_back', 'runtime_policy_version', $3, $4, 'high')"#,
+           (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, 'runtime_policy_rolled_back', 'runtime_policy_version', $3, $4, 'high', 'system')"#,
     )
     .bind(company_id)
     .bind(&actor)
     .bind(version_id.to_string())
     .bind(SqlxJson(super::work_package_governance::with_governance(
-        json!({ "reason": reason }),
+        json!({
+            "reason":reason,
+            "restored_runtime_policy_version_id":restored_version_id,
+            "restored_bootstrap_no_policy":restored_version_id.is_none(),
+        }),
         &governance,
     )))
     .execute(&mut *tx)
@@ -554,15 +918,9 @@ async fn rollback_runtime_policy_version(
     Ok(Json(json!({
         "runtime_policy_version_id": version_id,
         "active": false,
-        "rolled_back": true
+        "rolled_back": true,
+        "restored_runtime_policy_version_id":restored_version_id,
     })))
-}
-
-fn clean_actor(raw: Option<&str>, fallback: &str) -> String {
-    raw.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(fallback)
-        .to_string()
 }
 
 fn db_err(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
@@ -705,7 +1063,7 @@ mod tests {
             Json(ImportBestConfigBody {
                 best_config: json!({"inject_memory_context":true,"context_top_k":8}),
                 title: Some("candidate".into()),
-                activated_by: Some("proposer".into()),
+                activated_by: None,
                 source_ref: Some("runs/candidate/best_config.json".into()),
             }),
         )
@@ -733,5 +1091,214 @@ mod tests {
             delta.1 .0["mapping_receipt"]["unmapped_eval_only_fields"],
             json!(["context_top_k"])
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn activation_requires_bound_eval_and_canary_then_rollback_restores_baseline(
+        pool: PgPool,
+    ) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('runtime-gated-activation','Runtime Gated Activation') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let _ = seed_policy_principal(&pool, company_id, "policy-proposer").await;
+        let _ = seed_policy_principal(&pool, company_id, "policy-verifier").await;
+        let (headers, admission) =
+            seed_policy_principal(&pool, company_id, "policy-activator").await;
+        let proposer_principal_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name='policy-proposer'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let verifier_principal_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name='policy-verifier'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let baseline_policy = json!({"prompt_addendum":"baseline"});
+        let candidate_policy = json!({"prompt_addendum":"candidate"});
+        let baseline_version_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO runtime_policy_versions
+               (company_id,version,title,policy,evidence,activated_by,is_active)
+               VALUES($1,'baseline-v1','Baseline',$2,'{}','bootstrap',true)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(SqlxJson(baseline_policy.clone()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let delta_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO runtime_policy_deltas
+               (company_id,source,title,rationale,delta,evidence,proposed_by,status,
+                review_decision,reviewed_by,reviewed_at,verifier,verified_at)
+               VALUES($1,'test','Candidate','gate test',$2,$3,'policy-proposer',
+                      'approved_review','approve','policy-reviewer',now(),
+                      'policy-verifier',now()) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(SqlxJson(candidate_policy.clone()))
+        .bind(SqlxJson(json!({"source":"test"})))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        for (actor, action, payload) in [
+            (
+                "policy-proposer",
+                "runtime_policy_delta_proposed",
+                json!({"proposed_by_principal_id":proposer_principal_id}),
+            ),
+            (
+                "policy-verifier",
+                "runtime_policy_delta_verified",
+                json!({"verifier_principal_id":verifier_principal_id}),
+            ),
+            (
+                "policy-reviewer",
+                "runtime_policy_delta_reviewed",
+                json!({"decision":"approve"}),
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO governance_events
+                   (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+                   VALUES($1,$2,$3,'runtime_policy_delta',$4,$5,'info','system')"#,
+            )
+            .bind(company_id)
+            .bind(actor)
+            .bind(action)
+            .bind(delta_id.to_string())
+            .bind(SqlxJson(payload))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/runtime-gated-activation"),
+            Some(pool.clone()),
+        );
+        let missing = activate_runtime_policy_delta(
+            State(state.clone()),
+            Path((company_id, delta_id)),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(ActivatePolicyBody {
+                activated_by: None,
+                version: Some("candidate-v2".into()),
+                evaluation_run_id: None,
+                canary_run_id: None,
+                rollback_plan: json!({"steps":["restore baseline-v1"]}),
+            }),
+        )
+        .await
+        .expect_err("caller-authored proposal evidence cannot replace recorded eval evidence");
+        assert_eq!(missing.1 .0["error"], "runtime_policy_evaluation_required");
+        let candidate_digest = runtime_policy_digest(&candidate_policy);
+        let baseline_digest = runtime_policy_digest(&baseline_policy);
+        let dataset_hash: String =
+            sqlx::query_scalar("SELECT company_eval_dataset_content_hash($1)")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let held_out_run_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_eval_runs
+               (company_id,candidate,scorer_version,n_tasks,passed,summary,dataset_content_hash)
+               VALUES($1,$2,'test-scorer-v1',3,true,$3,$4) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(&candidate_digest)
+        .bind(SqlxJson(json!({
+            "promotion_domain":"runtime_policy",
+            "evaluation_kind":"held_out",
+            "candidate_digest":candidate_digest,
+        })))
+        .bind(&dataset_hash)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let canary_run_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_eval_runs
+               (company_id,candidate,scorer_version,n_tasks,passed,summary,dataset_content_hash)
+               VALUES($1,$2,'test-scorer-v1',2,true,$3,$4) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(&candidate_digest)
+        .bind(SqlxJson(json!({
+            "promotion_domain":"runtime_policy",
+            "evaluation_kind":"bounded_canary",
+            "candidate_digest":candidate_digest,
+            "baseline_digest":baseline_digest,
+            "rollback_target_digest":baseline_digest,
+            "bounded":true,
+            "rollback_ready":true,
+            "traffic_bps":500,
+        })))
+        .bind(&dataset_hash)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let activated = activate_runtime_policy_delta(
+            State(state.clone()),
+            Path((company_id, delta_id)),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(ActivatePolicyBody {
+                activated_by: Some("policy-activator".into()),
+                version: Some("candidate-v2".into()),
+                evaluation_run_id: Some(held_out_run_id),
+                canary_run_id: Some(canary_run_id),
+                rollback_plan: json!({"steps":["restore baseline-v1"]}),
+            }),
+        )
+        .await
+        .expect("complete server-owned evidence activates the candidate")
+        .0;
+        let candidate_version_id = activated["runtime_policy_version_id"]
+            .as_str()
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .unwrap();
+        let stored_gate: SqlxJson<Value> =
+            sqlx::query_scalar("SELECT evidence FROM runtime_policy_versions WHERE id=$1")
+                .bind(candidate_version_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored_gate.0["gate"]["verdict"], "pass");
+        assert_eq!(
+            stored_gate.0["rollback"]["target_version_id"],
+            baseline_version_id.to_string()
+        );
+        let rolled_back = rollback_runtime_policy_version(
+            State(state),
+            headers,
+            Path((company_id, candidate_version_id)),
+            Extension(admission),
+            Json(RollbackPolicyBody {
+                _actor: None,
+                reason: Some("canary regression".into()),
+            }),
+        )
+        .await
+        .expect("rollback restores the exact activation baseline")
+        .0;
+        assert_eq!(
+            rolled_back["restored_runtime_policy_version_id"],
+            baseline_version_id.to_string()
+        );
+        let active_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM runtime_policy_versions WHERE company_id=$1 AND is_active=true",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(active_id, baseline_version_id);
     }
 }

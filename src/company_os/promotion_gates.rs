@@ -28,6 +28,135 @@ pub const SHIP_ARTIFACT_KINDS: &[&str] = &[
     "playbook",
 ];
 
+/// Activation domains choose their requirements here; request payloads never
+/// get to weaken them. Publication-only domains should not use this interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromotionDomain {
+    ExperimentRegistry,
+    RuntimePolicy,
+    Selector,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EvidenceDisposition {
+    Verified { receipt_id: Uuid },
+    NotApplicable { reason: String },
+}
+
+#[derive(Clone, Debug)]
+pub struct ActivationEvidence {
+    pub candidate_digest: String,
+    pub baseline_digest: Option<String>,
+    pub proposer_principal_id: Uuid,
+    pub verifier_principal_id: Uuid,
+    pub held_out_evaluation: EvidenceDisposition,
+    pub canary: EvidenceDisposition,
+    pub rollback_target_digest: Option<String>,
+    pub rollback_plan_present: bool,
+}
+
+fn valid_sha256_digest(value: &str) -> bool {
+    value
+        .strip_prefix("sha256:")
+        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// Fail-closed activation gate. Unlike diagnostic artifact validation, this
+/// deliberately ignores `HSM_PROMOTION_GATES_STRICT`: environment variables
+/// cannot turn an activation endpoint into an evidence bypass.
+pub fn require_activation_evidence(
+    domain: PromotionDomain,
+    evidence: &ActivationEvidence,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    if !valid_sha256_digest(&evidence.candidate_digest) {
+        return Err(gate_error(
+            "promotion_candidate_digest_required",
+            "Activation requires an exact canonical candidate digest",
+            json!({"candidate_digest":evidence.candidate_digest}),
+        ));
+    }
+    let baseline = evidence.baseline_digest.as_deref().ok_or_else(|| {
+        gate_error(
+            "promotion_baseline_digest_required",
+            "Activation requires the exact rollback baseline digest",
+            json!({}),
+        )
+    })?;
+    if !valid_sha256_digest(baseline) || baseline == evidence.candidate_digest {
+        return Err(gate_error(
+            "promotion_baseline_digest_invalid",
+            "The rollback baseline must be a distinct canonical digest",
+            json!({"baseline_digest":baseline}),
+        ));
+    }
+    if evidence.proposer_principal_id == evidence.verifier_principal_id {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error":"separate_verifier_required",
+                "message":"Activation requires a verifier principal distinct from the proposer",
+            })),
+        ));
+    }
+    let EvidenceDisposition::Verified {
+        receipt_id: evaluation_receipt_id,
+    } = evidence.held_out_evaluation
+    else {
+        return Err(gate_error(
+            "promotion_held_out_evaluation_required",
+            "Activation requires server-verified held-out evaluation evidence",
+            json!({}),
+        ));
+    };
+    if !evidence.rollback_plan_present
+        || evidence.rollback_target_digest.as_deref() != Some(baseline)
+    {
+        return Err(gate_error(
+            "promotion_rollback_readiness_required",
+            "Activation requires an executable rollback plan bound to the exact baseline digest",
+            json!({"baseline_digest":baseline,"rollback_target_digest":evidence.rollback_target_digest}),
+        ));
+    }
+    let canary_required = matches!(
+        domain,
+        PromotionDomain::RuntimePolicy | PromotionDomain::Selector
+    );
+    let canary_receipt_id = match &evidence.canary {
+        EvidenceDisposition::Verified { receipt_id } => Some(*receipt_id),
+        EvidenceDisposition::NotApplicable { reason }
+            if !canary_required && !reason.trim().is_empty() =>
+        {
+            None
+        }
+        _ if canary_required => {
+            return Err(gate_error(
+                "promotion_canary_required",
+                "This activation domain requires verified canary evidence",
+                json!({"domain":format!("{domain:?}")}),
+            ));
+        }
+        _ => {
+            return Err(gate_error(
+                "promotion_canary_disposition_required",
+                "Promotion evidence must prove a canary or explain why it is not applicable",
+                json!({"domain":format!("{domain:?}")}),
+            ));
+        }
+    };
+    Ok(json!({
+        "schema":"hsm.company_os.activation_gate.verdict.v1",
+        "verdict":"pass",
+        "domain":format!("{domain:?}"),
+        "candidate_digest":evidence.candidate_digest,
+        "baseline_digest":baseline,
+        "proposer_principal_id":evidence.proposer_principal_id,
+        "verifier_principal_id":evidence.verifier_principal_id,
+        "held_out_evaluation_receipt_id":evaluation_receipt_id,
+        "canary_receipt_id":canary_receipt_id,
+        "rollback_target_digest":evidence.rollback_target_digest,
+    }))
+}
+
 fn env_bool(key: &str, default: bool) -> bool {
     match std::env::var(key) {
         Ok(s) => {
@@ -210,10 +339,6 @@ pub fn require_promotion_evidence(
     gate: &Value,
     ratchet: &BoundVerdict,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    if !strict_enforcement_enabled() {
-        return Ok(());
-    }
-
     let allow_without_retest = gate
         .get("allow_without_retest")
         .and_then(|v| v.as_bool())
@@ -483,6 +608,66 @@ mod tests {
                 .is_ok()
         );
         std::env::remove_var("HSM_PROMOTION_GATES_STRICT");
+    }
+
+    #[test]
+    fn activation_gate_cannot_be_disabled_by_environment() {
+        std::env::set_var("HSM_PROMOTION_GATES_STRICT", "0");
+        let principal = Uuid::from_u128(1);
+        let evidence = ActivationEvidence {
+            candidate_digest: format!("sha256:{}", "a".repeat(64)),
+            baseline_digest: Some(format!("sha256:{}", "b".repeat(64))),
+            proposer_principal_id: principal,
+            verifier_principal_id: principal,
+            held_out_evaluation: EvidenceDisposition::NotApplicable {
+                reason: "deliberately invalid test evidence".into(),
+            },
+            canary: EvidenceDisposition::NotApplicable {
+                reason: "deliberately invalid test evidence".into(),
+            },
+            rollback_target_digest: None,
+            rollback_plan_present: false,
+        };
+        let error = require_activation_evidence(PromotionDomain::RuntimePolicy, &evidence)
+            .expect_err("activation must remain gated when local diagnostics are relaxed");
+        assert_eq!(error.1 .0["error"], "separate_verifier_required");
+        std::env::remove_var("HSM_PROMOTION_GATES_STRICT");
+    }
+
+    #[test]
+    fn domain_requirements_distinguish_canary_from_not_applicable() {
+        let baseline = format!("sha256:{}", "b".repeat(64));
+        let evidence = ActivationEvidence {
+            candidate_digest: format!("sha256:{}", "a".repeat(64)),
+            baseline_digest: Some(baseline.clone()),
+            proposer_principal_id: Uuid::from_u128(1),
+            verifier_principal_id: Uuid::from_u128(2),
+            held_out_evaluation: EvidenceDisposition::Verified {
+                receipt_id: Uuid::from_u128(3),
+            },
+            canary: EvidenceDisposition::NotApplicable {
+                reason: "registry status is inert until a domain actuator consumes it".into(),
+            },
+            rollback_target_digest: Some(baseline),
+            rollback_plan_present: true,
+        };
+        assert!(
+            require_activation_evidence(PromotionDomain::ExperimentRegistry, &evidence).is_ok()
+        );
+        assert_eq!(
+            require_activation_evidence(PromotionDomain::RuntimePolicy, &evidence)
+                .expect_err("runtime policy requires a canary")
+                .1
+                 .0["error"],
+            "promotion_canary_required"
+        );
+        assert_eq!(
+            require_activation_evidence(PromotionDomain::Selector, &evidence)
+                .expect_err("runtime selectors require a canary")
+                .1
+                 .0["error"],
+            "promotion_canary_required"
+        );
     }
 
     #[test]

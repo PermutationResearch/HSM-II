@@ -258,16 +258,15 @@
       "path": "/api/company/companies/:company_id/openapi/execute",
       "handler": "execute_openapi_tool",
       "classification": "specialized_auth",
-      "reason": "The route requires the governed principal and dispatches one bounded OpenAPI HTTP operation. Its durable execution ledger inserts a unique running claim before provider I/O and settles a terminal receipt afterward; holding the company authority lock across arbitrary network latency would serialize unrelated tools without improving idempotency.",
+      "reason": "The route enters the shared governed-effect boundary, which revalidates authority and the active catalog under the company lock, commits a digest-bound unique prepared claim, and only then dispatches one bounded OpenAPI HTTP operation. Terminal settlement distinguishes committed, failed, and reconcile-required outcomes without holding the lock across provider latency.",
       "evidence": [
-        "require_governed_principal",
-        "execute_http_tool"
+        "execute_governed_http_tool"
       ],
       "guard_release": {
         "evidence": [
-          "execute_http_tool"
+          "execute_governed_http_tool"
         ],
-        "reason": "execute_http_tool claims the idempotency key in company_tool_executions before the outbound request and finalizes that same durable execution afterward, so the external effect has a committed claim and terminal receipt without retaining the central company lock across provider I/O."
+        "reason": "prepare_catalog_effect commits the idempotency key, exact catalog/input/descriptor digests, authenticated principal, and prepared receipt before dispatch. execute_governed_http_tool settles that same execution afterward, marking uncertain mutation failures reconcile_required, so the central lock need not span provider I/O."
       }
     },
     {
@@ -278,6 +277,16 @@
       "reason": "Bounded do-not-revert evaluation. Transitively verified across post_do_not_revert_check, check_do_not_revert and fetch_protected_fields: SELECT only, no INSERT/UPDATE/DELETE, no process, filesystem or network effect. Transport and principal preflight still apply.",
       "evidence": [
         "check_do_not_revert"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/skills/proposals/promote",
+      "handler": "promote_skill_proposal_governed",
+      "classification": "read_only_operation",
+      "reason": "Legacy direct skill activation is fail-closed. It verifies the company binding and returns direct_skill_promotion_disabled without database DML, filesystem, process, network, skill, or memory authority. Callers must use the inert trace-to-skill proposal and independently verified promotion lane.",
+      "evidence": [
+        "direct_skill_promotion_disabled"
       ]
     },
     {
@@ -307,6 +316,16 @@
       "reason": "Routing preview that scores an operator prompt and returns the decision without persisting it. Transitively verified to perform no write, process, filesystem or network effect. Transport and principal preflight still apply.",
       "evidence": [
         "route_worker_path"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/trace-router/activate",
+      "handler": "activate_trace_router",
+      "classification": "read_only_operation",
+      "reason": "Legacy direct selector activation is a fail-closed compatibility route. It validates the company binding and returns direct_trace_router_activation_disabled without database DML, filesystem, process, network, or routing authority.",
+      "evidence": [
+        "direct_trace_router_activation_disabled"
       ]
     },
     {

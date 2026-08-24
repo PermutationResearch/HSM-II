@@ -124,7 +124,6 @@ async fn sacred_loop_runtime_policy_activation() {
         eprintln!("skip sacred_loop_runtime_policy_activation");
         return;
     };
-    std::env::set_var("HSM_RUNTIME_POLICY_SKIP_VERIFY", "1");
     let slug = format!("sacred-policy-{}", Uuid::new_v4());
     let company_id = seed_company(&pool, &slug).await;
 
@@ -307,7 +306,6 @@ async fn sacred_loop_trace_router_train_activate_route() {
         return;
     };
     std::env::set_var("HSM_TRACE_ROUTER", "1");
-    std::env::set_var("HSM_TRACE_ROUTER_SKIP_VERIFY", "1");
     let slug = format!("sacred-router-{}", Uuid::new_v4());
     let company_id = seed_company(&pool, &slug).await;
     let task_id = seed_task(&pool, company_id).await;
@@ -328,27 +326,17 @@ async fn sacred_loop_trace_router_train_activate_route() {
         }
     });
 
-    let delta_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO trace_router_deltas
-           (company_id, source, title, rationale, policy, evidence, proposed_by, status, review_decision, reviewed_by, reviewed_at)
-           VALUES ($1, 'sacred_loops', 'Router v1', 'integration', $2, $3, 'sacred_loops', 'approved_review', 'approve', 'operator', now())
+    let version_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO trace_router_versions
+           (company_id,version,title,policy,evidence,activated_by,is_active)
+           VALUES($1,'sacred-router-v1','Router v1',$2,'{}','test-fixture',true)
            RETURNING id"#,
     )
     .bind(company_id)
     .bind(&policy)
-    .bind(json!({ "gate_passed": true }))
     .fetch_one(&pool)
     .await
-    .expect("insert delta");
-
-    let version_id = hyper_stigmergy::company_os::trace_router::activate_trace_router_delta(
-        &pool,
-        company_id,
-        delta_id,
-        "sacred_loops",
-    )
-    .await
-    .expect("activate router");
+    .expect("insert active router test fixture");
 
     let thin = hyper_stigmergy::company_os::trace_router::route_worker_path(
         Some(&pool),

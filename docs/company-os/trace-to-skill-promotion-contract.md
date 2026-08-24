@@ -2,7 +2,7 @@
 
 This is the live Company OS bridge for:
 
-```
+```text
 task trace -> skill proposal -> verifier -> company skill/memory promotion -> worker retrieval
 ```
 
@@ -13,6 +13,11 @@ task trace -> skill proposal -> verifier -> company skill/memory promotion -> wo
 3. The proposal is inert while `trace_skill_promotions.status = proposed`.
 4. A verifier calls `POST /api/company/companies/{company_id}/trace-skill-promotions/{promotion_id}/verify`.
 5. On `decision = approve`, Company OS upserts `company_skills` with `source = trace2skill` and optionally writes shared `company_memory_entries`.
+
+The legacy `POST /api/company/companies/{company_id}/skills/proposals/promote`
+compatibility endpoint is fail-closed. Task snapshots and caller-supplied skill
+content cannot directly activate a skill; they must enter this inert proposal,
+exact re-run, attributable eval, and independent-verifier lane.
 6. Worker context already reads `company_skills`, so the promoted skill appears in the next worker prompt.
 
 ## Safety gates
