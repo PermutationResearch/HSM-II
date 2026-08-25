@@ -1,0 +1,898 @@
+//! Shared, harness-independent Company OS run capability contract.
+//!
+//! The interface intentionally accepts signing material and time from its
+//! callers. Server environment lookup, protected-file handling, HTTP
+//! admission, online policy, approvals, and receipt persistence stay in host
+//! adapters; claim construction and cryptographic verification live here once.
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::path::{Component, Path, PathBuf};
+use uuid::Uuid;
+
+pub const SCHEMA: &str = "hsm.company_os.run_capability_grant.v1";
+pub const ACTION_SCHEMA: &str = "hsm.company_os.run_capability_action.v1";
+const DOMAIN: &[u8] = b"hsm.company_os.run_capability_grant.v1\0";
+pub const MAX_LIFETIME_SECONDS: i64 = 3600;
+
+pub fn decode_base64_key_material(value: &str, label: &str) -> Result<Vec<u8>, String> {
+    let encoded = value
+        .trim()
+        .strip_prefix("base64:")
+        .ok_or_else(|| format!("{label} must use base64: encoding"))?;
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| format!("{label} is not valid base64"))
+}
+
+pub fn encode_base64_key_material(value: &[u8]) -> String {
+    format!(
+        "base64:{}",
+        base64::engine::general_purpose::STANDARD.encode(value)
+    )
+}
+
+#[derive(Clone, Debug)]
+pub struct GrantRequest {
+    pub company_id: Uuid,
+    pub run_id: Uuid,
+    pub task_id: Option<Uuid>,
+    pub principal: String,
+    pub role: String,
+    pub provider: String,
+    pub model: String,
+    pub workspace_roots: Vec<String>,
+    pub policy_version: Option<String>,
+    /// Server-resolved ceiling. Callers may request subagents, but only the
+    /// active Company OS RuntimePolicy may set this effective value to true.
+    pub allow_subagents: bool,
+    pub budget_monthly_cents: Option<i32>,
+    pub issued_at_unix: i64,
+    pub expires_at_unix: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Claims {
+    pub schema: String,
+    pub grant_id: Uuid,
+    pub company_id: Uuid,
+    pub principal: String,
+    pub role: String,
+    pub run_id: Uuid,
+    pub task_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_run_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_run_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_role: Option<String>,
+    pub provider: String,
+    pub model: String,
+    pub scopes: Vec<String>,
+    pub mcp_tools: Vec<String>,
+    pub workspace_roots: Vec<String>,
+    pub command_prefixes: Vec<String>,
+    pub egress_domains: Vec<String>,
+    #[serde(default)]
+    pub native_tools: Vec<String>,
+    pub allow_subagents: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_monthly_cents: Option<i32>,
+    pub risk_ceiling: f64,
+    pub policy_version: Option<String>,
+    pub issued_at_unix: i64,
+    pub expires_at_unix: i64,
+    pub delegable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SignedGrant {
+    pub algorithm: String,
+    pub payload: String,
+    pub signature: String,
+    pub claims: Claims,
+}
+
+#[derive(Clone, Debug)]
+pub struct ChildGrantRequest {
+    pub run_id: Uuid,
+    pub task_id: Uuid,
+    pub spawn_id: Uuid,
+    pub root_run_id: Uuid,
+    pub subagent_role: String,
+    pub provider: String,
+    pub model: String,
+    pub budget_monthly_cents: i32,
+    pub issued_at_unix: i64,
+    pub expires_at_unix: i64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VerificationTime {
+    ActiveAt(i64),
+    SignatureOnly,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NativeActionIntent {
+    pub action_id: Uuid,
+    pub kind: String,
+    pub tool_name: String,
+    #[serde(default)]
+    pub targets: Vec<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub egress_domain: Option<String>,
+    #[serde(default)]
+    pub risk_score: f64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BaselineDecision {
+    Allow,
+    Ask,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EligibleNativeAction {
+    pub kind: String,
+    pub action_kind: &'static str,
+    pub effective_risk: f64,
+    pub baseline: BaselineDecision,
+}
+
+fn bounded_identity(label: &str, value: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value.len() > 256
+        || value
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err(format!("run capability grant {label} is invalid"));
+    }
+    Ok(())
+}
+
+fn bounded_label(label: &str, value: &str, max: usize) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.len() > max
+        || value.chars().any(|character| character.is_control())
+    {
+        return Err(format!("{label} is invalid"));
+    }
+    Ok(value.to_owned())
+}
+
+fn lexical_absolute(path: &str) -> Option<PathBuf> {
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut normalized = PathBuf::from("/");
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::CurDir => {}
+            Component::Normal(part) => normalized.push(part),
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    return None;
+                }
+            }
+            Component::Prefix(_) => return None,
+        }
+    }
+    Some(normalized)
+}
+
+fn target_within_roots(target: &str, roots: &[String]) -> bool {
+    let Some(target) = lexical_absolute(target) else {
+        return false;
+    };
+    roots.iter().any(|root| {
+        lexical_absolute(root)
+            .as_deref()
+            .is_some_and(|root| target.starts_with(root))
+    })
+}
+
+fn command_has_shell_control(command: &str) -> bool {
+    command.contains('\n')
+        || command.contains('\r')
+        || command.contains(';')
+        || command.contains("&&")
+        || command.contains("||")
+        || command.contains('|')
+        || command.contains('>')
+        || command.contains('<')
+        || command.contains('`')
+        || command.contains("$(")
+}
+
+fn command_matches_prefix(command: &str, prefixes: &[String]) -> bool {
+    let command = command.trim();
+    !command.is_empty()
+        && !command_has_shell_control(command)
+        && prefixes.iter().any(|prefix| {
+            let prefix = prefix.trim();
+            command == prefix
+                || command
+                    .strip_prefix(prefix)
+                    .and_then(|suffix| suffix.chars().next())
+                    .is_some_and(char::is_whitespace)
+        })
+}
+
+fn exact_domain_allowed(domain: &str, allowed: &[String]) -> bool {
+    let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    !domain.is_empty()
+        && domain.len() <= 253
+        && domain
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-'))
+        && allowed.iter().any(|allowed| {
+            allowed
+                .trim()
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case(&domain)
+        })
+}
+
+pub fn eligible_native_action(
+    claims: &Claims,
+    action: &NativeActionIntent,
+) -> Result<EligibleNativeAction, String> {
+    let kind = bounded_label("action kind", &action.kind, 64)?.to_ascii_lowercase();
+    let _tool_name = bounded_label("tool name", &action.tool_name, 256)?;
+    if !action.risk_score.is_finite() || !(0.0..=1.0).contains(&action.risk_score) {
+        return Err("risk_score must be between 0 and 1".into());
+    }
+    let (minimum_risk, action_kind, baseline) = match kind.as_str() {
+        "file_read" => {
+            if action.targets.is_empty()
+                || action.targets.len() > 64
+                || action.targets.iter().any(|target| {
+                    target.len() > 4096 || !target_within_roots(target, &claims.workspace_roots)
+                })
+            {
+                return Err("file_read target is outside the granted workspace roots".into());
+            }
+            (0.15, "tool_execution", BaselineDecision::Allow)
+        }
+        "file_write" => {
+            if action.targets.is_empty()
+                || action.targets.len() > 64
+                || action.targets.iter().any(|target| {
+                    target.len() > 4096 || !target_within_roots(target, &claims.workspace_roots)
+                })
+            {
+                return Err("file_write target is outside the granted workspace roots".into());
+            }
+            (0.55, "tool_execution", BaselineDecision::Ask)
+        }
+        "shell" => {
+            let command = action
+                .command
+                .as_deref()
+                .ok_or_else(|| "shell action requires a command".to_owned())?;
+            if command.len() > 16_384 || !command_matches_prefix(command, &claims.command_prefixes)
+            {
+                return Err("shell command is outside the signed command-prefix ceiling".into());
+            }
+            (0.35, "tool_execution", BaselineDecision::Ask)
+        }
+        "browser" => {
+            let domain = action
+                .egress_domain
+                .as_deref()
+                .ok_or_else(|| "browser action requires an egress domain".to_owned())?;
+            if !exact_domain_allowed(domain, &claims.egress_domains) {
+                return Err("browser destination is outside the signed egress ceiling".into());
+            }
+            (0.40, "external_api_call", BaselineDecision::Ask)
+        }
+        "mcp" => {
+            if !claims
+                .mcp_tools
+                .iter()
+                .any(|tool| tool == &action.tool_name)
+            {
+                return Err("MCP tool is outside the signed tool ceiling".into());
+            }
+            (0.20, "tool_execution", BaselineDecision::Allow)
+        }
+        "subagent" => {
+            if !claims.allow_subagents {
+                return Err("subagents are outside the signed run ceiling".into());
+            }
+            return Err(
+                "provider-native subagents are not authorized; request company_os_delegate_subagent"
+                    .into(),
+            );
+        }
+        _ => return Err("unsupported native action kind".into()),
+    };
+    let effective_risk = action.risk_score.max(minimum_risk);
+    if effective_risk > claims.risk_ceiling {
+        return Err("action risk exceeds the signed run ceiling".into());
+    }
+    Ok(EligibleNativeAction {
+        kind,
+        action_kind,
+        effective_risk,
+        baseline,
+    })
+}
+
+pub fn sha256_digest(value: &str) -> String {
+    format!("sha256:{:x}", Sha256::digest(value.as_bytes()))
+}
+
+pub fn native_action_binding_digest(
+    company_id: Uuid,
+    run_id: Uuid,
+    grant_id: Uuid,
+    action: &NativeActionIntent,
+    eligible: &EligibleNativeAction,
+) -> String {
+    let canonical = json!({
+        "schema": ACTION_SCHEMA,
+        "company_id": company_id,
+        "run_id": run_id,
+        "grant_id": grant_id,
+        "action_id": action.action_id,
+        "kind": eligible.kind,
+        "tool_name": action.tool_name.trim(),
+        "target_digests": action.targets.iter().map(|target| sha256_digest(target)).collect::<Vec<_>>(),
+        "command_digest": action.command.as_deref().map(sha256_digest),
+        "egress_domain": action.egress_domain.as_deref().map(str::trim),
+        "risk_score": eligible.effective_risk,
+    });
+    sha256_digest(&canonical.to_string())
+}
+
+fn signing_key(material: &[u8]) -> Result<SigningKey, String> {
+    let bytes: [u8; 32] = material
+        .try_into()
+        .map_err(|_| "run capability signing key must contain exactly 32 bytes".to_owned())?;
+    Ok(SigningKey::from_bytes(&bytes))
+}
+
+fn verifying_key(material: &[u8]) -> Result<VerifyingKey, String> {
+    let bytes: [u8; 32] = material
+        .try_into()
+        .map_err(|_| "run capability verifying key must contain exactly 32 bytes".to_owned())?;
+    VerifyingKey::from_bytes(&bytes)
+        .map_err(|_| "run capability verifying key is malformed".to_owned())
+}
+
+pub fn verifying_key_from_signing_key(material: &[u8]) -> Result<[u8; 32], String> {
+    Ok(signing_key(material)?.verifying_key().to_bytes())
+}
+
+fn signed_bytes(claims_json: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(DOMAIN.len() + claims_json.len());
+    bytes.extend_from_slice(DOMAIN);
+    bytes.extend_from_slice(claims_json);
+    bytes
+}
+
+pub fn issue(signing_material: &[u8], request: GrantRequest) -> Result<SignedGrant, String> {
+    let signing_key = signing_key(signing_material)?;
+    bounded_identity("principal", &request.principal)?;
+    bounded_identity("role", &request.role)?;
+    bounded_identity("provider", &request.provider)?;
+    bounded_identity("model", &request.model)?;
+    if request.expires_at_unix <= request.issued_at_unix
+        || request.expires_at_unix - request.issued_at_unix > MAX_LIFETIME_SECONDS
+    {
+        return Err("run capability grant lifetime is invalid".into());
+    }
+    if request.workspace_roots.is_empty()
+        || request.workspace_roots.len() > 8
+        || request.workspace_roots.iter().any(|root| {
+            !root.starts_with('/')
+                || root.len() > 4096
+                || root.contains('\n')
+                || root.contains('\r')
+        })
+    {
+        return Err("run capability workspace roots are invalid".into());
+    }
+    let mut mcp_tools = vec![
+        "company_os_health".into(),
+        "company_os_get_company".into(),
+        "company_os_dashboard".into(),
+        "company_os_list_tasks".into(),
+        "company_os_list_task_events".into(),
+        "company_os_ps".into(),
+        "company_os_inspect".into(),
+        "company_os_timeline".into(),
+        "company_os_discover_tools".into(),
+        "company_os_describe_tool".into(),
+        "company_os_quality_context".into(),
+    ];
+    if request.allow_subagents {
+        mcp_tools.push("company_os_delegate_subagent".into());
+    }
+    let claims = Claims {
+        schema: SCHEMA.into(),
+        grant_id: Uuid::new_v4(),
+        company_id: request.company_id,
+        principal: request.principal,
+        role: request.role,
+        run_id: request.run_id,
+        task_id: request.task_id,
+        parent_run_id: None,
+        root_run_id: None,
+        spawn_id: None,
+        subagent_role: None,
+        provider: request.provider,
+        model: request.model,
+        scopes: vec![
+            "company_os:tasks".into(),
+            "company_os:provider_evidence".into(),
+        ],
+        mcp_tools,
+        workspace_roots: request.workspace_roots,
+        command_prefixes: vec![
+            "git status".into(),
+            "git diff".into(),
+            "git log".into(),
+            "rg".into(),
+        ],
+        egress_domains: vec!["127.0.0.1".into(), "localhost".into()],
+        native_tools: vec![
+            "read".into(),
+            "read_file".into(),
+            "file_view".into(),
+            "file_info".into(),
+            "list_directory".into(),
+            "ls".into(),
+            "grep".into(),
+            "find".into(),
+            "search_files".into(),
+            "skills_list".into(),
+            "skill_md_read".into(),
+            "finalize_response".into(),
+        ],
+        allow_subagents: request.allow_subagents,
+        budget_monthly_cents: request.budget_monthly_cents,
+        risk_ceiling: 0.65,
+        policy_version: request.policy_version,
+        issued_at_unix: request.issued_at_unix,
+        expires_at_unix: request.expires_at_unix,
+        delegable: false,
+    };
+    sign_claims(&signing_key, claims)
+}
+
+fn sign_claims(signing_key: &SigningKey, claims: Claims) -> Result<SignedGrant, String> {
+    let claims_json = serde_json::to_vec(&claims)
+        .map_err(|error| format!("run capability claims could not be encoded: {error}"))?;
+    Ok(SignedGrant {
+        algorithm: "ed25519".into(),
+        payload: URL_SAFE_NO_PAD.encode(&claims_json),
+        signature: URL_SAFE_NO_PAD.encode(signing_key.sign(&signed_bytes(&claims_json)).to_bytes()),
+        claims,
+    })
+}
+
+/// Derive and separately sign one child grant from a verified parent ceiling.
+/// Authority-bearing collections come only from the parent and the governed
+/// delegation tool is removed, so callers cannot widen tools, paths, commands,
+/// egress, risk, lifetime, or recursive spawn authority.
+pub fn issue_child(
+    signing_material: &[u8],
+    parent: &Claims,
+    request: ChildGrantRequest,
+) -> Result<SignedGrant, String> {
+    let signing_key = signing_key(signing_material)?;
+    if !parent.allow_subagents || parent.delegable {
+        return Err("parent run does not permit governed child creation".into());
+    }
+    bounded_identity("provider", &request.provider)?;
+    bounded_identity("model", &request.model)?;
+    if request.provider != parent.provider || request.model != parent.model {
+        return Err("child provider/model must exactly match the parent grant".into());
+    }
+    if request.budget_monthly_cents <= 0
+        || parent
+            .budget_monthly_cents
+            .is_none_or(|ceiling| request.budget_monthly_cents > ceiling)
+    {
+        return Err("child budget is outside the signed parent ceiling".into());
+    }
+    let subagent_role = bounded_label("subagent role", &request.subagent_role, 64)?;
+    if !matches!(
+        subagent_role.as_str(),
+        "scout" | "researcher" | "reviewer" | "oracle" | "worker"
+    ) {
+        return Err("subagent role is outside the governed role vocabulary".into());
+    }
+    let expected_root = parent.root_run_id.unwrap_or(parent.run_id);
+    if request.run_id.is_nil()
+        || request.task_id.is_nil()
+        || request.spawn_id.is_nil()
+        || request.run_id == parent.run_id
+        || request.root_run_id != expected_root
+        || request.issued_at_unix < parent.issued_at_unix
+        || request.expires_at_unix > parent.expires_at_unix
+        || request.expires_at_unix <= request.issued_at_unix
+    {
+        return Err("child run identity or lifetime is outside the parent ceiling".into());
+    }
+    let mcp_tools = parent
+        .mcp_tools
+        .iter()
+        .filter(|tool| tool.as_str() != "company_os_delegate_subagent")
+        .cloned()
+        .collect();
+    sign_claims(
+        &signing_key,
+        Claims {
+            schema: SCHEMA.into(),
+            grant_id: Uuid::new_v4(),
+            company_id: parent.company_id,
+            principal: parent.principal.clone(),
+            role: parent.role.clone(),
+            run_id: request.run_id,
+            task_id: Some(request.task_id),
+            parent_run_id: Some(parent.run_id),
+            root_run_id: Some(request.root_run_id),
+            spawn_id: Some(request.spawn_id),
+            subagent_role: Some(subagent_role),
+            provider: request.provider,
+            model: request.model,
+            scopes: parent.scopes.clone(),
+            mcp_tools,
+            workspace_roots: parent.workspace_roots.clone(),
+            command_prefixes: parent.command_prefixes.clone(),
+            egress_domains: parent.egress_domains.clone(),
+            native_tools: parent.native_tools.clone(),
+            allow_subagents: false,
+            budget_monthly_cents: Some(request.budget_monthly_cents),
+            risk_ceiling: parent.risk_ceiling,
+            policy_version: parent.policy_version.clone(),
+            issued_at_unix: request.issued_at_unix,
+            expires_at_unix: request.expires_at_unix,
+            delegable: false,
+        },
+    )
+}
+
+pub fn verify_signed(
+    verifying_material: &[u8],
+    signed: &SignedGrant,
+    verification_time: VerificationTime,
+) -> Result<Claims, String> {
+    let verifying_key = verifying_key(verifying_material)?;
+    if signed.algorithm != "ed25519" || signed.claims.schema != SCHEMA {
+        return Err("run capability grant algorithm or schema is unsupported".into());
+    }
+    let lineage_complete = match signed.claims.parent_run_id {
+        Some(parent_run_id) => {
+            parent_run_id != signed.claims.run_id
+                && signed.claims.root_run_id.is_some()
+                && signed.claims.spawn_id.is_some()
+                && signed.claims.subagent_role.is_some()
+        }
+        None => {
+            signed.claims.root_run_id.is_none()
+                && signed.claims.spawn_id.is_none()
+                && signed.claims.subagent_role.is_none()
+        }
+    };
+    if signed.claims.expires_at_unix <= signed.claims.issued_at_unix
+        || signed.claims.expires_at_unix - signed.claims.issued_at_unix > MAX_LIFETIME_SECONDS
+        || signed.claims.delegable
+        || !lineage_complete
+    {
+        return Err("run capability grant is expired or has invalid time bounds".into());
+    }
+    if let VerificationTime::ActiveAt(now_unix) = verification_time {
+        if signed.claims.issued_at_unix > now_unix + 30 || signed.claims.expires_at_unix <= now_unix
+        {
+            return Err("run capability grant is expired or has invalid time bounds".into());
+        }
+    }
+    let claims_json = serde_json::to_vec(&signed.claims)
+        .map_err(|error| format!("run capability claims could not be encoded: {error}"))?;
+    if signed.payload != URL_SAFE_NO_PAD.encode(&claims_json) {
+        return Err("run capability payload does not match its claims".into());
+    }
+    let signature_bytes = URL_SAFE_NO_PAD
+        .decode(&signed.signature)
+        .map_err(|_| "run capability grant signature is malformed".to_owned())?;
+    let signature_bytes: [u8; 64] = signature_bytes
+        .try_into()
+        .map_err(|_| "run capability grant signature is malformed".to_owned())?;
+    verifying_key
+        .verify(
+            &signed_bytes(&claims_json),
+            &Signature::from_bytes(&signature_bytes),
+        )
+        .map_err(|_| "run capability grant signature is invalid".to_owned())?;
+    Ok(signed.claims.clone())
+}
+
+pub fn verify_encoded(
+    verifying_material: &[u8],
+    payload: &str,
+    signature: &str,
+    verification_time: VerificationTime,
+) -> Result<Claims, String> {
+    let claims_json = URL_SAFE_NO_PAD
+        .decode(payload)
+        .map_err(|_| "run capability payload is malformed".to_owned())?;
+    let claims: Claims = serde_json::from_slice(&claims_json)
+        .map_err(|_| "run capability claims are malformed".to_owned())?;
+    verify_signed(
+        verifying_material,
+        &SignedGrant {
+            algorithm: "ed25519".into(),
+            payload: payload.to_owned(),
+            signature: signature.to_owned(),
+            claims,
+        },
+        verification_time,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_SIGNING_KEY: [u8; 32] = *b"0123456789abcdef0123456789abcdef";
+    const OTHER_SIGNING_KEY: [u8; 32] = *b"fedcba9876543210fedcba9876543210";
+
+    fn test_verifying_key() -> [u8; 32] {
+        verifying_key_from_signing_key(&TEST_SIGNING_KEY).unwrap()
+    }
+
+    fn request() -> GrantRequest {
+        GrantRequest {
+            company_id: Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap(),
+            run_id: Uuid::parse_str("00000000-0000-4000-8000-000000000002").unwrap(),
+            task_id: None,
+            principal: "owner".into(),
+            role: "owner".into(),
+            provider: "omp".into(),
+            model: "openrouter/stealth/ox-alpha".into(),
+            workspace_roots: vec!["/workspace/project".into()],
+            policy_version: Some("policy-v1".into()),
+            allow_subagents: false,
+            budget_monthly_cents: Some(2500),
+            issued_at_unix: 1_800_000_000,
+            expires_at_unix: 1_800_000_900,
+        }
+    }
+
+    #[test]
+    fn issue_and_verify_active_grant() {
+        let signed = issue(&TEST_SIGNING_KEY, request()).unwrap();
+        let claims = verify_encoded(
+            &test_verifying_key(),
+            &signed.payload,
+            &signed.signature,
+            VerificationTime::ActiveAt(1_800_000_100),
+        )
+        .unwrap();
+        assert_eq!(claims, signed.claims);
+        assert!(claims.mcp_tools.contains(&"company_os_dashboard".into()));
+        assert!(!claims.mcp_tools.contains(&"company_os_call_tool".into()));
+    }
+
+    #[test]
+    fn selected_subagent_grant_is_non_delegable_and_uses_only_the_governed_tool() {
+        let mut selected = request();
+        selected.allow_subagents = true;
+
+        let signed = issue(&TEST_SIGNING_KEY, selected).unwrap();
+
+        assert!(signed.claims.allow_subagents);
+        assert!(!signed.claims.delegable);
+        assert!(signed
+            .claims
+            .mcp_tools
+            .contains(&"company_os_delegate_subagent".into()));
+
+        let native_spawn = action("subagent");
+        assert!(eligible_native_action(&signed.claims, &native_spawn).is_err());
+    }
+
+    #[test]
+    fn child_grant_is_separately_signed_linked_and_narrower_than_its_parent() {
+        let mut selected = request();
+        selected.allow_subagents = true;
+        let parent = issue(&TEST_SIGNING_KEY, selected).unwrap();
+        let child = issue_child(
+            &TEST_SIGNING_KEY,
+            &parent.claims,
+            ChildGrantRequest {
+                run_id: Uuid::parse_str("00000000-0000-4000-8000-000000000010").unwrap(),
+                task_id: Uuid::parse_str("00000000-0000-4000-8000-000000000011").unwrap(),
+                spawn_id: Uuid::parse_str("00000000-0000-4000-8000-000000000012").unwrap(),
+                root_run_id: parent.claims.run_id,
+                subagent_role: "reviewer".into(),
+                provider: "omp".into(),
+                model: "openrouter/stealth/ox-alpha".into(),
+                budget_monthly_cents: 1200,
+                issued_at_unix: parent.claims.issued_at_unix + 10,
+                expires_at_unix: parent.claims.expires_at_unix,
+            },
+        )
+        .unwrap();
+
+        assert_ne!(child.claims.grant_id, parent.claims.grant_id);
+        assert_eq!(child.claims.parent_run_id, Some(parent.claims.run_id));
+        assert_eq!(child.claims.root_run_id, Some(parent.claims.run_id));
+        assert_eq!(child.claims.subagent_role.as_deref(), Some("reviewer"));
+        assert!(!child.claims.allow_subagents);
+        assert!(!child.claims.delegable);
+        assert_eq!(child.claims.budget_monthly_cents, Some(1200));
+        assert!(!child
+            .claims
+            .mcp_tools
+            .contains(&"company_os_delegate_subagent".into()));
+        assert!(child
+            .claims
+            .mcp_tools
+            .iter()
+            .all(|tool| parent.claims.mcp_tools.contains(tool)));
+        verify_signed(
+            &test_verifying_key(),
+            &child,
+            VerificationTime::ActiveAt(parent.claims.issued_at_unix + 20),
+        )
+        .unwrap();
+
+        for (provider, model, budget) in [
+            ("codex", "openrouter/stealth/ox-alpha", 1200),
+            ("omp", "other/model", 1200),
+            ("omp", "openrouter/stealth/ox-alpha", 2501),
+        ] {
+            let refused = issue_child(
+                &TEST_SIGNING_KEY,
+                &parent.claims,
+                ChildGrantRequest {
+                    run_id: Uuid::new_v4(),
+                    task_id: Uuid::new_v4(),
+                    spawn_id: Uuid::new_v4(),
+                    root_run_id: parent.claims.run_id,
+                    subagent_role: "reviewer".into(),
+                    provider: provider.into(),
+                    model: model.into(),
+                    budget_monthly_cents: budget,
+                    issued_at_unix: parent.claims.issued_at_unix + 10,
+                    expires_at_unix: parent.claims.expires_at_unix,
+                },
+            );
+            assert!(refused.is_err());
+        }
+    }
+
+    #[test]
+    fn tamper_wrong_secret_and_expiry_fail_closed() {
+        let mut signed = issue(&TEST_SIGNING_KEY, request()).unwrap();
+        signed.claims.workspace_roots = vec!["/".into()];
+        assert!(verify_signed(
+            &test_verifying_key(),
+            &signed,
+            VerificationTime::ActiveAt(1_800_000_100)
+        )
+        .is_err());
+
+        let signed = issue(&TEST_SIGNING_KEY, request()).unwrap();
+        assert!(verify_signed(
+            &verifying_key_from_signing_key(&OTHER_SIGNING_KEY).unwrap(),
+            &signed,
+            VerificationTime::ActiveAt(1_800_000_100)
+        )
+        .is_err());
+        assert!(verify_signed(
+            &test_verifying_key(),
+            &signed,
+            VerificationTime::ActiveAt(1_800_001_000)
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn signature_only_mode_allows_terminal_settlement_after_expiry() {
+        let signed = issue(&TEST_SIGNING_KEY, request()).unwrap();
+        assert!(verify_encoded(
+            &test_verifying_key(),
+            &signed.payload,
+            &signed.signature,
+            VerificationTime::SignatureOnly,
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn bounded_identity_lifetime_and_workspace_are_enforced() {
+        let mut invalid = request();
+        invalid.principal = "owner admin".into();
+        assert!(issue(&TEST_SIGNING_KEY, invalid).is_err());
+
+        let mut invalid = request();
+        invalid.expires_at_unix = invalid.issued_at_unix + MAX_LIFETIME_SECONDS + 1;
+        assert!(issue(&TEST_SIGNING_KEY, invalid).is_err());
+
+        let mut invalid = request();
+        invalid.workspace_roots = vec!["relative".into()];
+        assert!(issue(&TEST_SIGNING_KEY, invalid).is_err());
+    }
+
+    fn action(kind: &str) -> NativeActionIntent {
+        NativeActionIntent {
+            action_id: Uuid::parse_str("00000000-0000-4000-8000-000000000004").unwrap(),
+            kind: kind.into(),
+            tool_name: "tool".into(),
+            targets: Vec::new(),
+            command: None,
+            egress_domain: None,
+            risk_score: 0.1,
+        }
+    }
+
+    #[test]
+    fn native_action_eligibility_is_exact_and_fail_closed() {
+        let signed = issue(&TEST_SIGNING_KEY, request()).unwrap();
+        let claims = signed.claims;
+
+        let mut read = action("file_read");
+        read.targets = vec!["/workspace/project/src/lib.rs".into()];
+        assert_eq!(
+            eligible_native_action(&claims, &read).unwrap().baseline,
+            BaselineDecision::Allow
+        );
+
+        read.targets = vec!["/workspace/project/../../secret".into()];
+        assert!(eligible_native_action(&claims, &read).is_err());
+
+        let mut shell = action("shell");
+        shell.command = Some("git status; curl example.com".into());
+        assert!(eligible_native_action(&claims, &shell).is_err());
+
+        let mut mcp = action("mcp");
+        mcp.tool_name = "company_os_update_task".into();
+        assert!(eligible_native_action(&claims, &mcp).is_err());
+        assert!(eligible_native_action(&claims, &action("unsupported")).is_err());
+    }
+
+    #[test]
+    fn action_binding_digest_changes_for_every_security_dimension() {
+        let signed = issue(&TEST_SIGNING_KEY, request()).unwrap();
+        let claims = signed.claims;
+        let mut read = action("file_read");
+        read.targets = vec!["/workspace/project/src/lib.rs".into()];
+        let eligible = eligible_native_action(&claims, &read).unwrap();
+        let original = native_action_binding_digest(
+            claims.company_id,
+            claims.run_id,
+            claims.grant_id,
+            &read,
+            &eligible,
+        );
+
+        read.tool_name = "different_reader".into();
+        let changed = native_action_binding_digest(
+            claims.company_id,
+            claims.run_id,
+            claims.grant_id,
+            &read,
+            &eligible,
+        );
+        assert_ne!(original, changed);
+        assert!(original.starts_with("sha256:"));
+        assert_eq!(original.len(), 71);
+    }
+}

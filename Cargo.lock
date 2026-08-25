@@ -998,6 +998,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "company-os-run-capability"
+version = "0.1.0"
+dependencies = [
+ "base64 0.21.7",
+ "ed25519-dalek",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "uuid",
+]
+
+[[package]]
 name = "company_os_native"
 version = "0.1.0"
 dependencies = [
@@ -2870,6 +2882,7 @@ dependencies = [
  "clap",
  "company-os-api",
  "company-os-core",
+ "company-os-run-capability",
  "cron",
  "crossterm 0.27.0",
  "dashmap",

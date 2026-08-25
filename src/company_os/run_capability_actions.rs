@@ -1,0 +1,1718 @@
+//! Online authorization and settlement for native actions in governed runs.
+//!
+//! A signed run grant is an eligibility ceiling, not an offline permit. Every
+//! intercepted native action is re-authorized against the live tenant,
+//! principal, run, revocation state, approval policy, and grant bounds. Only
+//! bounded metadata and digests are written to `governance_events`.
+
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    routing::post,
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::{types::Json as SqlxJson, Row};
+use uuid::Uuid;
+
+use company_os_run_capability::{
+    eligible_native_action, native_action_binding_digest, sha256_digest, BaselineDecision,
+    EligibleNativeAction as EligibleAction, NativeActionIntent, ACTION_SCHEMA,
+};
+
+use crate::console::ConsoleState;
+
+use super::run_capability_grant::{
+    verify_encoded_run_capability_grant_from_environment,
+    verify_encoded_run_capability_grant_signature_from_environment, RunCapabilityClaims,
+};
+
+const RECEIPT_SUBJECT: &str = "run_capability_action";
+pub(crate) const RUN_CAPABILITY_GRANT_HEADER: &str = "x-hsm-run-capability-grant";
+pub(crate) const RUN_CAPABILITY_SIGNATURE_HEADER: &str = "x-hsm-run-capability-signature";
+
+fn capability_path_identity(path: &str) -> Option<(Uuid, Uuid, bool)> {
+    let segments = path.trim_matches('/').split('/').collect::<Vec<_>>();
+    if segments.len() < 8
+        || segments[0..3] != ["api", "company", "companies"]
+        || segments[4] != "agent-runs"
+        || segments[6] != "capability-actions"
+    {
+        return None;
+    }
+    let company_id = Uuid::parse_str(segments[3]).ok()?;
+    let run_id = Uuid::parse_str(segments[5]).ok()?;
+    let settlement = segments.len() == 9 && segments[8] == "settle";
+    let authorization = segments.len() == 8 && segments[7] == "authorize";
+    (authorization || settlement).then_some((company_id, run_id, settlement))
+}
+
+/// Accept the signed, non-delegable run grant as transport authority only for
+/// its two exact native-action endpoints. This keeps broad tenant transport and
+/// principal tokens out of provider children while every online action remains
+/// bound to one server-issued tenant/run/principal capability.
+fn run_capability_transport_rejection(headers: &HeaderMap, path: &str) -> Option<&'static str> {
+    let Some((company_id, run_id, settlement)) = capability_path_identity(path) else {
+        return Some("not_capability_route");
+    };
+    let Some(payload) = headers
+        .get(RUN_CAPABILITY_GRANT_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 65_536)
+    else {
+        return Some("missing_grant_header");
+    };
+    let Some(signature) = headers
+        .get(RUN_CAPABILITY_SIGNATURE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| {
+            value.len() == 86
+                && value.chars().all(|character| {
+                    character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
+                })
+        })
+    else {
+        return Some("invalid_signature_header");
+    };
+    let claims = if settlement {
+        verify_encoded_run_capability_grant_signature_from_environment(payload, signature).ok()
+    } else {
+        now_unix().ok().and_then(|now| {
+            verify_encoded_run_capability_grant_from_environment(payload, signature, now).ok()
+        })
+    };
+    let Some(claims) = claims else {
+        return Some("grant_verification_failed");
+    };
+    if claims.company_id != company_id || claims.run_id != run_id || claims.delegable {
+        return Some("identity_mismatch");
+    }
+    None
+}
+
+pub(crate) fn run_capability_transport_authorized(headers: &HeaderMap, path: &str) -> bool {
+    match run_capability_transport_rejection(headers, path) {
+        None => true,
+        Some("not_capability_route") => false,
+        Some(reason) => {
+            tracing::warn!(reason, path, "run capability transport rejected");
+            false
+        }
+    }
+}
+
+pub fn router() -> Router<ConsoleState> {
+    Router::new()
+        .route(
+            "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/authorize",
+            post(authorize_action),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/:action_id/settle",
+            post(settle_action),
+        )
+}
+
+#[derive(Debug, Deserialize)]
+struct ActionApproval {
+    binding_digest: String,
+    decision: String,
+    #[serde(default)]
+    option_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AuthorizeActionBody {
+    schema: String,
+    action_id: Uuid,
+    grant_payload: String,
+    grant_signature: String,
+    kind: String,
+    tool_name: String,
+    #[serde(default)]
+    targets: Vec<String>,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    egress_domain: Option<String>,
+    #[serde(default)]
+    risk_score: f64,
+    #[serde(default)]
+    approval: Option<ActionApproval>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SettleActionBody {
+    schema: String,
+    grant_payload: String,
+    grant_signature: String,
+    binding_digest: String,
+    outcome: String,
+    #[serde(default)]
+    result_digest: Option<String>,
+}
+
+fn error(status: StatusCode, code: &str, message: impl Into<String>) -> (StatusCode, Json<Value>) {
+    (
+        status,
+        Json(json!({ "error": code, "message": message.into() })),
+    )
+}
+
+fn now_unix() -> Result<i64, (StatusCode, Json<Value>)> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .map_err(|_| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "run_capability_clock_unavailable",
+                "server clock cannot validate the run capability",
+            )
+        })
+}
+
+fn bounded_label(label: &str, value: &str, max: usize) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.len() > max
+        || value.chars().any(|character| character.is_control())
+    {
+        return Err(format!("{label} is invalid"));
+    }
+    Ok(value.to_owned())
+}
+
+fn eligible_action(
+    claims: &RunCapabilityClaims,
+    body: &AuthorizeActionBody,
+) -> Result<EligibleAction, String> {
+    eligible_native_action(claims, &native_action_intent(body))
+}
+
+fn native_action_intent(body: &AuthorizeActionBody) -> NativeActionIntent {
+    NativeActionIntent {
+        action_id: body.action_id,
+        kind: body.kind.clone(),
+        tool_name: body.tool_name.clone(),
+        targets: body.targets.clone(),
+        command: body.command.clone(),
+        egress_domain: body.egress_domain.clone(),
+        risk_score: body.risk_score,
+    }
+}
+
+fn action_digest(
+    company_id: Uuid,
+    run_id: Uuid,
+    claims: &RunCapabilityClaims,
+    body: &AuthorizeActionBody,
+    eligible: &EligibleAction,
+) -> String {
+    native_action_binding_digest(
+        company_id,
+        run_id,
+        claims.grant_id,
+        &native_action_intent(body),
+        eligible,
+    )
+}
+
+fn risk_band(risk: f64) -> &'static str {
+    if risk < 0.35 {
+        "low"
+    } else if risk < 0.70 {
+        "medium"
+    } else if risk < 0.90 {
+        "high"
+    } else {
+        "critical"
+    }
+}
+
+async fn explicit_preference_decision(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    principal: &str,
+    claims: &RunCapabilityClaims,
+    body: &AuthorizeActionBody,
+    eligible: &EligibleAction,
+) -> Result<Option<(BaselineDecision, String)>, (StatusCode, Json<Value>)> {
+    let policy_version = claims.policy_version.as_deref().unwrap_or("run-grant-v1");
+    let shape = json!({
+        "version": "hsm.hitl-decision-shape.v1",
+        "action_kind": eligible.action_kind,
+        "risk_band": risk_band(eligible.effective_risk),
+        "resource": format!("{}:{}", eligible.kind, body.tool_name.trim()),
+        "scope": eligible.kind,
+        "value_band": risk_band(eligible.effective_risk),
+        "policy_version": policy_version,
+    });
+    let shape_digest = super::event_signatures::payload_digest(&shape);
+    let preference = sqlx::query(
+        r#"SELECT mode,risk_threshold
+           FROM hitl_preferences
+           WHERE company_id=$1 AND user_ref=$2 AND action_kind=$3
+             AND decision_shape_hash=$4 AND shape_bound=true"#,
+    )
+    .bind(company_id)
+    .bind(principal)
+    .bind(eligible.action_kind)
+    .bind(&shape_digest)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error_value| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "run_capability_preference_lookup_failed",
+            error_value.to_string(),
+        )
+    })?;
+    Ok(preference.map(|row| {
+        let mode: String = row.get("mode");
+        let threshold: f64 = row.get("risk_threshold");
+        let decision = match mode.as_str() {
+            "auto" => BaselineDecision::Allow,
+            "always_ask" => BaselineDecision::Ask,
+            _ if eligible.effective_risk < threshold => BaselineDecision::Allow,
+            _ => BaselineDecision::Ask,
+        };
+        (
+            decision,
+            format!("explicit HITL preference mode={mode}, threshold={threshold:.2}"),
+        )
+    }))
+}
+
+fn receipt_payload(
+    claims: &RunCapabilityClaims,
+    body: &AuthorizeActionBody,
+    eligible: &EligibleAction,
+    digest: &str,
+    decision: &str,
+    reason: &str,
+) -> Value {
+    json!({
+        "schema": "hsm.company_os.run_capability_action_receipt.v1",
+        "grant_id": claims.grant_id,
+        "run_id": claims.run_id,
+        "task_id": claims.task_id,
+        "action_id": body.action_id,
+        "binding_digest": digest,
+        "kind": eligible.kind,
+        "action_kind": eligible.action_kind,
+        "tool_name": body.tool_name.trim(),
+        "target_digests": body.targets.iter().map(|target| sha256_digest(target)).collect::<Vec<_>>(),
+        "command_digest": body.command.as_deref().map(sha256_digest),
+        "egress_domain": body.egress_domain.as_deref().map(str::trim),
+        "risk_score": eligible.effective_risk,
+        "risk_ceiling": claims.risk_ceiling,
+        "decision": decision,
+        "reason": reason,
+    })
+}
+
+fn issuance_matches_claims(issuance: &Value, claims: &RunCapabilityClaims) -> bool {
+    let mut expected = json!({
+        "grant_id": claims.grant_id,
+        "company_id": claims.company_id,
+        "run_id": claims.run_id,
+        "task_id": claims.task_id,
+        "principal": claims.principal,
+        "role": claims.role,
+        "provider": claims.provider,
+        "model": claims.model,
+        "scopes": claims.scopes,
+        "policy_version": claims.policy_version,
+        "mcp_tools": claims.mcp_tools,
+        "workspace_roots": claims.workspace_roots,
+        "command_prefixes": claims.command_prefixes,
+        "egress_domains": claims.egress_domains,
+        "allow_subagents": claims.allow_subagents,
+        "risk_ceiling": claims.risk_ceiling,
+        "issued_at_unix": claims.issued_at_unix,
+        "expires_at_unix": claims.expires_at_unix,
+        "delegable": claims.delegable,
+    });
+    if let Some(expected) = expected.as_object_mut() {
+        for (key, value) in [
+            (
+                "parent_run_id",
+                claims.parent_run_id.map(|value| json!(value)),
+            ),
+            ("root_run_id", claims.root_run_id.map(|value| json!(value))),
+            ("spawn_id", claims.spawn_id.map(|value| json!(value))),
+            (
+                "subagent_role",
+                claims.subagent_role.as_ref().map(|value| json!(value)),
+            ),
+        ] {
+            if let Some(value) = value {
+                expected.insert(key.to_owned(), value);
+            }
+        }
+    }
+    expected.as_object().is_some_and(|expected| {
+        expected
+            .iter()
+            .all(|(key, value)| issuance.get(key) == Some(value))
+    })
+}
+
+async fn insert_run_capability_action_receipt(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    action: &str,
+    action_id: Uuid,
+    mut payload: Value,
+    severity: &str,
+) -> Result<Uuid, (StatusCode, Json<Value>)> {
+    let receipt_sequence: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) + 1
+           FROM governance_events
+           WHERE company_id=$1 AND subject_type=$2 AND subject_id=$3"#,
+    )
+    .bind(company_id)
+    .bind(RECEIPT_SUBJECT)
+    .bind(action_id.to_string())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error_value| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "run_capability_receipt_sequence_failed",
+            error_value.to_string(),
+        )
+    })?;
+    payload["receipt_sequence"] = json!(receipt_sequence);
+    sqlx::query_scalar(
+        r#"INSERT INTO governance_events
+             (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES($1,$2,$3,$4,$5,$6,$7,'system') RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(action)
+    .bind(RECEIPT_SUBJECT)
+    .bind(action_id.to_string())
+    .bind(SqlxJson(payload))
+    .bind(severity)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error_value| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "run_capability_receipt_failed",
+            error_value.to_string(),
+        )
+    })
+}
+
+async fn validate_live_grant_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    payload: &str,
+    signature: &str,
+    require_unexpired: bool,
+) -> Result<RunCapabilityClaims, (StatusCode, Json<Value>)> {
+    let claims = if require_unexpired {
+        verify_encoded_run_capability_grant_from_environment(payload, signature, now_unix()?)
+    } else {
+        verify_encoded_run_capability_grant_signature_from_environment(payload, signature)
+    }
+    .map_err(|message| error(StatusCode::UNAUTHORIZED, "run_capability_invalid", message))?;
+    if claims.company_id != company_id || claims.run_id != run_id || claims.delegable {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "run_capability_identity_mismatch",
+            "signed grant contradicts the authenticated tenant or run",
+        ));
+    }
+    let run =
+        sqlx::query("SELECT status,meta FROM agent_runs WHERE company_id=$1 AND id=$2 FOR UPDATE")
+            .bind(company_id)
+            .bind(run_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|error_value| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "run_capability_run_lookup_failed",
+                    error_value.to_string(),
+                )
+            })?
+            .ok_or_else(|| {
+                error(
+                    StatusCode::NOT_FOUND,
+                    "run_capability_run_not_found",
+                    "governed run was not found in this tenant",
+                )
+            })?;
+    let status: String = run.get("status");
+    let meta: SqlxJson<Value> = run.get("meta");
+    if status != "running"
+        || meta.0.get("provider").and_then(Value::as_str) != Some(claims.provider.as_str())
+        || meta.0.get("model").and_then(Value::as_str) != Some(claims.model.as_str())
+    {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "run_capability_run_inactive",
+            "run is not active or its immutable provider/model binding changed",
+        ));
+    }
+    let issuance = sqlx::query_scalar::<_, SqlxJson<Value>>(
+        r#"SELECT payload FROM governance_events
+           WHERE company_id=$1 AND action='run_capability_grant_issued'
+             AND subject_type='agent_run' AND subject_id=$2
+             AND payload->>'grant_id'=$3
+           ORDER BY created_at DESC,id DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(run_id.to_string())
+    .bind(claims.grant_id.to_string())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error_value| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "run_capability_issuance_lookup_failed",
+            error_value.to_string(),
+        )
+    })?;
+    let Some(issuance) = issuance else {
+        return Err(error(
+            StatusCode::UNAUTHORIZED,
+            "run_capability_not_issued",
+            "signed grant has no matching server issuance receipt",
+        ));
+    };
+    if !issuance_matches_claims(&issuance.0, &claims) {
+        return Err(error(
+            StatusCode::UNAUTHORIZED,
+            "run_capability_issuance_mismatch",
+            "signed grant claims do not match the immutable issuance receipt",
+        ));
+    }
+    let principal_is_active: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+             SELECT 1 FROM company_agents
+             WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role)=lower($3)
+           )"#,
+    )
+    .bind(company_id)
+    .bind(&claims.principal)
+    .bind(&claims.role)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error_value| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "run_capability_principal_lookup_failed",
+            error_value.to_string(),
+        )
+    })?;
+    if !principal_is_active {
+        return Err(error(
+            StatusCode::UNAUTHORIZED,
+            "run_capability_principal_inactive",
+            "run capability principal is no longer active in the admitted tenant role",
+        ));
+    }
+    Ok(claims)
+}
+
+async fn authorize_action(
+    State(state): State<ConsoleState>,
+    Path((company_id, run_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<AuthorizeActionBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    if body.schema != ACTION_SCHEMA {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "run_capability_action_schema_invalid",
+            "unsupported native action schema",
+        ));
+    }
+    let pool = state.company_db.as_ref().ok_or_else(super::no_db)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error_value| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "run_capability_transaction_failed",
+                error_value.to_string(),
+            )
+        })?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 492846983221))")
+        .bind(body.action_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error_value| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "run_capability_action_lock_failed",
+                error_value.to_string(),
+            )
+        })?;
+    let claims = validate_live_grant_tx(
+        &mut tx,
+        company_id,
+        run_id,
+        &body.grant_payload,
+        &body.grant_signature,
+        true,
+    )
+    .await?;
+    let actor = claims.principal.clone();
+    let eligible = match eligible_action(&claims, &body) {
+        Ok(eligible) => eligible,
+        Err(reason) => {
+            let fallback = EligibleAction {
+                kind: body.kind.trim().to_ascii_lowercase(),
+                action_kind: "tool_execution",
+                effective_risk: body.risk_score.clamp(0.0, 1.0),
+                baseline: BaselineDecision::Ask,
+            };
+            let digest = action_digest(company_id, run_id, &claims, &body, &fallback);
+            let payload = receipt_payload(&claims, &body, &fallback, &digest, "deny", &reason);
+            let receipt_id = insert_run_capability_action_receipt(
+                &mut tx,
+                company_id,
+                &actor,
+                "run_capability_action_denied",
+                body.action_id,
+                payload,
+                "warning",
+            )
+            .await?;
+            tx.commit().await.map_err(|error_value| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "run_capability_commit_failed",
+                    error_value.to_string(),
+                )
+            })?;
+            return Ok((
+                StatusCode::OK,
+                Json(json!({
+                    "action_id": body.action_id,
+                    "decision": "deny",
+                    "binding_digest": digest,
+                    "reason": reason,
+                    "receipt_event_id": receipt_id,
+                })),
+            ));
+        }
+    };
+    let digest = action_digest(company_id, run_id, &claims, &body, &eligible);
+
+    let existing = sqlx::query(
+        r#"SELECT action,payload
+           FROM governance_events
+           WHERE company_id=$1 AND subject_type=$2 AND subject_id=$3
+             AND action IN (
+               'run_capability_action_authorization_requested',
+               'run_capability_action_allowed',
+               'run_capability_action_denied'
+             )
+           ORDER BY created_at,id"#,
+    )
+    .bind(company_id)
+    .bind(RECEIPT_SUBJECT)
+    .bind(body.action_id.to_string())
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error_value| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "run_capability_receipt_lookup_failed",
+            error_value.to_string(),
+        )
+    })?;
+    for row in &existing {
+        let payload: SqlxJson<Value> = row.get("payload");
+        if payload.0.get("binding_digest").and_then(Value::as_str) != Some(digest.as_str()) {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "run_capability_action_replay_conflict",
+                "action id was already bound to a different native action",
+            ));
+        }
+        let action: String = row.get("action");
+        if matches!(
+            action.as_str(),
+            "run_capability_action_allowed" | "run_capability_action_denied"
+        ) {
+            let decision = if action.ends_with("allowed") {
+                "allow"
+            } else {
+                "deny"
+            };
+            tx.commit().await.map_err(|error_value| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "run_capability_commit_failed",
+                    error_value.to_string(),
+                )
+            })?;
+            return Ok((
+                StatusCode::OK,
+                Json(json!({
+                    "action_id": body.action_id,
+                    "decision": decision,
+                    "binding_digest": digest,
+                    "reason": "idempotent authorization replay",
+                    "idempotent": true,
+                })),
+            ));
+        }
+    }
+
+    if let Some(approval) = body.approval.as_ref() {
+        if approval.binding_digest != digest || existing.is_empty() {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "run_capability_approval_binding_invalid",
+                "human approval is not bound to the pending native action",
+            ));
+        }
+        let option_id = approval
+            .option_id
+            .as_deref()
+            .map(|value| bounded_label("approval option", value, 256))
+            .transpose()
+            .map_err(|message| {
+                error(
+                    StatusCode::BAD_REQUEST,
+                    "run_capability_approval_invalid",
+                    message,
+                )
+            })?;
+        let (decision, event_action, reason, severity) = match approval.decision.as_str() {
+            "allow_once" => (
+                "allow",
+                "run_capability_action_allowed",
+                "exact action approved by the human",
+                "info",
+            ),
+            "deny" => (
+                "deny",
+                "run_capability_action_denied",
+                "exact action denied by the human",
+                "warning",
+            ),
+            _ => {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "run_capability_approval_invalid",
+                    "approval decision must be allow_once or deny",
+                ));
+            }
+        };
+        let mut payload = receipt_payload(&claims, &body, &eligible, &digest, decision, reason);
+        payload["approval"] = json!({
+            "binding_digest": approval.binding_digest,
+            "decision": approval.decision,
+            "option_id": option_id,
+            "actor": actor,
+        });
+        let receipt_id = insert_run_capability_action_receipt(
+            &mut tx,
+            company_id,
+            &actor,
+            event_action,
+            body.action_id,
+            payload,
+            severity,
+        )
+        .await?;
+        tx.commit().await.map_err(|error_value| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "run_capability_commit_failed",
+                error_value.to_string(),
+            )
+        })?;
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "action_id": body.action_id,
+                "decision": decision,
+                "binding_digest": digest,
+                "reason": reason,
+                "receipt_event_id": receipt_id,
+            })),
+        ));
+    }
+
+    let (baseline, reason) =
+        explicit_preference_decision(&mut tx, company_id, &actor, &claims, &body, &eligible)
+            .await?
+            .unwrap_or_else(|| {
+                let reason = match eligible.baseline {
+                    BaselineDecision::Allow => {
+                        "role/risk default permits this bounded low-risk action"
+                    }
+                    BaselineDecision::Ask => "role/risk default requires exact human approval",
+                };
+                (eligible.baseline, reason.to_owned())
+            });
+    let (status, decision, event_action, severity) = match baseline {
+        BaselineDecision::Allow => (
+            StatusCode::OK,
+            "allow",
+            "run_capability_action_allowed",
+            "info",
+        ),
+        BaselineDecision::Ask => (
+            StatusCode::ACCEPTED,
+            "require_approval",
+            "run_capability_action_authorization_requested",
+            "info",
+        ),
+    };
+    let payload = receipt_payload(&claims, &body, &eligible, &digest, decision, &reason);
+    let receipt_id = insert_run_capability_action_receipt(
+        &mut tx,
+        company_id,
+        &actor,
+        event_action,
+        body.action_id,
+        payload,
+        severity,
+    )
+    .await?;
+    tx.commit().await.map_err(|error_value| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "run_capability_commit_failed",
+            error_value.to_string(),
+        )
+    })?;
+    Ok((
+        status,
+        Json(json!({
+            "action_id": body.action_id,
+            "decision": decision,
+            "binding_digest": digest,
+            "reason": reason,
+            "receipt_event_id": receipt_id,
+        })),
+    ))
+}
+
+async fn settle_action(
+    State(state): State<ConsoleState>,
+    Path((company_id, run_id, action_id)): Path<(Uuid, Uuid, Uuid)>,
+    Json(body): Json<SettleActionBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if body.schema != ACTION_SCHEMA
+        || !matches!(body.outcome.as_str(), "success" | "error" | "cancelled")
+        || !body.binding_digest.starts_with("sha256:")
+        || body.binding_digest.len() != 71
+        || body
+            .result_digest
+            .as_deref()
+            .is_some_and(|digest| !digest.starts_with("sha256:") || digest.len() != 71)
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "run_capability_settlement_invalid",
+            "settlement schema, outcome, or digest is invalid",
+        ));
+    }
+    let pool = state.company_db.as_ref().ok_or_else(super::no_db)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error_value| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "run_capability_transaction_failed",
+                error_value.to_string(),
+            )
+        })?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 492846983221))")
+        .bind(action_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error_value| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "run_capability_action_lock_failed",
+                error_value.to_string(),
+            )
+        })?;
+    let claims = validate_live_grant_tx(
+        &mut tx,
+        company_id,
+        run_id,
+        &body.grant_payload,
+        &body.grant_signature,
+        false,
+    )
+    .await?;
+    let actor = claims.principal.clone();
+    let receipts = sqlx::query(
+        r#"SELECT action,payload
+           FROM governance_events
+           WHERE company_id=$1 AND subject_type=$2 AND subject_id=$3
+             AND action IN ('run_capability_action_allowed','run_capability_action_settled')
+           ORDER BY created_at,id"#,
+    )
+    .bind(company_id)
+    .bind(RECEIPT_SUBJECT)
+    .bind(action_id.to_string())
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error_value| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "run_capability_receipt_lookup_failed",
+            error_value.to_string(),
+        )
+    })?;
+    let mut allowed = false;
+    for row in receipts {
+        let action: String = row.get("action");
+        let payload: SqlxJson<Value> = row.get("payload");
+        if payload.0.get("binding_digest").and_then(Value::as_str)
+            != Some(body.binding_digest.as_str())
+        {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "run_capability_settlement_binding_invalid",
+                "settlement does not match the authorized native action",
+            ));
+        }
+        if action == "run_capability_action_allowed" {
+            allowed = true;
+        } else if action == "run_capability_action_settled" {
+            if payload.0.get("outcome").and_then(Value::as_str) != Some(body.outcome.as_str())
+                || payload.0.get("result_digest").and_then(Value::as_str)
+                    != body.result_digest.as_deref()
+            {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "run_capability_settlement_replay_conflict",
+                    "action was already settled with a different terminal result",
+                ));
+            }
+            tx.commit().await.map_err(|error_value| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "run_capability_commit_failed",
+                    error_value.to_string(),
+                )
+            })?;
+            return Ok(Json(json!({
+                "action_id": action_id,
+                "settled": true,
+                "idempotent": true,
+            })));
+        }
+    }
+    if !allowed {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "run_capability_action_not_authorized",
+            "native action has no matching allow receipt",
+        ));
+    }
+    let payload = json!({
+        "schema": "hsm.company_os.run_capability_action_settlement.v1",
+        "grant_id": claims.grant_id,
+        "run_id": run_id,
+        "action_id": action_id,
+        "binding_digest": body.binding_digest,
+        "outcome": body.outcome,
+        "result_digest": body.result_digest,
+    });
+    let receipt_id = insert_run_capability_action_receipt(
+        &mut tx,
+        company_id,
+        &actor,
+        "run_capability_action_settled",
+        action_id,
+        payload,
+        if body.outcome == "success" {
+            "info"
+        } else {
+            "warning"
+        },
+    )
+    .await?;
+    tx.commit().await.map_err(|error_value| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "run_capability_commit_failed",
+            error_value.to_string(),
+        )
+    })?;
+    Ok(Json(json!({
+        "action_id": action_id,
+        "settled": true,
+        "outcome": body.outcome,
+        "receipt_event_id": receipt_id,
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_SIGNING_KEY: [u8; 32] = *b"0123456789abcdef0123456789abcdef";
+    const TEST_SIGNING_KEY_ENV: &str = "base64:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+
+    struct GovernedActionFixture {
+        company_id: Uuid,
+        run_id: Uuid,
+        signed: company_os_run_capability::SignedGrant,
+        state: ConsoleState,
+    }
+
+    async fn seed_governed_action_fixture(
+        pool: &sqlx::PgPool,
+        slug: &str,
+        actor: &str,
+        issued_at_unix: i64,
+        expires_at_unix: i64,
+        workspace_root: &str,
+        issuance: bool,
+    ) -> GovernedActionFixture {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let run_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO agent_runs(id,company_id,status,external_system,meta)
+               VALUES($1,$2,'running','zeron-desktop',$3)"#,
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(SqlxJson(json!({
+            "provider": "omp",
+            "model": "openrouter/stealth/ox-alpha",
+        })))
+        .execute(pool)
+        .await
+        .unwrap();
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(actor)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let raw_token = format!("hsmp_{slug}_{actor}");
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,$2,$3,'test','company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(actor)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            &raw_token,
+        ))
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'grant-root','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,'grant-root',$2,$3,now()+interval '1 hour',
+                      'company_agent',$4,'company_agent',$5)"#,
+        )
+        .bind(company_id)
+        .bind(actor)
+        .bind(super::super::work_package_governance::SCOPE_TASKS)
+        .bind(grantor_id)
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let signed = company_os_run_capability::issue(
+            &TEST_SIGNING_KEY,
+            company_os_run_capability::GrantRequest {
+                company_id,
+                run_id,
+                task_id: None,
+                principal: actor.into(),
+                role: "owner".into(),
+                provider: "omp".into(),
+                model: "openrouter/stealth/ox-alpha".into(),
+                workspace_roots: vec![workspace_root.into()],
+                policy_version: Some("policy-v1".into()),
+                allow_subagents: false,
+                budget_monthly_cents: None,
+                issued_at_unix,
+                expires_at_unix,
+            },
+        )
+        .unwrap();
+        if issuance {
+            sqlx::query(
+                r#"INSERT INTO governance_events
+                   (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+                   VALUES($1,$2,'run_capability_grant_issued','agent_run',$3,$4,'info','system')"#,
+            )
+            .bind(company_id)
+            .bind(actor)
+            .bind(run_id.to_string())
+            .bind(SqlxJson(serde_json::to_value(&signed.claims).unwrap()))
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        GovernedActionFixture {
+            company_id,
+            run_id,
+            signed,
+            state: ConsoleState::new(format!("/tmp/{slug}").into(), Some(pool.clone())),
+        }
+    }
+
+    fn claims() -> RunCapabilityClaims {
+        RunCapabilityClaims {
+            schema: "hsm.company_os.run_capability_grant.v1".into(),
+            grant_id: Uuid::new_v4(),
+            company_id: Uuid::new_v4(),
+            principal: "owner".into(),
+            role: "owner".into(),
+            run_id: Uuid::new_v4(),
+            task_id: None,
+            parent_run_id: None,
+            root_run_id: None,
+            spawn_id: None,
+            subagent_role: None,
+            provider: "omp".into(),
+            model: "openrouter/stealth/ox-alpha".into(),
+            scopes: vec!["company_os:tasks".into()],
+            mcp_tools: vec!["company_os_dashboard".into()],
+            workspace_roots: vec!["/workspace/project".into()],
+            command_prefixes: vec!["git status".into(), "rg".into()],
+            egress_domains: vec!["localhost".into()],
+            native_tools: vec!["read_file".into()],
+            allow_subagents: false,
+            budget_monthly_cents: None,
+            risk_ceiling: 0.65,
+            policy_version: Some("policy-v1".into()),
+            issued_at_unix: 1,
+            expires_at_unix: 2,
+            delegable: false,
+        }
+    }
+
+    fn action(kind: &str) -> AuthorizeActionBody {
+        AuthorizeActionBody {
+            schema: ACTION_SCHEMA.into(),
+            action_id: Uuid::new_v4(),
+            grant_payload: "payload".into(),
+            grant_signature: "signature".into(),
+            kind: kind.into(),
+            tool_name: "tool".into(),
+            targets: Vec::new(),
+            command: None,
+            egress_domain: None,
+            risk_score: 0.1,
+            approval: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn run_grant_transport_is_exact_route_bound_and_expiry_aware() {
+        let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
+        std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", TEST_SIGNING_KEY_ENV);
+        let now = now_unix().unwrap();
+        let company_id = Uuid::new_v4();
+        let run_id = Uuid::new_v4();
+        let signed = company_os_run_capability::issue(
+            &TEST_SIGNING_KEY,
+            company_os_run_capability::GrantRequest {
+                company_id,
+                run_id,
+                task_id: None,
+                principal: "owner".into(),
+                role: "owner".into(),
+                provider: "omp".into(),
+                model: "openrouter/stealth/ox-alpha".into(),
+                workspace_roots: vec!["/workspace/project".into()],
+                policy_version: Some("policy-v1".into()),
+                allow_subagents: false,
+                budget_monthly_cents: None,
+                issued_at_unix: now - 5,
+                expires_at_unix: now + 600,
+            },
+        )
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(RUN_CAPABILITY_GRANT_HEADER, signed.payload.parse().unwrap());
+        headers.insert(
+            RUN_CAPABILITY_SIGNATURE_HEADER,
+            signed.signature.parse().unwrap(),
+        );
+        let authorize_path = format!(
+            "/api/company/companies/{company_id}/agent-runs/{run_id}/capability-actions/authorize"
+        );
+        assert_eq!(
+            run_capability_transport_rejection(&HeaderMap::new(), &authorize_path),
+            Some("missing_grant_header")
+        );
+        assert!(run_capability_transport_authorized(
+            &headers,
+            &authorize_path
+        ));
+        assert!(!run_capability_transport_authorized(
+            &headers,
+            &authorize_path.replace(&company_id.to_string(), &Uuid::new_v4().to_string())
+        ));
+        assert!(!run_capability_transport_authorized(
+            &headers,
+            "/api/company/health"
+        ));
+
+        let expired = company_os_run_capability::issue(
+            &TEST_SIGNING_KEY,
+            company_os_run_capability::GrantRequest {
+                company_id,
+                run_id,
+                task_id: None,
+                principal: "owner".into(),
+                role: "owner".into(),
+                provider: "omp".into(),
+                model: "openrouter/stealth/ox-alpha".into(),
+                workspace_roots: vec!["/workspace/project".into()],
+                policy_version: Some("policy-v1".into()),
+                allow_subagents: false,
+                budget_monthly_cents: None,
+                issued_at_unix: now - 600,
+                expires_at_unix: now - 1,
+            },
+        )
+        .unwrap();
+        headers.insert(
+            RUN_CAPABILITY_GRANT_HEADER,
+            expired.payload.parse().unwrap(),
+        );
+        headers.insert(
+            RUN_CAPABILITY_SIGNATURE_HEADER,
+            expired.signature.parse().unwrap(),
+        );
+        assert!(!run_capability_transport_authorized(
+            &headers,
+            &authorize_path
+        ));
+        let settle_path = format!(
+            "/api/company/companies/{company_id}/agent-runs/{run_id}/capability-actions/{}/settle",
+            Uuid::new_v4()
+        );
+        assert!(run_capability_transport_authorized(&headers, &settle_path));
+        match previous {
+            Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
+            None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn authorization_receipts_bind_approval_replay_and_monotonic_sequence(
+        pool: sqlx::PgPool,
+    ) {
+        let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
+        std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", TEST_SIGNING_KEY_ENV);
+        let now = now_unix().unwrap();
+        let fixture = seed_governed_action_fixture(
+            &pool,
+            "native-action-receipts",
+            "action-owner",
+            now - 5,
+            now + 600,
+            "/workspace/project",
+            true,
+        )
+        .await;
+        let action_id = Uuid::new_v4();
+        let body = AuthorizeActionBody {
+            schema: ACTION_SCHEMA.into(),
+            action_id,
+            grant_payload: fixture.signed.payload.clone(),
+            grant_signature: fixture.signed.signature.clone(),
+            kind: "file_write".into(),
+            tool_name: "write_file".into(),
+            targets: vec!["/workspace/project/src/lib.rs".into()],
+            command: None,
+            egress_domain: None,
+            risk_score: 0.55,
+            approval: None,
+        };
+        let requested = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(body),
+        )
+        .await
+        .unwrap();
+        assert_eq!(requested.0, StatusCode::ACCEPTED);
+        assert_eq!(requested.1 .0["decision"], "require_approval");
+        let binding_digest = requested.1 .0["binding_digest"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let wrong = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(AuthorizeActionBody {
+                schema: ACTION_SCHEMA.into(),
+                action_id,
+                grant_payload: fixture.signed.payload.clone(),
+                grant_signature: fixture.signed.signature.clone(),
+                kind: "file_write".into(),
+                tool_name: "write_file".into(),
+                targets: vec!["/workspace/project/src/lib.rs".into()],
+                command: None,
+                egress_domain: None,
+                risk_score: 0.55,
+                approval: Some(ActionApproval {
+                    binding_digest: format!("sha256:{}", "0".repeat(64)),
+                    decision: "allow_once".into(),
+                    option_id: Some("allow-once".into()),
+                }),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(wrong.0, StatusCode::CONFLICT);
+        assert_eq!(
+            wrong.1 .0["error"],
+            "run_capability_approval_binding_invalid"
+        );
+
+        let allowed = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(AuthorizeActionBody {
+                schema: ACTION_SCHEMA.into(),
+                action_id,
+                grant_payload: fixture.signed.payload.clone(),
+                grant_signature: fixture.signed.signature.clone(),
+                kind: "file_write".into(),
+                tool_name: "write_file".into(),
+                targets: vec!["/workspace/project/src/lib.rs".into()],
+                command: None,
+                egress_domain: None,
+                risk_score: 0.55,
+                approval: Some(ActionApproval {
+                    binding_digest: binding_digest.clone(),
+                    decision: "allow_once".into(),
+                    option_id: Some("allow-once".into()),
+                }),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(allowed.1 .0["decision"], "allow");
+
+        let replay = authorize_action(
+            State(fixture.state),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(AuthorizeActionBody {
+                schema: ACTION_SCHEMA.into(),
+                action_id,
+                grant_payload: fixture.signed.payload,
+                grant_signature: fixture.signed.signature,
+                kind: "file_write".into(),
+                tool_name: "write_file".into(),
+                targets: vec!["/workspace/project/src/other.rs".into()],
+                command: None,
+                egress_domain: None,
+                risk_score: 0.55,
+                approval: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(replay.0, StatusCode::CONFLICT);
+        assert_eq!(
+            replay.1 .0["error"],
+            "run_capability_action_replay_conflict"
+        );
+
+        let receipts = sqlx::query_scalar::<_, SqlxJson<Value>>(
+            r#"SELECT payload FROM governance_events
+               WHERE company_id=$1 AND subject_type=$2 AND subject_id=$3
+               ORDER BY created_at,id"#,
+        )
+        .bind(fixture.company_id)
+        .bind(RECEIPT_SUBJECT)
+        .bind(action_id.to_string())
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipts.len(), 2);
+        assert_eq!(receipts[0].0["receipt_sequence"], 1);
+        assert_eq!(receipts[1].0["receipt_sequence"], 2);
+
+        match previous {
+            Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
+            None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn live_grant_validation_refuses_cross_tenant_missing_mismatched_and_expired_grants(
+        pool: sqlx::PgPool,
+    ) {
+        let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
+        std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", TEST_SIGNING_KEY_ENV);
+        let now = now_unix().unwrap();
+        let valid = seed_governed_action_fixture(
+            &pool,
+            "native-grant-valid",
+            "valid-owner",
+            now - 5,
+            now + 600,
+            "/workspace/project",
+            true,
+        )
+        .await;
+        let other = seed_governed_action_fixture(
+            &pool,
+            "native-grant-other",
+            "other-owner",
+            now - 5,
+            now + 600,
+            "/workspace/other",
+            true,
+        )
+        .await;
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, other.company_id)
+            .await
+            .unwrap();
+        let cross_tenant = validate_live_grant_tx(
+            &mut tx,
+            other.company_id,
+            other.run_id,
+            &valid.signed.payload,
+            &valid.signed.signature,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(cross_tenant.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            cross_tenant.1 .0["error"],
+            "run_capability_identity_mismatch"
+        );
+        tx.rollback().await.unwrap();
+
+        let missing = seed_governed_action_fixture(
+            &pool,
+            "native-grant-missing",
+            "missing-owner",
+            now - 5,
+            now + 600,
+            "/workspace/project",
+            false,
+        )
+        .await;
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, missing.company_id)
+            .await
+            .unwrap();
+        let no_issuance = validate_live_grant_tx(
+            &mut tx,
+            missing.company_id,
+            missing.run_id,
+            &missing.signed.payload,
+            &missing.signed.signature,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(no_issuance.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(no_issuance.1 .0["error"], "run_capability_not_issued");
+        tx.rollback().await.unwrap();
+
+        let mismatched = seed_governed_action_fixture(
+            &pool,
+            "native-grant-mismatch",
+            "mismatch-owner",
+            now - 5,
+            now + 600,
+            "/workspace/project",
+            true,
+        )
+        .await;
+        sqlx::query(
+            r#"UPDATE governance_events
+               SET payload=jsonb_set(payload,'{workspace_roots}',to_jsonb(ARRAY['/workspace']::text[]))
+               WHERE company_id=$1 AND action='run_capability_grant_issued'
+                 AND subject_id=$2"#,
+        )
+        .bind(mismatched.company_id)
+        .bind(mismatched.run_id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut tx =
+            company_os_core::database::begin_tenant_transaction(&pool, mismatched.company_id)
+                .await
+                .unwrap();
+        let issuance_mismatch = validate_live_grant_tx(
+            &mut tx,
+            mismatched.company_id,
+            mismatched.run_id,
+            &mismatched.signed.payload,
+            &mismatched.signed.signature,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(issuance_mismatch.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            issuance_mismatch.1 .0["error"],
+            "run_capability_issuance_mismatch"
+        );
+        tx.rollback().await.unwrap();
+
+        let expired = seed_governed_action_fixture(
+            &pool,
+            "native-grant-expired",
+            "expired-owner",
+            now - 600,
+            now - 1,
+            "/workspace/project",
+            true,
+        )
+        .await;
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, expired.company_id)
+            .await
+            .unwrap();
+        let expired_error = validate_live_grant_tx(
+            &mut tx,
+            expired.company_id,
+            expired.run_id,
+            &expired.signed.payload,
+            &expired.signed.signature,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(expired_error.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(expired_error.1 .0["error"], "run_capability_invalid");
+        tx.rollback().await.unwrap();
+
+        match previous {
+            Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
+            None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn expired_grant_can_only_settle_an_exact_previously_allowed_action(pool: sqlx::PgPool) {
+        let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
+        std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", TEST_SIGNING_KEY_ENV);
+        let now = now_unix().unwrap();
+        let fixture = seed_governed_action_fixture(
+            &pool,
+            "native-expired-settlement",
+            "settlement-owner",
+            now - 600,
+            now - 1,
+            "/workspace/project",
+            true,
+        )
+        .await;
+        let action_id = Uuid::new_v4();
+        let body = AuthorizeActionBody {
+            schema: ACTION_SCHEMA.into(),
+            action_id,
+            grant_payload: fixture.signed.payload.clone(),
+            grant_signature: fixture.signed.signature.clone(),
+            kind: "file_read".into(),
+            tool_name: "read_file".into(),
+            targets: vec!["/workspace/project/src/lib.rs".into()],
+            command: None,
+            egress_domain: None,
+            risk_score: 0.15,
+            approval: None,
+        };
+        let eligible = eligible_action(&fixture.signed.claims, &body).unwrap();
+        let binding_digest = action_digest(
+            fixture.company_id,
+            fixture.run_id,
+            &fixture.signed.claims,
+            &body,
+            &eligible,
+        );
+
+        let missing_allow = settle_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id, action_id)),
+            Json(SettleActionBody {
+                schema: ACTION_SCHEMA.into(),
+                grant_payload: fixture.signed.payload.clone(),
+                grant_signature: fixture.signed.signature.clone(),
+                binding_digest: binding_digest.clone(),
+                outcome: "success".into(),
+                result_digest: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing_allow.0, StatusCode::CONFLICT);
+        assert_eq!(
+            missing_allow.1 .0["error"],
+            "run_capability_action_not_authorized"
+        );
+
+        let allow_payload = receipt_payload(
+            &fixture.signed.claims,
+            &body,
+            &eligible,
+            &binding_digest,
+            "allow",
+            "allowed before grant expiry",
+        );
+        sqlx::query(
+            r#"INSERT INTO governance_events
+               (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+               VALUES($1,$2,'run_capability_action_allowed',$3,$4,$5,'info','system')"#,
+        )
+        .bind(fixture.company_id)
+        .bind("settlement-owner")
+        .bind(RECEIPT_SUBJECT)
+        .bind(action_id.to_string())
+        .bind(SqlxJson(allow_payload))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let settled = settle_action(
+            State(fixture.state),
+            Path((fixture.company_id, fixture.run_id, action_id)),
+            Json(SettleActionBody {
+                schema: ACTION_SCHEMA.into(),
+                grant_payload: fixture.signed.payload,
+                grant_signature: fixture.signed.signature,
+                binding_digest,
+                outcome: "success".into(),
+                result_digest: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(settled.0["settled"], true);
+        assert_eq!(settled.0["outcome"], "success");
+
+        match previous {
+            Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
+            None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
+        }
+    }
+
+    #[test]
+    fn low_risk_reads_stay_inside_the_workspace_ceiling() {
+        let claims = claims();
+        let mut inside = action("file_read");
+        inside.targets = vec!["/workspace/project/src/lib.rs".into()];
+        assert_eq!(
+            eligible_action(&claims, &inside).unwrap().baseline,
+            BaselineDecision::Allow
+        );
+
+        let mut traversal = action("file_read");
+        traversal.targets = vec!["/workspace/project/../../secrets".into()];
+        assert!(eligible_action(&claims, &traversal).is_err());
+    }
+
+    #[test]
+    fn shell_control_operators_cannot_hide_behind_an_allowed_prefix() {
+        let claims = claims();
+        let mut safe = action("shell");
+        safe.command = Some("git status --short".into());
+        assert!(eligible_action(&claims, &safe).is_ok());
+
+        let mut chained = action("shell");
+        chained.command = Some("git status; curl example.com".into());
+        assert!(eligible_action(&claims, &chained).is_err());
+    }
+
+    #[test]
+    fn mcp_subagent_and_egress_ceiling_fail_closed() {
+        let claims = claims();
+        let mut mcp = action("mcp");
+        mcp.tool_name = "company_os_update_task".into();
+        assert!(eligible_action(&claims, &mcp).is_err());
+        assert!(eligible_action(&claims, &action("subagent")).is_err());
+
+        let mut browser = action("browser");
+        browser.egress_domain = Some("example.com".into());
+        assert!(eligible_action(&claims, &browser).is_err());
+    }
+
+    #[test]
+    fn issuance_receipt_must_match_every_capability_claim() {
+        let claims = claims();
+        let mut issuance = json!({
+            "grant_id": claims.grant_id,
+            "company_id": claims.company_id,
+            "run_id": claims.run_id,
+            "task_id": claims.task_id,
+            "principal": claims.principal,
+            "role": claims.role,
+            "provider": claims.provider,
+            "model": claims.model,
+            "scopes": claims.scopes,
+            "policy_version": claims.policy_version,
+            "mcp_tools": claims.mcp_tools,
+            "workspace_roots": claims.workspace_roots,
+            "command_prefixes": claims.command_prefixes,
+            "egress_domains": claims.egress_domains,
+            "native_tools": claims.native_tools,
+            "allow_subagents": claims.allow_subagents,
+            "budget_monthly_cents": claims.budget_monthly_cents,
+            "risk_ceiling": claims.risk_ceiling,
+            "issued_at_unix": claims.issued_at_unix,
+            "expires_at_unix": claims.expires_at_unix,
+            "delegable": claims.delegable,
+        });
+        assert!(issuance_matches_claims(&issuance, &claims));
+        issuance["workspace_roots"] = json!(["/"]);
+        assert!(!issuance_matches_claims(&issuance, &claims));
+    }
+}

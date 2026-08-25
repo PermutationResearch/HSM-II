@@ -8,6 +8,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::FromRow;
 use std::collections::HashMap;
@@ -17,6 +18,10 @@ use crate::console::ConsoleState;
 
 use super::next_task_display_number_tx;
 use super::no_db;
+use super::run_capability_grant::{
+    issue_run_capability_grant_from_environment, RunCapabilityGrantRequest,
+    SignedRunCapabilityGrant,
+};
 use super::run_status::RunStatus;
 
 use super::host_model_binding::{
@@ -27,6 +32,172 @@ use super::self_improvement;
 use super::workspace_attachment_paths_json;
 use super::TaskRow;
 pub(super) mod feedback_learning;
+
+/// Terminally classify Zeron desktop ledger rows whose latest signed grant has
+/// been expired beyond the warm-session grace. This never claims success: an
+/// absent terminal settlement is recorded as a cancelled orphan, with an
+/// immutable run event written before the mutable run row changes.
+pub(crate) async fn reconcile_expired_desktop_runs(
+    pool: &sqlx::PgPool,
+    grace_seconds: i64,
+    limit: i64,
+) -> Result<u64, sqlx::Error> {
+    if grace_seconds < 0 || !(1..=200).contains(&limit) {
+        return Err(sqlx::Error::Protocol(
+            "desktop reconciliation bounds are invalid".into(),
+        ));
+    }
+    #[derive(sqlx::FromRow)]
+    struct Candidate {
+        id: Uuid,
+        company_id: Uuid,
+        task_id: Option<Uuid>,
+    }
+    let candidates = sqlx::query_as::<_, Candidate>(
+        r#"SELECT run.id,run.company_id,run.task_id
+             FROM agent_runs run
+             LEFT JOIN LATERAL (
+                 SELECT (event.payload->>'expires_at_unix')::bigint AS expires_at_unix
+                   FROM governance_events event
+                  WHERE event.company_id=run.company_id
+                    AND event.action='run_capability_grant_issued'
+                    AND event.subject_type='agent_run'
+                    AND event.subject_id=run.id::text
+                  ORDER BY event.created_at DESC,event.id DESC
+                  LIMIT 1
+             ) latest_grant ON true
+            WHERE run.external_system='zeron-desktop'
+              AND run.status='running'
+              AND CASE
+                    WHEN latest_grant.expires_at_unix IS NULL THEN
+                      run.started_at + make_interval(secs => $1::double precision) < now()
+                    ELSE to_timestamp(latest_grant.expires_at_unix)
+                      + make_interval(secs => $1::double precision) < now()
+                  END
+            ORDER BY run.started_at ASC,run.id ASC
+            LIMIT $2"#,
+    )
+    .bind(grace_seconds)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+
+    let mut reconciled = 0_u64;
+    for candidate in candidates {
+        let mut tx =
+            company_os_core::database::begin_tenant_transaction(pool, candidate.company_id).await?;
+        if let Some(task_id) = candidate.task_id {
+            let locked: Option<Uuid> =
+                sqlx::query_scalar("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
+                    .bind(candidate.company_id)
+                    .bind(task_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if locked != Some(task_id) {
+                continue;
+            }
+        }
+        let state: Option<(bool, bool)> = sqlx::query_as(
+            r#"SELECT run.status='running' AND CASE
+                    WHEN latest_grant.expires_at_unix IS NULL THEN
+                      run.started_at + make_interval(secs => $3::double precision) < now()
+                    ELSE to_timestamp(latest_grant.expires_at_unix)
+                      + make_interval(secs => $3::double precision) < now()
+                  END AS still_expired,
+                  latest_grant.expires_at_unix IS NULL AS grant_missing
+                 FROM agent_runs run
+                 LEFT JOIN LATERAL (
+                     SELECT (event.payload->>'expires_at_unix')::bigint AS expires_at_unix
+                       FROM governance_events event
+                      WHERE event.company_id=run.company_id
+                        AND event.action='run_capability_grant_issued'
+                        AND event.subject_type='agent_run'
+                        AND event.subject_id=run.id::text
+                      ORDER BY event.created_at DESC,event.id DESC
+                      LIMIT 1
+                 ) latest_grant ON true
+                WHERE run.company_id=$1 AND run.id=$2
+                FOR UPDATE OF run"#,
+        )
+        .bind(candidate.company_id)
+        .bind(candidate.id)
+        .bind(grace_seconds)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((true, grant_missing)) = state else {
+            tx.commit().await?;
+            continue;
+        };
+        super::run_execution_events::append_guarded_tx(
+            &mut tx,
+            candidate.id,
+            candidate.company_id,
+            candidate.task_id,
+            &super::run_execution_events::AppendRunEventBody {
+                event_type: "desktop_run_reconciled".into(),
+                phase: Some("cancelled".into()),
+                lane: Some("desktop_reconciler".into()),
+                backend: Some("zeron-desktop".into()),
+                model: None,
+                tool_name: None,
+                duration_ms: None,
+                error_code: Some(
+                    if grant_missing {
+                        "desktop_run_capability_grant_missing"
+                    } else {
+                        "desktop_terminal_settlement_missing"
+                    }
+                    .into(),
+                ),
+                fallback_reason: None,
+                payload: Some(json!({
+                    "classification": if grant_missing {
+                        "orphaned_without_signed_grant_after_grace"
+                    } else {
+                        "orphaned_after_grant_expiry_grace"
+                    },
+                    "grace_seconds":grace_seconds,
+                })),
+            },
+        )
+        .await?;
+        let updated = sqlx::query(
+            r#"UPDATE agent_runs
+                  SET status='cancelled',finished_at=now(),
+                      summary='Reconciled orphaned Zeron desktop run after signed grant expiry grace.'
+                WHERE company_id=$1 AND id=$2 AND status='running'"#,
+        )
+        .bind(candidate.company_id)
+        .bind(candidate.id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if updated != 1 {
+            return Err(sqlx::Error::RowNotFound);
+        }
+        sqlx::query(
+            r#"INSERT INTO governance_events
+               (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+               VALUES($1,'desktop_run_reconciler','desktop_run_reconciled','agent_run',$2,$3,'warning','system')"#,
+        )
+        .bind(candidate.company_id)
+        .bind(candidate.id.to_string())
+        .bind(SqlxJson(json!({
+            "status":"cancelled",
+            "reason": if grant_missing {
+                "signed_grant_missing_after_admission_grace"
+            } else {
+                "signed_grant_expired_without_terminal_settlement"
+            },
+            "grace_seconds":grace_seconds,
+        })))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        reconciled += 1;
+    }
+    Ok(reconciled)
+}
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -134,6 +305,13 @@ fn sanitize_agent_run_meta_patch(meta: &Value) -> SqlxJson<Value> {
         object.remove("effective_model");
         object.remove("fallback_reason");
         object.remove(HOST_MODEL_BINDING_META_KEY);
+        // Subagent authority is a server-resolved admission snapshot. A run
+        // update may append receipts, but it must never widen or rewrite the
+        // policy version that minted its signed capability grant.
+        object.remove("allow_subagents");
+        object.remove("subagent_policy");
+        object.remove("policy_version");
+        object.remove("request_allow_subagents");
     }
     SqlxJson(value)
 }
@@ -157,6 +335,166 @@ fn idempotent_binding_conflicts(incoming_meta: Option<&Value>, stored_meta: &Val
         .and_then(|meta| meta.get(HOST_MODEL_BINDING_META_KEY));
     let stored_binding = stored_meta.get(HOST_MODEL_BINDING_META_KEY);
     incoming_binding.is_some() && incoming_binding != stored_binding
+}
+
+fn run_requires_desktop_capability(row: &AgentRunRow) -> bool {
+    row.external_system == "zeron-desktop"
+        && matches!(
+            row.meta.0.get("execution_mode").and_then(Value::as_str),
+            Some("worker" | "unattended")
+        )
+}
+
+async fn issue_desktop_run_capability_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    row: &AgentRunRow,
+    actor: &str,
+    governance: &Value,
+    platform_authority: bool,
+) -> Result<SignedRunCapabilityGrant, (StatusCode, Json<Value>)> {
+    let workspace_roots = row
+        .meta
+        .0
+        .get("requested_workspace_roots")
+        .and_then(Value::as_array)
+        .map(|roots| {
+            roots
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .filter(|roots| !roots.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "run_capability_workspace_required",
+                    "message": "governed desktop admission requires an exact workspace root",
+                })),
+            )
+        })?;
+    let provider = row
+        .meta
+        .0
+        .get("provider")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"run_capability_provider_required"})),
+            )
+        })?;
+    let model = row
+        .meta
+        .0
+        .get("model")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"run_capability_model_required"})),
+            )
+        })?;
+    let role = governance
+        .pointer("/identity/role")
+        .and_then(Value::as_str)
+        .unwrap_or(if platform_authority {
+            "platform"
+        } else {
+            "member"
+        });
+    let issued_at_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"run capability clock is unavailable"})),
+            )
+        })?
+        .as_secs() as i64;
+    let grant = issue_run_capability_grant_from_environment(RunCapabilityGrantRequest {
+        company_id,
+        run_id: row.id,
+        task_id: row.task_id,
+        principal: actor.to_owned(),
+        role: role.to_owned(),
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+        workspace_roots,
+        policy_version: row
+            .meta
+            .0
+            .get("policy_version")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        allow_subagents: row
+            .meta
+            .0
+            .get("allow_subagents")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        budget_monthly_cents: row
+            .meta
+            .0
+            .pointer("/subagent_policy/budget_monthly_cents")
+            .and_then(Value::as_i64)
+            .and_then(|value| i32::try_from(value).ok()),
+        issued_at_unix,
+        expires_at_unix: issued_at_unix + 15 * 60,
+    })
+    .map_err(|error| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "run_capability_signing_unavailable",
+                "message": error,
+            })),
+        )
+    })?;
+    sqlx::query(
+        r#"INSERT INTO governance_events
+             (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, 'run_capability_grant_issued', 'agent_run', $3, $4, 'info', 'system')"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(row.id.to_string())
+    .bind(SqlxJson(json!({
+        "schema": "hsm.company_os.run_capability_grant_issued.v1",
+        "grant_id": grant.claims.grant_id,
+        "company_id": grant.claims.company_id,
+        "run_id": row.id,
+        "task_id": row.task_id,
+        "principal": actor,
+        "role": grant.claims.role,
+        "provider": grant.claims.provider,
+        "model": grant.claims.model,
+        "scopes": grant.claims.scopes,
+        "policy_version": grant.claims.policy_version,
+        "mcp_tools": grant.claims.mcp_tools,
+        "workspace_roots": grant.claims.workspace_roots,
+        "command_prefixes": grant.claims.command_prefixes,
+        "egress_domains": grant.claims.egress_domains,
+        "native_tools": grant.claims.native_tools,
+        "allow_subagents": grant.claims.allow_subagents,
+        "budget_monthly_cents": grant.claims.budget_monthly_cents,
+        "risk_ceiling": grant.claims.risk_ceiling,
+        "issued_at_unix": grant.claims.issued_at_unix,
+        "expires_at_unix": grant.claims.expires_at_unix,
+        "delegable": grant.claims.delegable,
+        "signature_sha256": format!("sha256:{:x}", Sha256::digest(grant.signature.as_bytes())),
+    })))
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": error.to_string()})),
+        )
+    })?;
+    Ok(grant)
 }
 
 impl AgentRunRow {
@@ -716,17 +1054,41 @@ async fn post_agent_run(
         }
     }
 
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+
     if let Some(ext) = ext_run {
         let existing: Option<AgentRunRow> = sqlx::query_as::<_, AgentRunRow>(
             r#"SELECT id, company_id, task_id, company_agent_id, external_run_id, external_system, status,
                       started_at::text, finished_at::text, summary, meta
                FROM agent_runs
-               WHERE company_id = $1 AND external_system = $2 AND external_run_id = $3"#,
+               WHERE company_id = $1 AND external_system = $2 AND external_run_id = $3
+               FOR UPDATE"#,
         )
         .bind(company_id)
         .bind(&ext_sys)
         .bind(ext)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| {
             (
@@ -762,9 +1124,43 @@ async fn post_agent_run(
                     })),
                 ));
             }
+            let run_capability_grant = if run_requires_desktop_capability(&r) {
+                if r.status != "running" {
+                    return Err((
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "error": "run_capability_run_inactive",
+                            "message": "an idempotent retry cannot renew execution authority for a terminal run",
+                        })),
+                    ));
+                }
+                Some(
+                    issue_desktop_run_capability_tx(
+                        &mut tx,
+                        company_id,
+                        &r,
+                        &actor,
+                        &governance,
+                        admission.platform_authority,
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
+            tx.commit().await.map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?;
             return Ok((
                 StatusCode::OK,
-                Json(json!({ "run": r.public_projection(), "idempotent": true })),
+                Json(json!({
+                    "run": r.public_projection(),
+                    "idempotent": true,
+                    "run_capability_grant": run_capability_grant,
+                })),
             ));
         }
     }
@@ -798,6 +1194,150 @@ async fn post_agent_run(
             );
         }
     }
+    let requested_allow_subagents = match meta_v.get("request_allow_subagents") {
+        None => false,
+        Some(Value::Bool(requested)) => *requested,
+        Some(_) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "run_subagent_request_invalid",
+                    "message": "request_allow_subagents must be a boolean",
+                })),
+            ))
+        }
+    };
+    if let Some(obj) = meta_v.as_object_mut() {
+        obj.remove("request_allow_subagents");
+    }
+    let active_policy: Option<(String, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT version,policy
+           FROM runtime_policy_versions
+           WHERE company_id=$1 AND is_active=true
+           ORDER BY activated_at DESC
+           LIMIT 1"#,
+    )
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    let (policy_version, subagent_policy) = match active_policy {
+        Some((version, policy)) => {
+            let subagent_policy = if requested_allow_subagents {
+                super::runtime_policy_apply::subagent_capability_from_policy(&policy.0).map_err(
+                    |message| {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({
+                                "error": "run_subagent_policy_invalid",
+                                "message": message,
+                            })),
+                        )
+                    },
+                )?
+            } else {
+                super::runtime_policy_apply::SubagentCapabilityPolicy::default()
+            };
+            (Some(version), subagent_policy)
+        }
+        None => (
+            None,
+            super::runtime_policy_apply::SubagentCapabilityPolicy::default(),
+        ),
+    };
+    let allow_subagents = requested_allow_subagents && subagent_policy.enabled;
+    let mut effective_task_id = body.task_id;
+    if allow_subagents && effective_task_id.is_none() {
+        let display_number = super::http_tasks::next_task_display_number_tx(&mut tx, company_id)
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": error.to_string()})),
+                )
+            })?;
+        let model = meta_v
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("selected model");
+        let title = format!("Governed agent session · {model}");
+        let task_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO tasks
+               (company_id,title,specification,state,owner_persona,checked_out_by,display_number)
+               VALUES($1,$2,$3,'in_progress',$4,$4,$5)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(&title)
+        .bind("Server-owned parent task for a selected governed run with subagent capability.")
+        .bind(&actor)
+        .bind(display_number)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": error.to_string()})),
+            )
+        })?;
+        sqlx::query(
+            r#"INSERT INTO governance_events
+               (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+               VALUES($1,$2,'task_created','task',$3,$4,'info','system')"#,
+        )
+        .bind(company_id)
+        .bind(&actor)
+        .bind(task_id.to_string())
+        .bind(SqlxJson(json!({
+            "schema":"company_os.governed_parent_task_created.v1",
+            "task_id":task_id,
+            "title":title,
+            "display_number":display_number,
+            "reason":"selected_run_subagent_capability",
+        })))
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": error.to_string()})),
+            )
+        })?;
+        effective_task_id = Some(task_id);
+    }
+    if let Some(obj) = meta_v.as_object_mut() {
+        if let Some(task_id) = effective_task_id {
+            obj.insert("task_lifecycle_authority".to_string(), json!("none"));
+            obj.insert(
+                "result_classification".to_string(),
+                json!("observational_nonterminal"),
+            );
+            if body.task_id.is_none() {
+                obj.insert("auto_parent_task_id".to_string(), json!(task_id));
+            }
+        }
+        obj.insert("allow_subagents".to_string(), json!(allow_subagents));
+        if let Some(version) = policy_version {
+            obj.insert("policy_version".to_string(), json!(version));
+        }
+        if allow_subagents {
+            obj.insert(
+                "subagent_policy".to_string(),
+                json!({
+                    "approval_required": subagent_policy.approval_required,
+                    "max_depth": subagent_policy.max_depth,
+                    "max_tree_spawns": subagent_policy.max_tree_spawns,
+                    "budget_monthly_cents": subagent_policy.budget_monthly_cents,
+                    "allowed_roles": subagent_policy.allowed_roles,
+                }),
+            );
+        }
+    }
     // The server owns the effective runtime composition evidence.  A caller
     // may supply arbitrary metadata, but it cannot choose the digest that is
     // attached to a newly admitted run.
@@ -810,30 +1350,6 @@ async fn post_agent_run(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    // The transaction opens here, below the read-only idempotency short-circuit above, so that
-    // early `return Ok` never has to decide whether to commit.
-    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
-    admission.require_company(company_id)?;
-    super::http_api::lock_mutation_authority_tx(
-        &mut tx,
-        company_id,
-        super::work_package_governance::SCOPE_TASKS,
-    )
-    .await?;
-    let (actor, _) = super::http_api::revalidate_mutation_admission_tx(
-        &mut tx,
-        &headers,
-        &admission,
-        super::work_package_governance::SCOPE_TASKS,
-    )
-    .await?;
     let binding_value = meta_v.get(HOST_MODEL_BINDING_META_KEY).cloned();
     let model_affinity_declared = model_affinity_declared(&meta_v);
     let active_company_model: Option<String> = if binding_value.is_some() || model_affinity_declared
@@ -906,7 +1422,7 @@ async fn post_agent_run(
                      started_at::text, finished_at::text, summary, meta"#,
     )
     .bind(company_id)
-    .bind(body.task_id)
+    .bind(effective_task_id)
     .bind(body.company_agent_id)
     .bind(ext_run.map(|s| s.to_string()))
     .bind(&ext_sys)
@@ -920,6 +1436,21 @@ async fn post_agent_run(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    let run_capability_grant = if run_requires_desktop_capability(&row) {
+        Some(
+            issue_desktop_run_capability_tx(
+                &mut tx,
+                company_id,
+                &row,
+                &actor,
+                &governance,
+                admission.platform_authority,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     sqlx::query(
         r#"INSERT INTO governance_events
              (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
@@ -957,7 +1488,10 @@ async fn post_agent_run(
 
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "run": row.public_projection() })),
+        Json(json!({
+            "run": row.public_projection(),
+            "run_capability_grant": run_capability_grant,
+        })),
     ))
 }
 
@@ -1724,11 +2258,19 @@ mod tests {
         let sanitized = sanitize_agent_run_meta_patch(&json!({
             "receipt": "turn_nonterminal",
             "model": "other/model",
-            "model_source": "ledger_adopted"
+            "model_source": "ledger_adopted",
+            "allow_subagents": true,
+            "subagent_policy": {"max_depth": 8},
+            "policy_version": "forged-v2",
+            "request_allow_subagents": true
         }));
         assert_eq!(sanitized.0["receipt"], "turn_nonterminal");
         assert!(sanitized.0.get("model").is_none());
         assert!(sanitized.0.get("model_source").is_none());
+        assert!(sanitized.0.get("allow_subagents").is_none());
+        assert!(sanitized.0.get("subagent_policy").is_none());
+        assert!(sanitized.0.get("policy_version").is_none());
+        assert!(sanitized.0.get("request_allow_subagents").is_none());
     }
 
     #[test]
@@ -2204,6 +2746,336 @@ mod tests {
         assert_eq!(
             replay.1 .0["code"],
             "observational_run_terminal_transition_invalid"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn governed_idempotent_retry_renews_only_a_live_runs_exact_grant(pool: sqlx::PgPool) {
+        let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let previous_bearer = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
+        std::env::set_var(
+            "HSM_RUN_CAPABILITY_SIGNING_KEY",
+            "base64:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+        );
+
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('grant-renewal','Grant renewal') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-grant-renewal"),
+            Some(pool.clone()),
+        );
+        let binding = HostModelBinding::host_selected(
+            super::super::host_model_binding::SOURCE_ZERON_SELECTED,
+            "omp",
+            "openrouter/stealth/ox-alpha",
+            "zeron-desktop:test-grant-renewal",
+        )
+        .unwrap();
+        let create_body = CreateRunBody {
+            task_id: None,
+            company_agent_id: None,
+            external_run_id: Some("grant-renewal-run".into()),
+            external_system: Some("zeron-desktop".into()),
+            summary: None,
+            meta: Some(json!({
+                "execution_mode": "worker",
+                "provider": "omp",
+                "model": "openrouter/stealth/ox-alpha",
+                "requested_workspace_roots": ["/workspace/project"],
+                HOST_MODEL_BINDING_META_KEY: binding,
+            })),
+        };
+
+        let (create_headers, create_admission) =
+            seed_admission(&pool, company_id, "grant-owner").await;
+        let created = post_agent_run(
+            State(state.clone()),
+            Path(company_id),
+            create_headers,
+            Extension(create_admission),
+            Json(create_body),
+        )
+        .await
+        .unwrap();
+        assert_eq!(created.0, StatusCode::CREATED);
+        let run_id = created.1 .0["run"]["id"].as_str().unwrap().to_owned();
+        let first_grant = created.1 .0["run_capability_grant"].clone();
+
+        let (retry_headers, retry_admission) =
+            seed_admission(&pool, company_id, "grant-owner").await;
+        let retried = post_agent_run(
+            State(state.clone()),
+            Path(company_id),
+            retry_headers,
+            Extension(retry_admission),
+            Json(CreateRunBody {
+                task_id: None,
+                company_agent_id: None,
+                external_run_id: Some("grant-renewal-run".into()),
+                external_system: Some("zeron-desktop".into()),
+                summary: None,
+                meta: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(retried.0, StatusCode::OK);
+        assert_eq!(retried.1 .0["idempotent"], true);
+        assert_eq!(retried.1 .0["run"]["id"], run_id);
+        let second_grant = retried.1 .0["run_capability_grant"].clone();
+        assert_ne!(
+            first_grant["claims"]["grant_id"],
+            second_grant["claims"]["grant_id"]
+        );
+        assert_ne!(first_grant["signature"], second_grant["signature"]);
+
+        let event_counts: (i64, i64) = sqlx::query_as(
+            r#"SELECT
+                 count(*) FILTER (WHERE action='run_capability_grant_issued'),
+                 count(*) FILTER (WHERE action='agent_run_created')
+               FROM governance_events
+               WHERE company_id=$1 AND subject_type='agent_run' AND subject_id=$2"#,
+        )
+        .bind(company_id)
+        .bind(&run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(event_counts, (2, 1));
+
+        sqlx::query("UPDATE agent_runs SET status='success',finished_at=now() WHERE id=$1")
+            .bind(Uuid::parse_str(&run_id).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (terminal_headers, terminal_admission) =
+            seed_admission(&pool, company_id, "grant-owner").await;
+        let terminal_retry = post_agent_run(
+            State(state),
+            Path(company_id),
+            terminal_headers,
+            Extension(terminal_admission),
+            Json(CreateRunBody {
+                task_id: None,
+                company_agent_id: None,
+                external_run_id: Some("grant-renewal-run".into()),
+                external_system: Some("zeron-desktop".into()),
+                summary: None,
+                meta: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(terminal_retry.0, StatusCode::CONFLICT);
+        assert_eq!(terminal_retry.1 .0["error"], "run_capability_run_inactive");
+
+        match previous_bearer {
+            Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
+            None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn active_runtime_policy_selects_a_non_delegable_subagent_run_grant(pool: sqlx::PgPool) {
+        let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let previous_bearer = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
+        std::env::set_var(
+            "HSM_RUN_CAPABILITY_SIGNING_KEY",
+            "base64:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+        );
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('subagent-grant-policy','Subagent grant policy') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO runtime_policy_versions
+               (company_id,version,title,policy,evidence,activated_by,is_active)
+               VALUES($1,'gestion-velora-subagents-v1','Governed subagents',$2,'{}','owner',true)"#,
+        )
+        .bind(company_id)
+        .bind(SqlxJson(json!({
+            "run_capabilities": {
+                "subagents": {
+                    "enabled": true,
+                    "approval": "required",
+                    "max_depth": 2,
+                    "max_tree_spawns": 4,
+                    "budget_monthly_cents": 2500,
+                    "allowed_roles": ["scout", "reviewer", "worker"]
+                }
+            }
+        })))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let binding = HostModelBinding::host_selected(
+            super::super::host_model_binding::SOURCE_ZERON_SELECTED,
+            "omp",
+            "openrouter/stealth/ox-alpha",
+            "zeron-desktop:test-subagent-policy",
+        )
+        .unwrap();
+        let (headers, admission) = seed_admission(&pool, company_id, "grant-owner").await;
+        let created = post_agent_run(
+            State(ConsoleState::new(
+                std::path::PathBuf::from("/tmp/hsm-subagent-grant-policy"),
+                Some(pool.clone()),
+            )),
+            Path(company_id),
+            headers,
+            Extension(admission),
+            Json(CreateRunBody {
+                task_id: None,
+                company_agent_id: None,
+                external_run_id: Some("subagent-policy-run".into()),
+                external_system: Some("zeron-desktop".into()),
+                summary: None,
+                meta: Some(json!({
+                    "execution_mode": "worker",
+                    "provider": "omp",
+                    "model": "openrouter/stealth/ox-alpha",
+                    "requested_workspace_roots": ["/workspace/project"],
+                    "request_allow_subagents": true,
+                    HOST_MODEL_BINDING_META_KEY: binding,
+                })),
+            }),
+        )
+        .await
+        .unwrap();
+
+        let run = &created.1 .0["run"];
+        let claims = &created.1 .0["run_capability_grant"]["claims"];
+        assert_eq!(run["meta"]["allow_subagents"], true);
+        assert!(run["meta"].get("request_allow_subagents").is_none());
+        assert_eq!(run["meta"]["policy_version"], "gestion-velora-subagents-v1");
+        assert!(run["task_id"].as_str().is_some());
+        assert_eq!(run["meta"]["auto_parent_task_id"], run["task_id"]);
+        let parent_task_state: String =
+            sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1 AND company_id=$2")
+                .bind(Uuid::parse_str(run["task_id"].as_str().unwrap()).unwrap())
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(parent_task_state, "in_progress");
+        assert_eq!(claims["allow_subagents"], true);
+        assert_eq!(claims["budget_monthly_cents"], 2500);
+        assert_eq!(claims["delegable"], false);
+        assert!(claims["mcp_tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool == "company_os_delegate_subagent"));
+
+        match previous_bearer {
+            Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
+            None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn desktop_orphan_reconciliation_uses_the_latest_grant_and_is_idempotent(
+        pool: sqlx::PgPool,
+    ) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('desktop-orphans','Desktop orphans') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let expired_run: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,external_run_id,external_system,status,meta) VALUES($1,'expired-desktop','zeron-desktop','running','{}') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let renewed_run: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,external_run_id,external_system,status,meta) VALUES($1,'renewed-desktop','zeron-desktop','running','{}') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let missing_grant_run: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,external_run_id,external_system,status,started_at,meta) VALUES($1,'missing-grant-desktop','zeron-desktop','running',now()-interval '2 hours','{}') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        for (run_id, grant_id, expires_at_unix) in [
+            (expired_run, Uuid::new_v4(), 1_i64),
+            (renewed_run, Uuid::new_v4(), 1_i64),
+            (renewed_run, Uuid::new_v4(), 4_102_444_800_i64),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO governance_events
+                   (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+                   VALUES($1,'test','run_capability_grant_issued','agent_run',$2,$3,'info','system')"#,
+            )
+            .bind(company_id)
+            .bind(run_id.to_string())
+            .bind(SqlxJson(json!({
+                "grant_id": grant_id,
+                "expires_at_unix": expires_at_unix,
+            })))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        assert_eq!(
+            reconcile_expired_desktop_runs(&pool, 30 * 60, 20)
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            reconcile_expired_desktop_runs(&pool, 30 * 60, 20)
+                .await
+                .unwrap(),
+            0
+        );
+        let statuses: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id,status FROM agent_runs WHERE id=ANY($1) ORDER BY external_run_id",
+        )
+        .bind(vec![expired_run, missing_grant_run, renewed_run])
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            statuses,
+            vec![
+                (expired_run, "cancelled".into()),
+                (missing_grant_run, "cancelled".into()),
+                (renewed_run, "running".into()),
+            ]
+        );
+        let event_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM run_execution_events WHERE run_id=$1 AND event_type='desktop_run_reconciled'",
+        )
+        .bind(expired_run)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(event_count, 1);
+        let missing_grant_event: Option<String> = sqlx::query_scalar(
+            "SELECT error_code FROM run_execution_events WHERE run_id=$1 AND event_type='desktop_run_reconciled'",
+        )
+        .bind(missing_grant_run)
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            missing_grant_event.as_deref(),
+            Some("desktop_run_capability_grant_missing")
         );
     }
 

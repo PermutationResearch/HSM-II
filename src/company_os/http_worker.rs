@@ -6,6 +6,10 @@
 use super::adapter_protocol::{canonical_execution_backend, HSM_NATIVE_WORKER_ID};
 use super::host_model_binding::HostModelBinding;
 use super::http_ops::{verified_turn_context_from_governance, VerifiedTurnContext};
+use super::run_capability_grant::{
+    issue_child_run_capability_grant_from_environment, ChildRunCapabilityGrantRequest,
+    RunCapabilityClaims, SignedRunCapabilityGrant,
+};
 use super::run_status::RunStatus;
 use super::*;
 use crate::console::ConsoleState;
@@ -44,6 +48,155 @@ fn native_worker_admission_row_not_found(
         "native worker admission refused before execution_start"
     );
     sqlx::Error::RowNotFound
+}
+
+async fn issue_subagent_child_run_grant(
+    pool: &PgPool,
+    dispatch: &super::subagent_delegation::SubagentExecutionDispatch,
+    binding: &HostModelBinding,
+    budget_monthly_cents: Option<i32>,
+) -> Result<SignedRunCapabilityGrant, (StatusCode, Json<Value>)> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, dispatch.company_id)
+        .await
+        .map_err(|error| db_err("subagent child grant transaction", error))?;
+    let parent_status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM agent_runs WHERE company_id=$1 AND id=$2 FOR SHARE")
+            .bind(dispatch.company_id)
+            .bind(dispatch.parent_run_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| db_err("subagent parent grant run lookup", error))?;
+    if parent_status.as_deref() != Some("running") {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"subagent_parent_run_inactive"})),
+        ));
+    }
+    let receipt: Option<SqlxJson<Value>> = sqlx::query_scalar(
+        r#"SELECT payload FROM governance_events
+            WHERE company_id=$1 AND action='run_capability_grant_issued'
+              AND subject_type='agent_run' AND subject_id=$2
+            ORDER BY created_at DESC,id DESC LIMIT 1"#,
+    )
+    .bind(dispatch.company_id)
+    .bind(dispatch.parent_run_id.to_string())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| db_err("subagent parent grant receipt lookup", error))?;
+    let Some(mut parent_claims) = receipt.map(|receipt| receipt.0) else {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"subagent_parent_grant_missing"})),
+        ));
+    };
+    parent_claims["schema"] = json!("hsm.company_os.run_capability_grant.v1");
+    let parent_claims: RunCapabilityClaims =
+        serde_json::from_value(parent_claims).map_err(|error| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"subagent_parent_grant_receipt_invalid",
+                    "message":error.to_string(),
+                })),
+            )
+        })?;
+    let issued_at_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"run capability clock is unavailable"})),
+            )
+        })?
+        .as_secs() as i64;
+    let expires_at_unix = (issued_at_unix + 15 * 60).min(parent_claims.expires_at_unix);
+    let grant = issue_child_run_capability_grant_from_environment(
+        &parent_claims,
+        ChildRunCapabilityGrantRequest {
+            run_id: dispatch.run_id,
+            task_id: dispatch.child_task_id,
+            spawn_id: dispatch.spawn_id,
+            root_run_id: dispatch.root_run_id,
+            subagent_role: dispatch.role.as_str().to_owned(),
+            provider: binding.provider.clone(),
+            model: binding.effective_model.clone(),
+            budget_monthly_cents: budget_monthly_cents.ok_or_else(|| {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({"error":"subagent_child_budget_missing"})),
+                )
+            })?,
+            issued_at_unix,
+            expires_at_unix,
+        },
+    )
+    .map_err(|message| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"subagent_child_grant_refused","message":message})),
+        )
+    })?;
+    let claims = &grant.claims;
+    let signature_sha256 = format!("sha256:{:x}", Sha256::digest(grant.signature.as_bytes()));
+    let issuance = json!({
+        "schema":"hsm.company_os.run_capability_grant_issued.v1",
+        "grant_id":claims.grant_id,
+        "company_id":claims.company_id,
+        "run_id":claims.run_id,
+        "task_id":claims.task_id,
+        "parent_run_id":claims.parent_run_id,
+        "root_run_id":claims.root_run_id,
+        "spawn_id":claims.spawn_id,
+        "subagent_role":claims.subagent_role,
+        "principal":claims.principal,
+        "role":claims.role,
+        "provider":claims.provider,
+        "model":claims.model,
+        "scopes":claims.scopes,
+        "policy_version":claims.policy_version,
+        "mcp_tools":claims.mcp_tools,
+        "workspace_roots":claims.workspace_roots,
+        "command_prefixes":claims.command_prefixes,
+        "egress_domains":claims.egress_domains,
+        "native_tools":claims.native_tools,
+        "allow_subagents":claims.allow_subagents,
+        "signed_budget_monthly_cents":claims.budget_monthly_cents,
+        "risk_ceiling":claims.risk_ceiling,
+        "issued_at_unix":claims.issued_at_unix,
+        "expires_at_unix":claims.expires_at_unix,
+        "delegable":claims.delegable,
+        "signature_sha256":signature_sha256,
+        "budget_monthly_cents":budget_monthly_cents,
+        "settlement":"pending",
+    });
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES($1,$2,'run_capability_grant_issued','agent_run',$3,$4,'info','system')"#,
+    )
+    .bind(dispatch.company_id)
+    .bind(&dispatch.actor)
+    .bind(dispatch.run_id.to_string())
+    .bind(SqlxJson(issuance.clone()))
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| db_err("subagent child grant receipt", error))?;
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES($1,$2,'subagent_child_grant_issued','subagent_spawn',$3,$4,'info','system')"#,
+    )
+    .bind(dispatch.company_id)
+    .bind(&dispatch.actor)
+    .bind(dispatch.spawn_id.to_string())
+    .bind(SqlxJson(issuance))
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| db_err("subagent child lineage receipt", error))?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("subagent child grant commit", error))?;
+    Ok(grant)
 }
 
 #[cfg(test)]
@@ -3994,6 +4147,59 @@ async fn execute_worker_inner_for_surface_timed(
             ));
         }
     };
+    let child_run_capability_grant = if let Some(subagent_dispatch) = subagent.as_ref() {
+        match issue_subagent_child_run_grant(
+            pool,
+            subagent_dispatch,
+            &host_model_binding_typed,
+            budget_identity.budget_monthly_cents,
+        )
+        .await
+        {
+            Ok(grant) => Some(grant),
+            Err(error) => {
+                if let Err(settlement_error) = settle_native_worker_run(
+                    pool,
+                    task_id,
+                    task.company_id,
+                    dispatch_identity,
+                    &actor,
+                    NativeWorkerTerminal::error(
+                        execution_backend_label,
+                        Some("separate signed child grant issuance failed"),
+                    ),
+                )
+                .await
+                {
+                    tracing::error!(
+                        target: "hsm_worker_receipts",
+                        %task_id,
+                        %run_id,
+                        %settlement_error,
+                        "child grant failure settlement failed"
+                    );
+                } else if let Err(settlement_error) =
+                    super::subagent_delegation::settle_subagent_spawn(
+                        pool,
+                        task.company_id,
+                        subagent_dispatch.spawn_id,
+                        &actor,
+                    )
+                    .await
+                {
+                    tracing::error!(
+                        target: "hsm_worker_receipts",
+                        spawn_id = %subagent_dispatch.spawn_id,
+                        %settlement_error,
+                        "child grant failure spawn settlement failed"
+                    );
+                }
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
     // Admission committed the authoritative task/run state. Mint channel
     // identity only now, from the persisted assignment—not `body.actor`.
     let channel_principal = if let Some(context) = turn_context.as_ref() {
@@ -4070,7 +4276,17 @@ async fn execute_worker_inner_for_surface_timed(
     let host_model_binding_bg = execution_envelope.host_model_binding.clone();
     let host_model_binding_typed_bg = host_model_binding_typed.clone();
     let branch_context_bg = branch.clone();
+    let subagent_settlement_bg = subagent
+        .as_ref()
+        .map(|dispatch| (dispatch.spawn_id, dispatch.actor.clone()));
+    let subagent_runtime_bg = subagent
+        .as_ref()
+        .map(|dispatch| (dispatch.parent_run_id, dispatch.spawn_id));
+    let child_native_tools_bg = child_run_capability_grant
+        .as_ref()
+        .map(|grant| grant.claims.native_tools.clone());
     tokio::spawn(async move {
+        let pool_settlement = pool_bg.clone();
         let lease_heartbeat = NativeWorkerLeaseHeartbeat::spawn(
             pool_bg.clone(),
             task_id,
@@ -4775,16 +4991,35 @@ async fn execute_worker_inner_for_surface_timed(
                 let (iter_status, iter_tool_calls, iter_log, iter_reply) = match init_result {
                     Ok(mut agent) => {
                         agent.sft_capture = sft_cap_manual.clone();
+                        if let Some(allowed_tools) = child_native_tools_bg.as_ref() {
+                            agent.tool_registry.set_permissions(
+                                crate::tools::tool_permissions::ToolPermissionContext::allow_only(
+                                    allowed_tools,
+                                ),
+                            );
+                        }
+                        let mut parent_harness =
+                            crate::harness::HarnessRunEnvelope::lead_thread(format!(
+                                "task-{task_id}-{}",
+                                dispatch_identity.correlation_key()
+                            ));
                         if let Some(context) = turn_context_bg.as_ref() {
-                            let mut harness_context =
-                                crate::harness::HarnessRunEnvelope::lead_thread(format!(
-                                    "task-{task_id}-{}",
-                                    dispatch_identity.correlation_key()
-                                ));
-                            harness_context.principal = Some(context.principal.clone());
-                            agent
-                                .tool_registry
-                                .set_harness_context(Some(harness_context));
+                            parent_harness.principal = Some(context.principal.clone());
+                        }
+                        let harness_context = match subagent_runtime_bg {
+                            Some((parent_run_id, spawn_id)) => {
+                                parent_harness.run.thread_id = format!("run-{parent_run_id}");
+                                crate::harness::HarnessRunEnvelope::subagent_delegate(
+                                    &parent_harness,
+                                    format!("spawn-{spawn_id}"),
+                                )
+                            }
+                            None => parent_harness,
+                        };
+                        agent
+                            .tool_registry
+                            .set_harness_context(Some(harness_context));
+                        if let Some(context) = turn_context_bg.as_ref() {
                             agent
                                 .tool_registry
                                 .set_principal_scope_enforcement(context.enforce_scopes);
@@ -5567,7 +5802,26 @@ async fn execute_worker_inner_for_surface_timed(
                     "native worker future cancelled immediately after lease authority loss"
                 );
             }
-            _ = &mut work => {}
+            _ = &mut work => {
+                if let Some((spawn_id, settlement_actor)) = subagent_settlement_bg {
+                    if let Err(error) = super::subagent_delegation::settle_subagent_spawn(
+                        &pool_settlement,
+                        task_company_id,
+                        spawn_id,
+                        &settlement_actor,
+                    )
+                    .await
+                    {
+                        tracing::error!(
+                            target: "hsm_worker_receipts",
+                            %spawn_id,
+                            %run_id,
+                            %error,
+                            "subagent terminal settlement receipt failed"
+                        );
+                    }
+                }
+            }
         }
     });
 
@@ -5581,6 +5835,7 @@ async fn execute_worker_inner_for_surface_timed(
         "execution_envelope_digest": execution_envelope_digest,
         "actor": actor_for_response,
         "skill_slug": skill_slug_for_response,
+        "run_capability_grant": child_run_capability_grant,
     })))
 }
 
@@ -6124,6 +6379,9 @@ struct SpawnSubagentBody {
     role: String,
     directive: String,
     spawn_key: Option<String>,
+    approval_event_id: Option<Uuid>,
+    #[serde(default)]
+    confirm: bool,
 }
 
 async fn post_spawn_subagent(
@@ -6139,40 +6397,186 @@ async fn post_spawn_subagent(
     admission.require_company(company_id)?;
     let role = super::subagent_delegation::SubagentRole::parse(&body.role)
         .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+    let directive = body.directive.trim();
+    if directive.is_empty() || directive.len() > 8192 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"subagent directive must contain 1..8192 bytes"})),
+        ));
+    }
+    let spawn_key = match body.spawn_key.as_deref() {
+        Some(value) if super::subagent_delegation::valid_subagent_spawn_key(value) => {
+            value.to_owned()
+        }
+        Some(_) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"subagent spawn key must match sha256:<64 lowercase hex>"})),
+            ));
+        }
+        None => super::subagent_delegation::subagent_spawn_key(
+            company_id,
+            parent_run_id,
+            role,
+            directive,
+        ),
+    };
+    let approval_context = super::subagent_delegation::subagent_approval_context(
+        company_id,
+        parent_run_id,
+        role,
+        directive,
+        &spawn_key,
+    );
     // Revalidate mutation authority against the parent run's task before any
     // ledger mutation, matching the handler-owned admission discipline of the
     // prepared-branch execute surface.
     let mut parent_lookup = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| db_err("subagent parent run lookup", error))?;
-    let parent_task_id: Option<Option<Uuid>> =
-        sqlx::query_scalar("SELECT task_id FROM agent_runs_stored WHERE company_id=$1 AND id=$2")
-            .bind(company_id)
-            .bind(parent_run_id)
-            .fetch_optional(&mut *parent_lookup)
-            .await
-            .map_err(|error| db_err("subagent parent run lookup", error))?;
+    let parent: Option<(Option<Uuid>, String, SqlxJson<Value>, bool)> = sqlx::query_as(
+        r#"SELECT run.task_id,run.status,run.meta,
+                  COALESCE((
+                    SELECT (event.payload->>'allow_subagents')::boolean
+                      FROM governance_events event
+                     WHERE event.company_id=run.company_id
+                       AND event.action='run_capability_grant_issued'
+                       AND event.subject_type='agent_run'
+                       AND event.subject_id=run.id::text
+                     ORDER BY event.created_at DESC,event.id DESC
+                     LIMIT 1
+                  ),false)
+             FROM agent_runs_stored run
+            WHERE run.company_id=$1 AND run.id=$2"#,
+    )
+    .bind(company_id)
+    .bind(parent_run_id)
+    .fetch_optional(&mut *parent_lookup)
+    .await
+    .map_err(|error| db_err("subagent parent run lookup", error))?;
     parent_lookup
         .commit()
         .await
         .map_err(|error| db_err("subagent parent run lookup commit", error))?;
-    let Some(parent_task_id) = parent_task_id.flatten() else {
+    let Some((parent_task_id, parent_status, parent_meta, issued_allow_subagents)) = parent else {
         return Err((
             StatusCode::NOT_FOUND,
-            Json(json!({"error":"subagent parent run not found or not task-bound"})),
+            Json(json!({"error":"subagent parent run not found"})),
         ));
     };
+    let Some(parent_task_id) = parent_task_id else {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"subagent parent run is not task-bound"})),
+        ));
+    };
+    if parent_status != "running" {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"subagent parent run is not active"})),
+        ));
+    }
+    if !issued_allow_subagents
+        || parent_meta
+            .0
+            .get("allow_subagents")
+            .and_then(Value::as_bool)
+            != Some(true)
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error":"subagent_capability_not_granted",
+                "message":"the parent run has no active server-issued subagent ceiling",
+            })),
+        ));
+    }
+    let policy = parent_meta
+        .0
+        .get("subagent_policy")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({"error":"subagent_policy_snapshot_missing"})),
+            )
+        })?;
+    let role_allowed = policy
+        .get("allowed_roles")
+        .and_then(Value::as_array)
+        .is_some_and(|roles| {
+            roles
+                .iter()
+                .any(|allowed| allowed.as_str() == Some(role.as_str()))
+        });
+    if !role_allowed {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error":"subagent_role_not_granted",
+                "message":format!("subagent role `{}` is outside the parent run policy",role.as_str()),
+            })),
+        ));
+    }
+    let approval_required = policy
+        .get("approval_required")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if approval_required && (!body.confirm || body.approval_event_id.is_none()) {
+        return Err((
+            StatusCode::PRECONDITION_REQUIRED,
+            Json(json!({
+                "error":"subagent_approval_required",
+                "message":"the active RuntimePolicy requires confirm=true plus an immutable approval_event_id bound to this delegation",
+                "expected_approval": {
+                    "action_kind": "agent_spawn",
+                    "risk_score": 0.7,
+                    "os_decision": "pause",
+                    "human_override": "confirmed",
+                    "context": approval_context,
+                },
+            })),
+        ));
+    }
     let _turn_context =
         admitted_task_company_context(&st, &headers, &admission, parent_task_id).await?;
-    let limits = super::subagent_delegation::SubagentSpawnLimits::from_env();
-    let preparation = super::subagent_delegation::prepare_subagent_spawn(
+    let environment_limits = super::subagent_delegation::SubagentSpawnLimits::from_env();
+    let max_depth = policy
+        .get("max_depth")
+        .and_then(Value::as_i64)
+        .and_then(|value| i32::try_from(value).ok())
+        .filter(|value| (1..=8).contains(value))
+        .ok_or_else(|| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({"error":"subagent_policy_snapshot_invalid"})),
+            )
+        })?;
+    let max_tree_spawns = policy
+        .get("max_tree_spawns")
+        .and_then(Value::as_i64)
+        .filter(|value| (1..=64).contains(value))
+        .ok_or_else(|| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({"error":"subagent_policy_snapshot_invalid"})),
+            )
+        })?;
+    let limits = super::subagent_delegation::SubagentSpawnLimits {
+        max_depth,
+        max_tree_spawns,
+        max_tree_spend_micros: environment_limits.max_tree_spend_micros,
+    };
+    let preparation = super::subagent_delegation::prepare_subagent_spawn_with_approval(
         pool,
         company_id,
         parent_run_id,
         role,
-        &body.directive,
+        directive,
         &admission.actor,
-        body.spawn_key.as_deref(),
+        Some(&spawn_key),
+        body.approval_event_id,
+        approval_required,
         &limits,
     )
     .await
@@ -6192,6 +6596,7 @@ async fn post_spawn_subagent(
         "role": preparation.role.as_str(),
         "worker_lane": preparation.role.worker_lane().as_str(),
         "spawn_key": preparation.spawn_key,
+        "approval_event_id": preparation.approval_event_id,
         "newly_prepared": preparation.newly_prepared,
     })))
 }

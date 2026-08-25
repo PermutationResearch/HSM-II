@@ -21,6 +21,7 @@
 //! RUNNING agent delegate mid-run to a role-scoped child run with exact run
 //! binding and lane authority. Both create ordinary tasks and compose.
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
@@ -189,6 +190,30 @@ pub fn valid_subagent_spawn_key(key: &str) -> bool {
     })
 }
 
+fn directive_digest(directive: &str) -> String {
+    format!("sha256:{:x}", Sha256::digest(directive.trim().as_bytes()))
+}
+
+/// Exact immutable context that a HITL override must authorize for a
+/// governed child spawn.  The directive itself is never copied into approval
+/// metadata; its digest, role, parent, and idempotency key bind the decision.
+pub fn subagent_approval_context(
+    company_id: Uuid,
+    parent_run_id: Uuid,
+    role: SubagentRole,
+    directive: &str,
+    spawn_key: &str,
+) -> Value {
+    json!({
+        "schema": "hsm.company_os.subagent_approval.v1",
+        "company_id": company_id,
+        "parent_run_id": parent_run_id,
+        "role": role.as_str(),
+        "directive_digest": directive_digest(directive),
+        "spawn_key": spawn_key,
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct SubagentSpawnPreparation {
     pub spawn_id: Uuid,
@@ -199,6 +224,7 @@ pub struct SubagentSpawnPreparation {
     pub spawn_depth: i32,
     pub role: SubagentRole,
     pub spawn_key: String,
+    pub approval_event_id: Option<Uuid>,
     pub newly_prepared: bool,
 }
 
@@ -221,6 +247,36 @@ pub struct SubagentSettlement {
     pub child_status: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct ChildGrantIssuanceReceipt {
+    schema: String,
+    company_id: Uuid,
+    run_id: Uuid,
+    task_id: Uuid,
+    parent_run_id: Uuid,
+    root_run_id: Uuid,
+    spawn_id: Uuid,
+    subagent_role: String,
+    model: String,
+    mcp_tools: Vec<String>,
+    budget_monthly_cents: Option<i32>,
+    settlement: String,
+}
+
+#[derive(Debug)]
+struct ChildGrantSettlementSnapshot {
+    receipt_id: Uuid,
+    parent_run_id: Uuid,
+    root_run_id: Uuid,
+    spawn_id: Uuid,
+    child_task_id: Uuid,
+    child_run_id: Uuid,
+    role: String,
+    model: String,
+    budget_monthly_cents: Option<i32>,
+    tools: Vec<String>,
+}
+
 #[derive(sqlx::FromRow)]
 struct SpawnRow {
     id: Uuid,
@@ -230,6 +286,7 @@ struct SpawnRow {
     spawn_depth: i32,
     role: String,
     spawn_key: String,
+    approval_event_id: Option<Uuid>,
     directive: String,
     child_task_id: Uuid,
     child_run_id: Option<Uuid>,
@@ -277,7 +334,7 @@ async fn load_spawn_tx(
 ) -> Result<Option<SpawnRow>, String> {
     sqlx::query_as::<_, SpawnRow>(
         "SELECT id, parent_run_id, parent_task_id, root_run_id, spawn_depth,
-                role, spawn_key, directive, child_task_id, child_run_id,
+                role, spawn_key, approval_event_id, directive, child_task_id, child_run_id,
                 dispatch_generation, state, failure_code
            FROM company_os_subagent_spawns
           WHERE company_id = $1 AND id = $2
@@ -288,6 +345,70 @@ async fn load_spawn_tx(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| format!("subagent spawn lookup failed: {error}"))
+}
+
+async fn validate_subagent_approval_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    parent_run_id: Uuid,
+    role: SubagentRole,
+    directive: &str,
+    spawn_key: &str,
+    actor: &str,
+    approval_event_id: Option<Uuid>,
+    approval_required: bool,
+) -> Result<Option<Uuid>, String> {
+    let Some(approval_event_id) = approval_event_id else {
+        return if approval_required {
+            Err("subagent delegation requires an immutable approval_event_id".to_owned())
+        } else {
+            Ok(None)
+        };
+    };
+    let event: Option<(String, String, String, String, SqlxJson<Value>, bool)> = sqlx::query_as(
+        r#"SELECT user_ref,action_kind,os_decision,human_override,context,
+                  ((signing_key_id IS NOT NULL AND signature_base64 IS NOT NULL)
+                    OR (webauthn_ceremony_id IS NOT NULL AND webauthn_response IS NOT NULL))
+             FROM hitl_override_events
+            WHERE company_id=$1 AND id=$2
+            FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(approval_event_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| format!("subagent approval lookup failed: {error}"))?;
+    let Some((approved_by, action_kind, os_decision, human_override, context, signed)) = event
+    else {
+        return Err("subagent approval event does not exist for this company".to_owned());
+    };
+    if approved_by != actor {
+        return Err("subagent approval belongs to a different authenticated actor".to_owned());
+    }
+    if action_kind != "agent_spawn" || os_decision != "pause" || human_override != "confirmed" {
+        return Err("subagent approval event is not a confirmed agent_spawn decision".to_owned());
+    }
+    let expected = subagent_approval_context(company_id, parent_run_id, role, directive, spawn_key);
+    if context.0 != expected {
+        return Err(
+            "subagent approval event does not match the exact delegation request".to_owned(),
+        );
+    }
+    let require_signature = super::work_package_governance::policy_setting_named_tx(
+        tx,
+        company_id,
+        "require_signed_hitl_overrides",
+        "HSM_COMPANY_REQUIRE_SIGNED_HITL_OVERRIDES",
+        false,
+    )
+    .await
+    .map_err(|error| format!("subagent signed-approval policy lookup failed: {error}"))?;
+    if require_signature.effective && !signed {
+        return Err(
+            "subagent approval must be signed or WebAuthn-backed for this company".to_owned(),
+        );
+    }
+    Ok(Some(approval_event_id))
 }
 
 async fn append_spawn_event_tx(
@@ -312,6 +433,78 @@ async fn append_spawn_event_tx(
     .await
     .map_err(|error| format!("subagent spawn receipt failed: {error}"))?;
     Ok(())
+}
+
+async fn load_child_grant_settlement_snapshot_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    spawn: &SpawnRow,
+    child_run_id: Uuid,
+) -> Result<ChildGrantSettlementSnapshot, String> {
+    let receipt: Option<(Uuid, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT id,payload FROM governance_events
+            WHERE company_id=$1 AND action='run_capability_grant_issued'
+              AND subject_type='agent_run' AND subject_id=$2
+            ORDER BY created_at DESC,id DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(child_run_id.to_string())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| format!("subagent child grant receipt lookup failed: {error}"))?;
+    let Some((receipt_id, SqlxJson(payload))) = receipt else {
+        return Err(
+            "subagent settlement requires a child run_capability_grant_issued receipt".to_owned(),
+        );
+    };
+    if !payload
+        .as_object()
+        .is_some_and(|object| object.contains_key("budget_monthly_cents"))
+    {
+        return Err(
+            "subagent child grant issuance receipt is malformed: missing budget_monthly_cents"
+                .to_owned(),
+        );
+    }
+    let receipt: ChildGrantIssuanceReceipt = serde_json::from_value(payload)
+        .map_err(|error| format!("subagent child grant issuance receipt is malformed: {error}"))?;
+    if receipt.schema != "hsm.company_os.run_capability_grant_issued.v1" {
+        return Err("subagent child grant issuance receipt has an unsupported schema".to_owned());
+    }
+    if receipt.company_id != company_id
+        || receipt.run_id != child_run_id
+        || receipt.task_id != spawn.child_task_id
+        || receipt.parent_run_id != spawn.parent_run_id
+        || receipt.root_run_id != spawn.root_run_id
+        || receipt.spawn_id != spawn.id
+        || receipt.subagent_role != spawn.role
+    {
+        return Err(
+            "subagent child grant issuance receipt does not match the bound spawn lineage"
+                .to_owned(),
+        );
+    }
+    if receipt.model.trim().is_empty() {
+        return Err("subagent child grant issuance receipt has an empty model".to_owned());
+    }
+    if receipt.mcp_tools.iter().any(|tool| tool.trim().is_empty()) {
+        return Err("subagent child grant issuance receipt contains an invalid tool".to_owned());
+    }
+    if receipt.settlement != "pending" {
+        return Err("subagent child grant issuance receipt is not awaiting settlement".to_owned());
+    }
+    Ok(ChildGrantSettlementSnapshot {
+        receipt_id,
+        parent_run_id: receipt.parent_run_id,
+        root_run_id: receipt.root_run_id,
+        spawn_id: receipt.spawn_id,
+        child_task_id: receipt.task_id,
+        child_run_id: receipt.run_id,
+        role: receipt.subagent_role,
+        model: receipt.model,
+        budget_monthly_cents: receipt.budget_monthly_cents,
+        tools: receipt.mcp_tools,
+    })
 }
 
 fn child_task_title(role: SubagentRole, directive: &str) -> String {
@@ -351,6 +544,34 @@ pub async fn prepare_subagent_spawn(
     directive: &str,
     actor: &str,
     spawn_key: Option<&str>,
+    limits: &SubagentSpawnLimits,
+) -> Result<SubagentSpawnPreparation, String> {
+    prepare_subagent_spawn_with_approval(
+        pool,
+        company_id,
+        parent_run_id,
+        role,
+        directive,
+        actor,
+        spawn_key,
+        None,
+        false,
+        limits,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn prepare_subagent_spawn_with_approval(
+    pool: &PgPool,
+    company_id: Uuid,
+    parent_run_id: Uuid,
+    role: SubagentRole,
+    directive: &str,
+    actor: &str,
+    spawn_key: Option<&str>,
+    approval_event_id: Option<Uuid>,
+    approval_required: bool,
     limits: &SubagentSpawnLimits,
 ) -> Result<SubagentSpawnPreparation, String> {
     let actor = require_actor(actor)?;
@@ -426,7 +647,7 @@ pub async fn prepare_subagent_spawn(
     // exists already holds its slot.
     let existing: Option<SpawnRow> = sqlx::query_as(
         "SELECT id, parent_run_id, parent_task_id, root_run_id, spawn_depth,
-                role, spawn_key, directive, child_task_id, child_run_id,
+                role, spawn_key, approval_event_id, directive, child_task_id, child_run_id,
                 dispatch_generation, state, failure_code
            FROM company_os_subagent_spawns
           WHERE company_id = $1 AND spawn_key = $2
@@ -441,6 +662,7 @@ pub async fn prepare_subagent_spawn(
         if existing.parent_run_id != parent_run_id
             || existing.role != role.as_str()
             || existing.directive != directive
+            || existing.approval_event_id != approval_event_id
         {
             return Err(
                 "subagent spawn key is already bound to a different delegation request".to_owned(),
@@ -458,9 +680,23 @@ pub async fn prepare_subagent_spawn(
             spawn_depth: existing.spawn_depth,
             role,
             spawn_key: existing.spawn_key,
+            approval_event_id: existing.approval_event_id,
             newly_prepared: false,
         });
     }
+
+    let approval_event_id = validate_subagent_approval_tx(
+        &mut tx,
+        company_id,
+        parent_run_id,
+        role,
+        directive,
+        &spawn_key,
+        actor,
+        approval_event_id,
+        approval_required,
+    )
+    .await?;
 
     if spawn_depth > limits.max_depth {
         return Err(format!(
@@ -573,8 +809,9 @@ pub async fn prepare_subagent_spawn(
     let spawn_id: Uuid = sqlx::query_scalar(
         "INSERT INTO company_os_subagent_spawns (
              company_id, parent_run_id, parent_task_id, root_run_id,
-             spawn_depth, role, directive, spawn_key, actor, child_task_id
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             spawn_depth, role, directive, spawn_key, actor, child_task_id,
+             approval_event_id
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          RETURNING id",
     )
     .bind(company_id)
@@ -587,6 +824,7 @@ pub async fn prepare_subagent_spawn(
     .bind(&spawn_key)
     .bind(actor)
     .bind(child_task_id)
+    .bind(approval_event_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| format!("subagent spawn ledger insert failed: {error}"))?;
@@ -608,6 +846,7 @@ pub async fn prepare_subagent_spawn(
             "worker_lane": role.worker_lane().as_str(),
             "child_task_id": child_task_id,
             "spawn_key": spawn_key,
+            "approval_event_id": approval_event_id,
         }),
     )
     .await?;
@@ -624,6 +863,7 @@ pub async fn prepare_subagent_spawn(
         spawn_depth,
         role,
         spawn_key,
+        approval_event_id,
         newly_prepared: true,
     })
 }
@@ -933,6 +1173,8 @@ pub async fn settle_subagent_spawn(
     if !parsed.is_finished() {
         return Err("subagent spawn settlement requires a finished child run".to_owned());
     }
+    let snapshot =
+        load_child_grant_settlement_snapshot_tx(&mut tx, company_id, &spawn, child_run_id).await?;
     sqlx::query(
         "UPDATE company_os_subagent_spawns
             SET state = 'terminal', settled_at = clock_timestamp()
@@ -951,9 +1193,19 @@ pub async fn settle_subagent_spawn(
         spawn_id,
         json!({
             "schema": "company_os.subagent_spawn_terminal.v1",
-            "spawn_id": spawn_id,
-            "child_task_id": spawn.child_task_id,
-            "child_run_id": child_run_id,
+            "grant_receipt_id": snapshot.receipt_id,
+            "approval_event_id": spawn.approval_event_id,
+            "parent_run_id": snapshot.parent_run_id,
+            "root_run_id": snapshot.root_run_id,
+            "spawn_id": snapshot.spawn_id,
+            "child_task_id": snapshot.child_task_id,
+            "child_run_id": snapshot.child_run_id,
+            "role": snapshot.role,
+            "model": snapshot.model,
+            "budget": {"monthly_cents": snapshot.budget_monthly_cents},
+            "tools": snapshot.tools,
+            "settlement": {"state": "terminal", "status": status},
+            "status": status,
             "child_status": status,
         }),
     )
@@ -967,6 +1219,39 @@ pub async fn settle_subagent_spawn(
     })
 }
 
+/// Recover terminal child runs whose owner lost its lease after the child run
+/// committed but before the spawn projection reached `terminal`.
+pub async fn reconcile_terminal_bound_subagent_spawns(
+    pool: &PgPool,
+    limit: i64,
+) -> Result<u64, String> {
+    let candidates: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        r#"SELECT spawn.company_id, spawn.id
+           FROM company_os_subagent_spawns spawn
+           JOIN agent_runs_stored child
+             ON child.company_id=spawn.company_id AND child.id=spawn.child_run_id
+           WHERE spawn.state='bound'
+             AND child.status IN ('waiting','success','error','cancelled')
+           ORDER BY child.finished_at ASC NULLS LAST, spawn.bound_at ASC, spawn.id ASC
+           LIMIT $1"#,
+    )
+    .bind(limit.clamp(1, 100))
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("subagent settlement reconciliation scan failed: {error}"))?;
+
+    let mut reconciled = 0_u64;
+    for (company_id, spawn_id) in candidates {
+        let settlement =
+            settle_subagent_spawn(pool, company_id, spawn_id, "subagent_settlement_reconciler")
+                .await?;
+        if settlement.settled {
+            reconciled += 1;
+        }
+    }
+    Ok(reconciled)
+}
+
 /// Everything the canonical worker admission path needs to dispatch a claimed
 /// subagent spawn with exact identity.  Mirrors the run-fork
 /// `BranchExecutionDispatch` handoff shape.
@@ -977,6 +1262,7 @@ pub(crate) struct SubagentExecutionDispatch {
     pub(crate) child_task_id: Uuid,
     #[allow(dead_code)]
     pub(crate) parent_run_id: Uuid,
+    pub(crate) root_run_id: Uuid,
     pub(crate) role: SubagentRole,
     /// Candidate run identity for the canonical admission insert.
     pub(crate) run_id: Uuid,
@@ -1059,6 +1345,7 @@ pub(crate) async fn claim_subagent_execution_for_worker(
         spawn_id,
         child_task_id: spawn.child_task_id,
         parent_run_id: spawn.parent_run_id,
+        root_run_id: spawn.root_run_id,
         role,
         run_id,
         dispatch_generation,
@@ -1120,6 +1407,57 @@ mod tests {
         .fetch_one(pool)
         .await
         .expect("child run")
+    }
+
+    async fn child_grant_receipt(
+        pool: &PgPool,
+        company_id: Uuid,
+        prepared: &SubagentSpawnPreparation,
+        child_run_id: Uuid,
+    ) -> Uuid {
+        let receipt_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO governance_events
+               (id,company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+               VALUES($1,$2,'issuer','run_capability_grant_issued','agent_run',$3,$4,'info','system')"#,
+        )
+        .bind(receipt_id)
+        .bind(company_id)
+        .bind(child_run_id.to_string())
+        .bind(SqlxJson(json!({
+            "schema": "hsm.company_os.run_capability_grant_issued.v1",
+            "grant_id": Uuid::new_v4(),
+            "company_id": company_id,
+            "run_id": child_run_id,
+            "task_id": prepared.child_task_id,
+            "parent_run_id": prepared.parent_run_id,
+            "root_run_id": prepared.root_run_id,
+            "spawn_id": prepared.spawn_id,
+            "subagent_role": prepared.role.as_str(),
+            "model": "openrouter/stealth/ox-alpha",
+            "mcp_tools": ["company_os_dashboard", "company_os_inspect"],
+            "budget_monthly_cents": 12_500,
+            "settlement": "pending"
+        })))
+        .execute(pool)
+        .await
+        .expect("child grant receipt");
+        receipt_id
+    }
+
+    async fn approval_event(pool: &PgPool, company_id: Uuid, actor: &str, context: Value) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO hitl_override_events
+                 (company_id,user_ref,action_kind,os_decision,human_override,direction,context)
+               VALUES($1,$2,'agent_spawn','pause','confirmed','toward_auto',$3)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(actor)
+        .bind(SqlxJson(context))
+        .fetch_one(pool)
+        .await
+        .expect("approval event")
     }
 
     #[test]
@@ -1218,6 +1556,114 @@ mod tests {
         .await
         .expect("events");
         assert_eq!(events, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn required_approval_is_exact_actor_bound_and_non_replayable(pool: PgPool) {
+        let company_id = company(&pool, "subagent-approval").await;
+        let parent_task = task(&pool, company_id, "parent", 1).await;
+        let parent_run = running_run(&pool, company_id, parent_task).await;
+        let role = SubagentRole::Reviewer;
+        let directive = "review the signer boundary";
+        let spawn_key = subagent_spawn_key(company_id, parent_run, role, directive);
+
+        let missing = prepare_subagent_spawn_with_approval(
+            &pool,
+            company_id,
+            parent_run,
+            role,
+            directive,
+            "operator",
+            Some(&spawn_key),
+            None,
+            true,
+            &SubagentSpawnLimits::default(),
+        )
+        .await
+        .expect_err("approval-required spawn must fail closed without evidence");
+        assert!(missing.contains("approval_event_id"), "{missing}");
+
+        let wrong_context_id = approval_event(
+            &pool,
+            company_id,
+            "operator",
+            json!({
+                "schema":"hsm.company_os.subagent_approval.v1",
+                "company_id":company_id,
+                "parent_run_id":parent_run,
+                "role":"reviewer",
+                "directive_digest":"sha256:deadbeef",
+                "spawn_key":spawn_key.clone(),
+            }),
+        )
+        .await;
+        let mismatch = prepare_subagent_spawn_with_approval(
+            &pool,
+            company_id,
+            parent_run,
+            role,
+            directive,
+            "operator",
+            Some(&spawn_key),
+            Some(wrong_context_id),
+            true,
+            &SubagentSpawnLimits::default(),
+        )
+        .await
+        .expect_err("mismatched approval must fail closed");
+        assert!(mismatch.contains("exact delegation request"), "{mismatch}");
+
+        let approval_id = approval_event(
+            &pool,
+            company_id,
+            "operator",
+            subagent_approval_context(company_id, parent_run, role, directive, &spawn_key),
+        )
+        .await;
+        let prepared = prepare_subagent_spawn_with_approval(
+            &pool,
+            company_id,
+            parent_run,
+            role,
+            directive,
+            "operator",
+            Some(&spawn_key),
+            Some(approval_id),
+            true,
+            &SubagentSpawnLimits::default(),
+        )
+        .await
+        .expect("exact approval prepares spawn");
+        assert_eq!(prepared.approval_event_id, Some(approval_id));
+
+        let replay = prepare_subagent_spawn_with_approval(
+            &pool,
+            company_id,
+            parent_run,
+            role,
+            directive,
+            "operator",
+            Some(&spawn_key),
+            Some(approval_id),
+            true,
+            &SubagentSpawnLimits::default(),
+        )
+        .await
+        .expect("exact response-loss retry is idempotent");
+        assert!(!replay.newly_prepared);
+        assert_eq!(replay.spawn_id, prepared.spawn_id);
+
+        let receipt_approval: Option<Uuid> = sqlx::query_scalar(
+            "SELECT (payload->>'approval_event_id')::uuid
+               FROM governance_events
+              WHERE company_id=$1 AND action='subagent_spawn_prepared' AND subject_id=$2",
+        )
+        .bind(company_id)
+        .bind(prepared.spawn_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("approval receipt");
+        assert_eq!(receipt_approval, Some(approval_id));
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1349,6 +1795,9 @@ mod tests {
                 .expect("idempotent rebind");
         assert!(!rebound.bound);
 
+        let grant_receipt_id =
+            child_grant_receipt(&pool, company_id, &prepared, unclaimed_child).await;
+
         // Settlement refuses while the child is live.
         let error = settle_subagent_spawn(&pool, company_id, prepared.spawn_id, "rt")
             .await
@@ -1360,15 +1809,145 @@ mod tests {
             .execute(&pool)
             .await
             .expect("finish child");
-        let settlement = settle_subagent_spawn(&pool, company_id, prepared.spawn_id, "rt")
-            .await
-            .expect("settle");
-        assert!(settlement.settled);
-        assert_eq!(settlement.child_status, "success");
+        assert_eq!(
+            reconcile_terminal_bound_subagent_spawns(&pool, 20)
+                .await
+                .expect("reconcile terminal child"),
+            1
+        );
         let replay = settle_subagent_spawn(&pool, company_id, prepared.spawn_id, "rt")
             .await
             .expect("settle replay");
         assert!(!replay.settled);
+
+        let terminal_events: Vec<(Uuid, SqlxJson<Value>)> = sqlx::query_as(
+            "SELECT id,payload FROM governance_events
+              WHERE company_id=$1 AND action='subagent_spawn_terminal'
+                AND subject_type='subagent_spawn' AND subject_id=$2
+              ORDER BY created_at,id",
+        )
+        .bind(company_id)
+        .bind(prepared.spawn_id.to_string())
+        .fetch_all(&pool)
+        .await
+        .expect("terminal events");
+        assert_eq!(
+            terminal_events.len(),
+            1,
+            "settlement replay must not append"
+        );
+        let payload = &terminal_events[0].1 .0;
+        assert_eq!(payload["parent_run_id"], json!(prepared.parent_run_id));
+        assert_eq!(payload["root_run_id"], json!(prepared.root_run_id));
+        assert_eq!(payload["spawn_id"], json!(prepared.spawn_id));
+        assert_eq!(payload["child_task_id"], json!(prepared.child_task_id));
+        assert_eq!(payload["child_run_id"], json!(unclaimed_child));
+        assert_eq!(payload["role"], json!("worker"));
+        assert_eq!(payload["model"], json!("openrouter/stealth/ox-alpha"));
+        assert_eq!(payload["budget"], json!({"monthly_cents": 12_500}));
+        assert_eq!(
+            payload["tools"],
+            json!(["company_os_dashboard", "company_os_inspect"])
+        );
+        assert_eq!(
+            payload["settlement"],
+            json!({"state": "terminal", "status": "success"})
+        );
+        assert_eq!(payload["status"], json!("success"));
+        assert_eq!(payload["grant_receipt_id"], json!(grant_receipt_id));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn settlement_fails_closed_without_valid_latest_child_grant_receipt(pool: PgPool) {
+        let company_id = company(&pool, "subagent-settlement-evidence").await;
+        let parent_task = task(&pool, company_id, "parent", 1).await;
+        let parent_run = running_run(&pool, company_id, parent_task).await;
+        let prepared = prepare_subagent_spawn(
+            &pool,
+            company_id,
+            parent_run,
+            SubagentRole::Reviewer,
+            "review the terminal receipt",
+            "operator",
+            None,
+            &SubagentSpawnLimits::default(),
+        )
+        .await
+        .expect("prepare");
+        let generation = Uuid::new_v4();
+        claim_subagent_dispatch(&pool, company_id, prepared.spawn_id, generation, "rt")
+            .await
+            .expect("claim");
+        let child_run =
+            child_worker_run(&pool, company_id, prepared.child_task_id, generation).await;
+        bind_subagent_run(&pool, company_id, prepared.spawn_id, child_run, "rt")
+            .await
+            .expect("bind");
+        sqlx::query("UPDATE agent_runs SET status='error',finished_at=now() WHERE id=$1")
+            .bind(child_run)
+            .execute(&pool)
+            .await
+            .expect("finish child");
+
+        let error = settle_subagent_spawn(&pool, company_id, prepared.spawn_id, "rt")
+            .await
+            .expect_err("missing issuance evidence must refuse settlement");
+        assert!(
+            error.contains("requires a child run_capability_grant_issued"),
+            "{error}"
+        );
+
+        child_grant_receipt(&pool, company_id, &prepared, child_run).await;
+        sqlx::query(
+            r#"INSERT INTO governance_events
+               (company_id,actor,action,subject_type,subject_id,payload,severity,origin,created_at)
+               VALUES($1,'issuer','run_capability_grant_issued','agent_run',$2,$3,
+                      'info','system',clock_timestamp()+interval '1 second')"#,
+        )
+        .bind(company_id)
+        .bind(child_run.to_string())
+        .bind(SqlxJson(json!({
+            "schema": "hsm.company_os.run_capability_grant_issued.v1",
+            "company_id": company_id,
+            "run_id": child_run,
+            "task_id": prepared.child_task_id,
+            "parent_run_id": prepared.parent_run_id,
+            "root_run_id": prepared.root_run_id,
+            "spawn_id": prepared.spawn_id,
+            "subagent_role": prepared.role.as_str(),
+            "model": 42,
+            "mcp_tools": ["company_os_inspect"],
+            "budget_monthly_cents": null,
+            "settlement": "pending"
+        })))
+        .execute(&pool)
+        .await
+        .expect("malformed latest receipt");
+
+        let error = settle_subagent_spawn(&pool, company_id, prepared.spawn_id, "rt")
+            .await
+            .expect_err("malformed latest issuance evidence must refuse settlement");
+        assert!(error.contains("issuance receipt is malformed"), "{error}");
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_os_subagent_spawns WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(prepared.spawn_id)
+        .fetch_one(&pool)
+        .await
+        .expect("spawn state");
+        assert_eq!(state, "bound");
+        let terminal_events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events
+              WHERE company_id=$1 AND action='subagent_spawn_terminal'
+                AND subject_id=$2",
+        )
+        .bind(company_id)
+        .bind(prepared.spawn_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("terminal event count");
+        assert_eq!(terminal_events, 0);
     }
 
     #[sqlx::test(migrations = "./migrations")]

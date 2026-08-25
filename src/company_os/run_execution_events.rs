@@ -19,6 +19,7 @@ use super::runtime_control_protocol::TaskProgressProjection;
 use super::runtime_event::RuntimeEventV2;
 
 const RUN_EVENTS_SETTLEMENT_PENDING_CODE: &str = "run_events_settlement_pending";
+const RUN_EVENT_IDEMPOTENCY_CONFLICT_CODE: &str = "run_event_idempotency_conflict";
 
 /// Additive receipt columns were introduced after the original execution
 /// event ledger.  The JSON receipt is the compatibility source of truth until
@@ -532,6 +533,117 @@ pub(crate) async fn append_guarded_tx(
         validate_runtime_event_binding_tx(tx, run_id, company_id, task_id, body).await?;
     }
     append_insert_tx(tx, run_id, company_id, task_id, body, None).await
+}
+
+fn event_idempotency_key(body: &AppendRunEventBody) -> Result<Option<&str>, sqlx::Error> {
+    let Some(value) = body
+        .payload
+        .as_ref()
+        .and_then(|payload| payload.get("idempotency_key"))
+    else {
+        return Ok(None);
+    };
+    let Some(key) = value.as_str() else {
+        return Err(sqlx::Error::Protocol(
+            "run event idempotency_key must be a string".into(),
+        ));
+    };
+    let mut chars = key.chars();
+    if key.len() > 256
+        || !chars
+            .next()
+            .is_some_and(|value| value.is_ascii_alphanumeric())
+        || !chars
+            .all(|value| value.is_ascii_alphanumeric() || matches!(value, '.' | '_' | ':' | '-'))
+    {
+        return Err(sqlx::Error::Protocol(
+            "run event idempotency_key is invalid".into(),
+        ));
+    }
+    Ok(Some(key))
+}
+
+async fn fetch_run_event_by_id_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> Result<RunExecutionEventRow, sqlx::Error> {
+    let receipt_columns_available = model_receipt_columns_available_tx(tx).await?;
+    let select_sql = if receipt_columns_available {
+        r#"SELECT id, run_id, event_seq, event_type, phase, ts, lane, backend, model,
+                  provider, requested_model, effective_model, model_source,
+                  host_model_binding, prompt_tokens, completion_tokens, total_tokens, cost_usd,
+                  tool_name, duration_ms, error_code, fallback_reason, payload,
+                  workflow_frame_id, workflow_definition_version_id,
+                  workflow_node_id, workflow_attempt
+             FROM run_execution_events WHERE id=$1"#
+    } else {
+        r#"SELECT id, run_id, event_seq, event_type, phase, ts, lane, backend, model,
+                  NULL::text AS provider, NULL::text AS requested_model,
+                  NULL::text AS effective_model, NULL::text AS model_source,
+                  NULL::jsonb AS host_model_binding, NULL::bigint AS prompt_tokens,
+                  NULL::bigint AS completion_tokens, NULL::bigint AS total_tokens,
+                  NULL::double precision AS cost_usd,
+                  tool_name, duration_ms, error_code, fallback_reason, payload,
+                  workflow_frame_id, workflow_definition_version_id,
+                  workflow_node_id, workflow_attempt
+             FROM run_execution_events WHERE id=$1"#
+    };
+    let mut row = sqlx::query_as::<_, RunExecutionEventRow>(select_sql)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await?;
+    apply_embedded_receipt_projection(&mut row);
+    Ok(row)
+}
+
+fn run_event_matches_body(row: &RunExecutionEventRow, body: &AppendRunEventBody) -> bool {
+    row.event_type == body.event_type
+        && row.phase == body.phase
+        && row.lane == body.lane
+        && row.backend == body.backend
+        && row.model == body.model
+        && row.tool_name == body.tool_name
+        && row.duration_ms == body.duration_ms
+        && row.error_code == body.error_code
+        && row.fallback_reason == body.fallback_reason
+        && row.payload.0
+            == normalize_payload_for_raw_output_contract(
+                body.tool_name.as_deref(),
+                body.payload.clone(),
+            )
+}
+
+async fn append_guarded_idempotent_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: Uuid,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    body: &AppendRunEventBody,
+) -> Result<(RunExecutionEventRow, bool), sqlx::Error> {
+    ensure_append_allowed_tx(tx, run_id, company_id, task_id).await?;
+    if let Some(key) = event_idempotency_key(body)? {
+        let existing_id: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT id FROM run_execution_events
+                WHERE company_id=$1 AND run_id=$2
+                  AND payload->>'idempotency_key'=$3"#,
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .bind(key)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some(existing_id) = existing_id {
+            let row = fetch_run_event_by_id_tx(tx, existing_id).await?;
+            if !run_event_matches_body(&row, body) {
+                return Err(sqlx::Error::Protocol(
+                    RUN_EVENT_IDEMPOTENCY_CONFLICT_CODE.into(),
+                ));
+            }
+            return Ok((row, false));
+        }
+    }
+    let row = append_insert_tx(tx, run_id, company_id, task_id, body, None).await?;
+    Ok((row, true))
 }
 
 async fn validate_runtime_event_binding_tx(
@@ -1415,7 +1527,13 @@ async fn append_run_event(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    let row = append_guarded_tx(&mut tx, run_id, company_id, binding.task_id, &body)
+    let (row, inserted) = append_guarded_idempotent_tx(
+        &mut tx,
+        run_id,
+        company_id,
+        binding.task_id,
+        &body,
+    )
         .await
         .map_err(|error| {
             if matches!(&error, sqlx::Error::Protocol(message) if message == RUN_EVENTS_SETTLEMENT_PENDING_CODE)
@@ -1427,6 +1545,14 @@ async fn append_run_event(
                         "code":RUN_EVENTS_SETTLEMENT_PENDING_CODE,
                     })),
                 )
+            } else if matches!(&error, sqlx::Error::Protocol(message) if message == RUN_EVENT_IDEMPOTENCY_CONFLICT_CODE) {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error":"run event idempotency key is already bound to a different event",
+                        "code":RUN_EVENT_IDEMPOTENCY_CONFLICT_CODE,
+                    })),
+                )
             } else {
                 internal(error)
             }
@@ -1435,13 +1561,18 @@ async fn append_run_event(
         &mut tx,
         company_id,
         &actor,
-        "run_execution_event_appended",
+        if inserted {
+            "run_execution_event_appended"
+        } else {
+            "run_execution_event_replayed"
+        },
         "agent_run",
         &run_id.to_string(),
         json!({
             "event_id": row.id,
             "event_seq": row.event_seq,
             "event_type": row.event_type,
+            "inserted": inserted,
         }),
         &governance,
     )
@@ -1777,6 +1908,221 @@ mod tests {
         .await
         .expect("seed run");
         (company_id, task_id, run_id)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn public_turn_event_retries_are_idempotent_and_conflicts_fail_closed(pool: PgPool) {
+        let (company_id, _task_id, run_id) = seed_run(&pool, "turn-idempotency").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-turn-idempotency"),
+            Some(pool.clone()),
+        );
+        let key = format!("zeron-desktop-turn:{run_id}:0");
+        let event_body = |summary: &str| AppendRunEventBody {
+            event_type: "runtime_turn_completed".into(),
+            phase: Some("completed".into()),
+            lane: Some("zeron_desktop".into()),
+            backend: Some("company_os_provider_broker".into()),
+            model: None,
+            tool_name: None,
+            duration_ms: None,
+            error_code: None,
+            fallback_reason: None,
+            payload: Some(json!({
+                "schema":"hsm.company_os.turn_receipt.v1",
+                "idempotency_key":key.clone(),
+                "summary":summary,
+            })),
+        };
+
+        let (headers, admission) = seed_event_admission(&pool, company_id, "turn-operator").await;
+        let first = append_run_event(
+            State(state.clone()),
+            Path((company_id, run_id)),
+            headers,
+            Extension(admission),
+            Json(event_body("complete")),
+        )
+        .await
+        .expect("first append");
+        let (headers, admission) = seed_event_admission(&pool, company_id, "turn-operator").await;
+        let replay = append_run_event(
+            State(state.clone()),
+            Path((company_id, run_id)),
+            headers,
+            Extension(admission),
+            Json(event_body("complete")),
+        )
+        .await
+        .expect("exact replay");
+        assert_eq!(replay.0["id"], first.0["id"]);
+        assert_eq!(replay.0["event_seq"], first.0["event_seq"]);
+
+        let (headers, admission) = seed_event_admission(&pool, company_id, "turn-operator").await;
+        let conflict = append_run_event(
+            State(state),
+            Path((company_id, run_id)),
+            headers,
+            Extension(admission),
+            Json(event_body("different")),
+        )
+        .await
+        .expect_err("same key cannot identify a different event");
+        assert_eq!(conflict.0, StatusCode::CONFLICT);
+        assert_eq!(conflict.1 .0["code"], RUN_EVENT_IDEMPOTENCY_CONFLICT_CODE);
+
+        let (event_count, next_seq, append_receipts, replay_receipts): (i64, i64, i64, i64) =
+            sqlx::query_as(
+                r#"SELECT
+                      (SELECT count(*) FROM run_execution_events WHERE run_id=$1),
+                      (SELECT next_event_seq FROM agent_runs WHERE id=$1),
+                      (SELECT count(*) FROM governance_events
+                        WHERE company_id=$2 AND action='run_execution_event_appended'
+                          AND subject_id=$3),
+                      (SELECT count(*) FROM governance_events
+                        WHERE company_id=$2 AND action='run_execution_event_replayed'
+                          AND subject_id=$3)"#,
+            )
+            .bind(run_id)
+            .bind(company_id)
+            .bind(run_id.to_string())
+            .fetch_one(&pool)
+            .await
+            .expect("idempotency evidence");
+        assert_eq!(
+            (event_count, next_seq, append_receipts, replay_receipts),
+            (1, 1, 1, 1)
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn runtime_role_can_idempotently_append_without_update_privilege(pool: PgPool) {
+        let (company_id, task_id, run_id) = seed_run(&pool, "runtime-turn-idempotency").await;
+        let key = format!("zeron-desktop-turn:{run_id}:0");
+        let body = AppendRunEventBody {
+            event_type: "runtime_turn_completed".into(),
+            phase: Some("completed".into()),
+            lane: Some("zeron_desktop".into()),
+            backend: Some("company_os_provider_broker".into()),
+            model: None,
+            tool_name: None,
+            duration_ms: None,
+            error_code: None,
+            fallback_reason: None,
+            payload: Some(json!({
+                "schema":"hsm.company_os.turn_receipt.v1",
+                "idempotency_key":key,
+                "summary":"complete",
+            })),
+        };
+
+        let mut tx = pool.begin().await.expect("runtime append transaction");
+        sqlx::query("SET LOCAL ROLE hsm_company_runtime")
+            .execute(&mut *tx)
+            .await
+            .expect("assume runtime role");
+        sqlx::query("SELECT company_set_tenant_context($1)")
+            .bind(company_id)
+            .execute(&mut *tx)
+            .await
+            .expect("bind runtime tenant");
+        let can_update: bool = sqlx::query_scalar(
+            "SELECT has_table_privilege(current_user,'public.run_execution_events','UPDATE')",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .expect("inspect append-only privilege");
+        assert!(
+            !can_update,
+            "runtime receipt writer must remain append-only"
+        );
+
+        let (event, inserted) =
+            append_guarded_idempotent_tx(&mut tx, run_id, company_id, Some(task_id), &body)
+                .await
+                .expect("append-only runtime role can record an idempotent turn receipt");
+        assert!(inserted);
+
+        let (replayed, inserted) =
+            append_guarded_idempotent_tx(&mut tx, run_id, company_id, Some(task_id), &body)
+                .await
+                .expect("append-only runtime role can replay an idempotent turn receipt");
+        assert!(!inserted);
+        assert_eq!(replayed.id, event.id);
+        tx.commit().await.expect("commit runtime receipt proof");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn desktop_turn_event_accepts_taskless_run_with_exact_model_receipt(pool: PgPool) {
+        let (company_id, _task_id, _seed_run_id) = seed_run(&pool, "desktop-turn-taskless").await;
+        let binding = HostModelBinding::host_selected(
+            super::super::host_model_binding::SOURCE_ZERON_SELECTED,
+            "omp",
+            "openrouter/stealth/ox-alpha",
+            "zeron-desktop:test-taskless-turn",
+        )
+        .expect("valid Zeron binding");
+        let run_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO agent_runs(company_id,external_system,status,meta)
+               VALUES($1,'zeron-desktop','running',$2) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(SqlxJson(json!({
+            "runtime_surface":"zeron_desktop",
+            "provider":"omp",
+            "model":"openrouter/stealth/ox-alpha",
+            "host_model_binding":binding,
+        })))
+        .fetch_one(&pool)
+        .await
+        .expect("taskless desktop run");
+        let body = AppendRunEventBody {
+            event_type: "runtime_turn_completed".into(),
+            phase: Some("completed".into()),
+            lane: Some("zeron_desktop".into()),
+            backend: Some("company_os_provider_broker".into()),
+            model: Some("openrouter/stealth/ox-alpha".into()),
+            tool_name: None,
+            duration_ms: None,
+            error_code: None,
+            fallback_reason: None,
+            payload: Some(json!({
+                "schema":"hsm.company_os.turn_receipt.v1",
+                "receipt_kind":"turn_nonterminal",
+                "run_id":run_id,
+                "turn_sequence":0,
+                "outcome":"completed",
+                "idempotency_key":format!("zeron-desktop-turn:{run_id}:0"),
+                "summary":"ACP turn completed",
+                "error":null,
+                "receipt":{
+                    "provider":"omp",
+                    "requested_model":"openrouter/stealth/ox-alpha",
+                    "effective_model":"openrouter/stealth/ox-alpha",
+                    "model_source":"zeron_selected",
+                    "fallback_reason":null,
+                    "host_model_binding":binding,
+                }
+            })),
+        };
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-desktop-turn-taskless"),
+            Some(pool.clone()),
+        );
+        let (headers, admission) =
+            seed_event_admission(&pool, company_id, "desktop-turn-operator").await;
+        let event = append_run_event(
+            State(state),
+            Path((company_id, run_id)),
+            headers,
+            Extension(admission),
+            Json(body),
+        )
+        .await
+        .expect("taskless desktop turn receipt");
+        assert_eq!(event.0["event_type"], "runtime_turn_completed");
+        assert_eq!(event.0["provider"], "omp");
+        assert_eq!(event.0["effective_model"], "openrouter/stealth/ox-alpha");
     }
 
     #[sqlx::test(migrations = "./migrations")]

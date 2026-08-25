@@ -107,6 +107,9 @@ fn require_company_api_transport(headers: &HeaderMap, path: &str) -> Result<(), 
     if path == "/api/company/health" || path.starts_with("/api/company/webhooks/triggers/") {
         return Ok(());
     }
+    if super::run_capability_actions::run_capability_transport_authorized(headers, path) {
+        return Ok(());
+    }
     let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
@@ -728,6 +731,15 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // immutable company/run/principal/provider/model tuple before recording.
     MutationRoutePattern::template(
         "/api/company/companies/*/intelligence/resilience/provider-observations",
+    ),
+    // Native capability actions revalidate the run principal and signed grant
+    // under the canonical task lock before appending an immutable action
+    // authorization or settlement receipt.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/agent-runs/*/capability-actions/authorize",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/agent-runs/*/capability-actions/*/settle",
     ),
     // Runtime controls own one short transaction for principal revalidation,
     // idempotency, and the typed control receipt. Release the central
@@ -1833,6 +1845,12 @@ pub(crate) async fn require_company_mutation_admission(
             },
         )?;
     }
+    if super::run_capability_actions::run_capability_transport_authorized(
+        request.headers(),
+        request.uri().path(),
+    ) {
+        return Ok(next.run(request).await);
+    }
     let guarded_admission = admit_company_mutation_guard(
         &state,
         request.headers(),
@@ -2264,6 +2282,30 @@ async fn automation_tick(pool: &PgPool, state: &ConsoleState) -> Result<(), sqlx
     run_auto_revert_checks(pool).await?;
     if let Err(e) = reconcile_stale_auto_dispatch_runs(pool).await {
         tracing::warn!(target: "hsm_company_automation", "auto-dispatch reconciliation failed: {e}");
+    }
+    match super::agent_runs::reconcile_expired_desktop_runs(pool, 30 * 60, 20).await {
+        Ok(0) => {}
+        Ok(reconciled) => tracing::warn!(
+            target: "hsm_company_automation",
+            reconciled,
+            "orphaned Zeron desktop runs terminally reconciled"
+        ),
+        Err(e) => tracing::warn!(
+            target: "hsm_company_automation",
+            "desktop-run reconciliation failed: {e}"
+        ),
+    }
+    match super::subagent_delegation::reconcile_terminal_bound_subagent_spawns(pool, 20).await {
+        Ok(0) => {}
+        Ok(reconciled) => tracing::warn!(
+            target: "hsm_company_automation",
+            reconciled,
+            "terminal child runs reconciled into subagent settlement receipts"
+        ),
+        Err(e) => tracing::warn!(
+            target: "hsm_company_automation",
+            "subagent settlement reconciliation failed: {e}"
+        ),
     }
     match super::workflow_state::reconcile_stale_research_workflows(pool).await {
         Ok(0) => {}
@@ -3800,6 +3842,7 @@ pub(super) async fn get_company_dashboard(
     .unwrap_or(0);
 
     Ok(Json(json!({
+        "service": "company-os",
         "company_id": company_id,
         "running_tasks": running,
         "stuck_tasks": stuck,
