@@ -50,11 +50,23 @@ fn native_worker_admission_row_not_found(
     sqlx::Error::RowNotFound
 }
 
+fn resolve_subagent_child_budget(
+    parent_budget_monthly_cents: Option<i32>,
+    agent_budget_monthly_cents: Option<i32>,
+) -> Result<i32, &'static str> {
+    let parent = parent_budget_monthly_cents
+        .filter(|value| *value > 0)
+        .ok_or("signed parent grant has no positive child budget ceiling")?;
+    Ok(agent_budget_monthly_cents
+        .filter(|value| *value > 0)
+        .map_or(parent, |agent| agent.min(parent)))
+}
+
 async fn issue_subagent_child_run_grant(
     pool: &PgPool,
     dispatch: &super::subagent_delegation::SubagentExecutionDispatch,
     binding: &HostModelBinding,
-    budget_monthly_cents: Option<i32>,
+    agent_budget_monthly_cents: Option<i32>,
 ) -> Result<SignedRunCapabilityGrant, (StatusCode, Json<Value>)> {
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, dispatch.company_id)
         .await
@@ -110,6 +122,16 @@ async fn issue_subagent_child_run_grant(
         })?
         .as_secs() as i64;
     let expires_at_unix = (issued_at_unix + 15 * 60).min(parent_claims.expires_at_unix);
+    let budget_monthly_cents = resolve_subagent_child_budget(
+        parent_claims.budget_monthly_cents,
+        agent_budget_monthly_cents,
+    )
+    .map_err(|message| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({"error":"subagent_child_budget_missing","message":message})),
+        )
+    })?;
     let grant = issue_child_run_capability_grant_from_environment(
         &parent_claims,
         ChildRunCapabilityGrantRequest {
@@ -120,12 +142,7 @@ async fn issue_subagent_child_run_grant(
             subagent_role: dispatch.role.as_str().to_owned(),
             provider: binding.provider.clone(),
             model: binding.effective_model.clone(),
-            budget_monthly_cents: budget_monthly_cents.ok_or_else(|| {
-                (
-                    StatusCode::CONFLICT,
-                    Json(json!({"error":"subagent_child_budget_missing"})),
-                )
-            })?,
+            budget_monthly_cents,
             issued_at_unix,
             expires_at_unix,
         },
@@ -680,12 +697,13 @@ fn resolve_native_worker_host_model_binding(
     requested_binding: Option<Value>,
     persisted_binding: Option<Value>,
     active_company_model: Option<&str>,
+    server_mediated_parent_binding: Option<Value>,
 ) -> Result<Value, String> {
     let persisted = match persisted_binding {
         Some(value) if value.is_null() => {
             return Err(
                 "resumed native worker execution has no immutable host model binding".into(),
-            )
+            );
         }
         Some(value) => Some(
             serde_json::from_value::<HostModelBinding>(value)
@@ -696,9 +714,41 @@ fn resolve_native_worker_host_model_binding(
     let requested = requested_binding
         .map(|value| HostModelBinding::parse(&value, active_company_model))
         .transpose()?;
+    let inherited = server_mediated_parent_binding
+        .map(|value| {
+            let binding = serde_json::from_value::<HostModelBinding>(value)
+                .map_err(|error| format!("server-mediated parent binding is malformed: {error}"))?;
+            binding.validate_for_event()?;
+            Ok::<_, String>(binding)
+        })
+        .transpose()?;
+    if let Some(inherited) = inherited {
+        if requested
+            .as_ref()
+            .is_some_and(|requested| requested != &inherited)
+        {
+            return Err(
+                "requested host model binding contradicts the server-mediated parent binding"
+                    .into(),
+            );
+        }
+        if persisted
+            .as_ref()
+            .is_some_and(|persisted| persisted != &inherited)
+        {
+            return Err(
+                "persisted child host model binding contradicts the server-mediated parent binding"
+                    .into(),
+            );
+        }
+        return serde_json::to_value(inherited)
+            .map_err(|error| format!("serialize host model binding: {error}"));
+    }
     let binding = match (requested, persisted) {
         (Some(requested), Some(persisted)) if requested != persisted => {
-            return Err("requested host model binding contradicts the persisted run binding".into())
+            return Err(
+                "requested host model binding contradicts the persisted run binding".into(),
+            );
         }
         (Some(requested), _) => requested,
         (None, Some(persisted)) => {
@@ -726,6 +776,81 @@ fn resolve_native_worker_host_model_binding(
     }
     binding.validate_for_event()?;
     serde_json::to_value(binding).map_err(|error| format!("serialize host model binding: {error}"))
+}
+
+async fn load_subagent_parent_host_model_binding(
+    pool: &PgPool,
+    dispatch: &super::subagent_delegation::SubagentExecutionDispatch,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, dispatch.company_id)
+        .await
+        .map_err(|error| db_err("subagent parent model authority transaction", error))?;
+    let authority: Option<(SqlxJson<Value>, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT run.meta->'host_model_binding',receipt.payload
+             FROM agent_runs_stored run
+             JOIN LATERAL (
+                 SELECT event.payload
+                   FROM governance_events_stored event
+                  WHERE event.company_id=run.company_id
+                    AND event.action='run_capability_grant_issued'
+                    AND event.subject_type='agent_run'
+                    AND event.subject_id=run.id::text
+                  ORDER BY event.created_at DESC,event.id DESC
+                  LIMIT 1
+             ) receipt ON true
+            WHERE run.company_id=$1 AND run.id=$2 AND run.status='running'"#,
+    )
+    .bind(dispatch.company_id)
+    .bind(dispatch.parent_run_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| db_err("subagent parent model authority lookup", error))?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("subagent parent model authority commit", error))?;
+    let Some((binding, receipt)) = authority else {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"subagent_parent_model_authority_missing"})),
+        ));
+    };
+    let binding = serde_json::from_value::<HostModelBinding>(binding.0).map_err(|error| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"subagent_parent_model_authority_invalid",
+                "message":format!("parent host model binding is malformed: {error}"),
+            })),
+        )
+    })?;
+    binding.validate_for_event().map_err(|message| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({"error":"subagent_parent_model_authority_invalid","message":message})),
+        )
+    })?;
+    let receipt = receipt.0;
+    let receipt_matches = receipt.get("run_id") == Some(&json!(dispatch.parent_run_id))
+        && receipt.get("company_id") == Some(&json!(dispatch.company_id))
+        && receipt.get("provider").and_then(Value::as_str) == Some(binding.provider.as_str())
+        && receipt.get("model").and_then(Value::as_str) == Some(binding.effective_model.as_str())
+        && receipt.get("allow_subagents").and_then(Value::as_bool) == Some(true)
+        && receipt.get("delegable").and_then(Value::as_bool) == Some(false);
+    if !receipt_matches {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"subagent_parent_model_authority_mismatch",
+                "message":"the immutable parent binding does not match its latest signed grant receipt",
+            })),
+        ));
+    }
+    serde_json::to_value(binding).map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"subagent_parent_model_authority_encode_failed","message":error.to_string()})),
+        )
+    })
 }
 
 async fn load_native_worker_execution_envelope(
@@ -3845,6 +3970,10 @@ async fn execute_worker_inner_for_surface_timed(
     let persisted_binding = resumed_envelope
         .as_ref()
         .map(|envelope| envelope.host_model_binding.clone().unwrap_or(Value::Null));
+    let server_mediated_parent_binding = match subagent.as_ref() {
+        Some(dispatch) => Some(load_subagent_parent_host_model_binding(pool, dispatch).await?),
+        None => None,
+    };
     let host_model_binding = Some(
         resolve_native_worker_host_model_binding(
             if resumed_envelope.is_some() {
@@ -3854,6 +3983,7 @@ async fn execute_worker_inner_for_surface_timed(
             },
             persisted_binding,
             active_company_model.as_deref(),
+            server_mediated_parent_binding,
         )
         .map_err(|error| {
             (
@@ -4376,7 +4506,14 @@ async fn execute_worker_inner_for_surface_timed(
                 }
             };
 
-            self::model_gateway::with_company_llm_scope(gateway, async move {
+            // Type-erase this exceptionally large worker future at the scope
+            // boundary. Keeping its concrete state nested in the outer
+            // execute-worker future duplicates the giant poll frame on
+            // Tokio's default worker stack and can abort the whole API before
+            // a model response is receipted.
+            let company_scoped_work: std::pin::Pin<
+                Box<dyn std::future::Future<Output = ()> + Send>,
+            > = Box::pin(async move {
 
             let branch_workspace_root = if let Some(branch) = branch_context_bg.as_ref() {
                 match super::coding_worker_runtime::resolve_branch_workspace(
@@ -5789,7 +5926,8 @@ async fn execute_worker_inner_for_surface_timed(
                 .execute(&pool_bg)
                 .await;
             }
-            }).await;
+            });
+            self::model_gateway::with_company_llm_scope(gateway, company_scoped_work).await;
         };
         tokio::pin!(work);
         tokio::select! {
@@ -6775,8 +6913,74 @@ mod host_model_binding_resolver_tests {
     use super::*;
 
     #[test]
+    fn subagent_without_separate_agent_budget_inherits_signed_parent_ceiling() {
+        assert_eq!(
+            resolve_subagent_child_budget(Some(2_500), None).expect("parent grant is bounded"),
+            2_500
+        );
+    }
+
+    #[test]
+    fn subagent_agent_budget_can_only_narrow_signed_parent_ceiling() {
+        assert_eq!(
+            resolve_subagent_child_budget(Some(2_500), Some(1_000))
+                .expect("agent budget narrows the parent"),
+            1_000
+        );
+        assert_eq!(
+            resolve_subagent_child_budget(Some(2_500), Some(5_000))
+                .expect("larger agent budget cannot widen the parent"),
+            2_500
+        );
+    }
+
+    fn zeron_ox_alpha_binding(reference: &str) -> Value {
+        serde_json::to_value(
+            HostModelBinding::host_selected(
+                super::host_model_binding::SOURCE_ZERON_SELECTED,
+                "omp",
+                "openrouter/stealth/ox-alpha",
+                reference,
+            )
+            .expect("valid Zeron-selected binding"),
+        )
+        .expect("serializable binding")
+    }
+
+    #[test]
+    fn server_mediated_subagent_inherits_exact_parent_host_binding() {
+        let parent_binding = zeron_ox_alpha_binding("zeron-desktop:parent-run");
+
+        let resolved = resolve_native_worker_host_model_binding(
+            None,
+            None,
+            None,
+            Some(parent_binding.clone()),
+        )
+        .expect("the server-mediated child must inherit the parent model authority");
+
+        assert_eq!(resolved, parent_binding);
+    }
+
+    #[test]
+    fn server_mediated_subagent_refuses_request_binding_substitution() {
+        let error = resolve_native_worker_host_model_binding(
+            Some(zeron_ox_alpha_binding("zeron-desktop:substituted")),
+            None,
+            None,
+            Some(zeron_ox_alpha_binding("zeron-desktop:parent-run")),
+        )
+        .expect_err("a request cannot replace server-derived parent authority");
+
+        assert_eq!(
+            error,
+            "requested host model binding contradicts the server-mediated parent binding"
+        );
+    }
+
+    #[test]
     fn fresh_unattended_native_worker_refuses_without_adopted_model() {
-        let error = resolve_native_worker_host_model_binding(None, None, None)
+        let error = resolve_native_worker_host_model_binding(None, None, None, None)
             .expect_err("unattended execution must fail closed without an adopted model");
 
         assert_eq!(
@@ -6787,9 +6991,13 @@ mod host_model_binding_resolver_tests {
 
     #[test]
     fn fresh_unattended_native_worker_uses_only_the_adopted_company_model() {
-        let value =
-            resolve_native_worker_host_model_binding(None, None, Some("openrouter/qwen3-coder"))
-                .expect("adopted model is the only unattended fallback");
+        let value = resolve_native_worker_host_model_binding(
+            None,
+            None,
+            Some("openrouter/qwen3-coder"),
+            None,
+        )
+        .expect("adopted model is the only unattended fallback");
         let binding = HostModelBinding::parse(&value, Some("openrouter/qwen3-coder"))
             .expect("resolver returns a valid binding");
         assert_eq!(
@@ -6814,6 +7022,7 @@ mod host_model_binding_resolver_tests {
             })),
             None,
             Some("ollama/qwen2.5:1.5b"),
+            None,
         )
         .expect_err("unattended native workers cannot consume attended host authority");
         assert!(error.contains("company_adopted_fallback"));
@@ -6834,6 +7043,7 @@ mod host_model_binding_resolver_tests {
                 "fallback_reason": "no attended host authority; parity-gated company fallback"
             })),
             None,
+            None,
         )
         .expect("resumed binding remains authoritative");
         assert_eq!(value["source"], "company_adopted_fallback");
@@ -6849,6 +7059,7 @@ mod host_model_binding_resolver_tests {
                 "fallback_policy": "deny"
             })),
             Some("ollama/qwen2.5:1.5b"),
+            None,
         )
         .expect_err("resumed unattended workers cannot retain attended authority");
         assert!(attended.contains("company_adopted_fallback"));
@@ -6856,6 +7067,7 @@ mod host_model_binding_resolver_tests {
             None,
             Some(Value::Null),
             Some("ollama/qwen2.5:1.5b"),
+            None,
         )
         .expect_err("legacy resumed runs must not rebind to a new model");
         assert!(missing.contains("no immutable host model binding"));

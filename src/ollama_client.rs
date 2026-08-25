@@ -507,13 +507,7 @@ async fn call_cloud_chat(
         if reported.is_empty() || reported.eq_ignore_ascii_case("unknown") {
             return Err("host-bound cloud provider did not report a usable model identity".into());
         }
-        let exact = reported == binding.effective_model;
-        let openrouter_wrapper_equivalent = binding.provider.eq_ignore_ascii_case("openrouter")
-            && binding
-                .effective_model
-                .strip_prefix("openrouter/")
-                .is_some_and(|model| model == reported);
-        if !exact && !openrouter_wrapper_equivalent {
+        if !host_bound_reported_model_matches(&binding, reported) {
             return Err(format!(
                 "host-bound cloud provider reported a contradictory model (reported={reported:?}, effective={:?})",
                 binding.effective_model
@@ -866,6 +860,20 @@ impl OllamaClient {
                 if !foreign_namespace && !cloud_named {
                     return Err(format!(
                         "provider openrouter requires a cloud/namespaced model, got {model:?}"
+                    ));
+                }
+            }
+            "omp" | "pi" | "subs" | "subscription" => {
+                // These are Zeron-selected host lanes, not inference APIs.
+                // A server-mediated child may preserve that immutable host
+                // authority while executing an explicitly namespaced
+                // OpenRouter model through this adapter.  Do not infer the
+                // underlying provider from a bare/local model name.
+                if binding.source != crate::company_os::host_model_binding::SOURCE_ZERON_SELECTED
+                    || !lower_model.starts_with("openrouter/")
+                {
+                    return Err(format!(
+                        "provider {provider:?} requires a Zeron-attested explicit OpenRouter model, got {model:?}"
                     ));
                 }
             }
@@ -1357,6 +1365,26 @@ impl OllamaClient {
     }
 }
 
+fn host_bound_reported_model_matches(
+    binding: &crate::company_os::host_model_binding::HostModelBinding,
+    reported: &str,
+) -> bool {
+    if reported == binding.effective_model {
+        return true;
+    }
+    let openrouter_host_lane = binding.provider.eq_ignore_ascii_case("openrouter")
+        || (binding.source == crate::company_os::host_model_binding::SOURCE_ZERON_SELECTED
+            && matches!(
+                binding.provider.trim().to_ascii_lowercase().as_str(),
+                "omp" | "pi" | "subs" | "subscription"
+            ));
+    openrouter_host_lane
+        && binding
+            .effective_model
+            .strip_prefix("openrouter/")
+            .is_some_and(|model| model == reported)
+}
+
 /// Batched Ollama client for efficient request processing
 pub struct BatchedOllamaClient {
     inner: Arc<OllamaClient>,
@@ -1600,6 +1628,42 @@ mod tests {
             .validate_host_model_binding(&vendor)
             .expect_err("vendor host lanes must not be routed through Ollama")
             .contains("cannot execute provider"));
+    }
+
+    #[test]
+    fn native_cloud_adapter_accepts_only_explicit_openrouter_models_from_zeron_omp() {
+        let client = OllamaClient::new(OllamaConfig {
+            model: "openrouter/stealth/ox-alpha".into(),
+            ..OllamaConfig::default()
+        });
+        let binding = crate::company_os::host_model_binding::HostModelBinding::host_selected(
+            crate::company_os::host_model_binding::SOURCE_ZERON_SELECTED,
+            "omp",
+            "openrouter/stealth/ox-alpha",
+            "zeron-desktop:parent-run",
+        )
+        .unwrap();
+
+        client
+            .validate_host_model_binding(&binding)
+            .expect("Zeron-attested OMP may preserve authority for an explicit OpenRouter model");
+        assert!(host_bound_reported_model_matches(
+            &binding,
+            "stealth/ox-alpha"
+        ));
+        assert!(!host_bound_reported_model_matches(
+            &binding,
+            "stealth/other"
+        ));
+
+        let mut ambiguous = binding;
+        ambiguous.model = "qwen2.5:1.5b".into();
+        ambiguous.requested_model = Some("qwen2.5:1.5b".into());
+        ambiguous.effective_model = "qwen2.5:1.5b".into();
+        assert!(client
+            .validate_host_model_binding(&ambiguous)
+            .expect_err("OMP must not imply a provider for a local or bare model")
+            .contains("requires a Zeron-attested explicit OpenRouter model"));
     }
 
     #[test]
