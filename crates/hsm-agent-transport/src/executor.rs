@@ -19,11 +19,13 @@
 //! - Idempotency keys are `{session_id}:{turn}` per the Company OS
 //!   `CycleKey` contract.
 
-use hsm_agent_context::{ContextConfig, ContextManager, MessageRole, OutputPart, TranscriptItem};
+use hsm_agent_context::{
+    ContextConfig, ContextManager, MessageRole, OutputPart, ProjectionFact, TranscriptItem,
+};
 use hsm_agent_core::{
     AgentError, AgentEventKind, EventSink, Prompt, TurnCancellation, TurnExecutor,
 };
-use hsm_agent_tools::{ToolContext, ToolExecution, ToolInput, Tools};
+use hsm_agent_tools::{ToolContext, ToolExecution, ToolInput, ToolProjectionFact, Tools};
 use std::sync::Arc;
 use tower::{retry::Retry, Service, ServiceExt};
 
@@ -221,6 +223,15 @@ where
         &self.context
     }
 
+    /// Records a projection fact established by trusted runtime evidence.
+    ///
+    /// This is the host seam for post-turn facts such as a complete consumer
+    /// inventory. Tool output text and model messages are never parsed to
+    /// manufacture projection authority.
+    pub fn record_trusted_projection_fact(&mut self, fact: ProjectionFact) -> bool {
+        self.context.record_projection_fact(fact)
+    }
+
     /// Sets the stable system prompt sent as the first message of every call.
     #[must_use]
     pub fn system_prompt(mut self, prompt: impl Into<String>) -> Self {
@@ -293,13 +304,16 @@ where
         self
     }
 
-    fn messages_for(&self, pending: &[ChatMessage]) -> Vec<ChatMessage> {
-        let items = self.context.prompt_items();
-        let mut messages = Vec::with_capacity(items.len() + pending.len() + 1);
+    fn messages_for(
+        &self,
+        committed: &[TranscriptItem],
+        pending: &[ChatMessage],
+    ) -> Vec<ChatMessage> {
+        let mut messages = Vec::with_capacity(committed.len() + pending.len() + 1);
         if let Some(system) = &self.system_prompt {
             messages.push(ChatMessage::text(ChatRole::System, system));
         }
-        append_transcript_messages(&mut messages, &items);
+        append_transcript_messages(&mut messages, committed);
         messages.extend_from_slice(pending);
         messages
     }
@@ -387,6 +401,7 @@ where
             .map_err(|error| AgentError::Turn(format!("invalid tool-loop policy: {error}")))?;
         let mut pending_messages = vec![ChatMessage::text(ChatRole::User, &prompt.instruction)];
         let mut pending_transcript = vec![TranscriptItem::user(prompt.instruction)];
+        let mut pending_projection_facts = Vec::new();
 
         for model_call in 1..=self.max_model_calls {
             if cancellation.is_cancelled() {
@@ -406,8 +421,9 @@ where
                     })
                 }));
             }
+            let projection = self.context.prompt_projection();
             let attempt = ProviderAttempt {
-                messages: self.messages_for(&pending_messages),
+                messages: self.messages_for(&projection.items, &pending_messages),
                 tools: self.tools.definitions(),
                 recovery_capability: self.recovery_capability,
                 idempotency_key: format!("{}:{}", events.session_id(), self.turn),
@@ -426,12 +442,18 @@ where
                     },
                     "message_count": attempt.messages.len(),
                     "tool_count": attempt.tools.len(),
+                    "projection": {
+                        "superseded_read_count": projection.superseded_read_count(),
+                        "elided_result_count": projection.elided_result_count(),
+                    },
                 });
                 if self.event_detail == EventDetail::Full {
                     model_started["input"] = serde_json::json!({
                         "messages": attempt.messages.clone(),
                         "tools": attempt.tools.clone(),
                     });
+                    model_started["projection"]["decisions"] =
+                        serde_json::json!(projection.decisions);
                 }
                 model_started
             }));
@@ -486,6 +508,9 @@ where
                 // History advances only after a final response. Any provider or
                 // tool-loop failure leaves no half-recorded exchange behind.
                 self.context.record_items(pending_transcript);
+                let _ = self
+                    .context
+                    .record_projection_facts(pending_projection_facts);
                 return Ok(response.message);
             }
             if response.tool_calls.len() > self.max_tool_calls_per_response {
@@ -596,6 +621,7 @@ where
                                         ToolExecution {
                                             output: spilled.model_text(),
                                             success: result.success,
+                                            projection_facts: result.projection_facts,
                                         }
                                     } else {
                                         result
@@ -626,6 +652,15 @@ where
                     "failed"
                 };
                 tool_loop.complete(loop_token, execution.success, &execution.output);
+                if execution.success {
+                    pending_projection_facts.extend(
+                        execution
+                            .projection_facts
+                            .iter()
+                            .cloned()
+                            .map(|fact| projection_fact_for_call(&call.id, fact)),
+                    );
+                }
                 drop(events.emit_lazy(AgentEventKind::ToolResult, || {
                     let mut tool_result = serde_json::json!({
                         "call_id": call.id,
@@ -654,6 +689,19 @@ where
             "model/tool loop exceeded {} model calls",
             self.max_model_calls
         )))
+    }
+}
+
+fn projection_fact_for_call(call_id: &str, fact: ToolProjectionFact) -> ProjectionFact {
+    match fact {
+        ToolProjectionFact::VersionedRead {
+            resource_key,
+            generation,
+        } => ProjectionFact::VersionedRead {
+            call_id: call_id.to_owned(),
+            resource_key,
+            generation,
+        },
     }
 }
 

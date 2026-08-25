@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use crate::harness::{HarnessRunEnvelope, LhActorRole, LhContextScope};
+use hsm_agent_tools::{ToolPolicyDecision, ToolPolicyDisposition};
 
 use super::ToolPermissionContext;
 
@@ -49,39 +50,106 @@ impl HarnessPolicyGate {
         tool_name: &str,
         envelope: Option<&HarnessRunEnvelope>,
     ) -> Result<(), String> {
-        if self.policy_denied_tools.contains(tool_name) {
-            return Err(format!(
-                "tool '{tool_name}' denied by policy file (tools.deny in HSM_POLICY_FILE)"
-            ));
-        }
-        self.tool_permissions.check(tool_name)?;
-
-        if !self.network_denied_tools.is_empty() && self.network_denied_tools.contains(tool_name) {
-            return Err(format!(
-                "tool '{tool_name}' denied by HSM_TOOL_DENY_NETWORK"
-            ));
-        }
-
-        let Some(env) = envelope else {
+        let decision = self.decision_for_tool(tool_name, envelope);
+        if decision.disposition == ToolPolicyDisposition::Allow {
             return Ok(());
+        }
+        Err(decision
+            .decisive_evidence()
+            .into_iter()
+            .map(|evidence| evidence.detail.as_str())
+            .collect::<Vec<_>>()
+            .join("; "))
+    }
+
+    /// Composes every registry-firewall authority through the shared typed
+    /// `allow | prompt | deny` contract. This gate currently contributes only
+    /// allow/deny; the registry approval adapter contributes prompt.
+    #[must_use]
+    pub fn decision_for_tool(
+        &self,
+        tool_name: &str,
+        envelope: Option<&HarnessRunEnvelope>,
+    ) -> ToolPolicyDecision {
+        let policy_file = if self.policy_denied_tools.contains(tool_name) {
+            ToolPolicyDecision::deny(
+                "harness_gate.policy_file",
+                "policy_file_denied",
+                format!("tool '{tool_name}' denied by policy file (tools.deny in HSM_POLICY_FILE)"),
+            )
+        } else {
+            ToolPolicyDecision::allow(
+                "harness_gate.policy_file",
+                "policy_file_allowed",
+                format!("tool '{tool_name}' is not denied by the policy file"),
+            )
+        };
+        let network = if self.network_denied_tools.contains(tool_name) {
+            ToolPolicyDecision::deny(
+                "harness_gate.network",
+                "network_tool_denied",
+                format!("tool '{tool_name}' denied by HSM_TOOL_DENY_NETWORK"),
+            )
+        } else {
+            ToolPolicyDecision::allow(
+                "harness_gate.network",
+                "network_policy_allowed",
+                format!("tool '{tool_name}' is not denied by network policy"),
+            )
+        };
+        let isolation = match envelope {
+            Some(env)
+                if env.actor == LhActorRole::Subagent
+                    && env.context_scope == LhContextScope::Isolated
+                    && self.subagent_isolated_deny.contains(tool_name) =>
+            {
+                ToolPolicyDecision::deny(
+                    "harness_gate.subagent_isolation",
+                    "isolated_subagent_exact_denied",
+                    format!(
+                        "tool '{tool_name}' denied for isolated subagent (HSM_SUBAGENT_ISOLATED_DENY)"
+                    ),
+                )
+            }
+            Some(env)
+                if env.actor == LhActorRole::Subagent
+                    && env.context_scope == LhContextScope::Isolated =>
+            {
+                self.subagent_isolated_deny_prefixes
+                    .iter()
+                    .find(|prefix| tool_name.starts_with(prefix.as_str()))
+                    .map_or_else(
+                        || {
+                            ToolPolicyDecision::allow(
+                                "harness_gate.subagent_isolation",
+                                "isolated_subagent_allowed",
+                                format!("tool '{tool_name}' is allowed for isolated subagent"),
+                            )
+                        },
+                        |prefix| {
+                            ToolPolicyDecision::deny(
+                                "harness_gate.subagent_isolation",
+                                "isolated_subagent_prefix_denied",
+                                format!(
+                                    "tool '{tool_name}' denied for isolated subagent (prefix '{prefix}', HSM_SUBAGENT_ISOLATED_DENY_PREFIXES)"
+                                ),
+                            )
+                        },
+                    )
+            }
+            _ => ToolPolicyDecision::allow(
+                "harness_gate.subagent_isolation",
+                "isolation_policy_not_applicable",
+                format!("tool '{tool_name}' is not an isolated-subagent denial"),
+            ),
         };
 
-        if env.actor == LhActorRole::Subagent && env.context_scope == LhContextScope::Isolated {
-            if self.subagent_isolated_deny.contains(tool_name) {
-                return Err(format!(
-                    "tool '{tool_name}' denied for isolated subagent (HSM_SUBAGENT_ISOLATED_DENY)"
-                ));
-            }
-            for p in &self.subagent_isolated_deny_prefixes {
-                if tool_name.starts_with(p) {
-                    return Err(format!(
-                        "tool '{tool_name}' denied for isolated subagent (prefix '{p}', HSM_SUBAGENT_ISOLATED_DENY_PREFIXES)"
-                    ));
-                }
-            }
-        }
-
-        Ok(())
+        ToolPolicyDecision::compose([
+            policy_file,
+            self.tool_permissions.decision(tool_name),
+            network,
+            isolation,
+        ])
     }
 }
 
@@ -148,5 +216,27 @@ mod tests {
         let env = HarnessRunEnvelope::lead_thread("t1");
         assert!(gate.check_tool("read_file", Some(&env)).is_ok());
         assert!(gate.check_tool("bash", Some(&env)).is_err());
+    }
+
+    #[test]
+    fn typed_decision_composes_firewall_sources_and_preserves_deny_reason() {
+        let gate = HarnessPolicyGate::new(ToolPermissionContext::permissive());
+        let env = HarnessRunEnvelope {
+            actor: LhActorRole::Subagent,
+            context_scope: LhContextScope::Isolated,
+            ..HarnessRunEnvelope::lead_thread("t1")
+        };
+
+        let decision = gate.decision_for_tool("bash", Some(&env));
+
+        assert_eq!(
+            decision.disposition,
+            hsm_agent_tools::ToolPolicyDisposition::Deny
+        );
+        assert!(decision.evidence.iter().any(|evidence| {
+            evidence.source == "harness_gate.subagent_isolation"
+                && evidence.reason_code == "isolated_subagent_exact_denied"
+        }));
+        assert!(!decision.is_executable());
     }
 }

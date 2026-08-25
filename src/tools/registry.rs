@@ -10,6 +10,7 @@ use tokio::time::{sleep, Duration, Instant};
 use tracing::{debug, info, warn};
 
 use company_os_core::deployment_profile::CompanyOsDeploymentProfile;
+use hsm_agent_tools::{ToolPolicyDecision, ToolPolicyDisposition};
 
 use super::bundle::ToolBundle;
 use super::harness_gate::HarnessPolicyGate;
@@ -1480,6 +1481,69 @@ fn approval_identity(
     format!("approval:v1:{:x}", Sha256::digest(bytes))
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ApprovalPolicySignals {
+    descriptor: bool,
+    high_stakes_effect: bool,
+    configured_tool: bool,
+    low_reputation: bool,
+}
+
+fn approval_policy_decision(
+    signals: ApprovalPolicySignals,
+    approval_request_id: &str,
+) -> ToolPolicyDecision {
+    fn source(
+        required: bool,
+        source: &str,
+        prompt_code: &str,
+        prompt_detail: &str,
+        allow_code: &str,
+        approval_request_id: &str,
+    ) -> ToolPolicyDecision {
+        if required {
+            ToolPolicyDecision::prompt(source, prompt_code, prompt_detail, approval_request_id)
+        } else {
+            ToolPolicyDecision::allow(source, allow_code, "approval not required by this source")
+        }
+    }
+
+    ToolPolicyDecision::compose([
+        source(
+            signals.descriptor,
+            "tool_registry.descriptor",
+            "descriptor_requires_approval",
+            "tool descriptor requires human approval",
+            "descriptor_allows_without_approval",
+            approval_request_id,
+        ),
+        source(
+            signals.high_stakes_effect,
+            "tool_registry.effect",
+            "high_stakes_effect_requires_approval",
+            "the derived high-stakes effect requires human approval",
+            "effect_allows_without_approval",
+            approval_request_id,
+        ),
+        source(
+            signals.configured_tool,
+            "tool_registry.configured_approval_list",
+            "configured_tool_requires_approval",
+            "the tool is in the configured approval list",
+            "tool_not_in_configured_approval_list",
+            approval_request_id,
+        ),
+        source(
+            signals.low_reputation,
+            "tool_registry.reputation",
+            "low_reputation_requires_approval",
+            "low or unavailable reputation requires human approval",
+            "reputation_allows_without_approval",
+            approval_request_id,
+        ),
+    ])
+}
+
 /// Validate the deliberately small JSON-Schema subset used by native tool
 /// descriptors: `type`, `enum`, object `required`/`properties`, and array `items`.
 fn validate_structured_output(schema: &Value, data: &Value, path: &str) -> Result<(), String> {
@@ -2527,7 +2591,14 @@ impl ToolRegistry {
         let span = crate::harness::tool_execution_span(&call.name, envelope);
         let _span_guard = span.enter();
 
-        if let Err(reason) = self.gate.check_tool(&call.name, envelope) {
+        let firewall_decision = self.gate.decision_for_tool(&call.name, envelope);
+        if !firewall_decision.is_executable() {
+            let reason = firewall_decision
+                .decisive_evidence()
+                .into_iter()
+                .map(|evidence| evidence.detail.as_str())
+                .collect::<Vec<_>>()
+                .join("; ");
             crate::harness::record_policy_result(&span, false, Some(&reason));
             warn!(target: "hsm_tool_firewall", tool = %call.name, %reason, "blocked");
             if let Some(ref trail) = self.audit_trail {
@@ -2548,7 +2619,8 @@ impl ToolRegistry {
             }
             return ToolCallResult {
                 call,
-                output: ToolOutput::error(format!("Tool blocked by policy: {reason}")),
+                output: ToolOutput::error(format!("Tool blocked by policy: {reason}"))
+                    .with_metadata(json!({"tool_policy": firewall_decision})),
                 duration_ms: start.elapsed().as_millis() as u64,
                 timestamp,
             };
@@ -2859,32 +2931,53 @@ impl ToolRegistry {
             );
             let approval_required_by_effect =
                 approval_required_for_effect(runtime_preflight.effect);
-            if approval_required_by_descriptor
-                || approval_required_by_effect
-                || (!set.is_empty() && set.contains(&call.name))
-                || approval_required_by_reputation
-            {
+            let task_scope = lock_unpoisoned(&self.shared.task_state)
+                .as_ref()
+                .map(|state| {
+                    json!({
+                        "task_id": state.task_id,
+                        "agent_id": state.agent_id,
+                    })
+                });
+            let approval_scope = json!({
+                "harness": envelope,
+                "task": task_scope,
+                "derived_high_stakes_effect_gate": approval_required_by_effect,
+                "effect": runtime_preflight.effect.as_str(),
+            });
+            let key = approval_identity(
+                &call,
+                Some(&approval_scope),
+                Some(&runtime_preflight.descriptor_hash),
+            );
+            let approval_decision = approval_policy_decision(
+                ApprovalPolicySignals {
+                    descriptor: approval_required_by_descriptor,
+                    high_stakes_effect: approval_required_by_effect,
+                    configured_tool: !set.is_empty() && set.contains(&call.name),
+                    low_reputation: approval_required_by_reputation,
+                },
+                &key,
+            );
+            if approval_decision.disposition == ToolPolicyDisposition::Deny {
+                let reason = approval_decision
+                    .decisive_evidence()
+                    .into_iter()
+                    .map(|evidence| evidence.detail.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return ToolCallResult {
+                    call,
+                    output: ToolOutput::error(format!(
+                        "Tool denied by composed approval policy: {reason}"
+                    )),
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    timestamp,
+                };
+            }
+            if approval_decision.disposition == ToolPolicyDisposition::Prompt {
                 let _approval_wait_lease = ApprovalWaitLease::acquire(self.shared.clone());
                 let appr = crate::harness::ApprovalService::from_env();
-                let task_scope = lock_unpoisoned(&self.shared.task_state)
-                    .as_ref()
-                    .map(|state| {
-                        json!({
-                            "task_id": state.task_id,
-                            "agent_id": state.agent_id,
-                        })
-                    });
-                let approval_scope = json!({
-                    "harness": envelope,
-                    "task": task_scope,
-                    "derived_high_stakes_effect_gate": approval_required_by_effect,
-                    "effect": runtime_preflight.effect.as_str(),
-                });
-                let key = approval_identity(
-                    &call,
-                    Some(&approval_scope),
-                    Some(&runtime_preflight.descriptor_hash),
-                );
                 let reputation_summary = reputation_gate
                     .as_ref()
                     .map(|decision| {
@@ -2932,11 +3025,20 @@ impl ToolRegistry {
                             break;
                         }
                         Ok(crate::harness::ApprovalOutcome::Deny) => {
+                            let denied = ToolPolicyDecision::compose([
+                                approval_decision.clone(),
+                                ToolPolicyDecision::deny(
+                                    "tool_registry.human_approval",
+                                    "human_approval_denied",
+                                    "the approval store denied this exact tool request",
+                                ),
+                            ]);
                             return ToolCallResult {
                                 call,
                                 output: ToolOutput::error(
                                     "Tool denied by approval store".to_string(),
-                                ),
+                                )
+                                .with_metadata(json!({"tool_policy": denied})),
                                 duration_ms: start.elapsed().as_millis() as u64,
                                 timestamp,
                             };
@@ -2960,7 +3062,8 @@ impl ToolRegistry {
                                     output: ToolOutput::error(format!(
                                         "approval pending (execution_id={} approval_key={}): {}",
                                         paused_execution_id, key, err
-                                    )),
+                                    ))
+                                    .with_metadata(json!({"tool_policy": approval_decision})),
                                     duration_ms: start.elapsed().as_millis() as u64,
                                     timestamp,
                                 };
@@ -2977,7 +3080,8 @@ impl ToolRegistry {
                                     output: ToolOutput::error(format!(
                                         "approval timed out within the {} ms whole-call deadline",
                                         effective_timeout.as_millis()
-                                    )),
+                                    ))
+                                    .with_metadata(json!({"tool_policy": approval_decision})),
                                     duration_ms: start.elapsed().as_millis() as u64,
                                     timestamp,
                                 };
@@ -3032,12 +3136,20 @@ impl ToolRegistry {
             None
         };
 
-        if let Err(reason) = self.gate.check_tool(&call.name, envelope) {
+        let revalidated_firewall = self.gate.decision_for_tool(&call.name, envelope);
+        if !revalidated_firewall.is_executable() {
+            let reason = revalidated_firewall
+                .decisive_evidence()
+                .into_iter()
+                .map(|evidence| evidence.detail.as_str())
+                .collect::<Vec<_>>()
+                .join("; ");
             return ToolCallResult {
                 call,
                 output: ToolOutput::error(format!(
                     "Tool authority changed while awaiting approval: {reason}"
-                )),
+                ))
+                .with_metadata(json!({"tool_policy": revalidated_firewall})),
                 duration_ms: start.elapsed().as_millis() as u64,
                 timestamp,
             };
@@ -5879,6 +5991,35 @@ mod tests {
     }
 
     #[test]
+    fn approval_sources_project_to_allow_or_prompt_with_exact_identity() {
+        let allowed =
+            approval_policy_decision(ApprovalPolicySignals::default(), "approval:v1:unused");
+        assert_eq!(
+            allowed.disposition,
+            hsm_agent_tools::ToolPolicyDisposition::Allow
+        );
+
+        let prompted = approval_policy_decision(
+            ApprovalPolicySignals {
+                descriptor: true,
+                high_stakes_effect: true,
+                configured_tool: false,
+                low_reputation: false,
+            },
+            "approval:v1:payload-bound",
+        );
+        assert_eq!(
+            prompted.disposition,
+            hsm_agent_tools::ToolPolicyDisposition::Prompt
+        );
+        assert_eq!(prompted.decisive_evidence().len(), 2);
+        assert!(prompted.decisive_evidence().iter().all(|evidence| {
+            evidence.approval_request_id.as_deref() == Some("approval:v1:payload-bound")
+        }));
+        assert!(!prompted.is_executable());
+    }
+
+    #[test]
     fn external_effects_derive_a_non_downgradeable_human_gate() {
         assert!(approval_required_for_effect(
             RuntimeToolEffect::ExternalMutation
@@ -6111,6 +6252,18 @@ mod tests {
             "{:?}",
             result.output.error
         );
+        let policy = result
+            .output
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("tool_policy"))
+            .expect("typed tool-policy denial receipt");
+        assert_eq!(policy["disposition"], "deny");
+        assert!(policy["evidence"].as_array().is_some_and(|evidence| {
+            evidence
+                .iter()
+                .any(|item| item["reasonCode"] == "blocked_prefix")
+        }));
     }
 
     #[tokio::test]

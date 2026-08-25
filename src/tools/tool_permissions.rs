@@ -2,6 +2,8 @@
 
 use std::collections::HashSet;
 
+use hsm_agent_tools::{ToolPolicyDecision, ToolPolicyDisposition};
+
 /// Permission context checked before every [`super::ToolRegistry::execute`].
 #[derive(Clone, Debug)]
 pub struct ToolPermissionContext {
@@ -70,19 +72,60 @@ impl ToolPermissionContext {
 
     /// Returns `Err(reason)` if the tool must not run.
     pub fn check(&self, tool_name: &str) -> Result<(), String> {
-        if let Some(ref allow) = self.allow_exact {
-            if !allow.contains(tool_name) {
-                return Err(format!(
-                    "not in HSM_TOOL_ALLOW allowlist (got '{tool_name}')"
-                ));
-            }
+        let decision = self.decision(tool_name);
+        if decision.disposition == ToolPolicyDisposition::Allow {
+            Ok(())
+        } else {
+            Err(decision
+                .decisive_evidence()
+                .into_iter()
+                .map(|evidence| evidence.detail.as_str())
+                .collect::<Vec<_>>()
+                .join("; "))
         }
-        for p in &self.block_prefixes {
-            if tool_name.starts_with(p) {
-                return Err(format!("blocked by prefix '{p}' (HSM_TOOL_BLOCK_PREFIXES)"));
-            }
-        }
-        Ok(())
+    }
+
+    /// Typed policy decision used by the canonical registry firewall.
+    #[must_use]
+    pub fn decision(&self, tool_name: &str) -> ToolPolicyDecision {
+        let allowlist = match &self.allow_exact {
+            Some(allowed) if allowed.contains(tool_name) => ToolPolicyDecision::allow(
+                "tool_permissions.allow_exact",
+                "allowlist_match",
+                format!("tool '{tool_name}' is in the exact allowlist"),
+            ),
+            Some(_) => ToolPolicyDecision::deny(
+                "tool_permissions.allow_exact",
+                "not_in_allowlist",
+                format!("not in HSM_TOOL_ALLOW allowlist (got '{tool_name}')"),
+            ),
+            None => ToolPolicyDecision::allow(
+                "tool_permissions.allow_exact",
+                "allowlist_not_configured",
+                "no exact tool allowlist is configured",
+            ),
+        };
+        let prefix = self
+            .block_prefixes
+            .iter()
+            .find(|prefix| tool_name.starts_with(prefix.as_str()))
+            .map_or_else(
+                || {
+                    ToolPolicyDecision::allow(
+                        "tool_permissions.block_prefixes",
+                        "prefix_not_blocked",
+                        format!("tool '{tool_name}' matches no blocked prefix"),
+                    )
+                },
+                |prefix| {
+                    ToolPolicyDecision::deny(
+                        "tool_permissions.block_prefixes",
+                        "blocked_prefix",
+                        format!("blocked by prefix '{prefix}' (HSM_TOOL_BLOCK_PREFIXES)"),
+                    )
+                },
+            );
+        ToolPolicyDecision::compose([allowlist, prefix])
     }
 }
 
@@ -103,5 +146,22 @@ mod tests {
         assert!(ctx.check("read_file").is_ok());
         assert!(ctx.check("git_push").is_err());
         assert!(ctx.check("bash").is_err());
+    }
+
+    #[test]
+    fn typed_decision_reports_exact_allowlist_and_prefix_evidence() {
+        let allowed = ToolPermissionContext::allow_only(["read_file"]).decision("read_file");
+        assert_eq!(
+            allowed.disposition,
+            hsm_agent_tools::ToolPolicyDisposition::Allow
+        );
+        assert_eq!(allowed.evidence[0].reason_code, "allowlist_match");
+
+        let denied = ToolPermissionContext::with_blocked_prefixes(["git_"]).decision("git_push");
+        assert_eq!(
+            denied.disposition,
+            hsm_agent_tools::ToolPolicyDisposition::Deny
+        );
+        assert_eq!(denied.evidence[0].reason_code, "blocked_prefix");
     }
 }

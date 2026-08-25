@@ -26,6 +26,7 @@
 
 mod estimate;
 mod manager;
+mod projection;
 mod transcript;
 
 pub use estimate::{
@@ -34,6 +35,9 @@ pub use estimate::{
 pub use manager::{
     CompactionGate, CompactionPlan, CompactionReceipt, ContextConfig, ContextManager, GateDecision,
     GateMarker, GateMarkerKind, GateProposal, CONTEXT_WINDOW_TRUNCATED_OUTPUT_MESSAGE,
+};
+pub use projection::{
+    ConsumerReferences, ProjectionDecision, ProjectionFact, TranscriptProjection,
 };
 pub use transcript::{MessageRole, OutputPart, TranscriptItem};
 

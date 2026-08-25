@@ -10,7 +10,9 @@ use std::{
 
 use hsm_agent_core::{AgentError, AgentEventKind};
 use hsm_agent_runtime::spawn_agent;
-use hsm_agent_tools::{tool, ToolExecution, Tools};
+use hsm_agent_tools::{
+    tool, Tool, ToolContext, ToolExecution, ToolInput, ToolProjectionFact, Tools,
+};
 use hsm_agent_transport::MemorySpillStore;
 use hsm_agent_transport::{
     ChatResponse, ChatRole, DurableTurnCursor, EventDetail, ProviderAttempt, ProviderToolCall,
@@ -87,6 +89,35 @@ fn tool_call(id: &str, name: &str, arguments: &str) -> Result<ChatResponse, Tran
 #[tool(description = "Doubles an integer.")]
 async fn double(value: i64) -> Result<i64, String> {
     Ok(value * 2)
+}
+
+struct VersionedRead;
+
+#[async_trait::async_trait]
+impl Tool for VersionedRead {
+    fn name(&self) -> &str {
+        "versioned_read"
+    }
+
+    fn definition(&self) -> hsm_agent_tools::ToolDefinition {
+        hsm_agent_tools::ToolDefinition::function(
+            self.name(),
+            "Reads an explicitly versioned resource.",
+            serde_json::json!({"type": "object"}),
+        )
+    }
+
+    async fn execute(&self, input: ToolInput, _context: ToolContext<'_>) -> ToolExecution {
+        let arguments: serde_json::Value = input.decode_json().unwrap();
+        let resource_key = arguments["resource_key"].as_str().unwrap().to_owned();
+        let generation = arguments["generation"].as_u64().unwrap();
+        ToolExecution::text(format!("{resource_key}@{generation}")).with_projection_fact(
+            ToolProjectionFact::VersionedRead {
+                resource_key,
+                generation,
+            },
+        )
+    }
 }
 
 fn executor(
@@ -478,6 +509,121 @@ async fn registered_tool_result_is_correlated_into_the_continuation_request() {
     assert_eq!(seen[1].2[2].content, "42");
     assert_eq!(journal.admissions.lock().unwrap().len(), 1);
     assert_eq!(journal.completions.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn committed_versioned_reads_are_projected_on_later_turns_with_event_receipts() {
+    use hsm_agent_core::{EventSink, Prompt, TurnCancellation, TurnExecutor};
+
+    let provider = ScriptedProvider::new(vec![
+        tool_call(
+            "read-1",
+            "versioned_read",
+            r#"{"resource_key":"account:42","generation":1}"#,
+        ),
+        ok("first read complete"),
+        tool_call(
+            "read-2",
+            "versioned_read",
+            r#"{"resource_key":"account:42","generation":2}"#,
+        ),
+        ok("second read complete"),
+        ok("used latest history"),
+    ]);
+    let tools = Tools::builder().tool(VersionedRead).build().unwrap();
+    let journal = Arc::new(RecordingToolJournal::default());
+    let mut executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly)
+        .tools(tools)
+        .tool_journal(journal);
+    let (events, mut stream) = EventSink::channel("projection-session".to_owned());
+
+    for prompt in ["read once", "read again", "use the latest"] {
+        executor
+            .execute(Prompt::from(prompt), &events, TurnCancellation::new())
+            .await
+            .unwrap();
+    }
+
+    let raw = executor.context().items();
+    assert!(raw.iter().any(
+        |item| matches!(item, hsm_agent_context::TranscriptItem::ToolCall { call_id, .. } if call_id == "read-1")
+    ));
+    assert!(raw.iter().any(
+        |item| matches!(item, hsm_agent_context::TranscriptItem::ToolCall { call_id, .. } if call_id == "read-2")
+    ));
+
+    let seen = provider.seen();
+    let final_messages = &seen[4].2;
+    assert!(!final_messages.iter().any(|message| {
+        message.tool_call_id.as_deref() == Some("read-1")
+            || message.tool_calls.iter().any(|call| call.id == "read-1")
+    }));
+    assert!(final_messages.iter().any(|message| {
+        message.tool_call_id.as_deref() == Some("read-2")
+            || message.tool_calls.iter().any(|call| call.id == "read-2")
+    }));
+
+    drop(executor);
+    drop(events);
+    let mut starts = Vec::new();
+    while let Some(event) = stream.recv().await {
+        if event.kind == AgentEventKind::ModelCallStarted {
+            starts.push(event.decode_payload::<serde_json::Value>().unwrap());
+        }
+    }
+    let final_start = starts.last().unwrap();
+    assert_eq!(final_start["projection"]["superseded_read_count"], 1);
+    assert_eq!(final_start["projection"]["elided_result_count"], 0);
+    assert_eq!(
+        final_start["projection"]["decisions"][0]["call_id"],
+        "read-1"
+    );
+}
+
+#[tokio::test]
+async fn trusted_complete_consumer_inventory_elides_an_ephemeral_result_on_later_turns() {
+    use hsm_agent_context::{ConsumerReferences, ProjectionFact, TranscriptItem};
+    use hsm_agent_core::{EventSink, Prompt, TurnCancellation, TurnExecutor};
+
+    let provider = ScriptedProvider::new(vec![
+        tool_call("probe-1", "double", r#"{"value":21}"#),
+        ok("probe complete"),
+        ok("continued without the useless probe"),
+    ]);
+    let tools = Tools::builder().tool(double).build().unwrap();
+    let journal = Arc::new(RecordingToolJournal::default());
+    let mut executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly)
+        .tools(tools)
+        .tool_journal(journal);
+    let (events, _stream) = EventSink::noop("elision-session".to_owned());
+
+    executor
+        .execute(
+            Prompt::from("run a temporary probe"),
+            &events,
+            TurnCancellation::new(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        executor.record_trusted_projection_fact(ProjectionFact::ResultDisposition {
+            call_id: "probe-1".to_owned(),
+            ephemeral: true,
+            consumers: ConsumerReferences::Complete(vec![]),
+        })
+    );
+    executor
+        .execute(Prompt::from("continue"), &events, TurnCancellation::new())
+        .await
+        .unwrap();
+
+    assert!(executor.context().items().iter().any(
+        |item| matches!(item, TranscriptItem::ToolCall { call_id, .. } if call_id == "probe-1")
+    ));
+    assert!(!provider.seen()[2].2.iter().any(|message| {
+        message.tool_call_id.as_deref() == Some("probe-1")
+            || message.tool_calls.iter().any(|call| call.id == "probe-1")
+    }));
 }
 
 #[tokio::test]

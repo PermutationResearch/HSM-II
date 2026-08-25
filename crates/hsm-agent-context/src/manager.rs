@@ -36,6 +36,7 @@ use crate::{
         self, estimate_item_tokens, estimate_items_tokens, message_text_token_count,
         truncate_middle_with_token_budget,
     },
+    projection::{self, ProjectionFact, TranscriptProjection},
     transcript::{MessageRole, OutputPart, TranscriptItem},
     ContextError,
 };
@@ -194,6 +195,9 @@ pub struct ContextManager {
     items: Vec<TranscriptItem>,
     /// Total tokens last reported by the provider, if any.
     reported_total_tokens: Option<u64>,
+    /// Trusted metadata used to derive prompt projections. Raw transcript
+    /// items remain the immutable evidence source.
+    projection_facts: Vec<ProjectionFact>,
 }
 
 impl ContextManager {
@@ -202,6 +206,7 @@ impl ContextManager {
             config,
             items: Vec::new(),
             reported_total_tokens: None,
+            projection_facts: Vec::new(),
         }
     }
 
@@ -219,6 +224,32 @@ impl ContextManager {
         for item in items {
             self.items.push(truncate_tool_output(item, limit));
         }
+    }
+
+    /// Records one trusted projection fact without rewriting transcript
+    /// evidence. Unknown and ambiguous facts fail closed during projection.
+    pub fn record_projection_fact(&mut self, fact: ProjectionFact) -> bool {
+        if self.items.iter().any(|item| {
+            matches!(item, TranscriptItem::ToolCall { call_id, .. } if call_id == fact.call_id())
+        }) {
+            self.projection_facts.push(fact);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Records trusted projection facts without rewriting transcript evidence,
+    /// returning the number bound to a call in the current transcript.
+    pub fn record_projection_facts(
+        &mut self,
+        facts: impl IntoIterator<Item = ProjectionFact>,
+    ) -> usize {
+        let mut recorded = 0;
+        for fact in facts {
+            recorded += usize::from(self.record_projection_fact(fact));
+        }
+        recorded
     }
 
     /// Updates the provider-reported token total after a model call.
@@ -281,41 +312,15 @@ impl ContextManager {
         rewritten
     }
 
-    /// Prompt-ready view: repairs missing tool outputs (synthesizing an
-    /// `aborted` result) and drops orphan outputs, without mutating the raw
-    /// history.
+    /// Prompt-ready projection plus an auditable receipt for every omitted
+    /// completed call/output pair. Raw history is never mutated.
+    pub fn prompt_projection(&self) -> TranscriptProjection {
+        projection::project(&self.items, &self.projection_facts)
+    }
+
+    /// Compatibility view for callers that only need prompt-ready items.
     pub fn prompt_items(&self) -> Vec<TranscriptItem> {
-        let calls: Vec<&str> = self
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                TranscriptItem::ToolCall { call_id, .. } => Some(call_id.as_str()),
-                _ => None,
-            })
-            .collect();
-        let outputs: Vec<&str> = self
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                TranscriptItem::ToolOutput { call_id, .. } => Some(call_id.as_str()),
-                _ => None,
-            })
-            .collect();
-        let mut repaired = Vec::with_capacity(self.items.len() + 1);
-        for item in &self.items {
-            match item {
-                TranscriptItem::ToolCall { call_id, .. } => {
-                    repaired.push(item.clone());
-                    if !outputs.contains(&call_id.as_str()) {
-                        repaired.push(TranscriptItem::tool_output_text(call_id.clone(), "aborted"));
-                    }
-                }
-                TranscriptItem::ToolOutput { call_id, .. }
-                    if !calls.contains(&call_id.as_str()) => {}
-                _ => repaired.push(item.clone()),
-            }
-        }
-        repaired
+        self.prompt_projection().items
     }
 
     /// True when this user message is contextual (instructions/environment)
@@ -412,6 +417,16 @@ impl ContextManager {
         });
         installed.extend(plan.recent.iter().cloned());
         self.items = installed;
+        let retained_call_ids: std::collections::HashSet<&str> = self
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TranscriptItem::ToolCall { call_id, .. } => Some(call_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        self.projection_facts
+            .retain(|fact| retained_call_ids.contains(fact.call_id()));
         // Reported totals describe the pre-compaction transcript; estimates
         // take over until the next provider report.
         self.reported_total_tokens = None;

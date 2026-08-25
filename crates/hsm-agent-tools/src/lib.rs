@@ -12,9 +12,9 @@
 //! lives at `third_party/nanocodex/`; see its `PROVENANCE.md`.
 //!
 //! **Modifications from upstream:**
-//! - `ToolExecution` is text + success only; upstream's image outputs,
-//!   code-mode values, and process traces arrive with the phases that emit
-//!   them (5/6), not speculatively.
+//! - `ToolExecution` is text + success plus typed transcript-projection facts;
+//!   upstream's image outputs, code-mode values, and process traces arrive
+//!   with the phases that emit them (5/6), not speculatively.
 //! - `ToolContext` carries session/call ids only — no Responses history.
 //! - No built-in web-search/image-generation tools ship in this crate;
 //!   `ToolsBuilder::without_defaults()` is kept for API parity and becomes
@@ -44,6 +44,11 @@ pub const MAX_MODEL_VISIBLE_TOOLS: usize = 40;
 pub use hsm_agent_tools_macros::tool;
 
 pub mod skills;
+mod tool_policy;
+
+pub use tool_policy::{
+    ToolPolicyDecision, ToolPolicyDisposition, ToolPolicyEvidence, TOOL_POLICY_DECISION_SCHEMA,
+};
 
 /// Governed code-mode protocol core (nanocodex adoption Phase 5). Sans-I/O:
 /// framing, wire types, pragma/wait parsing, cell session state machine, and
@@ -192,6 +197,20 @@ pub struct ToolContext<'a> {
 pub struct ToolExecution {
     pub output: String,
     pub success: bool,
+    /// Trusted, output-independent facts the executor may attach to the
+    /// committed transcript. They are never inferred from `output` text.
+    pub projection_facts: Vec<ToolProjectionFact>,
+}
+
+/// Trusted result metadata without a call id. The executor binds each fact to
+/// the actual provider call id, preventing tools from aliasing another call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "fact", rename_all = "snake_case")]
+pub enum ToolProjectionFact {
+    VersionedRead {
+        resource_key: String,
+        generation: u64,
+    },
 }
 
 impl ToolExecution {
@@ -200,6 +219,7 @@ impl ToolExecution {
         Self {
             output: output.into(),
             success: true,
+            projection_facts: Vec::new(),
         }
     }
 
@@ -208,6 +228,7 @@ impl ToolExecution {
         Self {
             output: error.into(),
             success: false,
+            projection_facts: Vec::new(),
         }
     }
 
@@ -217,6 +238,13 @@ impl ToolExecution {
             Ok(output) => Self::text(output),
             Err(error) => Self::error(format!("failed to encode tool result: {error}")),
         }
+    }
+
+    /// Attaches one trusted projection fact to this execution result.
+    #[must_use]
+    pub fn with_projection_fact(mut self, fact: ToolProjectionFact) -> Self {
+        self.projection_facts.push(fact);
+        self
     }
 }
 
