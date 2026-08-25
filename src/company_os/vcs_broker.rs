@@ -9320,6 +9320,7 @@ int main(int argc, char **argv) {
             "rlm_repl",
             "payload.txt",
             "after\n",
+            None,
         )
         .await
         .unwrap();

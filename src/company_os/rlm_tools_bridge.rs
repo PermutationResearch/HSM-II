@@ -186,6 +186,7 @@ async fn governed_edit_response(
                 AGENT_ID,
                 path,
                 content,
+                params.get("expected_file_digest").and_then(Value::as_str),
             )
             .await
             .map(|outcome| {
@@ -230,6 +231,7 @@ async fn governed_edit_response(
                 path,
                 old_string,
                 new_string,
+                params.get("expected_file_digest").and_then(Value::as_str),
             )
             .await
             .map(|proof| {

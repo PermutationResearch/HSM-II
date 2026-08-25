@@ -703,8 +703,77 @@ pub async fn authorize_effect_policy_tx(
             policy.decision
         )));
     }
-    let result_digest = policy_result_digest(&policy)?;
     let approval_id = approval.as_ref().map(|(approval_id, _)| *approval_id);
+    let tool_name = effect
+        .capability
+        .strip_prefix("tool:")
+        .unwrap_or(&effect.capability);
+    let (sealed_tool_policy, guardrail_contract_digest) = match context.run_id {
+        Some(run_id) => {
+            let contract = company_os_core::guardrail_contract::load_effective_guardrails_tx(
+                tx,
+                context.company_id,
+                run_id,
+            )
+            .await?
+            .ok_or_else(|| {
+                ExtensionPolicyProjectionError::Refused(
+                    "run-bound extension effect has no sealed guardrail contract".into(),
+                )
+            })?;
+            let digest = contract.digest.clone();
+            (
+                super::effective_guardrails::tool_decision_from_contract(&contract, tool_name),
+                Some(digest),
+            )
+        }
+        None => (
+            hsm_agent_tools::ToolPolicyDecision::allow(
+                "company_os.extension_effect_scope",
+                "extension_effect_is_not_run_bound",
+                "the extension effect is governed outside an agent run",
+            ),
+            None,
+        ),
+    };
+    let typed_tool_policy = hsm_agent_tools::ToolPolicyDecision::compose([
+        hsm_agent_tools::ToolPolicyDecision::allow(
+            "company_os.extension_effect_policy",
+            "extension_effect_policy_allowed",
+            "the authoritative extension effect policy allowed this operation",
+        ),
+        sealed_tool_policy,
+    ]);
+    let typed_tool_policy = match typed_tool_policy.disposition {
+        hsm_agent_tools::ToolPolicyDisposition::Allow => typed_tool_policy,
+        hsm_agent_tools::ToolPolicyDisposition::Deny => {
+            return Err(ExtensionPolicyProjectionError::Refused(
+                "sealed run tool policy denied the extension effect".into(),
+            ));
+        }
+        hsm_agent_tools::ToolPolicyDisposition::Prompt
+            if human_decision == HumanPolicyDecision::Approved =>
+        {
+            typed_tool_policy.resolve_prompt_with_approval(
+                "company_os.extension_effect_human_approval",
+                "extension_effect_approval_allowed",
+                "the signed extension-effect approval allowed this exact challenge",
+                approval_id.map(|id| id.to_string()),
+            )
+        }
+        hsm_agent_tools::ToolPolicyDisposition::Prompt => {
+            return Err(ExtensionPolicyProjectionError::ApprovalRequired(
+                ExtensionPolicyApprovalRequired {
+                    code: "approval_required".into(),
+                    challenge_id,
+                    input_digest: current_digest,
+                    advice_digest,
+                    expires_at: row.get("expires_at"),
+                },
+            ));
+        }
+    };
+    let result_digest = policy_result_digest(&policy)?;
     let expires_at = std::cmp::min(
         row.get::<chrono::DateTime<Utc>, _>("expires_at"),
         Utc::now() + Duration::minutes(2),
@@ -733,6 +802,34 @@ pub async fn authorize_effect_policy_tx(
     .bind(approval_id)
     .bind(expires_at)
     .fetch_one(&mut **tx)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO governance_events
+             (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES($1,'extension_host','extension_effect_tool_policy_resolved',
+                  'company_extension_effect',$2,$3,'info','system')"#,
+    )
+    .bind(context.company_id)
+    .bind(effect.operation_id.to_string())
+    .bind(SqlxJson(serde_json::json!({
+        "schema": "hsm.company_os.extension_effect_tool_policy.v1",
+        "operation_id": effect.operation_id,
+        "run_id": context.run_id,
+        "capability": effect.capability,
+        "tool": tool_name,
+        "guardrail_contract_digest": guardrail_contract_digest,
+        "tool_policy": {
+            "schema": typed_tool_policy.schema,
+            "disposition": typed_tool_policy.disposition,
+            "evidence": typed_tool_policy.decisive_evidence().into_iter().map(|evidence| serde_json::json!({
+                "source": evidence.source,
+                "reason_code": evidence.reason_code,
+                "approval_request_id": evidence.approval_request_id,
+            })).collect::<Vec<_>>(),
+        },
+        "arguments_excluded": true,
+    })))
+    .execute(&mut **tx)
     .await?;
     Ok(ExtensionPolicyAuthorization {
         schema: EXTENSION_POLICY_AUTHORIZATION_SCHEMA.into(),

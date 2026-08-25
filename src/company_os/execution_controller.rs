@@ -1625,6 +1625,14 @@ async fn start_harness_run(
         .bind(super::runtime_composition::current().digest)
         .fetch_one(&mut *tx)
         .await?;
+    super::effective_guardrails::resolve_and_seal_existing_run_tx(
+        &mut tx,
+        company_id,
+        run_id,
+        Some(task_id),
+        None,
+    )
+    .await?;
     execution_log::append_tx(
         &mut tx,
         task_id,

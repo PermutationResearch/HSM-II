@@ -85,6 +85,7 @@ pub trait McpLifecycleExecutor: Send + Sync + 'static {
 
 struct LiveMcpSession {
     executor: Arc<dyn McpLifecycleExecutor>,
+    #[cfg(test)]
     registration_id: Uuid,
 }
 
@@ -103,12 +104,14 @@ fn live_mcp_registry_lock(
 }
 
 /// Registration guard for one company-scoped live MCP connector.
+#[cfg(test)]
 #[derive(Debug)]
 pub struct McpLifecycleSession {
     key: (Uuid, String),
     registration_id: Uuid,
 }
 
+#[cfg(test)]
 impl Drop for McpLifecycleSession {
     fn drop(&mut self) {
         let mut registry = live_mcp_registry_lock();
@@ -124,6 +127,7 @@ impl Drop for McpLifecycleSession {
 /// Attach a live MCP transport to the lifecycle/control plane. The returned
 /// guard must stay alive for as long as the host owns the transport; dropping
 /// it makes subsequent reconnect/elicitation requests fail closed.
+#[cfg(test)]
 pub fn register_mcp_lifecycle_executor(
     company_id: Uuid,
     connector_id: impl Into<String>,

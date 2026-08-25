@@ -7,7 +7,7 @@
 use chrono::{Datelike, NaiveDate, Utc};
 use serde_json::Value;
 use sqlx::PgPool;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -35,6 +35,13 @@ pub struct ActiveLlmGateway {
     pub run_fork_branch_id: Option<Uuid>,
     /// Immutable branch budget identity paired with `run_fork_branch_id`.
     pub budget_scope: Option<String>,
+    /// Immutable guardrail authority loaded once when this run enters the
+    /// provider/tool-driving scope.
+    pub guardrail_contract: company_os_core::guardrail_contract::EffectiveGuardrailContract,
+    /// Existing semantic context manager configuration projected from that
+    /// exact admitted contract.
+    pub context_config: hsm_agent_context::ContextConfig,
+    provider_capacity_holder: String,
 }
 
 tokio::task_local! {
@@ -120,6 +127,298 @@ pub async fn active_or_adopted_binding_for_model(model: &str) -> Result<HostMode
 
 pub fn peek_active() -> Option<ActiveLlmGateway> {
     ACTIVE.try_with(|gateway| (**gateway).clone()).ok()
+}
+
+/// Prompt-history limits owned by the immutable admitted contract. The fixed
+/// system/current-user prompt is charged first; history may use only the
+/// smaller of the remaining compaction threshold and retained-message budget.
+/// Outside a Company run the caller keeps its existing explicit policy.
+pub fn active_context_history_limits(
+    system_prompt: &str,
+    current_user_message: &str,
+) -> Option<(usize, usize)> {
+    let gateway = peek_active()?;
+    Some(context_history_limits(
+        &gateway.context_config,
+        system_prompt,
+        current_user_message,
+    ))
+}
+
+fn context_history_limits(
+    config: &hsm_agent_context::ContextConfig,
+    system_prompt: &str,
+    current_user_message: &str,
+) -> (usize, usize) {
+    let fixed = hsm_agent_context::estimate_items_tokens(&[
+        hsm_agent_context::TranscriptItem::Message {
+            role: hsm_agent_context::MessageRole::System,
+            content: system_prompt.to_owned(),
+        },
+        hsm_agent_context::TranscriptItem::user(current_user_message),
+    ]);
+    let remaining = config.auto_compact_token_limit().saturating_sub(fixed);
+    let retained = u64::try_from(config.retained_message_token_budget).unwrap_or(u64::MAX);
+    let token_budget = remaining.min(retained);
+    (
+        usize::try_from(token_budget).unwrap_or(usize::MAX),
+        config.min_preserved_recent_turns,
+    )
+}
+
+/// The sealed contract's typed decision for a Company-scoped tool call.
+pub fn active_tool_policy_decision(tool_name: &str) -> Option<hsm_agent_tools::ToolPolicyDecision> {
+    let gateway = peek_active()?;
+    Some(super::effective_guardrails::tool_decision_from_contract(
+        &gateway.guardrail_contract,
+        tool_name,
+    ))
+}
+
+/// Charge one dimension against the durable run budget. Outside a Company
+/// gateway this is a no-op so embeddable and personal runtimes keep their own
+/// explicit authorities; inside Company OS absence or exhaustion fails closed.
+pub async fn charge_active_run_budget(
+    dimension: company_os_core::guardrail_contract::BudgetDimension,
+    amount: u64,
+    idempotency_key: impl Into<String>,
+    source: impl Into<String>,
+) -> Result<Option<company_os_core::guardrail_contract::RunBudgetReceipt>, String> {
+    let Some(gateway) = peek_active() else {
+        return Ok(None);
+    };
+    let mut tx =
+        company_os_core::database::begin_tenant_transaction(&gateway.pool, gateway.company_id)
+            .await
+            .map_err(|error| error.to_string())?;
+    let receipt = company_os_core::guardrail_contract::charge_run_budget_tx(
+        &mut tx,
+        company_os_core::guardrail_contract::RunBudgetCharge::new(
+            gateway.company_id,
+            gateway.run_id,
+            idempotency_key,
+            dimension,
+            amount,
+            source,
+        ),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(Some(receipt))
+}
+
+/// A distributed provider permit. Explicit release is preferred; Drop starts
+/// a best-effort fenced release and the database TTL remains the crash fence.
+pub struct ActiveProviderCapacityLease {
+    pool: PgPool,
+    company_id: Uuid,
+    holder_id: String,
+    lease: company_os_core::guardrail_contract::ProviderCapacityLease,
+    released: Arc<AtomicBool>,
+}
+
+impl ActiveProviderCapacityLease {
+    #[must_use]
+    pub fn response_budget_key(&self) -> String {
+        format!("provider-response:{}", self.lease.lease_id)
+    }
+
+    pub async fn release(&self) -> Result<(), String> {
+        if self.released.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        release_provider_capacity(
+            &self.pool,
+            self.company_id,
+            self.lease.lease_id,
+            self.lease.fencing_token,
+            &self.holder_id,
+        )
+        .await
+    }
+}
+
+/// Charge the measurable response dimensions through the admitted run's one
+/// durable budget owner before provider output becomes accepted runtime data.
+/// Missing provider cost is not estimated; known cost is rounded up to the
+/// contract's cent unit so accounting never understates spend.
+pub async fn charge_active_provider_response_budget(
+    idempotency_scope: &str,
+    total_tokens: usize,
+    wall_time_ms: u64,
+    cost_usd: Option<f64>,
+) -> Result<(), String> {
+    let Some(gateway) = peek_active() else {
+        return Ok(());
+    };
+    if idempotency_scope.trim().is_empty() {
+        return Err("provider response budget scope cannot be empty".to_owned());
+    }
+    let spend_cents = cost_usd.map(spend_cents_from_usd).transpose()?;
+    let mut charges = Vec::with_capacity(4);
+    if total_tokens > 0 {
+        charges.push((
+            company_os_core::guardrail_contract::BudgetDimension::Tokens,
+            u64::try_from(total_tokens)
+                .map_err(|_| "provider token usage exceeds this host".to_owned())?,
+            "tokens",
+        ));
+    }
+    if wall_time_ms > 0 {
+        charges.push((
+            company_os_core::guardrail_contract::BudgetDimension::WallTimeMs,
+            wall_time_ms,
+            "wall-time",
+        ));
+    }
+    charges.push((
+        company_os_core::guardrail_contract::BudgetDimension::EffortUnits,
+        1,
+        "effort",
+    ));
+    if let Some(spend_cents) = spend_cents.filter(|value| *value > 0) {
+        charges.push((
+            company_os_core::guardrail_contract::BudgetDimension::SpendCents,
+            spend_cents,
+            "spend",
+        ));
+    }
+
+    let mut tx =
+        company_os_core::database::begin_tenant_transaction(&gateway.pool, gateway.company_id)
+            .await
+            .map_err(|error| error.to_string())?;
+    for (dimension, amount, suffix) in charges {
+        company_os_core::guardrail_contract::charge_run_budget_tx(
+            &mut tx,
+            company_os_core::guardrail_contract::RunBudgetCharge::new(
+                gateway.company_id,
+                gateway.run_id,
+                format!("{idempotency_scope}:{suffix}"),
+                dimension,
+                amount,
+                "llm_provider_response_acceptance",
+            ),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn spend_cents_from_usd(cost_usd: f64) -> Result<u64, String> {
+    if !cost_usd.is_finite() || cost_usd < 0.0 {
+        return Err("provider-reported cost must be a finite non-negative USD amount".to_owned());
+    }
+    let cents = (cost_usd * 100.0).ceil();
+    if cents > u64::MAX as f64 {
+        return Err("provider-reported cost exceeds the admitted budget counter".to_owned());
+    }
+    Ok(cents as u64)
+}
+
+impl Drop for ActiveProviderCapacityLease {
+    fn drop(&mut self) {
+        if self.released.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let pool = self.pool.clone();
+        let company_id = self.company_id;
+        let lease_id = self.lease.lease_id;
+        let fencing_token = self.lease.fencing_token;
+        let holder_id = self.holder_id.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                if let Err(error) = release_provider_capacity(
+                    &pool,
+                    company_id,
+                    lease_id,
+                    fencing_token,
+                    &holder_id,
+                )
+                .await
+                {
+                    tracing::warn!(target: "hsm_llm_gateway", %error, %lease_id, "provider capacity lease release failed; TTL recovery remains active");
+                }
+            });
+        }
+    }
+}
+
+async fn release_provider_capacity(
+    pool: &PgPool,
+    company_id: Uuid,
+    lease_id: Uuid,
+    fencing_token: i64,
+    holder_id: &str,
+) -> Result<(), String> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    company_os_core::guardrail_contract::release_provider_capacity_lease_tx(
+        &mut tx,
+        company_id,
+        lease_id,
+        fencing_token,
+        holder_id,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())
+}
+
+/// Charge the provider attempt and acquire its cross-process capacity lease in
+/// one transaction before the external request crosses the network boundary.
+pub async fn acquire_active_provider_capacity(
+    provider: &str,
+    model: &str,
+) -> Result<Option<ActiveProviderCapacityLease>, String> {
+    let Some(gateway) = peek_active() else {
+        return Ok(None);
+    };
+    let attempt_id = Uuid::new_v4();
+    let idempotency_key = format!("provider-attempt:{attempt_id}");
+    let mut tx =
+        company_os_core::database::begin_tenant_transaction(&gateway.pool, gateway.company_id)
+            .await
+            .map_err(|error| error.to_string())?;
+    company_os_core::guardrail_contract::charge_run_budget_tx(
+        &mut tx,
+        company_os_core::guardrail_contract::RunBudgetCharge::new(
+            gateway.company_id,
+            gateway.run_id,
+            &idempotency_key,
+            company_os_core::guardrail_contract::BudgetDimension::ProviderAttempts,
+            1,
+            "llm_provider_dispatch",
+        ),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    let lease = company_os_core::guardrail_contract::acquire_provider_capacity_lease_tx(
+        &mut tx,
+        company_os_core::guardrail_contract::ProviderCapacityLeaseRequest::new(
+            gateway.company_id,
+            gateway.run_id,
+            &idempotency_key,
+            provider,
+            model,
+            &gateway.provider_capacity_holder,
+            600,
+        ),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(Some(ActiveProviderCapacityLease {
+        pool: gateway.pool,
+        company_id: gateway.company_id,
+        holder_id: gateway.provider_capacity_holder,
+        lease,
+        released: Arc::new(AtomicBool::new(false)),
+    }))
 }
 
 pub fn active_company_id() -> Option<Uuid> {
@@ -445,6 +744,37 @@ pub async fn enter_company_llm_scope(
         return Err("run-fork budget scope cannot be empty".to_string());
     }
 
+    let guardrail_contract =
+        company_os_core::guardrail_contract::load_effective_guardrails(pool, company_id, run_id)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| {
+                "Company LLM scope requires a sealed effective guardrail contract".to_string()
+            })?;
+    let context_config =
+        super::effective_guardrails::context_config_from_contract(&guardrail_contract)?;
+    let request_charge_id = Uuid::new_v4();
+    let mut budget_tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    company_os_core::guardrail_contract::charge_run_budget_tx(
+        &mut budget_tx,
+        company_os_core::guardrail_contract::RunBudgetCharge::new(
+            company_id,
+            run_id,
+            format!("gateway-request:{request_charge_id}"),
+            company_os_core::guardrail_contract::BudgetDimension::Requests,
+            1,
+            "company_llm_scope",
+        ),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    budget_tx
+        .commit()
+        .await
+        .map_err(|error| error.to_string())?;
+
     let g = ActiveLlmGateway {
         pool: pool.clone(),
         evidence_pool: evidence_pool.clone(),
@@ -461,6 +791,9 @@ pub async fn enter_company_llm_scope(
         spend_agent_ref,
         run_fork_branch_id,
         budget_scope,
+        guardrail_contract,
+        context_config,
+        provider_capacity_holder: format!("run:{run_id}:scope:{}", Uuid::new_v4()),
     };
 
     Ok(g)
@@ -629,9 +962,6 @@ pub fn log_from_active_response(
         api_token_sha256 = ?g.api_token_sha256,
         "openrouter completion"
     );
-    if let Err(e) = note_completion_tokens_for_run(ct as usize) {
-        tracing::warn!(target: "hsm_llm_gateway", error = %e, "gateway token budget exceeded after completion");
-    }
 }
 
 pub fn gateway_status_json() -> Value {

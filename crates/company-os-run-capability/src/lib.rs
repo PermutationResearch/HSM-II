@@ -46,6 +46,7 @@ pub struct GrantRequest {
     pub model: String,
     pub workspace_roots: Vec<String>,
     pub policy_version: Option<String>,
+    pub guardrail_contract_digest: Option<String>,
     /// Server-resolved ceiling. Callers may request subagents, but only the
     /// active Company OS RuntimePolicy may set this effective value to true.
     pub allow_subagents: bool,
@@ -85,6 +86,8 @@ pub struct Claims {
     pub budget_monthly_cents: Option<i32>,
     pub risk_ceiling: f64,
     pub policy_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guardrail_contract_digest: Option<String>,
     pub issued_at_unix: i64,
     pub expires_at_unix: i64,
     pub delegable: bool,
@@ -157,6 +160,15 @@ fn bounded_identity(label: &str, value: &str) -> Result<(), String> {
         return Err(format!("run capability grant {label} is invalid"));
     }
     Ok(())
+}
+
+fn valid_sha256_digest(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    })
 }
 
 fn bounded_label(label: &str, value: &str, max: usize) -> Result<String, String> {
@@ -389,6 +401,13 @@ pub fn issue(signing_material: &[u8], request: GrantRequest) -> Result<SignedGra
     bounded_identity("role", &request.role)?;
     bounded_identity("provider", &request.provider)?;
     bounded_identity("model", &request.model)?;
+    if request
+        .guardrail_contract_digest
+        .as_deref()
+        .is_some_and(|digest| !valid_sha256_digest(digest))
+    {
+        return Err("run capability guardrail contract digest is invalid".into());
+    }
     if request.expires_at_unix <= request.issued_at_unix
         || request.expires_at_unix - request.issued_at_unix > MAX_LIFETIME_SECONDS
     {
@@ -466,6 +485,7 @@ pub fn issue(signing_material: &[u8], request: GrantRequest) -> Result<SignedGra
         budget_monthly_cents: request.budget_monthly_cents,
         risk_ceiling: 0.65,
         policy_version: request.policy_version,
+        guardrail_contract_digest: request.guardrail_contract_digest,
         issued_at_unix: request.issued_at_unix,
         expires_at_unix: request.expires_at_unix,
         delegable: false,
@@ -560,6 +580,7 @@ pub fn issue_child(
             budget_monthly_cents: Some(request.budget_monthly_cents),
             risk_ceiling: parent.risk_ceiling,
             policy_version: parent.policy_version.clone(),
+            guardrail_contract_digest: parent.guardrail_contract_digest.clone(),
             issued_at_unix: request.issued_at_unix,
             expires_at_unix: request.expires_at_unix,
             delegable: false,
@@ -667,11 +688,32 @@ mod tests {
             model: "openrouter/stealth/ox-alpha".into(),
             workspace_roots: vec!["/workspace/project".into()],
             policy_version: Some("policy-v1".into()),
+            guardrail_contract_digest: None,
             allow_subagents: false,
             budget_monthly_cents: Some(2500),
             issued_at_unix: 1_800_000_000,
             expires_at_unix: 1_800_000_900,
         }
+    }
+
+    #[test]
+    fn signed_grants_bind_the_sealed_effective_guardrail_digest() {
+        let key = [7_u8; 32];
+        let mut request = request();
+        let expected = format!("sha256:{}", "a".repeat(64));
+        request.guardrail_contract_digest = Some(expected.clone());
+
+        let grant = issue(&key, request).expect("guardrail-bound grant");
+        assert_eq!(
+            grant.claims.guardrail_contract_digest.as_deref(),
+            Some(expected.as_str())
+        );
+
+        let mut malformed = self::request();
+        malformed.guardrail_contract_digest = Some("sha256:not-a-digest".into());
+        assert!(issue(&key, malformed)
+            .expect_err("malformed contract digest must fail closed")
+            .contains("guardrail contract digest"));
     }
 
     #[test]

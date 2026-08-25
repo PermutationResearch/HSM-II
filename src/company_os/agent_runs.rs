@@ -250,6 +250,7 @@ fn canonicalize_public_backend(value: &mut Value) {
 /// every other concrete host selection remains ordinary, non-evidence-bearing
 /// `host_named` affinity. A null/`default` sentinel delegates selection to the
 /// already-admitted host adapter and never authorizes process-global fallback.
+#[cfg(test)]
 fn resolve_admitted_model_affinity(
     meta: &mut Value,
     active_company_model: Option<&str>,
@@ -427,6 +428,12 @@ async fn issue_desktop_run_capability_tx(
             .meta
             .0
             .get("policy_version")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        guardrail_contract_digest: row
+            .meta
+            .0
+            .get("effective_guardrail_digest")
             .and_then(Value::as_str)
             .map(str::to_owned),
         allow_subagents: row
@@ -1226,7 +1233,7 @@ async fn post_agent_run(
             Json(json!({ "error": error.to_string() })),
         )
     })?;
-    let (policy_version, subagent_policy) = match active_policy {
+    let (policy_version, active_policy_document, subagent_policy) = match active_policy {
         Some((version, policy)) => {
             let subagent_policy = if requested_allow_subagents {
                 super::runtime_policy_apply::subagent_capability_from_policy(&policy.0).map_err(
@@ -1243,9 +1250,10 @@ async fn post_agent_run(
             } else {
                 super::runtime_policy_apply::SubagentCapabilityPolicy::default()
             };
-            (Some(version), subagent_policy)
+            (Some(version), Some(policy.0), subagent_policy)
         }
         None => (
+            None,
             None,
             super::runtime_policy_apply::SubagentCapabilityPolicy::default(),
         ),
@@ -1322,7 +1330,7 @@ async fn post_agent_run(
             }
         }
         obj.insert("allow_subagents".to_string(), json!(allow_subagents));
-        if let Some(version) = policy_version {
+        if let Some(version) = policy_version.as_ref() {
             obj.insert("policy_version".to_string(), json!(version));
         }
         if allow_subagents {
@@ -1343,6 +1351,22 @@ async fn post_agent_run(
     // attached to a newly admitted run.
     let composition = super::runtime_composition::current();
     super::runtime_composition::attach_digest(&mut meta_v, &composition);
+    let task_policy: Option<SqlxJson<Value>> = match effective_task_id {
+        Some(task_id) => {
+            sqlx::query_scalar("SELECT step_policy FROM tasks WHERE company_id=$1 AND id=$2")
+                .bind(company_id)
+                .bind(task_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|error| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error": error.to_string()})),
+                    )
+                })?
+        }
+        None => None,
+    };
     let summary = body
         .summary
         .as_ref()
@@ -1369,6 +1393,7 @@ async fn post_agent_run(
     };
     let binding_required = matches!(normalized_mode.as_str(), "worker" | "unattended")
         || host_external_system_requires_binding(&ext_sys);
+    let mut admitted_provider = None;
     if let Some(value) = binding_value {
         let binding =
             HostModelBinding::parse(&value, active_company_model.as_deref()).map_err(|error| {
@@ -1400,6 +1425,7 @@ async fn post_agent_run(
                 })),
             ));
         }
+        admitted_provider = Some(binding.provider.clone());
         binding.attach_to_meta(&mut meta_v);
     } else if model_affinity_declared || binding_required {
         // A bare model/provider pair has no host authority and must not be
@@ -1412,6 +1438,47 @@ async fn post_agent_run(
                 "message": "execution requires a host_model_binding attestation; model/provider metadata alone is not authority",
             })),
         ));
+    }
+    let mut configured_providers: Vec<String> = composition
+        .manifest
+        .providers
+        .iter()
+        .filter_map(|provider| provider.get("id").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
+    if let Some(provider) = admitted_provider.as_ref() {
+        configured_providers.push(provider.clone());
+    }
+    let guardrail_contract = super::effective_guardrails::resolve_admission_contract(
+        super::effective_guardrails::AdmissionGuardrailEvidence {
+            runtime_composition_digest: &composition.digest,
+            configured_providers,
+            active_runtime_policy: policy_version
+                .as_deref()
+                .zip(active_policy_document.as_ref()),
+            task_id: effective_task_id,
+            task_policy: task_policy.as_ref().map(|policy| &policy.0),
+            requested_provider: admitted_provider.as_deref(),
+        },
+    )
+    .map_err(|message| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "effective_guardrail_contract_invalid",
+                "message": message,
+            })),
+        )
+    })?;
+    if let Some(object) = meta_v.as_object_mut() {
+        object.insert(
+            "effective_guardrail_schema".into(),
+            json!(&guardrail_contract.schema),
+        );
+        object.insert(
+            "effective_guardrail_digest".into(),
+            json!(&guardrail_contract.digest),
+        );
     }
     let meta = SqlxJson(meta_v);
     let row = sqlx::query_as::<_, AgentRunRow>(
@@ -1434,6 +1501,22 @@ async fn post_agent_run(
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    company_os_core::guardrail_contract::seal_effective_guardrails_tx(
+        &mut tx,
+        company_id,
+        row.id,
+        &guardrail_contract,
+    )
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "effective_guardrail_contract_seal_failed",
+                "message": error.to_string(),
+            })),
         )
     })?;
     let run_capability_grant = if run_requires_desktop_capability(&row) {
@@ -1470,6 +1553,8 @@ async fn post_agent_run(
         "model": row.meta.0.get("model"),
         "model_source": row.meta.0.get("model_source"),
         "host_model_binding": row.meta.0.get(HOST_MODEL_BINDING_META_KEY),
+        "effective_guardrail_schema": guardrail_contract.schema,
+        "effective_guardrail_digest": guardrail_contract.digest,
     })))
     .execute(&mut *tx)
     .await
@@ -2966,12 +3051,28 @@ mod tests {
         assert_eq!(parent_task_state, "in_progress");
         assert_eq!(claims["allow_subagents"], true);
         assert_eq!(claims["budget_monthly_cents"], 2500);
+        assert_eq!(
+            claims["guardrail_contract_digest"],
+            run["meta"]["effective_guardrail_digest"]
+        );
         assert_eq!(claims["delegable"], false);
         assert!(claims["mcp_tools"]
             .as_array()
             .unwrap()
             .iter()
             .any(|tool| tool == "company_os_delegate_subagent"));
+        let sealed: (String, String, SqlxJson<Value>) = sqlx::query_as(
+            "SELECT schema,digest,document FROM agent_run_guardrail_contracts WHERE company_id=$1 AND run_id=$2",
+        )
+        .bind(company_id)
+        .bind(Uuid::parse_str(run["id"].as_str().unwrap()).unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(sealed.0, "hsm.company_os.effective_guardrails.v1");
+        assert_eq!(sealed.1, run["meta"]["effective_guardrail_digest"]);
+        assert_eq!(sealed.2 .0["digest"], sealed.1);
+        assert_eq!(sealed.2 .0["limits"]["requests"], 32);
 
         match previous_bearer {
             Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),

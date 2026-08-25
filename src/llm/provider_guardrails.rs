@@ -134,6 +134,7 @@ pub(crate) fn prepend_and_watch_idle<T>(
     policy: StreamWatchdogPolicy,
     provider: String,
     permit: OwnedSemaphorePermit,
+    distributed_lease: Option<Box<dyn Send>>,
 ) -> GuardedStream<T>
 where
     T: Send + 'static,
@@ -142,6 +143,7 @@ where
         // Capacity is held for the full body lifetime, not merely until the
         // provider returns response headers.
         let _permit = permit;
+        let _distributed_lease = distributed_lease;
         yield first;
         loop {
             match tokio::time::timeout(policy.idle_event_timeout, stream.next()).await {
@@ -284,6 +286,7 @@ mod tests {
             },
             "slow".to_owned(),
             permit,
+            None,
         );
         assert_eq!(guarded.next().await.unwrap().unwrap(), 7);
         let error = guarded

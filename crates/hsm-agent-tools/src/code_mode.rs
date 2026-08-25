@@ -646,6 +646,23 @@ pub trait NestedCallPolicy {
     /// Returns `Err(reason)` to refuse the call. Refusal must not execute the
     /// tool; the reason is surfaced to the cell as a failed `tool_result`.
     fn authorize(&self, tool_name: &str, input: &Value) -> Result<(), String>;
+
+    /// Typed decision consumed by governed Code Mode. Compatibility adapters
+    /// that only expose `Result` are projected into allow/deny evidence.
+    fn decide(&self, tool_name: &str, input: &Value) -> crate::ToolPolicyDecision {
+        match self.authorize(tool_name, input) {
+            Ok(()) => crate::ToolPolicyDecision::allow(
+                "code_mode.nested_call_policy",
+                "nested_tool_admitted",
+                format!("nested tool `{tool_name}` is admitted"),
+            ),
+            Err(reason) => crate::ToolPolicyDecision::deny(
+                "code_mode.nested_call_policy",
+                "nested_tool_denied",
+                reason,
+            ),
+        }
+    }
 }
 
 impl<F> NestedCallPolicy for F

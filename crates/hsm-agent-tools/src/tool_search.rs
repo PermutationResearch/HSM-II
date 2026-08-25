@@ -126,6 +126,34 @@ impl DeferredToolEntry {
         }
     }
 
+    /// Builds an on-demand entry for a native in-process tool while
+    /// preserving its exact registered name. Discovery and execution
+    /// authorization remain separate: search only activates its schema.
+    #[must_use]
+    pub fn native(definition: ToolDefinition) -> Self {
+        let canonical_name = definition.name.clone();
+        let properties = definition
+            .parameters
+            .get("properties")
+            .and_then(Value::as_object)
+            .map(|properties| properties.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let search_text = [
+            canonical_name.as_str(),
+            "native",
+            definition.description.as_str(),
+            &properties.join(" "),
+        ]
+        .join(" ");
+        Self {
+            canonical_name: canonical_name.clone(),
+            server_name: "native".to_owned(),
+            remote_name: canonical_name,
+            definition,
+            search_text,
+        }
+    }
+
     fn summary(&self) -> SearchTool {
         SearchTool {
             name: self.canonical_name.clone(),
@@ -237,6 +265,26 @@ impl DeferredCatalog {
         self.pending_servers = self.pending_servers.saturating_sub(1);
     }
 
+    /// Adds metadata from an in-process/static source without changing the
+    /// count of outstanding remote discovery handshakes.
+    pub fn insert_static_source(&mut self, source_name: &str, entries: Vec<DeferredToolEntry>) {
+        for entry in entries {
+            if self.entries.contains_key(&entry.canonical_name) {
+                self.failures.insert(
+                    source_name.to_owned(),
+                    format!(
+                        "tool name collision after normalization: `{}`",
+                        entry.canonical_name
+                    ),
+                );
+                continue;
+            }
+            self.entries
+                .insert(entry.canonical_name.clone(), Arc::new(entry));
+        }
+        self.index = None;
+    }
+
     /// BM25 search over deferred tools; matches become ACTIVE (callable).
     ///
     /// # Errors
@@ -304,7 +352,7 @@ impl DeferredCatalog {
 // ---------------------------------------------------------------------------
 
 /// `tool_search` arguments (upstream `SearchInput`).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SearchInput {
     pub query: String,

@@ -47,7 +47,8 @@ pub mod skills;
 mod tool_policy;
 
 pub use tool_policy::{
-    ToolPolicyDecision, ToolPolicyDisposition, ToolPolicyEvidence, TOOL_POLICY_DECISION_SCHEMA,
+    ToolPolicy, ToolPolicyDecision, ToolPolicyDisposition, ToolPolicyEvidence,
+    TOOL_POLICY_DECISION_SCHEMA,
 };
 
 /// Governed code-mode protocol core (nanocodex adoption Phase 5). Sans-I/O:
@@ -197,6 +198,9 @@ pub struct ToolContext<'a> {
 pub struct ToolExecution {
     pub output: String,
     pub success: bool,
+    /// Final typed policy decision resolved by the host before execution.
+    /// Durable journals persist this bounded evidence with the result.
+    pub tool_policy: Option<ToolPolicyDecision>,
     /// Trusted, output-independent facts the executor may attach to the
     /// committed transcript. They are never inferred from `output` text.
     pub projection_facts: Vec<ToolProjectionFact>,
@@ -219,6 +223,7 @@ impl ToolExecution {
         Self {
             output: output.into(),
             success: true,
+            tool_policy: None,
             projection_facts: Vec::new(),
         }
     }
@@ -228,6 +233,7 @@ impl ToolExecution {
         Self {
             output: error.into(),
             success: false,
+            tool_policy: None,
             projection_facts: Vec::new(),
         }
     }
@@ -244,6 +250,12 @@ impl ToolExecution {
     #[must_use]
     pub fn with_projection_fact(mut self, fact: ToolProjectionFact) -> Self {
         self.projection_facts.push(fact);
+        self
+    }
+
+    #[must_use]
+    pub fn with_tool_policy(mut self, decision: ToolPolicyDecision) -> Self {
+        self.tool_policy = Some(decision);
         self
     }
 }

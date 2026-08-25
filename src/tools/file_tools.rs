@@ -122,6 +122,23 @@ impl ReadTool {
             Ok(result)
         }
     }
+
+    fn receipted_output(path_str: &str, path: &Path, content: String) -> ToolOutput {
+        match fs::read(path) {
+            Ok(bytes) => {
+                let digest = hsm_hashline::file_digest(&bytes);
+                ToolOutput::success(format!("{content}\n\n[read_receipt file_digest={digest}]"))
+                    .with_metadata(serde_json::json!({
+                        "read_receipt": {
+                            "schema": "company_os.file_read_receipt.v1",
+                            "path": path_str,
+                            "file_digest": digest,
+                        }
+                    }))
+            }
+            Err(error) => ToolOutput::error(format!("Cannot create read receipt: {error}")),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -185,16 +202,18 @@ impl Tool for ReadTool {
             }
             match Self::read_file_via_srt(&path, offset, limit) {
                 Ok(content) => {
-                    return ToolOutput::success(format!(
-                        "{content}\n\n[read via srt sed; offset={offset} limit={limit}]"
-                    ));
+                    return Self::receipted_output(
+                        path_str,
+                        &path,
+                        format!("{content}\n\n[read via srt sed; offset={offset} limit={limit}]"),
+                    );
                 }
                 Err(e) => return ToolOutput::error(e),
             }
         }
 
         match self.read_file_internal(&path, offset, limit) {
-            Ok(content) => ToolOutput::success(content),
+            Ok(content) => Self::receipted_output(path_str, &path, content),
             Err(e) => ToolOutput::error(e),
         }
     }
@@ -232,6 +251,11 @@ impl Tool for WriteTool {
         object_schema(vec![
             ("path", "Path to the file to write", true),
             ("content", "Content to write to the file", true),
+            (
+                "expected_file_digest",
+                "Fresh read_receipt file_digest when overwriting an existing file",
+                false,
+            ),
         ])
     }
 
@@ -372,6 +396,11 @@ impl Tool for EditTool {
                 true,
             ),
             ("new_string", "New text to insert", true),
+            (
+                "expected_file_digest",
+                "Fresh read_receipt file_digest for the file being edited",
+                false,
+            ),
         ])
     }
 

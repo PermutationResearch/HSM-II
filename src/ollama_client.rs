@@ -463,6 +463,14 @@ async fn call_cloud_chat(
 ) -> Result<LlmResult, String> {
     use std::time::Instant;
     let start = Instant::now();
+    let provider = crate::company_os::model_gateway::active_host_model_binding()
+        .map(|binding| binding.provider)
+        .unwrap_or_else(|| "openrouter".to_string());
+    let distributed_lease = crate::company_os::model_gateway::acquire_active_provider_capacity(
+        &provider,
+        &config.model_id,
+    )
+    .await?;
 
     let url = crate::tools::security::validate_outbound_url(&format!(
         "{}/chat/completions",
@@ -540,6 +548,24 @@ async fn call_cloud_chat(
         .get("total_cost")
         .and_then(|v| v.as_f64())
         .or_else(|| json.get("cost").and_then(|v| v.as_f64()));
+    if let Some(lease) = distributed_lease.as_ref() {
+        let accounted_tokens = total_tokens.unwrap_or_else(|| {
+            prompt_tokens
+                .unwrap_or(0)
+                .saturating_add(completion_tokens.unwrap_or(0))
+        });
+        let budget_result =
+            crate::company_os::model_gateway::charge_active_provider_response_budget(
+                &lease.response_budget_key(),
+                accounted_tokens,
+                latency,
+                cost_top,
+            )
+            .await;
+        let release_result = lease.release().await;
+        budget_result?;
+        release_result?;
+    }
     crate::company_os::model_gateway::log_from_active_response(
         &config.model_id,
         latency,
@@ -920,6 +946,7 @@ impl OllamaClient {
     /// admission binding. Missing observations are refusals: treating the
     /// requested model as proof of execution would allow an Ollama daemon to
     /// substitute another installed tag without a durable contradiction.
+    #[cfg(any(feature = "ollama-provider", test))]
     fn validate_ollama_observed_model(
         binding: &crate::company_os::host_model_binding::HostModelBinding,
         observed_model: Option<&str>,

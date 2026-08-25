@@ -105,6 +105,39 @@ impl TierPolicy {
         v
     }
 
+    /// Apply a sealed token budget after the deployment tier projection. The
+    /// contract only narrows this path; it cannot make an env tier expose more
+    /// history. When the recent-turn floor itself exceeds the budget, messages
+    /// are visibly middle-truncated instead of silently dropping that floor.
+    pub fn clip_chat_pairs_to_token_budget(
+        &self,
+        history: &[(String, String)],
+        max_tokens: usize,
+        min_recent_pairs: usize,
+    ) -> Vec<(String, String)> {
+        if history.is_empty() || max_tokens == 0 {
+            return Vec::new();
+        }
+        let projected = self.clip_chat_pairs(history);
+        let max_chars = max_tokens.saturating_mul(4);
+        let clipped = clip_pairs_char_budget(&projected, max_chars);
+        let floor = min_recent_pairs.min(projected.len());
+        if clipped.len() >= floor {
+            return clipped;
+        }
+
+        let per_message = max_chars.checked_div(floor.saturating_mul(2)).unwrap_or(0);
+        projected[projected.len() - floor..]
+            .iter()
+            .map(|(user, assistant)| {
+                (
+                    truncate_chars(user, per_message),
+                    truncate_chars(assistant, per_message),
+                )
+            })
+            .collect()
+    }
+
     fn clip_chat_l0(&self, history: &[(String, String)]) -> Vec<(String, String)> {
         if history.is_empty() {
             return Vec::new();
@@ -194,5 +227,28 @@ mod tests {
         let c = p.clip_chat_pairs(&h);
         assert_eq!(c.len(), 3);
         assert!(c[2].0.contains("user long"));
+    }
+
+    #[test]
+    fn sealed_token_budget_narrows_history_and_preserves_recent_floor() {
+        let mut policy = TierPolicy::default();
+        policy.max_inject_tier = ContextTier::L2Raw;
+        let history: Vec<_> = (0..5)
+            .map(|index| {
+                (
+                    format!("user-{index}-{}", "x".repeat(80)),
+                    format!("assistant-{index}-{}", "y".repeat(80)),
+                )
+            })
+            .collect();
+
+        let clipped = policy.clip_chat_pairs_to_token_budget(&history, 20, 2);
+
+        assert_eq!(clipped.len(), 2);
+        assert!(clipped[0].0.contains("user-3"));
+        assert!(clipped[1].0.contains("user-4"));
+        assert!(clipped
+            .iter()
+            .all(|(user, assistant)| user.ends_with('…') || assistant.ends_with('…')));
     }
 }

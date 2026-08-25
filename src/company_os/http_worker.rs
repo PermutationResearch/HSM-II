@@ -1567,6 +1567,19 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
             task_id,
         ));
     }
+    let admitted_provider = candidate_envelope
+        .host_model_binding
+        .as_ref()
+        .and_then(|binding| binding.get("provider"))
+        .and_then(Value::as_str);
+    super::effective_guardrails::resolve_and_seal_existing_run_tx(
+        &mut tx,
+        company_id,
+        candidate_identity.run_id,
+        Some(task_id),
+        admitted_provider,
+    )
+    .await?;
     if let Some(branch) = branch {
         super::run_fork::bind_branch_run_tx(
             &mut tx,

@@ -145,6 +145,16 @@ impl McpDiscovery {
         self.decrement();
     }
 
+    /// Adds native in-process tool metadata to the same deferred search index
+    /// without pretending a remote MCP handshake completed.
+    pub fn insert_native_definitions(&self, definitions: Vec<ToolDefinition>) {
+        let entries = definitions
+            .into_iter()
+            .map(DeferredToolEntry::native)
+            .collect();
+        self.catalog().insert_static_source("native", entries);
+    }
+
     /// BM25 search that first waits (bounded) for background discovery, then
     /// activates matches — upstream `ProviderState::search`.
     ///

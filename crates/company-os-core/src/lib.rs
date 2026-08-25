@@ -11,6 +11,7 @@ pub mod database;
 pub mod deployment_profile;
 pub mod governed_analytics;
 pub mod governed_intelligence;
+pub mod guardrail_contract;
 pub mod identity;
 pub mod migration_provenance;
 pub mod run_advisor;

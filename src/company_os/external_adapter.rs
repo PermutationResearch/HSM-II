@@ -1925,6 +1925,16 @@ async fn dispatch_external_wake_with_admission(
         }
     };
 
+    super::effective_guardrails::resolve_and_seal_existing_run_tx(
+        &mut tx,
+        company_id,
+        run.id,
+        run.task_id,
+        None,
+    )
+    .await
+    .map_err(|error| dispatch_database_error(error, "seal external adapter wake guardrails"))?;
+
     if let Some(task_id) = run.task_id {
         let actor = clean_opt_string(&body.actor).ok_or_else(|| {
             ExternalDispatchError::Conflict(
@@ -3556,6 +3566,25 @@ mod tests {
             replay["run"]["external_run_id"],
             first["run"]["external_run_id"]
         );
+        let run_id = first["run"]["id"]
+            .as_str()
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .expect("external adapter run id");
+        let contract = company_os_core::guardrail_contract::load_effective_guardrails(
+            &pool, company_id, run_id,
+        )
+        .await
+        .expect("load external adapter guardrails")
+        .expect("external adapter admission must seal guardrails");
+        let meta_digest: String = sqlx::query_scalar(
+            "SELECT meta->>'effective_guardrail_digest' FROM agent_runs WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("external adapter guardrail digest metadata");
+        assert_eq!(meta_digest, contract.digest);
     }
 
     #[sqlx::test(migrations = "./migrations")]

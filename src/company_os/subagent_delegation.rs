@@ -684,6 +684,48 @@ pub async fn prepare_subagent_spawn_with_approval(
         });
     }
 
+    // Canonically admitted run trees charge both the spawn count and the
+    // observed depth through the sealed root run's one durable budget owner.
+    // Legacy fixture/import rows that predate guardrail sealing retain their
+    // existing compatibility limits during rollout.
+    let root_has_sealed_budget: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_run_guardrail_contracts WHERE company_id=$1 AND run_id=$2)",
+    )
+    .bind(company_id)
+    .bind(root_run_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| format!("subagent sealed budget lookup failed: {error}"))?;
+    if root_has_sealed_budget {
+        company_os_core::guardrail_contract::charge_run_budget_tx(
+            &mut tx,
+            company_os_core::guardrail_contract::RunBudgetCharge::new(
+                company_id,
+                root_run_id,
+                format!("subagent:{spawn_key}:count"),
+                company_os_core::guardrail_contract::BudgetDimension::Subagents,
+                1,
+                "subagent_delegation",
+            ),
+        )
+        .await
+        .map_err(|error| format!("subagent run budget refused spawn: {error}"))?;
+        company_os_core::guardrail_contract::charge_run_budget_tx(
+            &mut tx,
+            company_os_core::guardrail_contract::RunBudgetCharge::new(
+                company_id,
+                root_run_id,
+                format!("subagent:{spawn_key}:depth"),
+                company_os_core::guardrail_contract::BudgetDimension::RecursionDepth,
+                u64::try_from(spawn_depth)
+                    .map_err(|_| "subagent spawn depth is invalid".to_owned())?,
+                "subagent_delegation",
+            ),
+        )
+        .await
+        .map_err(|error| format!("subagent recursion budget refused spawn: {error}"))?;
+    }
+
     let approval_event_id = validate_subagent_approval_tx(
         &mut tx,
         company_id,

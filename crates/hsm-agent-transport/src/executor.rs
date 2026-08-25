@@ -25,7 +25,10 @@ use hsm_agent_context::{
 use hsm_agent_core::{
     AgentError, AgentEventKind, EventSink, Prompt, TurnCancellation, TurnExecutor,
 };
-use hsm_agent_tools::{ToolContext, ToolExecution, ToolInput, ToolProjectionFact, Tools};
+use hsm_agent_tools::{
+    ToolContext, ToolExecution, ToolInput, ToolPolicy, ToolPolicyDecision, ToolProjectionFact,
+    Tools,
+};
 use std::sync::Arc;
 use tower::{retry::Retry, Service, ServiceExt};
 
@@ -139,6 +142,9 @@ where
     system_prompt: Option<String>,
     context: ContextManager,
     tools: Tools,
+    deferred_tool_discovery: bool,
+    deferred_catalog: Option<hsm_agent_tools::tool_search::DeferredCatalog>,
+    tool_policy: Arc<dyn ToolPolicy>,
     tool_journal: Option<Arc<dyn ToolExecutionJournal>>,
     spill_store: Option<Arc<dyn SpillStore>>,
     spill_preview_bytes: usize,
@@ -171,13 +177,22 @@ where
         capability: RecoveryCapability,
         durable_cursor: DurableTurnCursor,
     ) -> Self {
-        Self {
+        let mut executor = Self {
             service: Retry::new(ProviderRetryPolicy::new(capability), service),
             system_prompt: None,
             context: ContextManager::new(ContextConfig::default()),
             tools: Tools::builder()
                 .build()
                 .expect("an empty tool registry is valid"),
+            deferred_tool_discovery: true,
+            deferred_catalog: None,
+            tool_policy: Arc::new(|name: &str, _arguments: &serde_json::Value| {
+                ToolPolicyDecision::allow(
+                    "embeddable.registered_tools",
+                    "registered_tool_admitted",
+                    format!("registered host tool `{name}` is admitted"),
+                )
+            }),
             tool_journal: None,
             spill_store: None,
             spill_preview_bytes: 12 * 1024,
@@ -189,7 +204,9 @@ where
             tool_loop_policy: ToolLoopPolicy::default(),
             recovery_capability: capability,
             event_detail: EventDetail::default(),
-        }
+        };
+        executor.rebuild_deferred_catalog();
+        executor
     }
 
     /// Selects the payload detail copied into lifecycle events.
@@ -245,6 +262,25 @@ where
     #[must_use]
     pub fn tools(mut self, tools: Tools) -> Self {
         self.tools = tools;
+        self.rebuild_deferred_catalog();
+        self
+    }
+
+    /// Keeps native tool schemas out of provider requests until an admitted
+    /// `tool_search` activates exact matches. Tool execution still crosses
+    /// the ordinary typed policy and durable journal seams.
+    #[must_use]
+    pub fn deferred_tool_discovery(mut self, required: bool) -> Self {
+        self.deferred_tool_discovery = required;
+        self.rebuild_deferred_catalog();
+        self
+    }
+
+    /// Installs the host's typed per-call policy adapter. Prompt and deny
+    /// decisions stop before the durable execution journal is claimed.
+    #[must_use]
+    pub fn tool_policy(mut self, policy: impl ToolPolicy + 'static) -> Self {
+        self.tool_policy = Arc::new(policy);
         self
     }
 
@@ -302,6 +338,39 @@ where
     pub fn tool_loop_policy(mut self, policy: ToolLoopPolicy) -> Self {
         self.tool_loop_policy = policy;
         self
+    }
+
+    fn rebuild_deferred_catalog(&mut self) {
+        if !self.deferred_tool_discovery {
+            self.deferred_catalog = None;
+            return;
+        }
+        let entries = self
+            .tools
+            .definitions()
+            .into_iter()
+            .map(hsm_agent_tools::tool_search::DeferredToolEntry::native)
+            .collect();
+        let mut catalog = hsm_agent_tools::tool_search::DeferredCatalog::new(1);
+        catalog.complete_server("native", Ok(entries));
+        self.deferred_catalog = Some(catalog);
+    }
+
+    fn model_visible_tool_definitions(&self) -> Vec<hsm_agent_tools::ToolDefinition> {
+        if !self.deferred_tool_discovery {
+            return self.tools.definitions();
+        }
+        if self.tools.definitions().is_empty() {
+            return Vec::new();
+        }
+        let mut definitions = vec![hsm_agent_tools::tool_search::tool_search_definition(&[(
+            "native".to_owned(),
+            Some("in-process governed tools".to_owned()),
+        )])];
+        if let Some(catalog) = self.deferred_catalog.as_ref() {
+            definitions.extend(catalog.available_definitions());
+        }
+        definitions
     }
 
     fn messages_for(
@@ -424,7 +493,7 @@ where
             let projection = self.context.prompt_projection();
             let attempt = ProviderAttempt {
                 messages: self.messages_for(&projection.items, &pending_messages),
-                tools: self.tools.definitions(),
+                tools: self.model_visible_tool_definitions(),
                 recovery_capability: self.recovery_capability,
                 idempotency_key: format!("{}:{}", events.session_id(), self.turn),
                 attempt: 1,
@@ -569,31 +638,98 @@ where
                     arguments: call.arguments.clone(),
                 });
 
-                let execution = if let Some(tool) = self.tools.get(&call.name) {
+                let execution = if self.deferred_tool_discovery
+                    && call.name == hsm_agent_tools::tool_search::TOOL_SEARCH_NAME
+                {
+                    match serde_json::from_str::<hsm_agent_tools::tool_search::SearchInput>(
+                        &call.arguments,
+                    ) {
+                        Ok(search) => {
+                            let arguments = serde_json::to_value(&search).unwrap_or_default();
+                            let decision = self.tool_policy.decide(&call.name, &arguments);
+                            if !decision.is_executable() {
+                                hsm_agent_tools::ToolExecution::error(
+                                    "tool_search was refused by the typed tool policy",
+                                )
+                            } else {
+                                match self
+                                    .deferred_catalog
+                                    .as_mut()
+                                    .expect("deferred mode owns a catalog")
+                                    .search(&search.query, search.limit)
+                                {
+                                    Ok(response) => hsm_agent_tools::ToolExecution::json(&response),
+                                    Err(error) => hsm_agent_tools::ToolExecution::error(error),
+                                }
+                            }
+                        }
+                        Err(error) => hsm_agent_tools::ToolExecution::error(format!(
+                            "invalid tool_search arguments: {error}"
+                        )),
+                    }
+                } else if self.deferred_tool_discovery
+                    && self
+                        .deferred_catalog
+                        .as_ref()
+                        .and_then(|catalog| catalog.active_entry(&call.name))
+                        .is_none()
+                {
+                    hsm_agent_tools::ToolExecution::error(format!(
+                        "deferred tool `{}` was not activated by tool_search",
+                        call.name
+                    ))
+                } else if let Some(tool) = self.tools.get(&call.name) {
                     match serde_json::from_str(&call.arguments) {
                         Ok(arguments) => match ToolInput::function(&arguments) {
-                            Ok(input) => match self
-                                .tool_journal
-                                .as_ref()
-                                .expect("registered tools checked above")
-                                .admit(events.session_id(), self.turn, &call)
-                                .await
-                                .map_err(|error| {
-                                    AgentError::Turn(format!(
-                                        "tool admission could not be journaled: {error}"
-                                    ))
-                                })? {
-                                ToolAdmission::Execute => {
-                                    let result = tool
-                                        .execute(
-                                            input,
-                                            ToolContext {
-                                                session_id: events.session_id(),
-                                                call_id: &call.id,
-                                            },
-                                        )
-                                        .await;
-                                    self.tool_journal
+                            Ok(input) => {
+                                let decision = self.tool_policy.decide(&call.name, &arguments);
+                                if !decision.is_executable() {
+                                    let reason_code = decision
+                                        .decisive_evidence()
+                                        .first()
+                                        .map(|evidence| evidence.reason_code.as_str())
+                                        .unwrap_or("tool_policy_refused");
+                                    let disposition = match decision.disposition {
+                                        hsm_agent_tools::ToolPolicyDisposition::Allow => "allow",
+                                        hsm_agent_tools::ToolPolicyDisposition::Prompt => "prompt",
+                                        hsm_agent_tools::ToolPolicyDisposition::Deny => "deny",
+                                    };
+                                    drop(events.emit_lazy(AgentEventKind::ToolResult, || {
+                                        serde_json::json!({
+                                            "call_id": call.id,
+                                            "name": call.name,
+                                            "status": "blocked",
+                                            "reason_code": reason_code,
+                                            "tool_policy": decision,
+                                        })
+                                    }));
+                                    return Err(AgentError::Turn(format!(
+                                        "tool policy {disposition}: {reason_code}"
+                                    )));
+                                }
+                                match self
+                                    .tool_journal
+                                    .as_ref()
+                                    .expect("registered tools checked above")
+                                    .admit(events.session_id(), self.turn, &call)
+                                    .await
+                                    .map_err(|error| {
+                                        AgentError::Turn(format!(
+                                            "tool admission could not be journaled: {error}"
+                                        ))
+                                    })? {
+                                    ToolAdmission::Execute => {
+                                        let result = tool
+                                            .execute(
+                                                input,
+                                                ToolContext {
+                                                    session_id: events.session_id(),
+                                                    call_id: &call.id,
+                                                },
+                                            )
+                                            .await
+                                            .with_tool_policy(decision.clone());
+                                        self.tool_journal
                                         .as_ref()
                                         .expect("registered tools checked above")
                                         .complete(events.session_id(), self.turn, &call, &result)
@@ -603,35 +739,37 @@ where
                                                 "tool result could not be journaled after execution: {error}"
                                             ))
                                         })?;
-                                    if let Some(store) = self.spill_store.as_ref() {
-                                        let spilled = spill_tool_result(
-                                            Arc::clone(store),
-                                            events.session_id(),
-                                            self.turn,
-                                            &call.id,
-                                            &result.output,
-                                            self.spill_preview_bytes,
-                                        )
-                                        .await
-                                        .map_err(|error| {
-                                            AgentError::ReconciliationRequired(format!(
+                                        if let Some(store) = self.spill_store.as_ref() {
+                                            let spilled = spill_tool_result(
+                                                Arc::clone(store),
+                                                events.session_id(),
+                                                self.turn,
+                                                &call.id,
+                                                &result.output,
+                                                self.spill_preview_bytes,
+                                            )
+                                            .await
+                                            .map_err(|error| {
+                                                AgentError::ReconciliationRequired(format!(
                                                 "tool result spill could not be persisted: {error}"
                                             ))
-                                        })?;
-                                        ToolExecution {
-                                            output: spilled.model_text(),
-                                            success: result.success,
-                                            projection_facts: result.projection_facts,
+                                            })?;
+                                            ToolExecution {
+                                                output: spilled.model_text(),
+                                                success: result.success,
+                                                tool_policy: result.tool_policy,
+                                                projection_facts: result.projection_facts,
+                                            }
+                                        } else {
+                                            result
                                         }
-                                    } else {
-                                        result
+                                    }
+                                    ToolAdmission::Replay(result) => result,
+                                    ToolAdmission::ReconciliationRequired(reason) => {
+                                        return Err(AgentError::ReconciliationRequired(reason));
                                     }
                                 }
-                                ToolAdmission::Replay(result) => result,
-                                ToolAdmission::ReconciliationRequired(reason) => {
-                                    return Err(AgentError::ReconciliationRequired(reason));
-                                }
-                            },
+                            }
                             Err(error) => hsm_agent_tools::ToolExecution::error(format!(
                                 "invalid tool arguments: {error}"
                             )),

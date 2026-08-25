@@ -501,6 +501,7 @@ impl ToolExecutionJournal for McpToolJournal {
             "call_id": call.id,
             "tool": call.name,
             "success": result.success,
+            "tool_policy": result.tool_policy,
             "result_sha256": Self::digest(&result.output),
             "result_bytes": result.output.len(),
             "host_model_binding": self.binding.clone(),

@@ -11,7 +11,8 @@ use std::{
 use hsm_agent_core::{AgentError, AgentEventKind};
 use hsm_agent_runtime::spawn_agent;
 use hsm_agent_tools::{
-    tool, Tool, ToolContext, ToolExecution, ToolInput, ToolProjectionFact, Tools,
+    tool, Tool, ToolContext, ToolExecution, ToolInput, ToolPolicyDecision, ToolProjectionFact,
+    Tools,
 };
 use hsm_agent_transport::MemorySpillStore;
 use hsm_agent_transport::{
@@ -26,6 +27,7 @@ use tower::Service;
 struct ScriptedProvider {
     script: Arc<Mutex<VecDeque<Result<ChatResponse, TransportError>>>>,
     seen: Arc<Mutex<Vec<(String, u32, Vec<hsm_agent_transport::ChatMessage>)>>>,
+    seen_tools: Arc<Mutex<Vec<Vec<hsm_agent_tools::ToolDefinition>>>>,
 }
 
 impl ScriptedProvider {
@@ -33,11 +35,16 @@ impl ScriptedProvider {
         Self {
             script: Arc::new(Mutex::new(script.into())),
             seen: Arc::new(Mutex::new(Vec::new())),
+            seen_tools: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     fn seen(&self) -> Vec<(String, u32, Vec<hsm_agent_transport::ChatMessage>)> {
         self.seen.lock().unwrap().clone()
+    }
+
+    fn seen_tools(&self) -> Vec<Vec<hsm_agent_tools::ToolDefinition>> {
+        self.seen_tools.lock().unwrap().clone()
     }
 }
 
@@ -51,6 +58,7 @@ impl Service<ProviderAttempt> for ScriptedProvider {
     }
 
     fn call(&mut self, attempt: ProviderAttempt) -> Self::Future {
+        self.seen_tools.lock().unwrap().push(attempt.tools.clone());
         self.seen.lock().unwrap().push((
             attempt.idempotency_key.clone(),
             attempt.attempt,
@@ -125,6 +133,7 @@ fn executor(
     capability: RecoveryCapability,
 ) -> ProviderTurnExecutor<ScriptedProvider> {
     ProviderTurnExecutor::new(provider, capability, DurableTurnCursor::fresh())
+        .deferred_tool_discovery(false)
 }
 
 #[derive(Default)]
@@ -508,7 +517,17 @@ async fn registered_tool_result_is_correlated_into_the_continuation_request() {
     assert_eq!(seen[1].2[2].tool_call_id.as_deref(), Some("call-1"));
     assert_eq!(seen[1].2[2].content, "42");
     assert_eq!(journal.admissions.lock().unwrap().len(), 1);
-    assert_eq!(journal.completions.lock().unwrap().len(), 1);
+    let completions = journal.completions.lock().unwrap();
+    assert_eq!(completions.len(), 1);
+    assert_eq!(
+        completions[0]
+            .3
+            .tool_policy
+            .as_ref()
+            .expect("durable completion carries the resolved typed policy")
+            .disposition,
+        hsm_agent_tools::ToolPolicyDisposition::Allow
+    );
 }
 
 #[tokio::test]
@@ -656,6 +675,75 @@ async fn identical_tool_loop_is_refused_before_a_fourth_effect() {
         "the fourth effect must be refused before durable admission"
     );
     assert_eq!(journal.completions.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn typed_prompt_decision_refuses_execution_before_durable_tool_admission() {
+    let provider = ScriptedProvider::new(vec![tool_call("prompt-1", "double", r#"{"value":21}"#)]);
+    let tools = Tools::builder().tool(double).build().unwrap();
+    let journal = Arc::new(RecordingToolJournal::default());
+    let executor = executor(provider, RecoveryCapability::ReconcileOnly)
+        .tools(tools)
+        .tool_journal(journal.clone())
+        .tool_policy(|name: &str, _arguments: &serde_json::Value| {
+            ToolPolicyDecision::prompt(
+                "test.run_contract",
+                "approval_required",
+                format!("{name} requires approval"),
+                "approval-1",
+            )
+        });
+    let (agent, _events) = spawn_agent(executor).unwrap();
+
+    let outcome = agent.prompt("double").await.unwrap().result().await;
+    assert!(
+        matches!(outcome, Err(AgentError::Turn(message)) if message.contains("approval_required"))
+    );
+    assert!(journal.admissions.lock().unwrap().is_empty());
+    assert!(journal.completions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn native_tool_schemas_are_deferred_until_tool_search_activates_them() {
+    let provider = ScriptedProvider::new(vec![
+        tool_call("search-1", "tool_search", r#"{"query":"double number"}"#),
+        tool_call("call-1", "double", r#"{"value":21}"#),
+        ok("42"),
+    ]);
+    let tools = Tools::builder().tool(double).build().unwrap();
+    let journal = Arc::new(RecordingToolJournal::default());
+    let executor = ProviderTurnExecutor::new(
+        provider.clone(),
+        RecoveryCapability::ReconcileOnly,
+        DurableTurnCursor::fresh(),
+    )
+    .tools(tools)
+    .tool_journal(journal);
+    let (agent, _events) = spawn_agent(executor).unwrap();
+
+    let result = agent
+        .prompt("find and use the doubling tool")
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
+    assert_eq!(result.final_message, "42");
+
+    let visible = provider.seen_tools();
+    assert_eq!(
+        visible[0]
+            .iter()
+            .map(|definition| definition.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["tool_search"]
+    );
+    assert!(visible[1]
+        .iter()
+        .any(|definition| definition.name == "double"));
+    assert!(visible[2]
+        .iter()
+        .any(|definition| definition.name == "double"));
 }
 
 #[tokio::test]

@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::time::sleep;
 use tracing::{debug, error, info, instrument, warn};
 
@@ -31,6 +31,46 @@ use super::provider_guardrails::{
 use hsm_agent_transport::ProviderRouter;
 
 const MAX_LLM_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
+type LlmEventStream =
+    Pin<Box<dyn Stream<Item = anyhow::Result<crate::llm::streaming::LlmStreamEvent>> + Send>>;
+
+/// Hold the distributed permit for the full stream and charge the one durable
+/// Company OS run budget exactly when a normalized terminal event makes usage
+/// authoritative. A consumer that abandons the stream still releases capacity
+/// through the lease's fenced `Drop`; incomplete streams do not invent usage.
+fn meter_company_stream(
+    mut stream: LlmEventStream,
+    lease: Option<crate::company_os::model_gateway::ActiveProviderCapacityLease>,
+    started_at: Instant,
+) -> LlmEventStream {
+    Box::pin(async_stream::try_stream! {
+        let mut lease = lease;
+        while let Some(item) = stream.next().await {
+            let event = item?;
+            if let crate::llm::streaming::LlmStreamEvent::Done { usage, .. } = &event {
+                if let Some(active_lease) = lease.take() {
+                    let total_tokens = usage
+                        .as_ref()
+                        .map(|value| value.total_tokens)
+                        .unwrap_or_default();
+                    let budget_result =
+                        crate::company_os::model_gateway::charge_active_provider_response_budget(
+                            &active_lease.response_budget_key(),
+                            total_tokens,
+                            started_at.elapsed().as_millis() as u64,
+                            None,
+                        )
+                        .await;
+                    let release_result = active_lease.release().await;
+                    budget_result.map_err(anyhow::Error::msg)?;
+                    release_result.map_err(anyhow::Error::msg)?;
+                }
+            }
+            yield event;
+        }
+    })
+}
 
 /// HTTP error from a provider response (used for retry / failover policy).
 #[derive(Debug)]
@@ -1171,7 +1211,7 @@ impl LlmClient {
                 )
                 .await
             {
-                Ok(response) => {
+                Ok((response, distributed_lease)) => {
                     let response = if let Some(binding) = host_binding.as_ref() {
                         validate_host_model_response(slot.label, binding, &response)?;
                         LlmResponse {
@@ -1202,6 +1242,19 @@ impl LlmClient {
                     self.breaker_failures.store(0, Ordering::SeqCst);
                     let latency_ms = start.elapsed().as_millis() as u64;
                     let tokens = response.usage.total_tokens;
+                    if let Some(lease) = distributed_lease.as_ref() {
+                        let budget_result =
+                            crate::company_os::model_gateway::charge_active_provider_response_budget(
+                                &lease.response_budget_key(),
+                                tokens,
+                                latency_ms,
+                                None,
+                            )
+                            .await;
+                        let release_result = lease.release().await;
+                        budget_result.map_err(anyhow::Error::msg)?;
+                        release_result.map_err(anyhow::Error::msg)?;
+                    }
                     self.metrics.record_request(true, tokens, latency_ms);
 
                     info!(
@@ -1356,6 +1409,14 @@ impl LlmClient {
         for index in route {
             let permit = self.provider_router.acquire(index).await?;
             let slot = &self.providers[index];
+            let stream_started_at = Instant::now();
+            let distributed_lease =
+                crate::company_os::model_gateway::acquire_active_provider_capacity(
+                    slot.label,
+                    &request.model,
+                )
+                .await
+                .map_err(anyhow::Error::msg)?;
             match self
                 .post_stream_request(
                     &request,
@@ -1419,15 +1480,26 @@ impl LlmClient {
                     };
                     self.provider_router.record_success(index).await?;
                     self.breaker_failures.store(0, Ordering::SeqCst);
-                    return Ok(prepend_and_watch_idle(
+                    let guarded = prepend_and_watch_idle(
                         first,
                         stream,
                         self.stream_watchdogs,
                         slot.label.to_owned(),
                         permit,
+                        None,
+                    );
+                    return Ok(meter_company_stream(
+                        guarded,
+                        distributed_lease,
+                        stream_started_at,
                     ));
                 }
                 Err(e) => {
+                    if let Some(lease) = distributed_lease.as_ref() {
+                        if let Err(error) = lease.release().await {
+                            warn!(provider = %slot.label, %error, "distributed provider lease release failed after streaming-open error");
+                        }
+                    }
                     warn!(provider = %slot.label, error = %e, "streaming open failed, trying next");
                     last_error = Some(e);
                 }
@@ -1591,7 +1663,10 @@ impl LlmClient {
         provider_label: &str,
         api_key: &str,
         base_url: &str,
-    ) -> Result<LlmResponse> {
+    ) -> Result<(
+        LlmResponse,
+        Option<crate::company_os::model_gateway::ActiveProviderCapacityLease>,
+    )> {
         let mut last_error = None;
         let mut retry_after_hint: Option<u64> = None;
 
@@ -1615,12 +1690,22 @@ impl LlmClient {
             // Do not occupy provider capacity while sleeping between retry
             // attempts. The permit covers exactly one external request.
             let _permit = self.provider_router.acquire(provider_index).await?;
-            match self
-                .send_request(request.clone(), provider, provider_label, api_key, base_url)
+            let distributed_lease =
+                crate::company_os::model_gateway::acquire_active_provider_capacity(
+                    provider_label,
+                    &request.model,
+                )
                 .await
-            {
-                Ok(response) => return Ok(response),
+                .map_err(anyhow::Error::msg)?;
+            let outcome = self
+                .send_request(request.clone(), provider, provider_label, api_key, base_url)
+                .await;
+            match outcome {
+                Ok(response) => return Ok((response, distributed_lease)),
                 Err(e) => {
+                    if let Some(lease) = distributed_lease.as_ref() {
+                        lease.release().await.map_err(anyhow::Error::msg)?;
+                    }
                     // Don't retry on HTTP 4xx EXCEPT 429 (rate limit) — free-tier models
                     // have tight rate caps that reset within 60s.
                     if let Some(http) = root_http_err(&e) {
@@ -2596,6 +2681,36 @@ mod tests {
         let (fails, open_until) = client.breaker_state();
         assert_eq!(fails, 3);
         assert_eq!(open_until, 12345);
+    }
+
+    #[tokio::test]
+    async fn unscoped_stream_meter_preserves_terminal_usage() {
+        let usage = Usage {
+            prompt_tokens: 3,
+            completion_tokens: 5,
+            total_tokens: 8,
+        };
+        let source: LlmEventStream = Box::pin(futures_util::stream::iter(vec![Ok(
+            crate::llm::streaming::LlmStreamEvent::Done {
+                model: "test".to_owned(),
+                usage: Some(usage.clone()),
+                provider: LlmProvider::OpenAi,
+            },
+        )]));
+        let mut metered = meter_company_stream(source, None, Instant::now());
+        let event = metered
+            .next()
+            .await
+            .expect("terminal event")
+            .expect("metered event");
+        match event {
+            crate::llm::streaming::LlmStreamEvent::Done {
+                usage: Some(observed),
+                ..
+            } => assert_eq!(observed.total_tokens, usage.total_tokens),
+            other => panic!("unexpected event: {other:?}"),
+        }
+        assert!(metered.next().await.is_none());
     }
 
     #[test]

@@ -263,6 +263,7 @@ async fn wait_for_invocation_revocation(
 /// Configure the durable invocation budget for one trusted extension run.
 /// Reconfiguration is explicit and replaces the remaining budget; callers
 /// must therefore keep this function behind the operator policy boundary.
+#[cfg(test)]
 pub(super) async fn configure_run_capability_quota(
     pool: &PgPool,
     company_id: Uuid,
@@ -327,6 +328,7 @@ pub(super) async fn configure_run_capability_quota(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) async fn configure_run_tool_quota(
     pool: &PgPool,
     company_id: Uuid,
@@ -347,6 +349,7 @@ pub(super) async fn configure_run_tool_quota(
     .await
 }
 
+#[cfg(test)]
 pub(super) async fn configure_run_exec_quota(
     pool: &PgPool,
     company_id: Uuid,

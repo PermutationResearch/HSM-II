@@ -158,6 +158,14 @@ pub(super) async fn claim_auto_dispatch(
         tx.commit().await?;
         return Ok(None);
     };
+    super::super::effective_guardrails::resolve_and_seal_existing_run_tx(
+        &mut tx,
+        company_id,
+        run_id,
+        Some(task_id),
+        None,
+    )
+    .await?;
     super::super::flywheel_outcome_lineage::bind_authoritative_run_tx(
         &mut tx, company_id, task_id, run_id,
     )

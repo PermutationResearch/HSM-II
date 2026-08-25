@@ -20,6 +20,7 @@ sqlx = { version = "0.8.6", features = [
     "migrate",
     "uuid",
     "chrono",
+    "json",
 ] }
 uuid = { version = "1.6", features = ["v4", "serde"] }
 

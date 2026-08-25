@@ -53,19 +53,60 @@ impl AdmittedToolsPolicy {
                 .collect(),
         }
     }
-}
 
-impl hsm_agent_tools::code_mode::NestedCallPolicy for AdmittedToolsPolicy {
-    fn authorize(&self, tool_name: &str, _input: &Value) -> Result<(), String> {
+    fn registry_decision(&self, tool_name: &str) -> hsm_agent_tools::ToolPolicyDecision {
         if tool_name == hsm_agent_tools::tool_search::TOOL_SEARCH_NAME
             || tool_name.starts_with("mcp__")
             || self.admitted.contains(tool_name)
         {
-            return Ok(());
+            hsm_agent_tools::ToolPolicyDecision::allow(
+                "company_os.code_mode_registry",
+                "nested_tool_in_admitted_registry",
+                "the nested tool is present in the admitted Code Mode registry",
+            )
+        } else {
+            hsm_agent_tools::ToolPolicyDecision::deny(
+                "company_os.code_mode_registry",
+                "nested_tool_not_in_admitted_registry",
+                "the nested tool is absent from the admitted Code Mode registry",
+            )
         }
-        Err(format!(
-            "tool {tool_name} is not admitted for code-mode cells"
-        ))
+    }
+}
+
+impl hsm_agent_tools::code_mode::NestedCallPolicy for AdmittedToolsPolicy {
+    fn authorize(&self, tool_name: &str, input: &Value) -> Result<(), String> {
+        let decision = self.decide(tool_name, input);
+        if decision.is_executable() {
+            Ok(())
+        } else {
+            Err(decision
+                .decisive_evidence()
+                .first()
+                .map(|evidence| evidence.detail.clone())
+                .unwrap_or_else(|| "nested tool policy refused execution".to_owned()))
+        }
+    }
+
+    fn decide(&self, tool_name: &str, input: &Value) -> hsm_agent_tools::ToolPolicyDecision {
+        let pre_write =
+            match super::pre_write_guardrails::validate_active_tool_pre_write(tool_name, input) {
+                Ok(()) => hsm_agent_tools::ToolPolicyDecision::allow(
+                    "company_os.pre_write_guardrails",
+                    "pre_write_guard_satisfied",
+                    "the sealed pre-write guard admitted this exact current file state",
+                ),
+                Err(reason) => hsm_agent_tools::ToolPolicyDecision::deny(
+                    "company_os.pre_write_guardrails",
+                    "pre_write_guard_refused",
+                    reason,
+                ),
+            };
+        hsm_agent_tools::ToolPolicyDecision::compose(
+            super::model_gateway::active_tool_policy_decision(tool_name)
+                .into_iter()
+                .chain([self.registry_decision(tool_name), pre_write]),
+        )
     }
 }
 
@@ -320,7 +361,11 @@ mod tests {
         );
 
         let outcome = session
-            .exec(r#"const r = await tools.read({path: "probe"}); text(r.bytes);"#)
+            .exec(
+                r#"await tools.tool_search({query: "read test tool", limit: 1});
+const r = await tools.read({path: "probe"});
+text(r.bytes);"#,
+            )
             .await;
         assert!(outcome.success, "{}", outcome.output);
 

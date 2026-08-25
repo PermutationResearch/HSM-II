@@ -5,6 +5,7 @@
 //! rule: `deny` is stricter than `prompt`, which is stricter than `allow`.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub const TOOL_POLICY_DECISION_SCHEMA: &str = "hsm.tool_policy.decision.v1";
 
@@ -154,5 +155,47 @@ impl ToolPolicyDecision {
             .iter()
             .filter(|evidence| evidence.disposition == self.disposition)
             .collect()
+    }
+
+    /// Resolves an exact `prompt` after the host's existing approval adapter
+    /// returns allow. Deny can never be overridden, and an already-allow
+    /// decision stays unchanged. The approval evidence is appended so the
+    /// final executable decision remains reviewable and durable.
+    #[must_use]
+    pub fn resolve_prompt_with_approval(
+        mut self,
+        source: impl Into<String>,
+        reason_code: impl Into<String>,
+        detail: impl Into<String>,
+        approval_request_id: Option<String>,
+    ) -> Self {
+        if self.disposition != ToolPolicyDisposition::Prompt {
+            return self;
+        }
+        self.disposition = ToolPolicyDisposition::Allow;
+        self.evidence.push(ToolPolicyEvidence {
+            source: source.into(),
+            disposition: ToolPolicyDisposition::Allow,
+            reason_code: reason_code.into(),
+            detail: detail.into(),
+            approval_request_id,
+        });
+        self
+    }
+}
+
+/// Host adapter that resolves one typed policy decision for an exact tool
+/// name and parsed argument payload. Decisions are evaluated before durable
+/// effect admission; only `allow` is executable.
+pub trait ToolPolicy: Send + Sync {
+    fn decide(&self, tool_name: &str, arguments: &Value) -> ToolPolicyDecision;
+}
+
+impl<F> ToolPolicy for F
+where
+    F: Fn(&str, &Value) -> ToolPolicyDecision + Send + Sync,
+{
+    fn decide(&self, tool_name: &str, arguments: &Value) -> ToolPolicyDecision {
+        self(tool_name, arguments)
     }
 }

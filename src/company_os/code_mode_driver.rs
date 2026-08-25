@@ -88,7 +88,9 @@ pub enum DispatchDecision {
     /// The policy allowed it and the ToolRegistry ran it.
     Executed { success: bool },
     /// [`NestedCallPolicy`] denied it; the tool never ran.
-    RefusedByPolicy { reason: String },
+    RefusedByPolicy {
+        decision: hsm_agent_tools::ToolPolicyDecision,
+    },
     /// An `mcp__` tool was called before any `tool_search` activated it.
     RefusedNotActivated,
     /// Activated, but the server has no registered governed transport.
@@ -112,6 +114,9 @@ pub struct DispatchReceipt {
     pub cell_id: u64,
     pub call_id: u64,
     pub tool_name: String,
+    /// Exact typed decision resolved before this dispatch step. The durable
+    /// sink persists bounded evidence but never the call arguments.
+    pub tool_policy: hsm_agent_tools::ToolPolicyDecision,
     pub decision: DispatchDecision,
 }
 
@@ -168,6 +173,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
         session_id: impl Into<String>,
         receipts: Arc<dyn DispatchReceipts>,
     ) -> Self {
+        discovery.insert_native_definitions(tools.definitions());
         Self {
             transport,
             policy,
@@ -195,6 +201,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
         cell_id: u64,
         call_id: u64,
         tool_name: &str,
+        tool_policy: &hsm_agent_tools::ToolPolicyDecision,
         decision: DispatchDecision,
     ) -> Result<(), String> {
         self.receipts
@@ -203,6 +210,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                 cell_id,
                 call_id,
                 tool_name: tool_name.to_owned(),
+                tool_policy: tool_policy.clone(),
                 decision,
             })
             .await
@@ -240,11 +248,11 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
         };
         let cell_id = self.registry.allocate_cell_id();
         let mut tool_metadata: Vec<Value> = Vec::new();
-        for definition in self
-            .tools
-            .definitions()
-            .into_iter()
-            .chain(self.discovery.available_definitions())
+        let tool_search = hsm_agent_tools::tool_search::tool_search_definition(&[(
+            "native".to_owned(),
+            Some("in-process governed tools".to_owned()),
+        )]);
+        for definition in std::iter::once(tool_search).chain(self.discovery.available_definitions())
         {
             match serde_json::to_value(&definition) {
                 Ok(value) => tool_metadata.push(value),
@@ -479,14 +487,21 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
         // Every branch, including tool_search and deferred MCP, crosses the
         // same capability boundary before it can inspect or mutate runtime
         // state.
-        if let Err(reason) = self.policy.authorize(name, &input) {
+        let policy_decision = self.policy.decide(name, &input);
+        if !policy_decision.is_executable() {
+            let reason = policy_decision
+                .decisive_evidence()
+                .first()
+                .map(|evidence| evidence.reason_code.clone())
+                .unwrap_or_else(|| "nested_tool_denied".into());
             if let Err(error) = self
                 .receipt(
                     cell_id,
                     call_id,
                     name,
+                    &policy_decision,
                     DispatchDecision::RefusedByPolicy {
-                        reason: reason.clone(),
+                        decision: policy_decision.clone(),
                     },
                 )
                 .await
@@ -502,7 +517,13 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                 Ok(search) => search,
                 Err(error) => {
                     if let Err(receipt_error) = self
-                        .receipt(cell_id, call_id, name, DispatchDecision::InvalidArguments)
+                        .receipt(
+                            cell_id,
+                            call_id,
+                            name,
+                            &policy_decision,
+                            DispatchDecision::InvalidArguments,
+                        )
                         .await
                     {
                         return evidence_failure(cell_id, call_id, &receipt_error);
@@ -524,7 +545,13 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             };
             if let Some(message) = invalid {
                 if let Err(receipt_error) = self
-                    .receipt(cell_id, call_id, name, DispatchDecision::InvalidArguments)
+                    .receipt(
+                        cell_id,
+                        call_id,
+                        name,
+                        &policy_decision,
+                        DispatchDecision::InvalidArguments,
+                    )
                     .await
                 {
                     return evidence_failure(cell_id, call_id, &receipt_error);
@@ -537,7 +564,13 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                 );
             }
             if let Err(error) = self
-                .receipt(cell_id, call_id, name, DispatchDecision::Admitted)
+                .receipt(
+                    cell_id,
+                    call_id,
+                    name,
+                    &policy_decision,
+                    DispatchDecision::Admitted,
+                )
                 .await
             {
                 return evidence_failure(cell_id, call_id, &error);
@@ -561,6 +594,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                     cell_id,
                     call_id,
                     name,
+                    &policy_decision,
                     DispatchDecision::ToolSearch {
                         success: message.success,
                     },
@@ -572,6 +606,26 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             return message;
         }
 
+        if name != TOOL_SEARCH_NAME && self.discovery.active_entry(name).is_none() {
+            if let Err(error) = self
+                .receipt(
+                    cell_id,
+                    call_id,
+                    name,
+                    &policy_decision,
+                    DispatchDecision::RefusedNotActivated,
+                )
+                .await
+            {
+                return evidence_failure(cell_id, call_id, &error);
+            }
+            return refusal_result_message(
+                cell_id,
+                call_id,
+                &format!("deferred tool {name} was not activated by tool_search"),
+            );
+        }
+
         if name.starts_with("mcp__") {
             // Deferred contract: only a search-activated tool may be called.
             let Some(entry) = self.discovery.active_entry(name) else {
@@ -580,6 +634,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                         cell_id,
                         call_id,
                         name,
+                        &policy_decision,
                         DispatchDecision::RefusedNotActivated,
                     )
                     .await
@@ -597,7 +652,13 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             // say so — never pretend the call ran.
             let Some(caller) = self.discovery.caller_for(&entry.server_name) else {
                 if let Err(error) = self
-                    .receipt(cell_id, call_id, name, DispatchDecision::RefusedNoTransport)
+                    .receipt(
+                        cell_id,
+                        call_id,
+                        name,
+                        &policy_decision,
+                        DispatchDecision::RefusedNoTransport,
+                    )
                     .await
                 {
                     return evidence_failure(cell_id, call_id, &error);
@@ -613,7 +674,13 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             };
             let Value::Object(arguments) = input else {
                 if let Err(error) = self
-                    .receipt(cell_id, call_id, name, DispatchDecision::InvalidArguments)
+                    .receipt(
+                        cell_id,
+                        call_id,
+                        name,
+                        &policy_decision,
+                        DispatchDecision::InvalidArguments,
+                    )
                     .await
                 {
                     return evidence_failure(cell_id, call_id, &error);
@@ -626,7 +693,13 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                 );
             };
             if let Err(error) = self
-                .receipt(cell_id, call_id, name, DispatchDecision::Admitted)
+                .receipt(
+                    cell_id,
+                    call_id,
+                    name,
+                    &policy_decision,
+                    DispatchDecision::Admitted,
+                )
                 .await
             {
                 return evidence_failure(cell_id, call_id, &error);
@@ -653,7 +726,10 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                         DispatchDecision::TransportFailed,
                     ),
                 };
-            if let Err(error) = self.receipt(cell_id, call_id, name, decision).await {
+            if let Err(error) = self
+                .receipt(cell_id, call_id, name, &policy_decision, decision)
+                .await
+            {
                 return evidence_failure(cell_id, call_id, &error);
             }
             return ToolResultMessage::new(cell_id, call_id, value, success);
@@ -661,7 +737,13 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
 
         let Some(tool) = self.tools.get(name).cloned() else {
             if let Err(error) = self
-                .receipt(cell_id, call_id, name, DispatchDecision::UnknownTool)
+                .receipt(
+                    cell_id,
+                    call_id,
+                    name,
+                    &policy_decision,
+                    DispatchDecision::UnknownTool,
+                )
                 .await
             {
                 return evidence_failure(cell_id, call_id, &error);
@@ -677,7 +759,13 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             Ok(tool_input) => tool_input,
             Err(error) => {
                 if let Err(receipt_error) = self
-                    .receipt(cell_id, call_id, name, DispatchDecision::InvalidArguments)
+                    .receipt(
+                        cell_id,
+                        call_id,
+                        name,
+                        &policy_decision,
+                        DispatchDecision::InvalidArguments,
+                    )
                     .await
                 {
                     return evidence_failure(cell_id, call_id, &receipt_error);
@@ -691,7 +779,13 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             }
         };
         if let Err(error) = self
-            .receipt(cell_id, call_id, name, DispatchDecision::Admitted)
+            .receipt(
+                cell_id,
+                call_id,
+                name,
+                &policy_decision,
+                DispatchDecision::Admitted,
+            )
             .await
         {
             return evidence_failure(cell_id, call_id, &error);
@@ -711,6 +805,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                 cell_id,
                 call_id,
                 name,
+                &policy_decision,
                 DispatchDecision::Executed {
                     success: execution.success,
                 },
@@ -1707,7 +1802,11 @@ mod tests {
                 (
                     "bash".to_owned(),
                     DispatchDecision::RefusedByPolicy {
-                        reason: "bash is outside the run authority capability set".to_owned()
+                        decision: hsm_agent_tools::ToolPolicyDecision::deny(
+                            "test.policy",
+                            "nested_tool_denied",
+                            "bash is outside the run authority capability set",
+                        )
                     }
                 ),
                 ("nope".to_owned(), DispatchDecision::UnknownTool),

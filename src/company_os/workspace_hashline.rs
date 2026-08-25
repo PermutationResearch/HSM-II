@@ -392,6 +392,7 @@ pub async fn governed_write(
         agent_id,
         path,
         content,
+        None,
     )
     .await
 }
@@ -410,6 +411,7 @@ pub async fn governed_write_for_run(
     agent_id: &str,
     path: &str,
     content: &str,
+    expected_file_digest: Option<&str>,
 ) -> Result<GovernedEditResult> {
     // Create any missing parent directories BEFORE acquiring the lease: a new
     // file in a new subtree cannot be leased otherwise, because containment
@@ -446,8 +448,10 @@ pub async fn governed_write_for_run(
         company_id,
         agent_id,
         &lease,
+        run_id,
         path,
         content,
+        expected_file_digest,
     )
     .await;
     // Release regardless of outcome; a leaked lease would block the next edit
@@ -478,8 +482,10 @@ async fn governed_write_locked(
     company_id: Uuid,
     agent_id: &str,
     lease: &Lease,
+    run_id: Option<Uuid>,
     path: &str,
     content: &str,
+    expected_file_digest: Option<&str>,
 ) -> Result<GovernedEditResult> {
     let file = resolve_contained(workspace_root, path)?;
     let created = !file.exists();
@@ -497,6 +503,26 @@ async fn governed_write_locked(
 
     let outcome = async {
         let snapshot = snapshot_for_edit(pool, workspace_root, company_id, agent_id, path).await?;
+        let current = std::fs::read(&file).with_context(|| {
+            format!("reading {} for the sealed pre-write guard", file.display())
+        })?;
+        if hsm_hashline::file_digest(&current) != snapshot.file_digest {
+            return Err(anyhow!(
+                "file changed between the governed snapshot and pre-write guard"
+            ));
+        }
+        if let Some(run_id) = run_id {
+            super::pre_write_guardrails::validate_run_pre_write(
+                pool,
+                company_id,
+                run_id,
+                &file,
+                (!created).then_some(current.as_slice()),
+                expected_file_digest,
+            )
+            .await
+            .map_err(anyhow::Error::msg)?;
+        }
         let ops = whole_file_ops(&snapshot, split_content_lines(content));
         if ops.is_empty() {
             // Empty content into an empty (typically just-created) file: nothing
@@ -571,6 +597,7 @@ pub async fn governed_edit(
         path,
         old_string,
         new_string,
+        None,
     )
     .await
 }
@@ -587,6 +614,7 @@ pub async fn governed_edit_for_run(
     path: &str,
     old_string: &str,
     new_string: &str,
+    expected_file_digest: Option<&str>,
 ) -> Result<ChangedFileProof> {
     let lease = acquire_governed_lease(
         pool,
@@ -604,9 +632,11 @@ pub async fn governed_edit_for_run(
         company_id,
         agent_id,
         &lease,
+        run_id,
         path,
         old_string,
         new_string,
+        expected_file_digest,
     )
     .await;
     let _ = release(pool, company_id, &lease.fence).await;
@@ -689,9 +719,11 @@ async fn governed_edit_locked(
     company_id: Uuid,
     agent_id: &str,
     lease: &Lease,
+    run_id: Option<Uuid>,
     path: &str,
     old_string: &str,
     new_string: &str,
+    expected_file_digest: Option<&str>,
 ) -> Result<ChangedFileProof> {
     let file = resolve_contained(workspace_root, path)?;
     let current = std::fs::read_to_string(&file)
@@ -712,6 +744,23 @@ async fn governed_edit_locked(
     }
 
     let snapshot = snapshot_for_edit(pool, workspace_root, company_id, agent_id, path).await?;
+    if hsm_hashline::file_digest(current.as_bytes()) != snapshot.file_digest {
+        return Err(anyhow!(
+            "file changed between the governed read and pre-write snapshot"
+        ));
+    }
+    if let Some(run_id) = run_id {
+        super::pre_write_guardrails::validate_run_pre_write(
+            pool,
+            company_id,
+            run_id,
+            &file,
+            Some(current.as_bytes()),
+            expected_file_digest,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    }
     let ops = minimal_replace_op(&snapshot, &current, old_string, new_string)?;
     let request = EditRequest {
         path: path.to_owned(),

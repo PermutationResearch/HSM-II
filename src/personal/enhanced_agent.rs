@@ -4043,7 +4043,21 @@ impl EnhancedPersonalAgent {
 
         // Generate response with tool-aware prompt
         let start = Instant::now();
-        let tier_chat = crate::harness::TierPolicy::from_env().clip_chat_pairs(&self.chat_history);
+        let tier_policy = crate::harness::TierPolicy::from_env();
+        let tier_chat = crate::company_os::model_gateway::active_context_history_limits(
+            &system_prompt,
+            &msg.content,
+        )
+        .map_or_else(
+            || tier_policy.clip_chat_pairs(&self.chat_history),
+            |(token_budget, min_recent_pairs)| {
+                tier_policy.clip_chat_pairs_to_token_budget(
+                    &self.chat_history,
+                    token_budget,
+                    min_recent_pairs,
+                )
+            },
+        );
         let llm_result = self
             .llm
             .chat(&system_prompt, &msg.content, &tier_chat)

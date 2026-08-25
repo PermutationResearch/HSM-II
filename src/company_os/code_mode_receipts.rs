@@ -59,8 +59,21 @@ impl GovernanceDispatchReceipts {
     /// Database failures.
     pub async fn write(&self, receipt: &DispatchReceipt) -> Result<()> {
         let (outcome, severity) = Self::classify(&receipt.decision);
-        let reason_code = matches!(receipt.decision, DispatchDecision::RefusedByPolicy { .. })
-            .then_some("capability_denied");
+        let decision = &receipt.tool_policy;
+        let tool_policy = json!({
+            "schema": decision.schema,
+            "disposition": decision.disposition,
+            "evidence": decision.decisive_evidence().into_iter().map(|evidence| json!({
+                "source": evidence.source,
+                "reason_code": evidence.reason_code,
+                "approval_request_id": evidence.approval_request_id,
+            })).collect::<Vec<_>>(),
+        });
+        let reason_code = tool_policy
+            .get("evidence")
+            .and_then(|evidence| evidence.get(0))
+            .and_then(|evidence| evidence.get("reason_code"))
+            .and_then(serde_json::Value::as_str);
         sqlx::query(
             "INSERT INTO governance_events
                  (company_id, actor, action, subject_type, subject_id, payload, severity)
@@ -77,6 +90,7 @@ impl GovernanceDispatchReceipts {
             "outcome": outcome,
             // Stable code only: arbitrary policy strings may echo secrets.
             "reason_code": reason_code,
+            "tool_policy": tool_policy,
         })))
         .bind(severity)
         .execute(&self.pool)
@@ -111,11 +125,20 @@ mod tests {
     }
 
     fn receipt(tool: &str, decision: DispatchDecision) -> DispatchReceipt {
+        let tool_policy = match &decision {
+            DispatchDecision::RefusedByPolicy { decision } => decision.clone(),
+            _ => hsm_agent_tools::ToolPolicyDecision::allow(
+                "test.code_mode",
+                "test_allowed",
+                "the test admitted this dispatch",
+            ),
+        };
         DispatchReceipt {
             session_id: "session-1".to_owned(),
             cell_id: 1,
             call_id: 7,
             tool_name: tool.to_owned(),
+            tool_policy,
             decision,
         }
     }
@@ -134,7 +157,11 @@ mod tests {
         sink.write(&receipt(
             "bash",
             DispatchDecision::RefusedByPolicy {
-                reason: "bash is outside the run authority capability set".to_owned(),
+                decision: hsm_agent_tools::ToolPolicyDecision::deny(
+                    "test.policy",
+                    "outside_run_authority",
+                    "bash is outside the run authority capability set",
+                ),
             },
         ))
         .await
@@ -162,13 +189,14 @@ mod tests {
         let read = by_tool("read").await;
         assert_eq!(read.0, "info");
         assert_eq!(read.1["outcome"], "executed");
-        assert!(read.1["reason_code"].is_null());
+        assert_eq!(read.1["tool_policy"]["disposition"], "allow");
+        assert_eq!(read.1["reason_code"], "test_allowed");
 
         // A denial must stand out in the governance timeline.
         let bash = by_tool("bash").await;
         assert_eq!(bash.0, "warning");
         assert_eq!(bash.1["outcome"], "refused_by_policy");
-        assert_eq!(bash.1["reason_code"], "capability_denied");
+        assert_eq!(bash.1["reason_code"], "outside_run_authority");
         assert_eq!(bash.1["call_id"], 7);
     }
 
@@ -215,7 +243,11 @@ mod tests {
         sink.write(&receipt(
             "bash",
             DispatchDecision::RefusedByPolicy {
-                reason: "denied because token=TOP_SECRET".to_owned(),
+                decision: hsm_agent_tools::ToolPolicyDecision::deny(
+                    "test.policy",
+                    "secret_shaped_refusal",
+                    "denied because token=TOP_SECRET",
+                ),
             },
         ))
         .await

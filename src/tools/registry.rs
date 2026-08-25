@@ -2399,6 +2399,23 @@ impl ToolRegistry {
                 timestamp: chrono::Utc::now(),
             };
         }
+        if let Err(error) = crate::company_os::model_gateway::charge_active_run_budget(
+            company_os_core::guardrail_contract::BudgetDimension::ToolCalls,
+            1,
+            format!("tool-call:{}", call.call_id),
+            "tool_registry",
+        )
+        .await
+        {
+            return ToolCallResult {
+                call,
+                output: ToolOutput::error(format!(
+                    "sealed run tool budget refused execution: {error}"
+                )),
+                duration_ms: 0,
+                timestamp: chrono::Utc::now(),
+            };
+        }
         let telemetry_parameters = redacted_tool_parameters(&call.name, &call.parameters);
         let tool_name = call.name.clone();
         let call_id = call.call_id.clone();
@@ -2591,8 +2608,14 @@ impl ToolRegistry {
         let span = crate::harness::tool_execution_span(&call.name, envelope);
         let _span_guard = span.enter();
 
-        let firewall_decision = self.gate.decision_for_tool(&call.name, envelope);
-        if !firewall_decision.is_executable() {
+        let firewall_decision = ToolPolicyDecision::compose(
+            crate::company_os::model_gateway::active_tool_policy_decision(&call.name)
+                .into_iter()
+                .chain(std::iter::once(
+                    self.gate.decision_for_tool(&call.name, envelope),
+                )),
+        );
+        if firewall_decision.disposition == ToolPolicyDisposition::Deny {
             let reason = firewall_decision
                 .decisive_evidence()
                 .into_iter()
@@ -2625,6 +2648,7 @@ impl ToolRegistry {
                 timestamp,
             };
         }
+        let resolved_tool_policy;
         crate::harness::record_policy_result(&span, true, None);
 
         if self.principal_scope_enforcement {
@@ -2950,15 +2974,18 @@ impl ToolRegistry {
                 Some(&approval_scope),
                 Some(&runtime_preflight.descriptor_hash),
             );
-            let approval_decision = approval_policy_decision(
-                ApprovalPolicySignals {
-                    descriptor: approval_required_by_descriptor,
-                    high_stakes_effect: approval_required_by_effect,
-                    configured_tool: !set.is_empty() && set.contains(&call.name),
-                    low_reputation: approval_required_by_reputation,
-                },
-                &key,
-            );
+            let approval_decision = ToolPolicyDecision::compose([
+                firewall_decision.clone(),
+                approval_policy_decision(
+                    ApprovalPolicySignals {
+                        descriptor: approval_required_by_descriptor,
+                        high_stakes_effect: approval_required_by_effect,
+                        configured_tool: !set.is_empty() && set.contains(&call.name),
+                        low_reputation: approval_required_by_reputation,
+                    },
+                    &key,
+                ),
+            ]);
             if approval_decision.disposition == ToolPolicyDisposition::Deny {
                 let reason = approval_decision
                     .decisive_evidence()
@@ -3015,6 +3042,13 @@ impl ToolRegistry {
                         .await
                     {
                         Ok(crate::harness::ApprovalOutcome::Allow) => {
+                            resolved_tool_policy =
+                                approval_decision.clone().resolve_prompt_with_approval(
+                                    "tool_registry.human_approval",
+                                    "human_approval_allowed",
+                                    "the approval store allowed this exact tool request",
+                                    Some(key.clone()),
+                                );
                             if first_pause_emitted {
                                 crate::runtime_control::mark_tool_activity(
                                     &call.name,
@@ -3089,6 +3123,8 @@ impl ToolRegistry {
                         }
                     }
                 }
+            } else {
+                resolved_tool_policy = approval_decision;
             }
         }
 
@@ -3136,8 +3172,14 @@ impl ToolRegistry {
             None
         };
 
-        let revalidated_firewall = self.gate.decision_for_tool(&call.name, envelope);
-        if !revalidated_firewall.is_executable() {
+        let revalidated_firewall = ToolPolicyDecision::compose(
+            crate::company_os::model_gateway::active_tool_policy_decision(&call.name)
+                .into_iter()
+                .chain(std::iter::once(
+                    self.gate.decision_for_tool(&call.name, envelope),
+                )),
+        );
+        if revalidated_firewall.disposition == ToolPolicyDisposition::Deny {
             let reason = revalidated_firewall
                 .decisive_evidence()
                 .into_iter()
@@ -3188,6 +3230,23 @@ impl ToolRegistry {
                     timestamp,
                 };
             }
+        }
+
+        // A read receipt is freshness evidence, not a cached permission. Run
+        // this after any approval wait and authority revalidation, but before
+        // checkpoints, budget reservations, destructive claims, or mutation.
+        if let Err(error) = crate::company_os::pre_write_guardrails::validate_active_tool_pre_write(
+            &call.name,
+            &call.parameters,
+        ) {
+            return ToolCallResult {
+                call,
+                output: ToolOutput::error(format!(
+                    "pre-write guardrail refused execution: {error}"
+                )),
+                duration_ms: start.elapsed().as_millis() as u64,
+                timestamp,
+            };
         }
 
         // ── Checkpoint: save state before mutating tools ──
@@ -3708,6 +3767,7 @@ impl ToolRegistry {
         );
         let mut runtime_metadata = runtime_preflight.metadata;
         if let Some(obj) = runtime_metadata.as_object_mut() {
+            obj.insert("tool_policy".into(), json!(resolved_tool_policy));
             obj.insert("reputation_shadow".into(), json!(reputation_gate));
             obj.insert(
                 "canary".into(),
