@@ -87,8 +87,12 @@ try {
   const callableTools = Object.keys(companyOs.tools ?? {})
     .filter((name) => name.startsWith("company_os_"))
     .sort();
-  if (!callableTools.includes("company_os_health")) {
-    throw new Error("company_os_health is absent from the callable Company OS tools");
+  const requiredTools = ["company_os_health", "company_os_delegate_subagent"];
+  const missingTools = requiredTools.filter((name) => !callableTools.includes(name));
+  if (missingTools.length > 0) {
+    throw new Error(
+      `required callable Company OS tools are absent: ${missingTools.join(", ")}`,
+    );
   }
 
   const call = await request("mcpServer/tool/call", {
@@ -110,6 +114,8 @@ try {
         schema: "hsm.codex_company_os_injection.v1",
         codex_binary: codex,
         callable_company_os_tool_count: callableTools.length,
+        delegate_subagent_exposed: callableTools.includes("company_os_delegate_subagent"),
+        required_tools: requiredTools,
         service: health.service,
         postgres_ok: health.postgres_ok,
         worker_supervision: health.worker_supervision,
