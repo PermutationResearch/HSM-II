@@ -14,7 +14,10 @@ import { useSyncExternalStore } from 'react'
  * the state object is replaced only when something actually changes.
  */
 
-export type Selection = { kind: 'node'; id: string } | { kind: 'edge'; id: string }
+export type Selection =
+  | { kind: 'node'; id: string }
+  | { kind: 'edge'; id: string }
+  | { kind: 'lens'; id: string }
 
 export type MapView = {
   selection: Selection | null

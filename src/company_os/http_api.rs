@@ -63,6 +63,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(super::flywheel_context::router())
         .merge(super::flywheel_calibration::router())
         .merge(super::flywheel_dynamics::router())
+        .merge(super::company_resilience::router())
         .merge(super::goal_graph::router())
         .merge(super::model_governance::router())
         .merge(super::quality_ratchet::router())

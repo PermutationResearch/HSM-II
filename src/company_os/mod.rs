@@ -44,6 +44,7 @@ pub mod colgrep_bridge;
 pub mod compaction_guidelines;
 pub(crate) mod company_capacity;
 mod company_memory;
+mod company_resilience;
 pub mod company_skills;
 pub mod config_contract;
 pub mod cow_workspace;

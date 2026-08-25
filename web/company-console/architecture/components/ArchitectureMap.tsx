@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect } from 'react'
-import type { ArchEdge, ArchFlow, ArchNode, Group } from '../core/types'
+import type { ArchDynamicsLens, ArchEdge, ArchFlow, ArchNode, Group } from '../core/types'
 import { pauseClock, resumeClock, setClockSpeed, SPEEDS, useClockPlaying, useClockSpeed } from '../stores/useFlowClock'
 import { clearView, setActiveFlow, useMapView } from '../stores/useMapView'
 import IsoCanvas from './IsoCanvas'
@@ -25,6 +25,7 @@ export type ArchitectureData = {
   nodes: readonly ArchNode[]
   edges: readonly ArchEdge[]
   flows: readonly ArchFlow[]
+  dynamics: readonly ArchDynamicsLens[]
   intro: { title: string; lede: string; whatItDoes: string; howItsBuilt: string }
   /** Files no module claims. Above zero means the map is behind the code. */
   unmapped: readonly string[]
@@ -83,6 +84,8 @@ export default function ArchitectureMap({ data }: { data: ArchitectureData }) {
   const selectedName =
     selection?.kind === 'node'
       ? (data.nodes.find((n) => n.id === selection.id)?.name ?? 'module')
+      : selection?.kind === 'lens'
+        ? (data.dynamics.find((lens) => lens.id === selection.id)?.name ?? 'dynamics lens')
       : (activeFlow?.name ?? 'system')
 
   // Fills whatever the host gives it rather than the viewport. This console mounts
@@ -106,6 +109,7 @@ export default function ArchitectureMap({ data }: { data: ArchitectureData }) {
         </div>
 
         <Cell label="Flows" value={String(data.flows.length)} />
+        <Cell label="Lenses" value={String(data.dynamics.length)} />
         <Cell label="Modules" value={String(data.nodes.length)} />
         <Cell label="Paths" value={String(data.edges.length)} />
         <Cell
@@ -159,9 +163,9 @@ export default function ArchitectureMap({ data }: { data: ArchitectureData }) {
       </header>
 
       <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
-        <LegendRail groups={data.groups} nodes={data.nodes} flows={data.flows} />
+        <LegendRail groups={data.groups} nodes={data.nodes} flows={data.flows} dynamics={data.dynamics} />
         <div style={{ display: 'flex', flex: 1, minWidth: 0, flexDirection: 'column' }}>
-          <IsoCanvas groups={data.groups} nodes={data.nodes} edges={data.edges} flows={data.flows} />
+          <IsoCanvas groups={data.groups} nodes={data.nodes} edges={data.edges} flows={data.flows} dynamics={data.dynamics} />
           <footer style={{
             display: 'flex', alignItems: 'center', height: 32, flexShrink: 0,
             borderTop: `1px solid ${paint.border}`, padding: '0 20px',
@@ -171,7 +175,7 @@ export default function ArchitectureMap({ data }: { data: ArchitectureData }) {
             </span>
           </footer>
         </div>
-        <ExplainerPanel intro={data.intro} nodes={data.nodes} edges={data.edges} flows={data.flows} />
+        <ExplainerPanel intro={data.intro} nodes={data.nodes} edges={data.edges} flows={data.flows} dynamics={data.dynamics} />
       </div>
     </div>
   )

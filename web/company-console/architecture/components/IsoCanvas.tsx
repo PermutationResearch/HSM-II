@@ -4,7 +4,7 @@ import { useEffect, useMemo } from 'react'
 import { buildEdgeGeometry } from '../core/routes'
 import { buildFlowProgram, currentTargetNodeId, flowNodeIdSet, visitedNodeIds } from '../core/program'
 import { buildScene } from '../core/scene'
-import type { ArchEdge, ArchFlow, ArchNode, Group } from '../core/types'
+import type { ArchDynamicsLens, ArchEdge, ArchFlow, ArchNode, Group } from '../core/types'
 import { configureClock, useClockBeatIndex } from '../stores/useFlowClock'
 import { useMapCamera } from '../stores/useMapCamera'
 import { select, setHover, setHoverGroup, useMapView } from '../stores/useMapView'
@@ -26,8 +26,14 @@ import { paint } from './theme'
  * because a marker a tower can bury is no marker.
  */
 
-function stateOf(id: string, hover: ReturnType<typeof useMapView>['hover'], selection: ReturnType<typeof useMapView>['selection']): BuildingState {
+function stateOf(
+  id: string,
+  hover: ReturnType<typeof useMapView>['hover'],
+  selection: ReturnType<typeof useMapView>['selection'],
+  lensNodes: ReadonlySet<string> | null,
+): BuildingState {
   if (selection?.kind === 'node' && selection.id === id) return 'selected'
+  if (lensNodes?.has(id)) return 'selected'
   if (hover?.kind === 'node' && hover.id === id) return 'hover'
   return 'rest'
 }
@@ -37,11 +43,13 @@ export default function IsoCanvas({
   nodes,
   edges,
   flows,
+  dynamics,
 }: {
   groups: readonly Group[]
   nodes: readonly ArchNode[]
   edges: readonly ArchEdge[]
   flows: readonly ArchFlow[]
+  dynamics: readonly ArchDynamicsLens[]
 }) {
   const view = useMapView()
   // Only the beat index here — it changes about once a second. The payload
@@ -69,6 +77,12 @@ export default function IsoCanvas({
   )
 
   const flowSet = program ? flowNodeIdSet(program) : null
+  const activeLens = view.selection?.kind === 'lens'
+    ? dynamics.find((lens) => lens.id === view.selection?.id) ?? null
+    : null
+  const lensNodeSet = activeLens ? new Set(activeLens.nodeIds) : null
+  const lensEdgeSet = activeLens ? new Set(activeLens.edgeIds) : null
+  const focusSet = flowSet ?? lensNodeSet
   const visited = program && beatIndex >= 0 ? visitedNodeIds(program, beatIndex) : null
   const target = program && beatIndex >= 0 ? currentTargetNodeId(program, beatIndex) : null
 
@@ -140,7 +154,7 @@ export default function IsoCanvas({
             <DistrictPlates
               districts={scene.districts}
               lit={litGroup}
-              flowLit={program !== null}
+              flowLit={program !== null || activeLens !== null}
               onHover={setHoverGroup}
             />
 
@@ -151,6 +165,8 @@ export default function IsoCanvas({
               beatIndex={beatIndex}
               hover={view.hover}
               selection={view.selection}
+              emphasisIds={lensEdgeSet}
+              focusLit={activeLens !== null}
               onSelect={(id) => select({ kind: 'edge', id })}
               onHover={(id) => setHover(id ? { kind: 'edge', id } : null)}
             />
@@ -159,8 +175,8 @@ export default function IsoCanvas({
               <BuildingGlyph
                 key={node.id}
                 node={node}
-                state={stateOf(node.id, view.hover, view.selection)}
-                dimmed={flowSet !== null && !flowSet.has(node.id)}
+                state={stateOf(node.id, view.hover, view.selection, lensNodeSet)}
+                dimmed={focusSet !== null && !focusSet.has(node.id)}
                 visited={visited?.has(node.id) ?? false}
                 narrated={target === node.id}
                 onSelect={() => select({ kind: 'node', id: node.id })}
@@ -168,7 +184,7 @@ export default function IsoCanvas({
               />
             ))}
 
-            <DistrictFlags districts={scene.districts} lit={litGroup} flowLit={program !== null} />
+            <DistrictFlags districts={scene.districts} lit={litGroup} flowLit={program !== null || activeLens !== null} />
             <FlowChoreography program={program} beatIndex={beatIndex} />
           </g>
         )}

@@ -3,7 +3,7 @@ use super::http_worker::{
 };
 use super::*;
 use axum::{extract::Extension, http::Method};
-use sqlx::Row;
+use sqlx::{Postgres, Row, Transaction};
 
 #[path = "http_api/auto_dispatch.rs"]
 mod auto_dispatch;
@@ -151,6 +151,30 @@ pub(crate) async fn require_company_read_principal(
     company_id: Uuid,
     headers: &HeaderMap,
 ) -> Result<String, (StatusCode, Json<Value>)> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("company read admission", error))?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| db_err("company read tenant context", error))?;
+    let actor = require_company_read_principal_tx(&mut tx, company_id, headers).await?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("company read admission commit", error))?;
+    Ok(actor)
+}
+
+/// Verify the company-bound read principal inside an already established
+/// tenant transaction. Sensitive multi-query projections use this variant so
+/// authentication and evidence share one database snapshot.
+pub(crate) async fn require_company_read_principal_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
     let token = headers
         .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
         .and_then(|value| value.to_str().ok())
@@ -162,21 +186,10 @@ pub(crate) async fn require_company_read_principal(
                 Json(json!({"error":"an authenticated principal token is required for this company read"})),
             )
         })?;
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|error| db_err("company read admission", error))?;
-    sqlx::query("SELECT company_set_tenant_context($1)")
-        .bind(company_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| db_err("company read tenant context", error))?;
     let Some((token_id, actor)) =
-        super::work_package_governance::verify_principal_token_read_only_tx(
-            &mut tx, company_id, token,
-        )
-        .await
-        .map_err(|error| db_err("company read principal verification", error))?
+        super::work_package_governance::verify_principal_token_read_only_tx(tx, company_id, token)
+            .await
+            .map_err(|error| db_err("company read principal verification", error))?
     else {
         return Err((
             StatusCode::UNAUTHORIZED,
@@ -195,7 +208,7 @@ pub(crate) async fn require_company_read_principal(
     .bind(super::work_package_governance::hash_principal_token(token))
     .bind(company_id)
     .bind(token_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|error| db_err("company read principal kind", error))?;
     if !is_company_agent {
@@ -204,9 +217,6 @@ pub(crate) async fn require_company_read_principal(
             Json(json!({"error":"an active company-agent principal is required for this read"})),
         ));
     }
-    tx.commit()
-        .await
-        .map_err(|error| db_err("company read admission commit", error))?;
     Ok(actor)
 }
 
@@ -618,6 +628,14 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // handler owns the short transaction that revalidates the principal and
     // invokes the database-owned spend/settlement function.
     MutationScopeRule::contains("/run-forks", SCOPE_TASKS),
+    // Resilience records have narrower owners than the general intelligence
+    // lane. Keep these before `/intelligence/` so the central admission scope
+    // agrees with each handler-owned transaction.
+    MutationScopeRule::contains(
+        "/intelligence/resilience/provider-observations",
+        SCOPE_TASKS,
+    ),
+    MutationScopeRule::contains("/intelligence/resilience/records", SCOPE_POLICY),
     MutationScopeRule::contains("/intelligence/", SCOPE_VALIDATION),
     MutationScopeRule::contains("/gepa/", SCOPE_VALIDATION),
     MutationScopeRule::contains("/eval-reviews", SCOPE_VALIDATION),
@@ -701,6 +719,16 @@ fn mutation_scope(path: &str) -> &'static str {
 /// DML or durable external-effect claim in that same transaction. Anything not listed keeps the
 /// guard and its existing behaviour.
 const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
+    // Resilience record commands own one SCOPE_POLICY transaction. Even an
+    // "activation" is an inert reviewed record and cannot create runtime
+    // policy, admission, task, run, grant, or recovery-outbox authority.
+    MutationRoutePattern::template("/api/company/companies/*/intelligence/resilience/records"),
+    // The provider broker binds one secret-free readiness/quota report to the
+    // already-minted run grant. The handler revalidates SCOPE_TASKS and the
+    // immutable company/run/principal/provider/model tuple before recording.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/intelligence/resilience/provider-observations",
+    ),
     // Runtime controls own one short transaction for principal revalidation,
     // idempotency, and the typed control receipt. Release the central
     // admission connection before the handler opens that transaction.
@@ -2160,6 +2188,60 @@ async fn automation_tick(pool: &PgPool, state: &ConsoleState) -> Result<(), sqlx
     // automation worker rather than allowing a later successful task to
     // publish a misleading healthy heartbeat.
     delegation_expiry_alert_tick(pool).await?;
+    match super::company_resilience::producers::reconcile_threshold_crossings(pool, 1_000).await {
+        Ok(0) => {}
+        Ok(appended) => tracing::info!(
+            target: "hsm.company_resilience",
+            appended,
+            "authoritative threshold side changes recorded"
+        ),
+        Err(error) => tracing::warn!(
+            target: "hsm.company_resilience",
+            %error,
+            "threshold crossing reconciliation failed"
+        ),
+    }
+    match super::company_resilience::producers::reconcile_attractor_measurements(pool, 1_000).await
+    {
+        Ok(0) => {}
+        Ok(appended) => tracing::info!(
+            target: "hsm.company_resilience",
+            appended,
+            "company attractor convergence and stability measurements recorded"
+        ),
+        Err(error) => tracing::warn!(
+            target: "hsm.company_resilience",
+            %error,
+            "attractor measurement reconciliation failed"
+        ),
+    }
+    match super::company_resilience::producers::reconcile_overshoot_observations(pool, 1_000).await
+    {
+        Ok(0) => {}
+        Ok(appended) => tracing::info!(
+            target: "hsm.company_resilience",
+            appended,
+            "approved evidence-only overshoot observations recorded"
+        ),
+        Err(error) => tracing::warn!(
+            target: "hsm.company_resilience",
+            %error,
+            "overshoot detector reconciliation failed"
+        ),
+    }
+    match super::company_resilience::producers::reconcile_output_lineage(pool, 1_000, 100).await {
+        Ok(0) => {}
+        Ok(appended) => tracing::info!(
+            target: "hsm.company_resilience",
+            appended,
+            "authoritative per-output resource/value lineage recorded"
+        ),
+        Err(error) => tracing::warn!(
+            target: "hsm.company_resilience",
+            %error,
+            "output lineage reconciliation failed"
+        ),
+    }
     if let Err(e) =
         trace_derivation_reconciler::reconcile_published_trace_derivations(pool, 20).await
     {

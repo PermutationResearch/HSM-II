@@ -456,6 +456,18 @@ struct OperatorInboxFailureRow {
     created_at: String,
 }
 
+#[derive(Debug, sqlx::FromRow, Serialize)]
+struct OperatorInboxResilienceAlertRow {
+    id: Uuid,
+    proposal_id: Uuid,
+    action: String,
+    severity: String,
+    title: String,
+    body: String,
+    created_at: String,
+    visible_until: String,
+}
+
 fn mask_secret(secret: &str) -> String {
     let _ = secret;
     "configured".to_string()
@@ -3839,18 +3851,39 @@ async fn get_operator_inbox(
     .await
     .map_err(|e| db_err("get_operator_inbox_failures", &e))?;
 
+    let mut resilience_tx =
+        company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+            .await
+            .map_err(|e| db_err("get_operator_inbox_resilience_begin", &e))?;
+    let resilience_alerts = sqlx::query_as::<_, OperatorInboxResilienceAlertRow>(
+        r#"SELECT id,proposal_id,action,severity,title,body,
+                  created_at::text,visible_until::text
+             FROM company_resilience_operator_alerts
+            WHERE company_id=$1 AND visible_until>transaction_timestamp()
+            ORDER BY created_at DESC,id DESC
+            LIMIT 120"#,
+    )
+    .bind(company_id)
+    .fetch_all(&mut *resilience_tx)
+    .await
+    .map_err(|e| db_err("get_operator_inbox_resilience_alerts", &e))?;
+    resilience_tx
+        .commit()
+        .await
+        .map_err(|e| db_err("get_operator_inbox_resilience_commit", &e))?;
+
     let lanes = match profile.size_tier.as_str() {
         "org" => vec![
             json!({"id":"executive","label":"Executive decisions","item_kinds":["task","email"],"sla":"<4h"}),
-            json!({"id":"risk","label":"Risk + reliability","item_kinds":["failure"],"sla":"<24h"}),
+            json!({"id":"risk","label":"Risk + reliability","item_kinds":["failure","resilience_alert"],"sla":"<24h"}),
         ],
         "team" => vec![
             json!({"id":"ops","label":"Ops approvals","item_kinds":["task"],"sla":"today"}),
             json!({"id":"support","label":"Customer responses","item_kinds":["email"],"sla":"today"}),
-            json!({"id":"reliability","label":"Reliability follow-ups","item_kinds":["failure"],"sla":"this week"}),
+            json!({"id":"reliability","label":"Reliability follow-ups","item_kinds":["failure","resilience_alert"],"sla":"this week"}),
         ],
         _ => vec![
-            json!({"id":"today","label":"Today","item_kinds":["task","email","failure"],"sla":"today"}),
+            json!({"id":"today","label":"Today","item_kinds":["task","email","failure","resilience_alert"],"sla":"today"}),
         ],
     };
 
@@ -3893,6 +3926,25 @@ async fn get_operator_inbox(
             "created_at": f.created_at
         }));
     }
+    for alert in &resilience_alerts {
+        merged.push(json!({
+            "kind":"resilience_alert",
+            "id":alert.id,
+            "proposal_id":alert.proposal_id,
+            "action":alert.action,
+            "title":alert.title,
+            "body":alert.body,
+            "state":"needs_operator_attention",
+            "severity":alert.severity,
+            "priority":match alert.severity.as_str() {
+                "critical" => 100,
+                "warning" => 75,
+                _ => 50,
+            },
+            "created_at":alert.created_at,
+            "visible_until":alert.visible_until
+        }));
+    }
     merged.sort_by(|a, b| {
         let pa = a.get("priority").and_then(|v| v.as_i64()).unwrap_or(0);
         let pb = b.get("priority").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -3907,6 +3959,7 @@ async fn get_operator_inbox(
             "tasks": tasks.len(),
             "emails": emails.len(),
             "failures": failures.len(),
+            "resilience_alerts": resilience_alerts.len(),
             "total": merged.len(),
         },
         "items": merged

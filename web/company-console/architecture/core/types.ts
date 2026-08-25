@@ -65,3 +65,24 @@ export type ArchFlow = {
   /** Edge ids in order. The narration walks them. */
   route: string[]
 }
+
+export type ArchDynamicsStatus = 'implemented' | 'partial' | 'gap'
+
+/**
+ * One organizational-systems lens over the same modules and paths.
+ *
+ * A lens is an assessment, not another execution flow: selecting it highlights
+ * where the mechanism lives and explains both the observed implementation and
+ * the remaining control-system gap.
+ */
+export type ArchDynamicsLens = {
+  id: string
+  name: string
+  status: ArchDynamicsStatus
+  definition: string
+  assessment: string
+  gap: string
+  nodeIds: string[]
+  edgeIds: string[]
+  files: string[]
+}

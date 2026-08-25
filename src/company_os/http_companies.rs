@@ -231,7 +231,8 @@ async fn list_companies(
     };
     let rows = sqlx::query_as::<_, CompanyRow>(
         r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
-                  context_markdown, webhook_url, created_at::text
+                  context_markdown, webhook_url, attractor_definition,
+                  minimum_viable_operating_set, created_at::text
            FROM companies ORDER BY display_name"#,
     )
     .fetch_all(pool)
@@ -254,7 +255,8 @@ async fn get_company(
     };
     let row = sqlx::query_as::<_, CompanyRow>(
         r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
-                  context_markdown, webhook_url, created_at::text
+                  context_markdown, webhook_url, attractor_definition,
+                  minimum_viable_operating_set, created_at::text
            FROM companies WHERE id = $1"#,
     )
     .bind(company_id)
@@ -284,6 +286,10 @@ struct PatchCompanyBody {
     hsmii_home: Option<Option<String>>,
     #[serde(default)]
     context_markdown: Option<Option<String>>,
+    #[serde(default)]
+    attractor_definition: Option<Option<Value>>,
+    #[serde(default)]
+    minimum_viable_operating_set: Option<Option<Value>>,
 }
 
 async fn patch_company(
@@ -302,25 +308,24 @@ async fn patch_company(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
-    lock_mutation_authority_tx(
-        &mut tx,
-        admission.company_id,
-        super::work_package_governance::SCOPE_ANY,
-    )
-    .await?;
-    let (actor, _) = revalidate_mutation_admission_tx(
-        &mut tx,
-        &headers,
-        &admission,
-        super::work_package_governance::SCOPE_ANY,
-    )
-    .await?;
+    let required_scope =
+        if body.attractor_definition.is_some() || body.minimum_viable_operating_set.is_some() {
+            super::work_package_governance::SCOPE_POLICY
+        } else {
+            super::work_package_governance::SCOPE_ANY
+        };
+    lock_mutation_authority_tx(&mut tx, admission.company_id, required_scope).await?;
+    let (actor, _) =
+        revalidate_mutation_admission_tx(&mut tx, &headers, &admission, required_scope).await?;
     let display_name_changed = body.display_name.is_some();
     let hsmii_home_changed = body.hsmii_home.is_some();
     let context_markdown_changed = body.context_markdown.is_some();
+    let attractor_definition_changed = body.attractor_definition.is_some();
+    let minimum_operating_set_changed = body.minimum_viable_operating_set.is_some();
     let current = sqlx::query_as::<_, CompanyRow>(
         r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
-                  context_markdown, webhook_url, created_at::text
+                  context_markdown, webhook_url, attractor_definition,
+                  minimum_viable_operating_set, created_at::text
            FROM companies WHERE id = $1"#,
     )
     .bind(company_id)
@@ -374,21 +379,40 @@ async fn patch_company(
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
     }
+    if let Some(attractor) = &body.attractor_definition {
+        if let Some(value) = attractor.as_ref() {
+            super::company_resilience::validate_attractor_definition(value)
+                .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({"error":error}))))?;
+        }
+        c.attractor_definition = attractor.clone();
+    }
+    if let Some(minimum) = &body.minimum_viable_operating_set {
+        if let Some(value) = minimum.as_ref() {
+            super::company_resilience::validate_minimum_operating_set(value)
+                .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({"error":error}))))?;
+        }
+        c.minimum_viable_operating_set = minimum.clone();
+    }
 
     let updated = sqlx::query_as::<_, CompanyRow>(
         r#"UPDATE companies SET
                display_name = $2,
                hsmii_home = $3,
                context_markdown = $4,
+               attractor_definition = $5,
+               minimum_viable_operating_set = $6,
                updated_at = now()
            WHERE id = $1
            RETURNING id, slug, display_name, hsmii_home, issue_key_prefix,
-                     context_markdown, webhook_url, created_at::text"#,
+                     context_markdown, webhook_url, attractor_definition,
+                     minimum_viable_operating_set, created_at::text"#,
     )
     .bind(company_id)
     .bind(&c.display_name)
     .bind(&c.hsmii_home)
     .bind(&c.context_markdown)
+    .bind(&c.attractor_definition)
+    .bind(&c.minimum_viable_operating_set)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
@@ -410,6 +434,8 @@ async fn patch_company(
             "display_name": display_name_changed,
             "hsmii_home": hsmii_home_changed,
             "context_markdown": context_markdown_changed,
+            "attractor_definition": attractor_definition_changed,
+            "minimum_viable_operating_set": minimum_operating_set_changed,
         }),
     )
     .await
@@ -1579,7 +1605,8 @@ async fn load_yc_bench_profile_inputs(
 > {
     let company = sqlx::query_as::<_, CompanyRow>(
         r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
-                  context_markdown, webhook_url, created_at::text
+                  context_markdown, webhook_url, attractor_definition,
+                  minimum_viable_operating_set, created_at::text
            FROM companies
            WHERE id = $1"#,
     )
@@ -1918,7 +1945,8 @@ async fn company_api_catalog(
     };
     let row = sqlx::query_as::<_, CompanyRow>(
         r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
-                  context_markdown, webhook_url, created_at::text
+                  context_markdown, webhook_url, attractor_definition,
+                  minimum_viable_operating_set, created_at::text
            FROM companies WHERE id = $1"#,
     )
     .bind(company_id)
@@ -2022,6 +2050,8 @@ struct CompanyRow {
     issue_key_prefix: String,
     context_markdown: Option<String>,
     webhook_url: Option<String>,
+    attractor_definition: Option<Value>,
+    minimum_viable_operating_set: Option<Value>,
     created_at: String,
 }
 
@@ -2059,7 +2089,8 @@ async fn create_company(
         r#"INSERT INTO companies (slug, display_name, hsmii_home, issue_key_prefix)
            VALUES ($1, $2, $3, $4)
            RETURNING id, slug, display_name, hsmii_home, issue_key_prefix,
-                     context_markdown, webhook_url, created_at::text"#,
+                     context_markdown, webhook_url, attractor_definition,
+                     minimum_viable_operating_set, created_at::text"#,
     )
     .bind(&slug)
     .bind(&display_name)
@@ -3171,7 +3202,8 @@ pub(crate) async fn company_ops_overview(
     };
     let company = sqlx::query_as::<_, CompanyRow>(
         r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
-                  context_markdown, webhook_url, created_at::text
+                  context_markdown, webhook_url, attractor_definition,
+                  minimum_viable_operating_set, created_at::text
            FROM companies WHERE id = $1"#,
     )
     .bind(company_id)

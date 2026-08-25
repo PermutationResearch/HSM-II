@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect } from 'react'
-import type { ArchEdge, ArchFlow, ArchNode, Group } from '../core/types'
+import type { ArchDynamicsLens, ArchEdge, ArchFlow, ArchNode, Group } from '../core/types'
 import { select, setActiveFlow, setHoverGroup, useMapView } from '../stores/useMapView'
 import { paint, type as typeface } from './theme'
 
@@ -30,13 +30,16 @@ export function LegendRail({
   groups,
   nodes,
   flows,
+  dynamics,
 }: {
   groups: readonly Group[]
   nodes: readonly ArchNode[]
   flows: readonly ArchFlow[]
+  dynamics: readonly ArchDynamicsLens[]
 }) {
   const { selection, hover, hoverGroup, activeFlowId } = useMapView()
   const selectedId = selection?.kind === 'node' ? selection.id : null
+  const selectedLensId = selection?.kind === 'lens' ? selection.id : null
 
   // A selection made on the canvas may live below this rail's fold; bring its
   // chip into view so both surfaces always visibly agree.
@@ -90,6 +93,38 @@ export function LegendRail({
       </div>
 
       <div style={{ borderTop: `1px solid ${paint.border}`, padding: '20px 16px 24px' }}>
+        <section>
+          <h3 style={{ ...LABEL, margin: 0 }}>System dynamics</h3>
+          <ul style={{ listStyle: 'none', margin: '8px 0 0', padding: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {dynamics.map((lens) => {
+              const isSelected = selectedLensId === lens.id
+              return (
+                <li key={lens.id}>
+                  <button
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => select({ kind: 'lens', id: lens.id })}
+                    style={{
+                      display: 'flex', width: '100%', alignItems: 'center', gap: 8,
+                      padding: '6px 8px', cursor: 'pointer', textAlign: 'left',
+                      borderRadius: 4,
+                      border: `1px solid ${isSelected ? paint.accent : paint.border}`,
+                      background: isSelected ? paint.accentWash : paint.surface,
+                      color: isSelected ? paint.accent : paint.inkPrimary,
+                      fontFamily: typeface.body, fontSize: 12,
+                    }}
+                  >
+                    <span style={{ flex: 1 }}>{lens.name}</span>
+                    <span style={{ ...LABEL, color: lens.status === 'gap' ? paint.accent : paint.inkTertiary }}>
+                      {lens.status}
+                    </span>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+
         {groups.map((group) => {
           const members = nodes.filter((n) => n.group === group.id)
           if (members.length === 0) return null
@@ -165,27 +200,32 @@ export function ExplainerPanel({
   nodes,
   edges,
   flows,
+  dynamics,
 }: {
   intro: { title: string; lede: string; whatItDoes: string; howItsBuilt: string }
   nodes: readonly ArchNode[]
   edges: readonly ArchEdge[]
   flows: readonly ArchFlow[]
+  dynamics: readonly ArchDynamicsLens[]
 }) {
   const { selection } = useMapView()
 
   const node = selection?.kind === 'node' ? nodes.find((n) => n.id === selection.id) : undefined
   const edge = selection?.kind === 'edge' ? edges.find((e) => e.id === selection.id) : undefined
+  const lens = selection?.kind === 'lens' ? dynamics.find((item) => item.id === selection.id) : undefined
 
-  const title = node?.name ?? (edge ? edge.label : intro.title)
+  const title = node?.name ?? lens?.name ?? (edge ? edge.label : intro.title)
   const lede = node
     ? node.loc
       ? `${node.count} files · ~${node.loc.toLocaleString('en-US')} lines`
       : undefined
+    : lens
+      ? `${lens.status} · organizational systems lens`
     : edge
       ? `${nodes.find((n) => n.id === edge.from)?.name} → ${nodes.find((n) => n.id === edge.to)?.name}`
       : intro.lede
-  const what = node?.whatItDoes ?? (edge ? `A ${edge.kind} path. ${edge.label}.` : intro.whatItDoes)
-  const how = node?.howItsBuilt ?? intro.howItsBuilt
+  const what = node?.whatItDoes ?? lens?.definition ?? (edge ? `A ${edge.kind} path. ${edge.label}.` : intro.whatItDoes)
+  const how = node?.howItsBuilt ?? lens?.assessment ?? intro.howItsBuilt
   const carries = node ? flows.filter((f) => f.route.some((id) => {
     const e = edges.find((x) => x.id === id)
     return e && (e.from === node.id || e.to === node.id)
@@ -205,6 +245,39 @@ export function ExplainerPanel({
 
       <Prose text={what} />
       {how && <Prose text={how} />}
+
+      {lens && (
+        <section style={{ marginTop: 20 }}>
+          <h3 style={LABEL}>Current gap</h3>
+          <Prose text={lens.gap} />
+        </section>
+      )}
+
+      {lens && (
+        <section style={{ marginTop: 20 }}>
+          <h3 style={LABEL}>Touches</h3>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+            {lens.nodeIds.map((id) => {
+              const touched = nodes.find((candidate) => candidate.id === id)
+              if (!touched) return null
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => select({ kind: 'node', id })}
+                  style={{
+                    ...LABEL, color: paint.inkSecondary, cursor: 'pointer',
+                    border: `1px solid ${paint.border}`, background: 'transparent',
+                    borderRadius: 4, padding: '3px 7px',
+                  }}
+                >
+                  {touched.code} · {touched.name}
+                </button>
+              )
+            })}
+          </div>
+        </section>
+      )}
 
       {carries.length > 0 && (
         <section style={{ marginTop: 20 }}>
@@ -242,6 +315,19 @@ export function ExplainerPanel({
           <h3 style={LABEL}>Source</h3>
           <ul style={{ listStyle: 'none', margin: '8px 0 0', padding: 0 }}>
             {node.files.map((file) => (
+              <li key={file} style={{ fontFamily: typeface.mono, fontSize: 11, color: paint.inkTertiary, lineHeight: 1.8 }}>
+                {file}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {lens?.files && lens.files.length > 0 && (
+        <section style={{ marginTop: 20 }}>
+          <h3 style={LABEL}>Evidence</h3>
+          <ul style={{ listStyle: 'none', margin: '8px 0 0', padding: 0 }}>
+            {lens.files.map((file) => (
               <li key={file} style={{ fontFamily: typeface.mono, fontSize: 11, color: paint.inkTertiary, lineHeight: 1.8 }}>
                 {file}
               </li>

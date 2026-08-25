@@ -35,7 +35,7 @@
 
 import type { Footprint } from './core/iso'
 import { deriveArchetype, deriveHeight, deriveSize, packLayout } from './core/layout'
-import type { ArchEdge, ArchFlow, ArchNode, Group } from './core/types'
+import type { ArchDynamicsLens, ArchEdge, ArchFlow, ArchNode, Group } from './core/types'
 import type { ArchitectureData } from './components/ArchitectureMap'
 import { MEASURED, UNCLAIMED } from './measured.generated'
 
@@ -118,8 +118,8 @@ const SEEDS: Seed[] = [
       'that finds nothing new rewrites the generated file byte for byte and leaves no diff. That ' +
       'is what makes `--check` usable as a gate rather than a source of noise.',
     files: [
-      'web/company-console/app/architecture/graph.ts',
-      'web/company-console/app/architecture/coverage.json',
+      'web/company-console/architecture/graph.ts',
+      'web/company-console/architecture/coverage.json',
       'scripts/architecture-sync.mjs',
     ],
     stack: ['inline SVG', 'no runtime dependencies'],
@@ -180,7 +180,8 @@ const SEEDS: Seed[] = [
     group: 'edge',
     whatItDoes:
       'The request and response types both sides of a call agree on, plus the orchestration ' +
-      'above them: worker lanes, the control plane, and workflow selection.',
+      'above them: worker lanes, the control plane, signed run-capability grants, authenticated ' +
+      'runtime control, and workflow selection.',
     howItsBuilt:
       'The lane type is the clearest thing in the crate: `worker_lite` is a [[scout]] that ' +
       'investigates and cannot mutate, `worker_full` a [[ship]] that may. The operator labels are ' +
@@ -189,8 +190,10 @@ const SEEDS: Seed[] = [
     files: [
       'crates/company-os-api/src/worker_lane.rs',
       'crates/company-os-api/src/control_plane.rs',
+      'crates/company-os-run-capability/src/lib.rs',
       'crates/hsm-api-contract/src/tasks.rs',
       'crates/hsm-api-contract/src/extension.rs',
+      'src/company_os/runtime_control_protocol.rs',
     ],
     stack: ['serde', 'axum extractors'],
   },
@@ -327,8 +330,8 @@ const SEEDS: Seed[] = [
     group: 'execution',
     whatItDoes:
       'Owns a run from the moment it is admitted to the moment it settles: work packages, the ' +
-      'worker supervisor, run forks and steering, step events, parking and wake, and terminal ' +
-      'settlement.',
+      'worker supervisor, host-model binding, session projections, governed subagent lineage, ' +
+      'run forks and steering, step events, parking and wake, and terminal settlement.',
     howItsBuilt:
       'A task is not complete because a runtime finished — settlement requires a receipt-backed ' +
       'close from the external work authority, takes the task row before reading outbox state ' +
@@ -341,6 +344,8 @@ const SEEDS: Seed[] = [
       'src/company_os/work_package_api.rs',
       'src/company_os/task_terminal_settlement.rs',
       'src/company_os/run_fork_execution.rs',
+      'src/company_os/session_projection.rs',
+      'src/company_os/subagent_delegation.rs',
       'src/company_os/wait_poller.rs',
     ],
   },
@@ -528,7 +533,8 @@ const SEEDS: Seed[] = [
     group: 'agentstack',
     whatItDoes:
       'Carries a turn to a provider and back, with retry that is bound to the provider-recovery ' +
-      'contract rather than left to a generic backoff.',
+      'contract rather than left to a generic backoff. Host-selectable HTTP codecs keep native, ' +
+      'browser and WASI transports behind the same provider-neutral model seam.',
     howItsBuilt:
       'A Tower stack with the executor outermost, owning history and idempotency keys, and a ' +
       'retry policy as a layer beneath it. The decision worth knowing is a deliberate omission: ' +
@@ -538,6 +544,7 @@ const SEEDS: Seed[] = [
     files: [
       'crates/hsm-agent-transport/src/executor.rs',
       'crates/hsm-agent-transport/src/attempt.rs',
+      'crates/hsm-agent-provider-http/src/generic.rs',
     ],
     stack: ['tower'],
   },
@@ -612,15 +619,24 @@ const SEEDS: Seed[] = [
     group: 'learning',
     whatItDoes:
       'Watches what runs did, turns successful traces into promotable skills, scores candidates, ' +
-      'runs eval packs and scenario economics, and selects what to try next.',
+      'runs eval packs and scenario economics, selects what to try next, and exposes read-only ' +
+      'stocks, flows, resilience state, capacity vectors, thresholds, resource lineage and ' +
+      'receipt-backed outcome evidence.',
     howItsBuilt:
       'The selector states its own limit: a recommendation is deliberately not a claim, a ' +
       'checkout, a dispatch or an authorization, and the task-admission boundary remains the only ' +
       'execution authority. So the loop can be as opinionated as it likes without becoming a ' +
       'second way to start work. Promotion is gated on evidence — `trace_evidence_present` is a ' +
-      'named invariant, and a candidate that cannot produce a trace does not advance.',
+      'named invariant, and a candidate that cannot produce a trace does not advance. The ' +
+      'resilience read model composes one database snapshot with durable operating definitions, episodes, ' +
+      'provider observations, threshold crossings, response reviews and authoritative output attribution. ' +
+      'Response activation can only append policy-bounded operator alerts; execution authority remains forbidden.',
     files: [
       'src/company_os/flywheel_selector.rs',
+      'src/company_os/company_resilience.rs',
+      'src/company_os/company_resilience/commands.rs',
+      'src/company_os/company_resilience/records.rs',
+      'src/company_os/company_resilience/producers/output_lineage.rs',
       'src/company_os/self_improvement.rs',
       'src/company_os/trace_skill_promotion.rs',
       'src/company_os/scenario_lab.rs',
@@ -739,6 +755,8 @@ export const EDGES: ArchEdge[] = [
   { id: 'admission-run', from: 'admission', to: 'run-lifecycle', kind: 'support', label: 'scope policy', flowIds: ['operator'] },
   // admission_control.rs → flywheel_selector::
   { id: 'admission-fw', from: 'admission', to: 'flywheel', kind: 'support', label: 'selector score', flowIds: [] },
+  // company_capacity.rs and runtime-policy activation are hard constraints at admission.
+  { id: 'policy-admission', from: 'policy', to: 'admission', kind: 'support', label: 'capacity + authority', flowIds: [] },
   { id: 'admission-state', from: 'admission', to: 'durable-state', kind: 'data', label: 'task row + receipt', flowIds: ['operator'] },
   { id: 'identity-state', from: 'identity', to: 'durable-state', kind: 'data', label: 'principal', flowIds: [] },
   // goal_graph.rs writes the goal, its tasks rows and their dependency edges in one transaction
@@ -747,6 +765,8 @@ export const EDGES: ArchEdge[] = [
   { id: 'planning-run', from: 'planning', to: 'run-lifecycle', kind: 'call', label: 'workflow frame', flowIds: ['plan'] },
   // runtime_console.rs → execution_controller::
   { id: 'substrate-run', from: 'runtime-substrate', to: 'run-lifecycle', kind: 'call', label: 'daemon tick', flowIds: [] },
+  // flywheel_dynamics and outcome attribution read receipt-backed run outcomes.
+  { id: 'run-flywheel', from: 'run-lifecycle', to: 'flywheel', kind: 'data', label: 'outcome + receipt', flowIds: [] },
   // run_fork_execution.rs → coding_worker_runtime::
   { id: 'run-coding', from: 'run-lifecycle', to: 'coding-worker', kind: 'call', label: 'worker turn', flowIds: ['ship', 'codemode'] },
   // coding_worker_runtime.rs uses super::execution_log
@@ -773,12 +793,17 @@ export const EDGES: ArchEdge[] = [
   { id: 'vcs-review', from: 'vcs-broker', to: 'review', kind: 'call', label: 'diff for validation', flowIds: ['ship'] },
   { id: 'vcs-state', from: 'vcs-broker', to: 'durable-state', kind: 'data', label: 'workspace ledger', flowIds: ['ship'] },
   { id: 'review-state', from: 'review', to: 'durable-state', kind: 'data', label: 'review artifacts', flowIds: ['ship'] },
+  // verified eval/promotion evidence can propose a RuntimePolicy delta; activation is separate.
+  { id: 'flywheel-policy', from: 'flywheel', to: 'policy', kind: 'support', label: 'verified policy delta', flowIds: [] },
   // task_terminal_settlement.rs writes bead_outbox
   { id: 'run-beads', from: 'run-lifecycle', to: 'beads', kind: 'data', label: 'settlement event', flowIds: ['settle'] },
   // flywheel_selector.rs writes bead_outbox
   { id: 'fw-beads', from: 'flywheel', to: 'beads', kind: 'data', label: 'selected work', flowIds: ['settle'] },
   { id: 'beads-state', from: 'beads', to: 'durable-state', kind: 'data', label: 'ledger row', flowIds: ['settle'] },
   { id: 'memory-state', from: 'memory', to: 'durable-state', kind: 'data', label: 'embeddings + summaries', flowIds: [] },
+  // flywheel_dynamics reads stocks/outcomes; replanner reads failed-run and task-graph state.
+  { id: 'state-flywheel', from: 'durable-state', to: 'flywheel', kind: 'data', label: 'stocks + outcomes', flowIds: [] },
+  { id: 'state-planning', from: 'durable-state', to: 'planning', kind: 'data', label: 'failure + graph state', flowIds: [] },
   // memory_arbitrator.rs → runtime_policy:: and env_flags::
   { id: 'memory-policy', from: 'memory', to: 'policy', kind: 'support', label: 'budget + flags', flowIds: [] },
   { id: 'ui-archmap', from: 'console-ui', to: 'arch-map', kind: 'support', label: 'internal route', flowIds: [] },
@@ -839,6 +864,240 @@ export const FLOWS: ArchFlow[] = [
   },
 ]
 
+/**
+ * Organizational-system lenses over the architecture.
+ *
+ * Status is deliberately scoped to the named concept, not to the general
+ * maturity of the modules it touches. `partial` means useful mechanisms exist
+ * but the Company OS does not yet close or observe the full causal loop.
+ */
+export const DYNAMICS_LENSES: ArchDynamicsLens[] = [
+  {
+    id: 'state',
+    name: 'State',
+    status: 'implemented',
+    definition: 'The observable configuration of the company at one moment: work, runs, policy, memory, capacity, spend and evidence.',
+    assessment:
+      'Postgres projections and append-only event streams are the operational truth. The resilience intelligence endpoint now reads cross-domain evidence inside one repeatable-read, read-only transaction and returns one database time, snapshot identifier, bounded source heads, freshness and explicit drift coverage.',
+    gap:
+      'The envelope is globally time-coherent for the sources it reads and includes the latest provider snapshot only when its declared observation count is complete. The grant-bound producer observes the selected run/provider; fleet-wide provider sampling and broader drift checking remain partial.',
+    nodeIds: ['durable-state', 'run-lifecycle', 'runtime-substrate', 'flywheel', 'memory', 'company-roster'],
+    edgeIds: ['state-flywheel', 'memory-state', 'coding-run', 'admission-state'],
+    files: [
+      'docs/company-os/world-model-and-intelligence.md',
+      'src/company_os/flywheel_dynamics.rs',
+      'src/company_os/company_resilience.rs',
+      'src/company_os/runtime_composition.rs',
+      'migrations/20260810174000__task_operational_event_sourcing.sql',
+    ],
+  },
+  {
+    id: 'forcing',
+    name: 'Forcing',
+    status: 'implemented',
+    definition: 'An external or operator-originated event that perturbs the company and may create, reprioritize or halt work.',
+    assessment:
+      'Operator actions, MCP calls, signed channel webhooks, connectors, schedules and external adapters all cross the governed HTTP edge. Intelligence signals persist external, capability-degraded, stale-goal and budget-overrun forcing with task provenance.',
+    gap:
+      'Forcing is accepted through several typed doors, but there is no shared magnitude, duration or exogenous-versus-endogenous taxonomy for cross-source comparison.',
+    nodeIds: ['console-ui', 'integrations', 'http-surface', 'planning', 'durable-state'],
+    edgeIds: ['ui-server', 'server-http', 'mcp-http', 'http-planning', 'planning-state'],
+    files: [
+      'src/company_os/intelligence_signals.rs',
+      'src/company_os/trigger_delivery.rs',
+      'src/company_os/external_adapter.rs',
+      'migrations/20260410200000__signals_and_task_provenance.sql',
+    ],
+  },
+  {
+    id: 'feedback',
+    name: 'Feedback',
+    status: 'implemented',
+    definition: 'The company response to observed outcomes: reinforcing useful behavior or damping unsafe, failing or expensive behavior.',
+    assessment:
+      'Receipt-backed outcomes feed failure learning, human-gated replanning, skill promotion and a monotonic quality ratchet. Resilience responses now have a durable proposal, independent verification, approval, separately approved policy-bounded operator-alert activation and post-transition measurement ledger.',
+    gap:
+      'The first bounded adapter only creates durable operator alerts. Admission, budget, provider-routing, task, run and recovery mutations remain forbidden until separately governed adapters exist.',
+    nodeIds: ['run-lifecycle', 'flywheel', 'policy', 'admission', 'planning', 'durable-state'],
+    edgeIds: ['run-flywheel', 'state-flywheel', 'flywheel-policy', 'policy-admission', 'admission-state', 'state-planning', 'planning-state'],
+    files: [
+      'src/company_os/agent_runs/feedback_learning.rs',
+      'src/company_os/replanner.rs',
+      'src/company_os/quality_ratchet.rs',
+      'src/company_os/flywheel_dynamics.rs',
+      'src/company_os/company_resilience.rs',
+    ],
+  },
+  {
+    id: 'attractor',
+    name: 'Attractor',
+    status: 'implemented',
+    definition: 'A stable operating regime the company tends toward after repeated decisions and perturbations.',
+    assessment:
+      'Companies can version descriptive v1 or measurable v2 attractors on the configuration aggregate. The supervised automation worker appends time-coherent distance, basin, convergence-velocity and stability measurements for v2 definitions, and the resilience read model exposes current plus historical dynamics without changing execution.',
+    gap:
+      'Measurement is periodically sampled and only applies to measurable v2 definitions. Missing source metrics stay partial, between-tick excursions can be missed, and measurements cannot open episodes or mutate authority.',
+    nodeIds: ['planning', 'policy', 'review', 'flywheel', 'durable-state'],
+    edgeIds: ['planning-state', 'flywheel-policy', 'policy-admission', 'review-state'],
+    files: [
+      'src/company_os/goal_graph.rs',
+      'src/company_os/runtime_policy_activation.rs',
+      'src/company_os/quality_ratchet.rs',
+      'src/company_os/promotion_gates.rs',
+      'src/company_os/company_resilience/definitions.rs',
+      'src/company_os/company_resilience/attractor.rs',
+      'scripts/company-os-attractor-dynamics-contract.test.mjs',
+      'migrations/20260823030000__company_operating_definitions_and_resilience_episodes.sql',
+      'migrations/20260824010000__automatic_attractor_dynamics.sql',
+    ],
+  },
+  {
+    id: 'homeostasis',
+    name: 'Homeostasis',
+    status: 'partial',
+    definition: 'The ability to preserve governed service and recover truthful state when providers, workers, processes or projections fail.',
+    assessment:
+      'Supervision, leases, idempotency, retries, replayable event streams, projection repair, provider/VCS recovery and kill switches defend local invariants. The snapshot now consumes company-authored minimum operation/recovery definitions plus complete durable provider health and quota snapshots, and approved policy can surface bounded operator alerts.',
+    gap:
+      'The snapshot remains advisory. Automatic game-day evidence, non-alert response execution and recovery-objective attainment measurements still require separately governed producers and adapters.',
+    nodeIds: ['runtime-substrate', 'run-lifecycle', 'admission', 'policy', 'durable-state', 'vcs-broker'],
+    edgeIds: ['substrate-run', 'policy-admission', 'admission-state', 'coding-run', 'vcs-state'],
+    files: [
+      'src/company_os/worker_supervisor.rs',
+      'src/company_os/provider_recovery.rs',
+      'src/company_os/vcs_broker/reconciliation.rs',
+      'src/company_os/worker_kill_switch.rs',
+      'src/company_os/company_resilience.rs',
+    ],
+  },
+  {
+    id: 'carrying-capacity',
+    name: 'Carrying capacity',
+    status: 'implemented',
+    definition: 'The bounded execution load the company can sustain without violating concurrency, budget, capability or authority constraints.',
+    assessment:
+      'A transaction-scoped company-capacity fence serializes canonical task-slot writers. A separate advisory capacity vector now keeps execution slots, daily budget, skill supply, human review, provider quota, queue age/SLA, memory growth and quality degradation as distinct dimensions with unknown limits left null.',
+    gap:
+      'Only execution and budget have hard authoritative ceilings today. Skill matching, review throughput, provider quota, SLA, context growth and current quality distance remain partial observations, never an opaque composite score.',
+    nodeIds: ['company-roster', 'policy', 'admission', 'run-lifecycle', 'flywheel'],
+    edgeIds: ['policy-admission', 'admission-run', 'run-flywheel', 'admission-fw'],
+    files: [
+      'src/company_os/company_capacity.rs',
+      'src/company_os/company_resilience.rs',
+      'src/company_os/flywheel_selector.rs',
+      'crates/company-os-core/src/workflow_definition/parser.rs',
+      'migrations/20260729010000__flywheel_near_tie_canary.sql',
+    ],
+  },
+  {
+    id: 'overshoot',
+    name: 'Overshoot',
+    status: 'implemented',
+    definition: 'A transient excursion beyond sustainable load, spend, latency, memory or review capacity.',
+    assessment:
+      'Canonical task writers are fenced before concurrency and budget overshoot. Independently approved, versioned detector policies now evaluate catalog-backed capacity evidence under supervised persistence, freshness, cooldown and deduplication rules, then automatically append an evidence-bound overshoot episode in observed.',
+    gap:
+      'Detection is periodically sampled and only exists where a company has approved an explicit detector. It can miss between-tick excursions, cannot confirm its own diagnosis, and has no admission, budget, routing, task, run, pivot or recovery authority.',
+    nodeIds: ['company-roster', 'admission', 'run-lifecycle', 'flywheel', 'review', 'durable-state'],
+    edgeIds: ['policy-admission', 'admission-state', 'run-flywheel', 'state-flywheel'],
+    files: [
+      'src/company_os/company_capacity.rs',
+      'src/company_os/flywheel_dynamics.rs',
+      'src/company_os/hitl_scheduler.rs',
+      'src/company_os/memory_admission.rs',
+      'src/company_os/company_resilience/durable.rs',
+      'src/company_os/company_resilience/detector.rs',
+      'migrations/20260824020000__governed_overshoot_detector_policies.sql',
+      'scripts/company-os-overshoot-detector-contract.test.mjs',
+    ],
+  },
+  {
+    id: 'phase-transition',
+    name: 'Phase transition',
+    status: 'partial',
+    definition: 'A discrete change to a new operating regime with different rules, capabilities or organizational structure.',
+    assessment:
+      'RuntimePolicy, workflow/model/skill promotion and rollout retain domain transitions. A durable phase-transition episode can now bind old/new regimes, affected capabilities, company definition versions and one snapshot envelope.',
+    gap:
+      'Episode observation and confirmation are explicit governed records, not an automatic pivot executor. A measurable v2 attractor can verify the selected regime after configuration, but the transition cannot select or activate that attractor itself.',
+    nodeIds: ['policy', 'flywheel', 'review', 'extensions', 'planning', 'durable-state'],
+    edgeIds: ['flywheel-policy', 'ext-state', 'review-state', 'planning-state'],
+    files: [
+      'src/company_os/runtime_policy_activation.rs',
+      'src/company_os/canonical_promotion.rs',
+      'src/company_os/extension_rollout.rs',
+      'migrations/20260808110000__workflow_definition_registry.sql',
+      'migrations/20260823030000__company_operating_definitions_and_resilience_episodes.sql',
+    ],
+  },
+  {
+    id: 'tipping-point',
+    name: 'Tipping point',
+    status: 'partial',
+    definition: 'A declared threshold whose crossing triggers refusal, escalation, promotion or a regime change.',
+    assessment:
+      'Capacity, budget, promotion, confidence, risk, deadline, review-SLA, provider-quota and quality thresholds remain authoritative in their owners. One supervised reconciler emits comparator-aware initial and side-change records, version-specific last crossings are not truncated by the 200-event summary, and every stored event is retrievable with stable keyset pagination.',
+    gap:
+      'The registry owns no threshold. Capture is supervised sampling and may miss a crossing that reverses between ticks; complete history still needs non-blocking owner-event cursors or equivalent hooks.',
+    nodeIds: ['policy', 'admission', 'review', 'flywheel', 'run-lifecycle', 'durable-state'],
+    edgeIds: ['policy-admission', 'admission-run', 'run-flywheel', 'flywheel-policy'],
+    files: [
+      'src/company_os/quality_ratchet.rs',
+      'src/company_os/region_promotion_gate.rs',
+      'src/company_os/flywheel_selector/promotion.rs',
+      'src/company_os/company_capacity.rs',
+      'src/company_os/company_resilience.rs',
+      'src/company_os/company_resilience/producers.rs',
+      'src/company_os/company_resilience/records.rs',
+      'src/company_os/company_resilience/thresholds.rs',
+      'src/company_os/company_resilience/threshold_semantics.rs',
+    ],
+  },
+  {
+    id: 'trophic-chain',
+    name: 'Trophic chain',
+    status: 'implemented',
+    definition: 'The dependency chain through which attention, information, authority, compute, money and evidence move and are transformed.',
+    assessment:
+      'Forcing becomes work that consumes agent/tool/provider/human resources and produces evidence and reusable capability. A supervised reconciler derives normalized per-output links from exact terminal frame/run identity, traces, tool-result checkpoints, spend, human effort, provider quota, artifacts and exactly matched value evidence.',
+    gap:
+      'Sources without an exact run or output identity remain explicitly unattributed; Company OS never infers causality or monetary value from timing correlation.',
+    nodeIds: ['integrations', 'planning', 'run-lifecycle', 'coding-worker', 'review', 'flywheel', 'memory', 'beads', 'durable-state'],
+    edgeIds: ['http-planning', 'planning-run', 'run-coding', 'coding-run', 'vcs-review', 'review-state', 'run-flywheel', 'fw-beads', 'beads-state', 'memory-state'],
+    files: [
+      'src/company_os/goal_graph.rs',
+      'src/company_os/task_terminal_settlement.rs',
+      'src/company_os/flywheel_selector.rs',
+      'src/company_os/workflow_economics.rs',
+      'src/company_os/company_resilience.rs',
+      'src/company_os/company_resilience/records.rs',
+      'src/company_os/company_resilience/producers/output_lineage.rs',
+    ],
+  },
+  {
+    id: 'collapse',
+    name: 'Collapse',
+    status: 'partial',
+    definition: 'A rapid loss of organizational capability, coordination or trustworthy state across several dependent subsystems.',
+    assessment:
+      'The versioned resilience contract combines company-specific minimum-operation evidence with durable collapse and recovery episodes. Metrics stop at collapse risk; only a confirmed episode can declare collapsed or recovering.',
+    gap:
+      'Approved policy can surface bounded operator alerts, but pausing admission, holding budgets, failing over providers or starting recovery still requires a separate governed adapter.',
+    nodeIds: ['runtime-substrate', 'run-lifecycle', 'admission', 'policy', 'memory', 'company-roster', 'durable-state'],
+    edgeIds: ['substrate-run', 'policy-admission', 'admission-state', 'coding-run', 'memory-state'],
+    files: [
+      'src/company_os/production_readiness.rs',
+      'src/company_os/worker_kill_switch.rs',
+      'src/company_os/flywheel_dynamics.rs',
+      'src/company_os/ledger_checkpoints.rs',
+      'src/company_os/company_resilience.rs',
+      'src/company_os/company_resilience/commands.rs',
+      'migrations/20260823031000__resilience_evidence_control_and_output_lineage.sql',
+      'migrations/20260823033000__bounded_resilience_response_policies.sql',
+    ],
+  },
+]
+
 export const INTRO = {
   title: 'Company OS',
   lede:
@@ -854,7 +1113,9 @@ export const INTRO = {
     'verbs, not the only doors: agents also enter over MCP, dispatch can go straight from the ' +
     'HTTP surface to the coding worker, and the thin unanimated lines — policy reads, memory ' +
     'queries, the runtime projector, Attune\'s bridge — are just as real. This map covers that ' +
-    'spine; the research half of the repository is deliberately out of scope.',
+    'spine. The systems-dynamics lenses distinguish implemented controls from partial loops and ' +
+    'architectural gaps; they describe evidence and never grant authority. The research half of ' +
+    'the repository is deliberately out of scope.',
 }
 
 /* --------------------------------------------------- derived geometry */
@@ -891,6 +1152,7 @@ export const ARCHITECTURE: ArchitectureData = {
   nodes: NODES,
   edges: EDGES,
   flows: FLOWS,
+  dynamics: DYNAMICS_LENSES,
   intro: INTRO,
   unmapped: UNCLAIMED,
   repo: 'hyper-stigmergic-morphogenesisII',

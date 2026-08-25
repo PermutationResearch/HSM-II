@@ -47,6 +47,8 @@ export default function EdgeLayer({
   beatIndex,
   hover,
   selection,
+  emphasisIds,
+  focusLit,
   onSelect,
   onHover,
 }: {
@@ -56,6 +58,8 @@ export default function EdgeLayer({
   beatIndex: number
   hover: Selection | null
   selection: Selection | null
+  emphasisIds?: ReadonlySet<string> | null
+  focusLit?: boolean
   onSelect: (id: string) => void
   onHover: (id: string | null) => void
 }) {
@@ -69,8 +73,9 @@ export default function EdgeLayer({
         const tense = tenses.get(edge.id) ?? null
         const emphasized =
           (hover?.kind === 'edge' && hover.id === edge.id) ||
-          (selection?.kind === 'edge' && selection.id === edge.id)
-        const style = paintFor(edge, tense, emphasized, program !== null)
+          (selection?.kind === 'edge' && selection.id === edge.id) ||
+          (emphasisIds?.has(edge.id) ?? false)
+        const style = paintFor(edge, tense, emphasized, program !== null || Boolean(focusLit))
         const head = edge.kind === 'support' ? null : arrowhead(geom)
 
         return (
