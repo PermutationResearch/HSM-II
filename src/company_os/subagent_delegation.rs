@@ -370,8 +370,7 @@ async fn validate_subagent_approval_tx(
                   ((signing_key_id IS NOT NULL AND signature_base64 IS NOT NULL)
                     OR (webauthn_ceremony_id IS NOT NULL AND webauthn_response IS NOT NULL))
              FROM hitl_override_events
-            WHERE company_id=$1 AND id=$2
-            FOR UPDATE"#,
+            WHERE company_id=$1 AND id=$2"#,
     )
     .bind(company_id)
     .bind(approval_event_id)
@@ -1620,8 +1619,21 @@ mod tests {
             subagent_approval_context(company_id, parent_run, role, directive, &spawn_key),
         )
         .await;
+        let runtime_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .after_connect(|connection, _| {
+                Box::pin(async move {
+                    sqlx::query("SET ROLE hsm_company_runtime")
+                        .execute(connection)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .expect("runtime role pool");
         let prepared = prepare_subagent_spawn_with_approval(
-            &pool,
+            &runtime_pool,
             company_id,
             parent_run,
             role,
