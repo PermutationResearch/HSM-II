@@ -2,51 +2,56 @@
 layout: home
 
 hero:
-  name: HSM-II Documentation
-  text: Open-core Company OS for <em>durable agents</em>.
-  tagline: HSM-II is a self-hostable control plane for AI-run companies. Developers can inspect the architecture, extend the tool plane, and build against documented APIs; enterprise teams keep tenant data, secrets, hosted operations, and proprietary packs private.
+  name: Company OS
+  text: Make the company <em>understandable and executable</em>.
+  tagline: Company OS connects business meaning, responsibilities, governed work, people, AI agents, evidence, and institutional learning in one accountable operating system.
   actions:
     - theme: brand
-      text: Read the handbook
+      text: Start here
+      link: /guide/reference/company-os-start-here
+    - theme: alt
+      text: Use the desktop app
+      link: /guide/reference/company-os-start-here#use-the-company-os-desktop-app
+    - theme: alt
+      text: Technical handbook
       link: /guide/operator-handbook
-    - theme: alt
-      text: Open source boundary
-      link: /guide/reference/open-source-and-enterprise
-    - theme: alt
-      text: Bring up Company OS
-      link: /guide/operator-handbook#bring-up-company-os-one-command
 
 features:
-  - icon: 🔓
-    title: Open core
-    details: Public architecture, launch docs, API contracts, connector patterns, eval harnesses, and LLM-readable docs without exposing private tenants or proprietary packs.
-    link: /guide/reference/open-source-and-enterprise
-    linkText: Boundary guide
-  - icon: ⚙️
-    title: Control plane
-    details: Tasks, goals, agents, runs, memory, governance, and spend — exposed from hsm_console under /api/company/* with the Company Console as the human surface.
-    link: /guide/operator-handbook#company-os-the-control-plane
-    linkText: Company OS in handbook
-  - icon: 💬
-    title: Agent-chat
-    details: Operator turns stream through Next.js into the same execute-worker and skill paths as the rest of the product — not a side-channel chat bubble.
-    link: /guide/operator-handbook#agent-chat-how-the-operator-drives-work
-    linkText: How operator chat runs
-  - icon: 🛠️
-    title: Action layer
-    details: Rust-native tools, optional HTTP MCP, sandboxes, telemetry, and recovery patterns so agents do real work with auditability.
-    link: /guide/reference/hsmii-action-layer
-    linkText: HSMII_ACTION_LAYER
   - icon: 🏢
-    title: Enterprise controls
-    details: Tenant isolation, scoped API keys, JWTs, rate limits, audit trails, governance gates, spend hard-stops, and private deployment paths.
-    link: /guide/reference/open-source-and-enterprise#enterprise-requirements
-    linkText: Enterprise requirements
+    title: Understand the company
+    details: Connect goals, roles, tasks, knowledge, business definitions, and the evidence behind important decisions.
+    link: /guide/reference/company-os-start-here#what-company-os-does
+    linkText: What Company OS does
+  - icon: ✓
+    title: Govern the work
+    details: Give people and agents clear assignments, bounded authority, approval rules, and durable outcomes.
+    link: /guide/reference/company-os-start-here#what-happens-after-you-press-send
+    linkText: How work flows
+  - icon: ◫
+    title: Choose your front door
+    details: Start in the browser-based Company Console, the native desktop preview, or an approved API and automation path.
+    link: /guide/reference/company-os-start-here#choose-the-right-front-door
+    linkText: Compare the surfaces
+  - icon: ◎
+    title: Work with capable agents
+    details: Route work through Codex, Claude Code, OMP, or another admitted runtime without making the runtime the company authority.
+    link: /guide/reference/company-os-start-here#what-company-os-is-not
+    linkText: Company OS and harnesses
+  - icon: ◇
+    title: Reconstruct the outcome
+    details: Keep results with their evidence, actions, approvals, receipts, and work history instead of relying on a chat transcript alone.
+    link: /guide/reference/company-os-start-here#what-company-os-does
+    linkText: Evidence and outcomes
+  - icon: ↗
+    title: Improve deliberately
+    details: Keep curated memory, operational papercuts, tasks, receipts, and reviewed system improvements as distinct records.
+    link: /guide/reference/company-os-start-here#memory-papercuts-and-improvement
+    linkText: How learning works
 
 head:
   - - meta
     - name: description
-      content: Documentation for HSM-II — Hyper-Stigmergic Morphogenesis II, Company OS, and operator agent-chat.
+      content: Company OS documentation for nontechnical operators, desktop-app users, administrators, and developers.
 ---
 
 <!-- Home body below hero is optional; features render from frontmatter -->

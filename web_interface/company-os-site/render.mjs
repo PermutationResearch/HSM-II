@@ -49,8 +49,8 @@ function renderHero() {
           <span class="t-label"><span class="live-dot"></span>${esc(content.hero.eyebrow)}</span>
         </div>
         <h1 class="hero-headline">
-          <span class="hero-hl-sans">Run company work</span>
-          <span class="hero-hl-serif">through ${esc(content.publicName)}.</span>
+          <span class="hero-hl-sans">${esc(content.hero.headlineTop)}</span>
+          <span class="hero-hl-serif">${esc(content.hero.headlineBottom)}</span>
         </h1>
         <p class="hero-sub">${esc(content.hero.lede)}</p>
         <div class="hero-actions">
@@ -60,25 +60,11 @@ function renderHero() {
       </div>
 
       <div class="hero-meta-strip container" aria-label="${esc(content.publicName)} operating path">
+        ${content.operatingPath.map((item, index) => `${index > 0 ? '<span class="hero-meta-divider">/</span>' : ""}
         <div class="hero-meta-strip-item">
-          <span class="hero-meta-num">CHAT</span>
-          <span class="hero-meta-label">Say the outcome</span>
-        </div>
-        <span class="hero-meta-divider">/</span>
-        <div class="hero-meta-strip-item">
-          <span class="hero-meta-num">TASK</span>
-          <span class="hero-meta-label">Assign the work</span>
-        </div>
-        <span class="hero-meta-divider">/</span>
-        <div class="hero-meta-strip-item">
-          <span class="hero-meta-num">RUN</span>
-          <span class="hero-meta-label">Return receipts</span>
-        </div>
-        <span class="hero-meta-divider">/</span>
-        <div class="hero-meta-strip-item">
-          <span class="hero-meta-num">APPROVE</span>
-          <span class="hero-meta-label">Pause risky moves</span>
-        </div>
+          <span class="hero-meta-num">${esc(item.code)}</span>
+          <span class="hero-meta-label">${esc(item.label)}</span>
+        </div>`).join("")}
       </div>
     </section>`;
 }
@@ -208,7 +194,7 @@ function renderPage() {
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>${esc(content.meta.title)}</title>
   <meta name="description" content="${esc(content.meta.description)}">
   <meta property="og:title" content="${esc(content.meta.title)}">
@@ -216,7 +202,7 @@ function renderPage() {
   <meta property="og:type" content="website">
   <meta name="theme-color" content="${esc(content.meta.themeColor)}">
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
-  <link rel="stylesheet" href="company-os-site/site.css">
+  <link rel="stylesheet" href="company-os-site/site.css?v=company-os-start-20260826">
   <script type="importmap">
     {
       "imports": {
