@@ -61,14 +61,23 @@ test("server bounds the provider response before parsing it", () => {
 });
 
 test("composer intercepts refinement commands before its first task mutation", () => {
-  const source = readFileSync(
+  const controller = readFileSync(
+    new URL("../app/lib/use-agent-chat-session-controller.ts", import.meta.url),
+    "utf8",
+  );
+  const rail = readFileSync(
     new URL("../app/components/console/WorkspaceRightRail.tsx", import.meta.url),
     "utf8",
   );
-  const sendStart = source.indexOf("const sendHandoff = useCallback");
-  const trigger = source.indexOf("parseRefinementTrigger", sendStart);
-  const firstMutation = source.indexOf("postTaskStigmergicNote", sendStart);
+  const composer = readFileSync(
+    new URL("../app/components/console/WorkspaceAgentChatComposer.tsx", import.meta.url),
+    "utf8",
+  );
+  const sendStart = controller.indexOf("async function executeHandoff");
+  const trigger = controller.indexOf("if (parseRefinementTrigger", sendStart);
+  const firstMutation = controller.indexOf("await persistOperatorTurn", sendStart);
   assert.ok(sendStart >= 0 && trigger > sendStart && firstMutation > trigger);
-  assert.match(source, /AgentChatRefinementPreview/);
-  assert.match(source, /\/api\/agent-chat-refine/);
+  assert.match(rail, /WorkspaceAgentChatComposer/);
+  assert.match(composer, /AgentChatRefinementPreview/);
+  assert.match(rail, /\/api\/agent-chat-refine/);
 });

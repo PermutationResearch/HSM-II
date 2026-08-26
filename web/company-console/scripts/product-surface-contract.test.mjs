@@ -48,7 +48,7 @@ test("first-run onboarding exposes stable golden-path browser anchors", () => {
   assert.match(component, /principalAuthorizationRequired/, "principal authorization must have a dedicated recovery path");
   assert.match(component, /operatorAuthorizationRequired/, "operator-token authorization must have a dedicated recovery path");
   assert.match(component, /data-testid="create-governed-workspace-and-retry"/, "authorization recovery must offer a governed workspace retry");
-  assert.match(component, /event\.type === "error"[\s\S]*setError\(event\.message\)/, "streamed errors must reach the recovery panel");
+  assert.match(component, /parsed\.type === "error"[\s\S]*setError\(parsed\.message\)/, "streamed errors must reach the recovery panel");
   assert.match(
     read("web/company-console/app/lib/agent-chat-stream-server.ts"),
     /forceWorkerDispatch:\s*forceWorkerDispatch === true/,
@@ -57,7 +57,7 @@ test("first-run onboarding exposes stable golden-path browser anchors", () => {
   const streamServer = read("web/company-console/app/lib/agent-chat-stream-server.ts");
   assert.match(
     streamServer,
-    /const pureAnswerRequest = looksLikePureAnswerRequest\(lastOperatorText\);[\s\S]*const chatBackend = readCompanyRuntimeChatBackend\(companyId\);[\s\S]*if \(pureAnswerRequest\)/,
+    /const pureAnswerRequest = looksLikePureAnswerRequest\(lastOperatorText\);[\s\S]*const chatBackend = readCompanyRuntimeChatBackend\(companyId, hostModelBinding\);[\s\S]*if \(pureAnswerRequest\)/,
     "pure answer requests must stay on the conversational Company OS runtime path",
   );
   assert.doesNotMatch(
@@ -83,12 +83,12 @@ test("first-run onboarding exposes stable golden-path browser anchors", () => {
   );
   assert.match(
     agentServer,
-    /const shouldFallbackAfterNoEvidence =[\s\S]*turnPlan\.lane !== ["']chat["']/,
+    /const evidenceMissing =[\s\S]*params\.turnPlan\.lane !== ["']chat["']/,
     "canonical worker runs without tool evidence must fall back to direct execute-worker even if canonical /run reports ok",
   );
   assert.match(
     agentServer,
-    /turnPlan = withFallback\(turnPlan, ["']canonical_run_incomplete["']\)/,
+    /turnPlan:\s*withFallback\(params\.turnPlan, ["']canonical_run_incomplete["']\)/,
     "no-evidence canonical worker fallback must preserve an explicit fallback reason",
   );
   assert.match(
@@ -230,6 +230,33 @@ test("ReferenceAtlas context is wired into live AgentChat and worker prompts", (
   assert.match(integrationsDoc, /file context and graph knowledge/, "integration guide must describe file and graph context");
 });
 
+test("task-aware quality evidence reaches every Company OS harness prompt without promotion", () => {
+  const pack = JSON.parse(read("config/company-os-quality-pack.v1.json"));
+  const selector = read("web/company-console/app/lib/company-os-quality-context.ts");
+  const agentServer = read("web/company-console/app/lib/agent-chat-server.ts");
+  const streamServer = read("web/company-console/app/lib/agent-chat-stream-server.ts");
+  const conversation = read("web/company-console/app/lib/agent-chat-stream-conversation.ts");
+  const turnEngine = read("web/company-console/app/lib/agent-chat-turn-engine.ts");
+
+  assert.equal(pack.readOnly, true);
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(pack.sections).map(([section, records]) => [section, records.length])),
+    { memory: 25, skills: 25, evals: 6, documentation: 25 },
+  );
+  assert.match(selector, /score\(record, queryTerms\)/, "selector must require task relevance");
+  assert.match(selector, /groups\.has\(record\.consolidationGroup\)/, "selector must consolidate overlaps");
+  assert.match(selector, /instruction_authority=none/, "injected evidence must be non-authoritative");
+  assert.match(selector, /selected\.length === 0\) return null/, "no match must produce no prompt context");
+  assert.match(agentServer, /selectCompanyOsQualityContextForPrompt/, "shared prompt builder must select quality context");
+  assert.match(agentServer, /quality_evidence/, "quality context must have prompt accounting");
+  assert.match(agentServer, /quality\?\.rendered/, "worker-dispatch prompts must include the same selected evidence");
+  assert.match(agentServer, /quality_context:/, "worker runs must record the selected candidate receipt");
+  assert.match(agentServer, /candidate_ids:/, "quality receipts must identify the exact candidates");
+  assert.match(streamServer, /task: lastOperatorText/, "streaming chat must route on the current task");
+  assert.match(conversation, /task: lastOperatorText/, "conversation adapter must route on the current task");
+  assert.match(turnEngine, /executeAgentChatTurnImplementation/, "both transports must share the same prompt implementation");
+});
+
 test("AgentChat runtime prompt carries epistemic discipline", () => {
   const promptPolicy = read("web/company-console/app/lib/agent-chat-prompt-policy.mjs");
 
@@ -307,6 +334,7 @@ test("agent chat exposes explicit completion outcome states", () => {
   const server = read("web/company-console/app/lib/agent-chat-server.ts");
   const outcomeModule = read("web/company-console/app/lib/agent-chat-outcome.ts");
   const jsonRoute = read("web/company-console/app/api/agent-chat-reply/route.ts");
+  const turnEngine = read("web/company-console/app/lib/agent-chat-turn-engine.ts");
   const streamServer = read("web/company-console/app/lib/agent-chat-stream-server.ts");
   const endpointGate = read("scripts/agent-chat-endpoint-check.sh");
 
@@ -321,7 +349,8 @@ test("agent chat exposes explicit completion outcome states", () => {
   });
 
   assert.match(server, /agent-chat-outcome/, "server must re-export the shared outcome classifier");
-  assert.match(jsonRoute, /outcome:\s*classifyAgentChatOutcome\(result\)/, "JSON route must classify worker results");
+  assert.match(jsonRoute, /runAgentChatTurn/, "JSON route must delegate outcome semantics to the shared engine");
+  assert.match(turnEngine, /AgentChatTurnResult/, "shared engine must return a typed terminal result");
   assert.match(streamServer, /outcome:\s*classifyAgentChatOutcome\(result\)/, "stream route must classify worker results");
   assert.match(endpointGate, /worker handoff must not be execution verified/, "endpoint gate must reject verified pending handoffs");
 });
@@ -347,13 +376,15 @@ test("run story UI exposes durable server receipt classes", () => {
 test("agent chat routes bound request and note size", () => {
   const jsonRoute = read("web/company-console/app/api/agent-chat-reply/route.ts");
   const streamRoute = read("web/company-console/app/api/agent-chat-reply/stream/route.ts");
+  const requestParser = read("web/company-console/app/lib/agent-chat-turn-request.ts");
 
   [jsonRoute, streamRoute].forEach((source) => {
-    assert.match(source, /MAX_REQUEST_BYTES/, "agent-chat route must cap request bytes");
-    assert.match(source, /MAX_NOTE_TEXT_CHARS/, "agent-chat route must cap per-note text");
+    assert.match(source, /AGENT_CHAT_MAX_REQUEST_BYTES/, "agent-chat route must cap request bytes");
+    assert.match(source, /parseAgentChatTurnRequest/, "agent-chat route must use the shared body parser");
     assert.match(source, /content-length/, "agent-chat route must reject oversized declared bodies before JSON parse");
     assert.match(source, /413/, "agent-chat route must return payload-too-large for oversized requests");
   });
+  assert.match(requestParser, /AGENT_CHAT_MAX_NOTE_TEXT_CHARS/, "shared parser must cap per-note text");
 });
 
 test("Company OS proxy routes require operator authentication", () => {
@@ -585,7 +616,8 @@ test("dictation server error body reads stay bounded", () => {
 });
 
 test("FluidVoice is wired into the live AgentChat composer", () => {
-  const composer = read("web/company-console/app/components/console/WorkspaceRightRail.tsx");
+  const rail = read("web/company-console/app/components/console/WorkspaceRightRail.tsx");
+  const composer = read("web/company-console/app/components/console/WorkspaceAgentChatComposer.tsx");
   const hook = read("web/company-console/app/lib/use-operator-dictation.ts");
   const route = read("web/company-console/app/api/operator-dictation/route.ts");
   const processor = read("web/company-console/app/lib/operator-dictation-server.ts");
@@ -593,7 +625,8 @@ test("FluidVoice is wired into the live AgentChat composer", () => {
   const voicePage = read("web/company-console/app/workspace/voice/page.tsx");
   const docs = read("config/FREEFLOW_COMPANY_OS.md");
 
-  assert.match(composer, /useOperatorDictation/, "AgentChat composer must use the dictation hook");
+  assert.match(rail, /useOperatorDictation/, "AgentChat rail must own the dictation hook");
+  assert.match(rail, /WorkspaceAgentChatComposer/, "AgentChat rail must render the focused composer");
   assert.match(composer, /Dictate with FluidVoice/, "AgentChat mic must expose FluidVoice as a user-facing feature");
   assert.match(composer, /FluidVoice voice input/, "AgentChat composer hint must explain the voice affordance");
   assert.match(hook, /SpeechRecognition/, "FluidVoice must support browser speech recognition");
@@ -668,14 +701,14 @@ test("Starter and beginner routes keep Lab behind Power/System surfaces", () => 
   const startPage = read("web/company-console/app/workspace/start/page.tsx");
   const onboarding = read("web/company-console/app/components/workspace/FirstRunOnboarding.tsx");
   const shell = read("web/company-console/app/components/console/ConsoleAppShell.tsx");
-  const _primaryNav = shell.slice(
+  const primaryNav = shell.slice(
     shell.indexOf("const WORKSPACE_NAV_PRIMARY"),
     shell.indexOf("const WORKSPACE_NAV_MORE"),
   );
 
   [startPage, onboarding, primaryNav].forEach((source, index) => {
     for (const term of ["Lab", "GEPA", "RLM", "runtime mesh", "trace router", "frontier"]) {
-      assert.equal(source.includes(term), false, `beginner source ${index} leaked ${term}`);
+      assert.equal(new RegExp(`\\b${term}\\b`).test(source), false, `beginner source ${index} leaked ${term}`);
     }
   });
 
