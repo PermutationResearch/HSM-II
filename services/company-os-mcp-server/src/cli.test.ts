@@ -27,6 +27,80 @@ function mockFetch(responseBody: unknown) {
   return { fetchImpl, requests };
 }
 
+test("CLI parser exposes browser login, authentication status, and logout", () => {
+  assert.deepEqual(parseCliArgs(["login"]), {
+    kind: "login",
+    consoleUrl: undefined,
+    company: undefined,
+    scopes: undefined,
+    device: false,
+    openBrowser: true,
+  });
+  assert.deepEqual(
+    parseCliArgs([
+      "login",
+      "--console-url",
+      "https://console.example",
+      "--company",
+      "acme",
+      "--scopes",
+      "company_os:tasks,company_os:memory",
+      "--device",
+      "--no-open",
+    ]),
+    {
+      kind: "login",
+      consoleUrl: "https://console.example",
+      company: "acme",
+      scopes: ["company_os:tasks", "company_os:memory"],
+      device: true,
+      openBrowser: false,
+    },
+  );
+  assert.deepEqual(parseCliArgs(["status"]), { kind: "auth_status" });
+  assert.deepEqual(parseCliArgs(["logout"]), { kind: "logout" });
+  assert.deepEqual(parseCliArgs(["operator-status"]), {
+    kind: "utility",
+    utility: "status",
+    companyId: undefined,
+    runId: undefined,
+    limit: undefined,
+  });
+});
+
+test("CLI company list reads authority and company use reauthorizes the selected context", async () => {
+  assert.deepEqual(parseCliArgs(["company", "list"]), { kind: "company_list" });
+  assert.deepEqual(parseCliArgs(["company", "use", "company-2"]), {
+    kind: "company_use",
+    company: "company-2",
+  });
+
+  const { fetchImpl, requests } = mockFetch({ companies: [{ id: "company-1" }] });
+  const client = new CompanyOsMcpClient({ apiBase: "http://company.test", fetchImpl });
+  assert.deepEqual(await executeCli(parseCliArgs(["company", "list"]), client), {
+    companies: [{ id: "company-1" }],
+  });
+  assert.equal(requests[0]?.url, "http://company.test/api/company/companies");
+
+  const loginInputs: unknown[] = [];
+  const auth = {
+    login: async (input?: unknown) => {
+      loginInputs.push(input);
+      return { authenticated: true, company_id: "company-2", credential_store: "os_keychain" };
+    },
+    loginDevice: async () => ({}),
+    status: async () => ({}),
+    logout: async () => ({}),
+    access: async () => ({ accessToken: "unused", apiBase: "http://company.test", companyId: "company-1", principal: "operator" }),
+  };
+  assert.deepEqual(await executeCli(parseCliArgs(["company", "use", "company-2"]), undefined, auth), {
+    authenticated: true,
+    company_id: "company-2",
+    credential_store: "os_keychain",
+  });
+  assert.deepEqual(loginInputs, [{ company: "company-2" }]);
+});
+
 test("CLI parser maps operator verbs to bounded canonical commands", () => {
   assert.deepEqual(parseCliArgs(["utilities"]), { kind: "utilities" });
   assert.deepEqual(parseCliArgs(["ps", "--company-id", "company-1", "--limit", "10"]), {

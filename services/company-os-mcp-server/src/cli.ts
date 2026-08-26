@@ -3,15 +3,34 @@ import {
   CompanyOsMcpApiError,
   CompanyOsMcpClient,
   createCompanyOsToolHandlers,
+  resolveConfig,
 } from "./client.js";
 import { bootstrapCompanion } from "./bootstrap.js";
 import { connectCompanyOsHost, type CompanyOsHost } from "./integration.js";
+import {
+  CompanyOsCliAuth,
+  LoopbackBrowserAuthorization,
+  SystemKeychainCredentialStore,
+  type CliLoginInput,
+} from "./cli-auth.js";
 
 type StringFlags = Record<string, string | undefined>;
 type OperatorUtility = "doctor" | "status" | "usage" | "cost" | "mcp" | "context" | "stats";
 
 export type CompanyOsCliCommand =
   | { kind: "help" }
+  | {
+      kind: "login";
+      consoleUrl?: string;
+      company?: string;
+      scopes?: string[];
+      device: boolean;
+      openBrowser: boolean;
+    }
+  | { kind: "auth_status" }
+  | { kind: "logout" }
+  | { kind: "company_list" }
+  | { kind: "company_use"; company: string }
   | {
       kind: "connect";
       host: CompanyOsHost;
@@ -87,7 +106,7 @@ export type CompanyOsCliCommand =
       confirm: boolean;
     };
 
-const BOOLEAN_OPTIONS = new Set(["confirm", "help", "no-start", "no-open", "open"]);
+const BOOLEAN_OPTIONS = new Set(["confirm", "device", "help", "no-start", "no-open", "open"]);
 
 function usageError(message: string): Error {
   return new Error(`${message}\n\n${helpText()}`);
@@ -158,6 +177,16 @@ function positionalCount(positionals: string[], count: number, command: string):
   }
 }
 
+function scopes(values: StringFlags): string[] | undefined {
+  const raw = optional(values, "scopes");
+  if (!raw) return undefined;
+  const parsed = raw.split(",").map((scope) => scope.trim()).filter(Boolean);
+  if (parsed.length === 0 || parsed.length > 18 || parsed.some((scope) => !/^[a-z][a-z0-9_]*:[a-z][a-z0-9_]*$/.test(scope))) {
+    throw usageError("--scopes must be a comma-separated list of bounded Company OS scopes");
+  }
+  return [...new Set(parsed)];
+}
+
 function parseBranches(raw: string): Array<{ label: string; workspace_slug: string; budget_scope: string }> {
   if (raw.length > 16_000) throw usageError("--branches JSON is too large");
   let parsed: unknown;
@@ -189,6 +218,43 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
   if (argv.length === 0 || argv[0] === "help" || argv[0] === "--help") return { kind: "help" };
   const [rawCommand, ...rest] = argv;
   const command = rawCommand.replaceAll("_", "-").toLowerCase();
+  if (command === "login") {
+    const parsed = parseFlags(rest, new Set(["console-url", "company", "scopes"]));
+    positionalCount(parsed.positionals, 0, command);
+    return {
+      kind: "login",
+      consoleUrl: optional(parsed.values, "console-url"),
+      company: optional(parsed.values, "company"),
+      scopes: scopes(parsed.values),
+      device: parsed.booleans.has("device"),
+      openBrowser: !parsed.booleans.has("no-open"),
+    };
+  }
+  if (command === "status") {
+    const parsed = parseFlags(rest, new Set());
+    positionalCount(parsed.positionals, 0, command);
+    return { kind: "auth_status" };
+  }
+  if (command === "logout") {
+    const parsed = parseFlags(rest, new Set());
+    positionalCount(parsed.positionals, 0, command);
+    return { kind: "logout" };
+  }
+  if (command === "company") {
+    const [rawSubcommand, ...tokens] = rest;
+    const subcommand = rawSubcommand?.replaceAll("_", "-").toLowerCase();
+    if (subcommand === "list") {
+      const parsed = parseFlags(tokens, new Set());
+      positionalCount(parsed.positionals, 0, "company list");
+      return { kind: "company_list" };
+    }
+    if (subcommand === "use") {
+      const parsed = parseFlags(tokens, new Set());
+      positionalCount(parsed.positionals, 1, "company use");
+      return { kind: "company_use", company: parsed.positionals[0] };
+    }
+    throw usageError("company expects list or use");
+  }
   if (command === "connect") {
     const parsed = parseFlags(rest, new Set(["project-dir", "api-base", "install-dir", "installer"]));
     positionalCount(parsed.positionals, 1, command);
@@ -220,10 +286,10 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
     positionalCount(parsed.positionals, 0, command);
     return { kind: "utilities" };
   }
-  if (["doctor", "status", "usage", "cost", "mcp", "context", "stats"].includes(command)) {
+  if (["doctor", "operator-status", "usage", "cost", "mcp", "context", "stats"].includes(command)) {
     const parsed = parseFlags(rest, new Set(["company-id", "run-id", "limit"]));
     positionalCount(parsed.positionals, 0, command);
-    const utility = command as OperatorUtility;
+    const utility = (command === "operator-status" ? "status" : command) as OperatorUtility;
     const runId = optional(parsed.values, "run-id");
     if (utility === "context" && !runId) {
       throw usageError("context requires --run-id");
@@ -341,8 +407,41 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
 
 type CompanyOsTools = ReturnType<typeof createCompanyOsToolHandlers>;
 
-export async function executeCli(command: CompanyOsCliCommand, client = new CompanyOsMcpClient()): Promise<unknown> {
+export interface CliAuthService {
+  login(input?: CliLoginInput): Promise<Record<string, unknown>>;
+  loginDevice(input?: CliLoginInput): Promise<Record<string, unknown>>;
+  status(): Promise<Record<string, unknown>>;
+  logout(): Promise<Record<string, unknown>>;
+  access(): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string }>;
+}
+
+function defaultCliAuth(openBrowser = true): CliAuthService {
+  return new CompanyOsCliAuth({
+    credentialStore: new SystemKeychainCredentialStore(),
+    browserAuthorization: new LoopbackBrowserAuthorization({
+      openBrowser,
+      onAuthorizationUrl: (url) => process.stderr.write(`Open this URL to authorize Company OS CLI:\n${url}\n`),
+    }),
+    onDeviceCode: (verificationUrl, userCode) => {
+      process.stderr.write(`Open ${verificationUrl} and enter code ${userCode}\n`);
+    },
+  });
+}
+
+export async function executeCli(
+  command: CompanyOsCliCommand,
+  client?: CompanyOsMcpClient,
+  auth?: CliAuthService,
+): Promise<unknown> {
   if (command.kind === "help") return helpText();
+  const authService = auth ?? defaultCliAuth(command.kind === "login" ? command.openBrowser : true);
+  if (command.kind === "login") {
+    const input = { consoleUrl: command.consoleUrl, company: command.company, scopes: command.scopes };
+    return command.device ? authService.loginDevice(input) : authService.login(input);
+  }
+  if (command.kind === "auth_status") return authService.status();
+  if (command.kind === "logout") return authService.logout();
+  if (command.kind === "company_use") return authService.login({ company: command.company });
   if (command.kind === "connect") {
     if (command.start) {
       await bootstrapCompanion({
@@ -359,8 +458,27 @@ export async function executeCli(command: CompanyOsCliCommand, client = new Comp
       authHome: command.installDir ?? process.env.HSMII_HOME ?? process.env.COMPANY_OS_INSTALL_DIR,
     });
   }
-  const tools = createCompanyOsToolHandlers(client) as CompanyOsTools;
+  let resolvedClient = client;
+  if (!resolvedClient) {
+    const configured = resolveConfig();
+    if (configured.bearerToken || configured.principalToken) {
+      resolvedClient = new CompanyOsMcpClient();
+    } else {
+      const access = await authService.access();
+      resolvedClient = new CompanyOsMcpClient({
+        apiBase: access.apiBase,
+        bearerToken: access.accessToken,
+        principalToken: access.accessToken,
+        principalCompanyId: access.companyId,
+        defaultCompanyId: access.companyId,
+        actor: access.principal,
+      });
+    }
+  }
+  const tools = createCompanyOsToolHandlers(resolvedClient) as CompanyOsTools;
   switch (command.kind) {
+    case "company_list":
+      return tools.company_os_list_companies();
     case "vocabulary":
       return tools.company_os_operator_vocabulary();
     case "utilities":
@@ -441,11 +559,16 @@ export function helpText(): string {
   return `Company OS operator CLI (server-authoritative JSON façade)
 
 Usage:
+  company-os login [--console-url URL] [--company ID] [--scopes CSV] [--device] [--no-open]
+  company-os status
+  company-os logout
+  company-os company list
+  company-os company use ID_OR_SLUG
   companyos connect codex|claude [--project-dir PATH] [--install-dir PATH] [--api-base URL] [--open]
   companyos connect codex|claude --no-start  # generate host config only
   company-os vocabulary
   company-os utilities
-  company-os doctor|status|usage|cost|mcp|stats [--company-id ID] [--limit N]
+  company-os doctor|operator-status|usage|cost|mcp|stats [--company-id ID] [--limit N]
   company-os context --run-id RUN_ID [--company-id ID]
   company-os ps [--company-id ID] [--task-id ID] [--status STATE] [--limit N] [--offset N]
   company-os inspect RUN_ID [--company-id ID]

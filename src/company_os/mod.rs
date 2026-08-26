@@ -33,6 +33,7 @@ pub mod board;
 mod bundle;
 mod business_data;
 pub mod canonical_promotion;
+mod cli_auth;
 mod capability_integrity;
 pub(crate) mod claim_preparation;
 pub mod code_mode_driver;

@@ -457,6 +457,11 @@ fn specialized_or_bootstrap_mutation(path: &str) -> bool {
                 segments == 1 || (segments == 2 && suffix.ends_with("/evidence")) || segments == 3
             })
         || path == "/api/company/task-handoffs/actions/verify"
+        // CLI refresh/status/logout authenticate an isolated `companyos-cli-*`
+        // principal inside their handler from a keychain-held rotating token.
+        // They remain behind the transport bearer and cannot accept browser
+        // cookies, root authority, or an arbitrary company principal.
+        || path.starts_with("/api/company/cli-auth/")
         || path.starts_with("/api/company/webhooks/triggers/")
         || (path.contains("/runtime/daemons/")
             && (path.ends_with("/heartbeat") || path.ends_with("/deregister")))

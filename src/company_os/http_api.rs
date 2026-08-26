@@ -94,6 +94,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(sentinel::router())
         .merge(store_promotion::router())
         .merge(canonical_promotion::router())
+        .merge(cli_auth::router())
         .merge(promotion_registry::router())
         .merge(tool_catalog::router())
         .merge(workspace_catalog::router())

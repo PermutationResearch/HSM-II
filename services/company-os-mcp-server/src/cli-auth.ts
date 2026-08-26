@@ -1,0 +1,535 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { userInfo } from "node:os";
+
+export const DEFAULT_CLI_SCOPES = [
+  "company_os:tasks",
+  "company_os:memory",
+  "company_os:customers",
+  "company_os:connectors",
+  "company_os:tools",
+  "company_os:workspace_files",
+  "company_os:validation",
+] as const;
+
+export interface CredentialStore {
+  get(): Promise<string | undefined>;
+  set(value: string): Promise<void>;
+  delete(): Promise<void>;
+}
+
+export interface BrowserAuthorization {
+  authorize(url: string, expectedState: string): Promise<string>;
+}
+
+export interface CommandRunner {
+  run(file: string, args: string[], input?: string): Promise<{ stdout: string; stderr: string; code: number }>;
+}
+
+class SpawnCommandRunner implements CommandRunner {
+  async run(file: string, args: string[], input?: string): Promise<{ stdout: string; stderr: string; code: number }> {
+    return await new Promise((resolve, reject) => {
+      const child = spawn(file, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+      let stdout = "";
+      let stderr = "";
+      const append = (current: string, chunk: Buffer): string => `${current}${chunk.toString("utf8")}`.slice(0, 256 * 1024);
+      child.stdout.on("data", (chunk: Buffer) => { stdout = append(stdout, chunk); });
+      child.stderr.on("data", (chunk: Buffer) => { stderr = append(stderr, chunk); });
+      child.once("error", reject);
+      child.once("close", (code) => resolve({ stdout, stderr, code: code ?? 1 }));
+      child.stdin.end(input);
+    });
+  }
+}
+
+const KEYCHAIN_SERVICE = "com.permutationresearch.companyos.cli";
+
+export class SystemKeychainCredentialStore implements CredentialStore {
+  private readonly platform: NodeJS.Platform;
+  private readonly runner: CommandRunner;
+  private readonly account: string;
+
+  constructor(options: { platform?: NodeJS.Platform; runner?: CommandRunner; account?: string } = {}) {
+    this.platform = options.platform ?? process.platform;
+    this.runner = options.runner ?? new SpawnCommandRunner();
+    this.account = options.account ?? userInfo().username;
+  }
+
+  private command(operation: "get" | "set" | "delete"): { file: string; args: string[] } {
+    if (this.platform === "darwin") {
+      if (operation === "get") return { file: "/usr/bin/security", args: ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", this.account, "-w"] };
+      if (operation === "set") return { file: "/usr/bin/security", args: ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", this.account, "-w"] };
+      return { file: "/usr/bin/security", args: ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", this.account] };
+    }
+    if (this.platform === "linux") {
+      const attributes = ["service", KEYCHAIN_SERVICE, "account", this.account];
+      if (operation === "get") return { file: "secret-tool", args: ["lookup", ...attributes] };
+      if (operation === "set") return { file: "secret-tool", args: ["store", `--label=Company OS CLI`, ...attributes] };
+      return { file: "secret-tool", args: ["clear", ...attributes] };
+    }
+    if (this.platform === "win32") {
+      const prefix = "$v=[Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]::new();";
+      const resource = KEYCHAIN_SERVICE.replaceAll("'", "''");
+      const account = this.account.replaceAll("'", "''");
+      if (operation === "get") return { file: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", `${prefix}$c=$v.Retrieve('${resource}','${account}');$c.RetrievePassword();[Console]::Out.Write($c.Password)`] };
+      if (operation === "set") return { file: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", `${prefix}$p=[Console]::In.ReadToEnd();try{$v.Remove($v.Retrieve('${resource}','${account}'))}catch{};$v.Add([Windows.Security.Credentials.PasswordCredential]::new('${resource}','${account}',$p))`] };
+      return { file: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", `${prefix}try{$v.Remove($v.Retrieve('${resource}','${account}'))}catch{}`] };
+    }
+    throw new Error(`Company OS CLI does not support an OS keychain on ${this.platform}`);
+  }
+
+  async get(): Promise<string | undefined> {
+    const command = this.command("get");
+    const result = await this.runner.run(command.file, command.args);
+    if (result.code !== 0) return undefined;
+    return result.stdout.replace(/[\r\n]+$/, "") || undefined;
+  }
+
+  async set(value: string): Promise<void> {
+    const command = this.command("set");
+    const result = await this.runner.run(command.file, command.args, value);
+    if (result.code !== 0) throw new Error(`OS keychain write failed: ${result.stderr.trim() || `exit ${result.code}`}`);
+  }
+
+  async delete(): Promise<void> {
+    const command = this.command("delete");
+    const result = await this.runner.run(command.file, command.args);
+    if (result.code !== 0 && !/could not be found|not found/i.test(result.stderr)) {
+      throw new Error(`OS keychain deletion failed: ${result.stderr.trim() || `exit ${result.code}`}`);
+    }
+  }
+}
+
+export class LoopbackBrowserAuthorization implements BrowserAuthorization {
+  private readonly openBrowser: boolean;
+  private readonly runner: CommandRunner;
+  private readonly onAuthorizationUrl: (url: string) => void;
+
+  constructor(options: {
+    openBrowser?: boolean;
+    runner?: CommandRunner;
+    onAuthorizationUrl?: (url: string) => void;
+  } = {}) {
+    this.openBrowser = options.openBrowser ?? true;
+    this.runner = options.runner ?? new SpawnCommandRunner();
+    this.onAuthorizationUrl = options.onAuthorizationUrl ?? (() => {});
+  }
+
+  async authorize(url: string, expectedState: string): Promise<string> {
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (error?: Error, code?: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        server.close();
+        if (error) reject(error);
+        else resolve(code ?? "");
+      };
+      const server = createServer((request, response) => {
+        const callback = new URL(request.url ?? "/", "http://127.0.0.1");
+        if (callback.pathname !== "/callback") {
+          response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+          response.end("Not found");
+          return;
+        }
+        const state = callback.searchParams.get("state") ?? "";
+        const expected = Buffer.from(expectedState);
+        const received = Buffer.from(state);
+        if (expected.length !== received.length || !timingSafeEqual(expected, received)) {
+          response.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+          response.end("Invalid Company OS login state. You may close this window.");
+          finish(new Error("Company OS login callback state did not match"));
+          return;
+        }
+        const error = callback.searchParams.get("error");
+        const code = callback.searchParams.get("code");
+        if (error || !code) {
+          response.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+          response.end("Company OS login was not approved. You may close this window.");
+          finish(new Error(`Company OS login was not approved${error ? `: ${error}` : ""}`));
+          return;
+        }
+        response.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'",
+        });
+        response.end("<!doctype html><title>Company OS CLI</title><main style=\"font:16px system-ui;padding:3rem\"><h1>Company OS CLI is connected</h1><p>You can close this window and return to your terminal.</p></main>");
+        finish(undefined, code);
+      });
+      const timeout = setTimeout(() => finish(new Error("Company OS browser login timed out")), 5 * 60_000);
+      server.once("error", (error) => finish(error));
+      server.listen(0, "127.0.0.1", async () => {
+        const address = server.address();
+        if (!address || typeof address === "string") {
+          finish(new Error("Company OS could not allocate a loopback login callback"));
+          return;
+        }
+        const authorization = new URL(url);
+        authorization.searchParams.set("redirect_uri", `http://127.0.0.1:${address.port}/callback`);
+        const target = authorization.toString();
+        this.onAuthorizationUrl(target);
+        if (!this.openBrowser) return;
+        const opener = process.platform === "darwin"
+          ? { file: "/usr/bin/open", args: [target] }
+          : process.platform === "win32"
+            ? { file: "rundll32.exe", args: ["url.dll,FileProtocolHandler", target] }
+            : { file: "xdg-open", args: [target] };
+        const opened = await this.runner.run(opener.file, opener.args);
+        if (opened.code !== 0) finish(new Error(`Could not open Company OS login in a browser: ${opened.stderr.trim() || `exit ${opened.code}`}`));
+      });
+    });
+  }
+}
+
+export type CliLoginInput = {
+  consoleUrl?: string;
+  company?: string;
+  scopes?: string[];
+};
+
+type TokenResponse = {
+  token_type: "Bearer";
+  access_token: string;
+  expires_in: number;
+  refresh_token: string;
+  refresh_expires_at: string;
+  session_id: string;
+  company_id: string;
+  company_slug: string;
+  principal: string;
+  scopes: string[];
+};
+
+type RefreshEnvelope = {
+  schema: "hsm.company_os.cli_refresh.v1";
+  console_url: string;
+  session_id: string;
+  company_id: string;
+  company_slug: string;
+  principal: string;
+  scopes: string[];
+  refresh_token: string;
+  refresh_expires_at: string;
+};
+
+export type CliAuthOptions = {
+  credentialStore: CredentialStore;
+  browserAuthorization: BrowserAuthorization;
+  fetchImpl?: typeof fetch;
+  wait?: (milliseconds: number) => Promise<void>;
+  onDeviceCode?: (verificationUrl: string, userCode: string) => void;
+};
+
+function randomBase64Url(bytes = 32): string {
+  return randomBytes(bytes).toString("base64url");
+}
+
+function consoleOrigin(raw?: string): string {
+  const parsed = new URL(raw?.trim() || process.env.COMPANY_OS_CONSOLE_URL || "http://127.0.0.1:3050");
+  const loopback = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]";
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) {
+    throw new Error("Company OS Console login requires HTTPS or an HTTP loopback URL");
+  }
+  if (parsed.username || parsed.password || (parsed.pathname !== "/" && parsed.pathname !== "")) {
+    throw new Error("Company OS Console URL must be an origin without credentials or a path");
+  }
+  return parsed.origin;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function stringField(value: Record<string, unknown>, key: string): string {
+  const field = value[key];
+  if (typeof field !== "string" || !field.trim()) throw new Error(`Company OS token response is missing ${key}`);
+  return field;
+}
+
+function parseTokenResponse(value: unknown): TokenResponse {
+  if (!isRecord(value)) throw new Error("Company OS token response must be an object");
+  const expiresIn = value.expires_in;
+  const scopes = value.scopes;
+  if (value.token_type !== "Bearer" || typeof expiresIn !== "number" || expiresIn < 1 || expiresIn > 3600) {
+    throw new Error("Company OS token response has invalid access-token metadata");
+  }
+  if (!Array.isArray(scopes) || scopes.some((scope) => typeof scope !== "string")) {
+    throw new Error("Company OS token response has invalid scopes");
+  }
+  return {
+    token_type: "Bearer",
+    access_token: stringField(value, "access_token"),
+    expires_in: expiresIn,
+    refresh_token: stringField(value, "refresh_token"),
+    refresh_expires_at: stringField(value, "refresh_expires_at"),
+    session_id: stringField(value, "session_id"),
+    company_id: stringField(value, "company_id"),
+    company_slug: stringField(value, "company_slug"),
+    principal: stringField(value, "principal"),
+    scopes: scopes as string[],
+  };
+}
+
+function parseRefreshEnvelope(raw: string): RefreshEnvelope {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new Error("Company OS keychain credential is not valid JSON; run `companyos logout` and sign in again");
+  }
+  if (!isRecord(value) || value.schema !== "hsm.company_os.cli_refresh.v1") {
+    throw new Error("Company OS keychain credential has an unsupported schema");
+  }
+  const scopes = value.scopes;
+  if (!Array.isArray(scopes) || scopes.some((scope) => typeof scope !== "string")) {
+    throw new Error("Company OS keychain credential has invalid scopes");
+  }
+  return {
+    schema: "hsm.company_os.cli_refresh.v1",
+    console_url: consoleOrigin(stringField(value, "console_url")),
+    session_id: stringField(value, "session_id"),
+    company_id: stringField(value, "company_id"),
+    company_slug: stringField(value, "company_slug"),
+    principal: stringField(value, "principal"),
+    scopes: scopes as string[],
+    refresh_token: stringField(value, "refresh_token"),
+    refresh_expires_at: stringField(value, "refresh_expires_at"),
+  };
+}
+
+async function jsonRequest(fetchImpl: typeof fetch, url: string, body: Record<string, unknown>): Promise<unknown> {
+  const response = await fetchImpl(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+    redirect: "error",
+    signal: AbortSignal.timeout(30_000),
+  });
+  const text = await response.text();
+  if (text.length > 256 * 1024) throw new Error("Company OS authentication response exceeded 256 KiB");
+  let value: unknown;
+  try {
+    value = text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error("Company OS authentication response was not valid JSON");
+  }
+  if (!response.ok) {
+    const message = isRecord(value) && typeof value.error === "string" ? value.error : `HTTP ${response.status}`;
+    throw new Error(`Company OS authentication failed: ${message}`);
+  }
+  return value;
+}
+
+export class CompanyOsCliAuth {
+  private readonly credentialStore: CredentialStore;
+  private readonly browserAuthorization: BrowserAuthorization;
+  private readonly fetchImpl: typeof fetch;
+  private readonly wait: (milliseconds: number) => Promise<void>;
+  private readonly onDeviceCode: (verificationUrl: string, userCode: string) => void;
+
+  constructor(options: CliAuthOptions) {
+    this.credentialStore = options.credentialStore;
+    this.browserAuthorization = options.browserAuthorization;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.wait = options.wait ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
+    this.onDeviceCode = options.onDeviceCode ?? (() => {});
+  }
+
+  async login(input: CliLoginInput = {}): Promise<Record<string, unknown>> {
+    const origin = consoleOrigin(input.consoleUrl);
+    const verifier = randomBase64Url();
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const state = randomBase64Url();
+    const scopes = input.scopes ?? [...DEFAULT_CLI_SCOPES];
+    const authorization = new URL("/cli/authorize", origin);
+    authorization.searchParams.set("client_id", "companyos-cli");
+    authorization.searchParams.set("response_type", "code");
+    authorization.searchParams.set("code_challenge", challenge);
+    authorization.searchParams.set("code_challenge_method", "S256");
+    authorization.searchParams.set("state", state);
+    authorization.searchParams.set("scopes", scopes.join(" "));
+    if (input.company) authorization.searchParams.set("company", input.company);
+
+    const code = await this.browserAuthorization.authorize(authorization.toString(), state);
+    const token = parseTokenResponse(await jsonRequest(this.fetchImpl, `${origin}/api/cli-auth/token`, {
+      grant_type: "authorization_code",
+      code,
+      code_verifier: verifier,
+      client_id: "companyos-cli",
+    }));
+    const envelope: RefreshEnvelope = {
+      schema: "hsm.company_os.cli_refresh.v1",
+      console_url: origin,
+      session_id: token.session_id,
+      company_id: token.company_id,
+      company_slug: token.company_slug,
+      principal: token.principal,
+      scopes: token.scopes,
+      refresh_token: token.refresh_token,
+      refresh_expires_at: token.refresh_expires_at,
+    };
+    await this.credentialStore.set(JSON.stringify(envelope));
+    return {
+      authenticated: true,
+      company_id: token.company_id,
+      company_slug: token.company_slug,
+      principal: token.principal,
+      scopes: token.scopes,
+      access_expires_in: token.expires_in,
+      refresh_expires_at: token.refresh_expires_at,
+      credential_store: "os_keychain",
+    };
+  }
+
+  async loginDevice(input: CliLoginInput = {}): Promise<Record<string, unknown>> {
+    const origin = consoleOrigin(input.consoleUrl);
+    const requestedScopes = input.scopes ?? [...DEFAULT_CLI_SCOPES];
+    const started = await jsonRequest(this.fetchImpl, `${origin}/api/cli-auth/device`, {
+      client_id: "companyos-cli",
+      company: input.company,
+      scopes: requestedScopes,
+    });
+    if (!isRecord(started)) throw new Error("Company OS device authorization response must be an object");
+    const deviceCode = stringField(started, "device_code");
+    const userCode = stringField(started, "user_code");
+    const verificationUri = stringField(started, "verification_uri");
+    const expiresIn = typeof started.expires_in === "number" ? started.expires_in : 0;
+    const interval = typeof started.interval === "number" ? started.interval : 5;
+    if (expiresIn < 60 || expiresIn > 900 || interval < 1 || interval > 30) {
+      throw new Error("Company OS device authorization response has invalid expiry metadata");
+    }
+    this.onDeviceCode(verificationUri, userCode);
+    const deadline = Date.now() + expiresIn * 1000;
+    let token: TokenResponse | undefined;
+    while (Date.now() < deadline) {
+      const response = await this.fetchImpl(`${origin}/api/cli-auth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+          device_code: deviceCode,
+          client_id: "companyos-cli",
+        }),
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+      });
+      const text = await response.text();
+      if (text.length > 256 * 1024) throw new Error("Company OS authentication response exceeded 256 KiB");
+      const value = text ? JSON.parse(text) as unknown : {};
+      if (response.ok) {
+        token = parseTokenResponse(value);
+        break;
+      }
+      const pending = isRecord(value) && (value.error === "authorization_pending" || value.error === "slow_down");
+      if (!pending) {
+        const message = isRecord(value) && typeof value.error === "string" ? value.error : `HTTP ${response.status}`;
+        throw new Error(`Company OS device authorization failed: ${message}`);
+      }
+      await this.wait(interval * 1000);
+    }
+    if (!token) throw new Error("Company OS device authorization expired before approval");
+    const envelope: RefreshEnvelope = {
+      schema: "hsm.company_os.cli_refresh.v1",
+      console_url: origin,
+      session_id: token.session_id,
+      company_id: token.company_id,
+      company_slug: token.company_slug,
+      principal: token.principal,
+      scopes: token.scopes,
+      refresh_token: token.refresh_token,
+      refresh_expires_at: token.refresh_expires_at,
+    };
+    await this.credentialStore.set(JSON.stringify(envelope));
+    return {
+      authenticated: true,
+      company_id: token.company_id,
+      company_slug: token.company_slug,
+      principal: token.principal,
+      scopes: token.scopes,
+      access_expires_in: token.expires_in,
+      refresh_expires_at: token.refresh_expires_at,
+      credential_store: "os_keychain",
+    };
+  }
+
+  async status(): Promise<Record<string, unknown>> {
+    const raw = await this.credentialStore.get();
+    if (!raw) return { authenticated: false, credential_store: "os_keychain" };
+    const credential = parseRefreshEnvelope(raw);
+    const value = await jsonRequest(this.fetchImpl, `${credential.console_url}/api/cli-auth/session`, {
+      company_id: credential.company_id,
+      refresh_token: credential.refresh_token,
+    });
+    if (!isRecord(value) || value.authenticated !== true) {
+      throw new Error("Company OS returned an invalid CLI session status");
+    }
+    const scopes = value.scopes;
+    if (!Array.isArray(scopes) || scopes.some((scope) => typeof scope !== "string")) {
+      throw new Error("Company OS returned invalid CLI session scopes");
+    }
+    return {
+      authenticated: true,
+      company_id: stringField(value, "company_id"),
+      company_slug: stringField(value, "company_slug"),
+      principal: stringField(value, "principal"),
+      scopes,
+      refresh_expires_at: stringField(value, "refresh_expires_at"),
+      credential_store: "os_keychain",
+    };
+  }
+
+  async logout(): Promise<Record<string, unknown>> {
+    const raw = await this.credentialStore.get();
+    if (!raw) return { authenticated: false, revoked: false, credential_store: "os_keychain" };
+    const credential = parseRefreshEnvelope(raw);
+    const value = await jsonRequest(this.fetchImpl, `${credential.console_url}/api/cli-auth/revoke`, {
+      company_id: credential.company_id,
+      refresh_token: credential.refresh_token,
+    });
+    if (!isRecord(value) || value.revoked !== true) {
+      throw new Error("Company OS did not confirm CLI session revocation");
+    }
+    await this.credentialStore.delete();
+    return { authenticated: false, revoked: true, credential_store: "os_keychain" };
+  }
+
+  async access(): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string }> {
+    const raw = await this.credentialStore.get();
+    if (!raw) throw new Error("Not logged in. Run `companyos login` first.");
+    const credential = parseRefreshEnvelope(raw);
+    const token = parseTokenResponse(await jsonRequest(
+      this.fetchImpl,
+      `${credential.console_url}/api/cli-auth/token`,
+      {
+        grant_type: "refresh_token",
+        company_id: credential.company_id,
+        refresh_token: credential.refresh_token,
+        client_id: "companyos-cli",
+      },
+    ));
+    if (token.session_id !== credential.session_id || token.company_id !== credential.company_id) {
+      throw new Error("Company OS refresh response changed the bound CLI session");
+    }
+    const rotated: RefreshEnvelope = {
+      schema: "hsm.company_os.cli_refresh.v1",
+      console_url: credential.console_url,
+      session_id: token.session_id,
+      company_id: token.company_id,
+      company_slug: token.company_slug,
+      principal: token.principal,
+      scopes: token.scopes,
+      refresh_token: token.refresh_token,
+      refresh_expires_at: token.refresh_expires_at,
+    };
+    await this.credentialStore.set(JSON.stringify(rotated));
+    return {
+      accessToken: token.access_token,
+      apiBase: `${credential.console_url}/api/cli-proxy`,
+      companyId: token.company_id,
+      principal: token.principal,
+    };
+  }
+}

@@ -1,0 +1,282 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  CompanyOsCliAuth,
+  SystemKeychainCredentialStore,
+  type BrowserAuthorization,
+  type CommandRunner,
+  type CredentialStore,
+} from "./cli-auth.js";
+
+class MemoryCredentialStore implements CredentialStore {
+  value: string | undefined;
+
+  async get(): Promise<string | undefined> {
+    return this.value;
+  }
+
+  async set(value: string): Promise<void> {
+    this.value = value;
+  }
+
+  async delete(): Promise<void> {
+    this.value = undefined;
+  }
+}
+
+test("browser login uses PKCE and stores only the rotating refresh envelope", async () => {
+  const store = new MemoryCredentialStore();
+  let authorizationUrl = "";
+  const browser: BrowserAuthorization = {
+    async authorize(url, expectedState) {
+      authorizationUrl = url;
+      assert.equal(new URL(url).searchParams.get("state"), expectedState);
+      return "one-time-code";
+    },
+  };
+  let exchange: Record<string, unknown> | undefined;
+  const fetchImpl: typeof fetch = async (input, init) => {
+    assert.equal(input.toString(), "https://console.example/api/cli-auth/token");
+    exchange = JSON.parse(String(init?.body));
+    return Response.json({
+      token_type: "Bearer",
+      access_token: "short-lived-access",
+      expires_in: 900,
+      refresh_token: "rotating-refresh",
+      refresh_expires_at: "2026-09-25T00:00:00Z",
+      session_id: "session-1",
+      company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      company_slug: "acme",
+      principal: "companyos-cli-session-1",
+      scopes: ["company_os:tasks", "company_os:memory"],
+    });
+  };
+
+  const auth = new CompanyOsCliAuth({ credentialStore: store, browserAuthorization: browser, fetchImpl });
+  const result = await auth.login({
+    consoleUrl: "https://console.example/",
+    company: "acme",
+    scopes: ["company_os:tasks", "company_os:memory"],
+  });
+
+  const url = new URL(authorizationUrl);
+  assert.equal(url.pathname, "/cli/authorize");
+  assert.equal(url.searchParams.get("company"), "acme");
+  assert.equal(url.searchParams.get("code_challenge_method"), "S256");
+  assert.match(url.searchParams.get("code_challenge") ?? "", /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(url.searchParams.has("code_verifier"), false);
+  assert.equal(exchange?.grant_type, "authorization_code");
+  assert.equal(exchange?.code, "one-time-code");
+  assert.match(String(exchange?.code_verifier), /^[A-Za-z0-9_-]{43,128}$/);
+
+  const stored = JSON.parse(store.value ?? "") as Record<string, unknown>;
+  assert.equal(stored.refresh_token, "rotating-refresh");
+  assert.equal(stored.access_token, undefined);
+  assert.equal(JSON.stringify(result).includes("short-lived-access"), false);
+  assert.equal(JSON.stringify(result).includes("rotating-refresh"), false);
+  assert.deepEqual(result, {
+    authenticated: true,
+    company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    company_slug: "acme",
+    principal: "companyos-cli-session-1",
+    scopes: ["company_os:tasks", "company_os:memory"],
+    access_expires_in: 900,
+    refresh_expires_at: "2026-09-25T00:00:00Z",
+    credential_store: "os_keychain",
+  });
+});
+
+test("status validates the keychain session and never returns its refresh credential", async () => {
+  const store = new MemoryCredentialStore();
+  store.value = JSON.stringify({
+    schema: "hsm.company_os.cli_refresh.v1",
+    console_url: "https://console.example",
+    session_id: "session-1",
+    company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    company_slug: "acme",
+    principal: "companyos-cli-session-1",
+    scopes: ["company_os:tasks"],
+    refresh_token: "rotating-refresh",
+    refresh_expires_at: "2026-09-25T00:00:00Z",
+  });
+  const auth = new CompanyOsCliAuth({
+    credentialStore: store,
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: async (input, init) => {
+      assert.equal(input.toString(), "https://console.example/api/cli-auth/session");
+      assert.deepEqual(JSON.parse(String(init?.body)), { company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", refresh_token: "rotating-refresh" });
+      return Response.json({
+        authenticated: true,
+        company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        company_slug: "acme",
+        principal: "companyos-cli-session-1",
+        scopes: ["company_os:tasks"],
+        refresh_expires_at: "2026-09-25T00:00:00Z",
+      });
+    },
+  });
+
+  const status = await auth.status();
+  assert.equal(JSON.stringify(status).includes("rotating-refresh"), false);
+  assert.deepEqual(status, {
+    authenticated: true,
+    company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    company_slug: "acme",
+    principal: "companyos-cli-session-1",
+    scopes: ["company_os:tasks"],
+    refresh_expires_at: "2026-09-25T00:00:00Z",
+    credential_store: "os_keychain",
+  });
+});
+
+test("logout revokes the server session and removes the keychain credential", async () => {
+  const store = new MemoryCredentialStore();
+  store.value = JSON.stringify({
+    schema: "hsm.company_os.cli_refresh.v1",
+    console_url: "https://console.example",
+    session_id: "session-1",
+    company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    company_slug: "acme",
+    principal: "companyos-cli-session-1",
+    scopes: ["company_os:tasks"],
+    refresh_token: "rotating-refresh",
+    refresh_expires_at: "2026-09-25T00:00:00Z",
+  });
+  let revoked = false;
+  const auth = new CompanyOsCliAuth({
+    credentialStore: store,
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: async (input, init) => {
+      assert.equal(input.toString(), "https://console.example/api/cli-auth/revoke");
+      assert.deepEqual(JSON.parse(String(init?.body)), { company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", refresh_token: "rotating-refresh" });
+      revoked = true;
+      return Response.json({ revoked: true });
+    },
+  });
+
+  assert.deepEqual(await auth.logout(), { authenticated: false, revoked: true, credential_store: "os_keychain" });
+  assert.equal(revoked, true);
+  assert.equal(store.value, undefined);
+});
+
+test("authenticated requests rotate the refresh credential and keep the access token in memory", async () => {
+  const store = new MemoryCredentialStore();
+  store.value = JSON.stringify({
+    schema: "hsm.company_os.cli_refresh.v1",
+    console_url: "https://console.example",
+    session_id: "session-1",
+    company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    company_slug: "acme",
+    principal: "companyos-cli-session-1",
+    scopes: ["company_os:tasks"],
+    refresh_token: "refresh-before",
+    refresh_expires_at: "2026-09-25T00:00:00Z",
+  });
+  const auth = new CompanyOsCliAuth({
+    credentialStore: store,
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: async (input, init) => {
+      assert.equal(input.toString(), "https://console.example/api/cli-auth/token");
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        grant_type: "refresh_token",
+        company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        refresh_token: "refresh-before",
+        client_id: "companyos-cli",
+      });
+      return Response.json({
+        token_type: "Bearer",
+        access_token: "access-after",
+        expires_in: 900,
+        refresh_token: "refresh-after",
+        refresh_expires_at: "2026-09-26T00:00:00Z",
+        session_id: "session-1",
+        company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        company_slug: "acme",
+        principal: "companyos-cli-session-1",
+        scopes: ["company_os:tasks"],
+      });
+    },
+  });
+
+  assert.deepEqual(await auth.access(), {
+    accessToken: "access-after",
+    apiBase: "https://console.example/api/cli-proxy",
+    companyId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    principal: "companyos-cli-session-1",
+  });
+  const stored = JSON.parse(store.value ?? "") as Record<string, unknown>;
+  assert.equal(stored.refresh_token, "refresh-after");
+  assert.equal(stored.access_token, undefined);
+});
+
+test("macOS keychain writes secrets through stdin rather than process arguments", async () => {
+  const calls: Array<{ file: string; args: string[]; input?: string }> = [];
+  const runner: CommandRunner = {
+    async run(file, args, input) {
+      calls.push({ file, args, input });
+      if (args[0] === "find-generic-password") return { stdout: "stored-envelope\n", stderr: "", code: 0 };
+      return { stdout: "", stderr: "", code: 0 };
+    },
+  };
+  const store = new SystemKeychainCredentialStore({ platform: "darwin", runner, account: "test-user" });
+
+  await store.set("secret-envelope");
+  assert.equal(await store.get(), "stored-envelope");
+  await store.delete();
+
+  assert.equal(calls[0].file, "/usr/bin/security");
+  assert.equal(calls[0].args.at(-1), "-w");
+  assert.equal(calls[0].args.includes("secret-envelope"), false);
+  assert.equal(calls[0].input, "secret-envelope");
+  assert.equal(calls.some((call) => call.args.some((arg) => arg.includes(".hsm-ii"))), false);
+});
+
+test("device login displays a verification code and polls without a browser callback", async () => {
+  const store = new MemoryCredentialStore();
+  const notices: Array<{ verificationUrl: string; userCode: string }> = [];
+  let calls = 0;
+  const auth = new CompanyOsCliAuth({
+    credentialStore: store,
+    browserAuthorization: { authorize: async () => { throw new Error("browser callback must not run"); } },
+    wait: async () => {},
+    onDeviceCode: (verificationUrl, userCode) => notices.push({ verificationUrl, userCode }),
+    fetchImpl: async (input, init) => {
+      calls += 1;
+      if (calls === 1) {
+        assert.equal(input.toString(), "https://console.example/api/cli-auth/device");
+        return Response.json({
+          device_code: "device-secret",
+          user_code: "ABCD-EFGH",
+          verification_uri: "https://console.example/cli/device",
+          expires_in: 600,
+          interval: 1,
+        });
+      }
+      assert.equal(input.toString(), "https://console.example/api/cli-auth/token");
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        device_code: "device-secret",
+        client_id: "companyos-cli",
+      });
+      if (calls === 2) return Response.json({ error: "authorization_pending" }, { status: 428 });
+      return Response.json({
+        token_type: "Bearer",
+        access_token: "short-lived-access",
+        expires_in: 900,
+        refresh_token: "rotating-refresh",
+        refresh_expires_at: "2026-09-25T00:00:00Z",
+        session_id: "session-1",
+        company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        company_slug: "acme",
+        principal: "companyos-cli-session-1",
+        scopes: ["company_os:tasks"],
+      });
+    },
+  });
+
+  const result = await auth.loginDevice({ consoleUrl: "https://console.example", scopes: ["company_os:tasks"] });
+  assert.deepEqual(notices, [{ verificationUrl: "https://console.example/cli/device", userCode: "ABCD-EFGH" }]);
+  assert.equal(result.authenticated, true);
+  assert.equal(JSON.parse(store.value ?? "").refresh_token, "rotating-refresh");
+});

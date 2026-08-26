@@ -48,6 +48,29 @@ identify → understand → govern → simulate → authorize → execute → ve
 record. Read-only work stops after grounded understanding; mutations must close
 the complete loop and leave independently verified task-trail evidence.
 
+## Console-session CLI login
+
+```bash
+companyos login
+companyos status
+companyos logout
+```
+
+`companyos login` opens Company OS Console with an OAuth-style Authorization
+Code + PKCE request. The existing HttpOnly operator and company-principal
+sessions stay in the browser. After the operator chooses a company and approves
+the requested scopes, Company OS creates a separate scoped CLI worker and
+returns a one-hour access credential plus a rotating refresh credential. Only
+the refresh envelope is persisted, in the operating-system keychain; no user
+access key is written to `~/.hsm-ii` or a project file. Each authenticated CLI
+invocation rotates the refresh credential. `companyos logout` revokes every
+credential for that isolated CLI worker before deleting its keychain item.
+This CLI session flow does not create `~/.hsm-ii`; the Passport/MCP host
+commissioning flow described above is a separate installation path.
+
+For a headless terminal, use `companyos login --device`, open the displayed
+Console URL on a signed-in device, and enter the one-time code.
+
 ## Run
 
 ```bash
