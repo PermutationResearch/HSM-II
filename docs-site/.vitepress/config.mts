@@ -39,12 +39,15 @@ const webStaticBundle = process.env.VITEPRESS_WEB_BUNDLE === "1";
 
 export default defineConfig({
   base: vitepressBase(),
+  // Raw /llm mirrors are copied from public/ for machines. Exclude them from the
+  // page graph so the local-search index contains each document only once.
+  srcExclude: ["public/llm/**/*.md"],
   // Mirrored docs keep repo-relative links (./foo, ../src/...) that are not VitePress routes.
   // Static /llm/*.md copies are checked as markdown and would also false-positive.
   ignoreDeadLinks: true,
-  title: "HSM-II Docs",
+  title: "Company OS Docs",
   description:
-    "Hyper-Stigmergic Morphogenesis II — Company OS, operator agent-chat, and the durable agent runtime.",
+    "Company OS product guides, desktop-app instructions, operator handbook, and technical reference.",
   lang: "en-US",
   cleanUrls: !webStaticBundle,
   lastUpdated: true,
@@ -63,7 +66,8 @@ export default defineConfig({
   themeConfig: {
     logo: undefined,
     nav: [
-      { text: "Documentation", link: "/guide/", activeMatch: "^/guide/" },
+      { text: "Start here", link: "/guide/reference/company-os-start-here" },
+      { text: "Guides", link: "/guide/", activeMatch: "^/guide/" },
       { text: "Handbook", link: "/guide/operator-handbook" },
       { text: "Reference", link: "/guide/reference/", activeMatch: "^/guide/reference/" },
       { text: "GitHub", link: GITHUB },
@@ -81,6 +85,11 @@ export default defineConfig({
           items: [
             { text: "Home", link: "/" },
             { text: "Guide overview", link: "/guide/" },
+            { text: "Company OS: start here", link: "/guide/reference/company-os-start-here" },
+            {
+              text: "Use the desktop app",
+              link: "/guide/reference/company-os-start-here#use-the-company-os-desktop-app",
+            },
             { text: "Company OS & operator chat", link: "/guide/operator-handbook" },
             {
               text: "Document hub (raw / LLM / MCP)",
@@ -96,7 +105,7 @@ export default defineConfig({
     },
     socialLinks: [{ icon: "github", link: GITHUB }],
     footer: {
-      message: "HSM-II documentation — built with VitePress",
+      message: "Company OS documentation — built with VitePress",
       copyright: "See repository LICENSE",
     },
     editLink: {

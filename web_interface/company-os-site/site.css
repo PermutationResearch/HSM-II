@@ -846,6 +846,7 @@ h3 {
 
   #hero {
     min-height: 100svh;
+    justify-content: flex-start;
   }
 
   #hero .hero-headline {
@@ -860,10 +861,12 @@ h3 {
   }
 
   .hero-meta-strip {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 1rem;
+    position: relative;
+    inset: auto;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem 2rem;
+    margin-top: auto;
   }
 
   .hero-meta-strip-item:not(:first-child) {
@@ -871,8 +874,7 @@ h3 {
   }
 
   .hero-meta-divider {
-    position: static;
-    transform: none;
+    display: none;
   }
 
   .feed-row {
@@ -901,6 +903,31 @@ h3 {
   .trust-grid,
   .distribution-grid {
     grid-template-columns: 1fr;
+  }
+
+  .hero-content {
+    padding-bottom: 2.5rem;
+  }
+
+  .hero-meta-strip {
+    grid-template-columns: 1fr;
+    gap: 0.85rem;
+    padding-right: 2rem;
+    padding-left: 2rem;
+  }
+
+  .hero-meta-strip-item {
+    display: grid;
+    grid-template-columns: 5.5rem minmax(0, 1fr);
+    gap: 0.75rem;
+  }
+
+  .hero-meta-num {
+    font-size: 1rem;
+  }
+
+  .hero-meta-label {
+    white-space: normal;
   }
 
   .trust-panel {

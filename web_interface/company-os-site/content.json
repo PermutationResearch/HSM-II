@@ -2,44 +2,46 @@
   "schema": "company_os.marketing_home.v1",
   "publicName": "Company OS",
   "meta": {
-    "title": "Company OS - AI Control Room for Verified Work",
-    "description": "Company OS turns chat, voice, and API intent into tasks, approvals, evidence, memory, and audit-ready work receipts.",
+    "title": "Company OS - Make the Company Understandable and Executable",
+    "description": "Company OS connects business meaning, governed work, people, AI agents, evidence, and institutional learning in one accountable operating system.",
     "themeColor": "#090907"
   },
   "nav": [
     { "label": "Proof", "href": "#proof" },
     { "label": "Trust", "href": "#trust" },
-    { "label": "Channels", "href": "#channels" },
+    { "label": "How to use it", "href": "#channels" },
     { "label": "Docs", "href": "docs/" }
   ],
   "hero": {
-    "eyebrow": "AI control room for company work",
-    "headline": "Company OS",
-    "lede": "Talk, dictate, or call the API. Company OS turns intent into tasks, approvals, evidence, memory, and audit-ready work receipts.",
-    "primaryCta": { "label": "Run a proof task", "href": "docs/guide/reference/company-os-agent-chat-launch.html" },
-    "secondaryCta": { "label": "See live receipts", "href": "#proof" },
+    "eyebrow": "The institutional operating system for human and AI work",
+    "headline": "Make the company understandable and executable.",
+    "headlineTop": "Make the company",
+    "headlineBottom": "understandable and executable.",
+    "lede": "Company OS connects what the company knows, what its work means, who has authority, how people and AI execute, and what evidence proves the outcome.",
+    "primaryCta": { "label": "Start here", "href": "docs/guide/reference/company-os-start-here.html" },
+    "secondaryCta": { "label": "See how work is proved", "href": "#proof" },
     "command": "Look at yesterday's customer complaints, find what needs action, draft replies, and ask me before anything goes out.",
     "receipt": [
       { "key": "Data", "text": "Support tickets and customer records checked", "status": "cited" },
-      { "key": "Tasks", "text": "3 beads created with owners and due work", "status": "linked" },
+      { "key": "Tasks", "text": "3 tasks created with owners and due work", "status": "linked" },
       { "key": "Risk", "text": "Sensitive reply paused for approval", "status": "waiting" },
-      { "key": "Memory", "text": "Escalation pattern saved for next time", "status": "learned" }
+      { "key": "Papercut", "text": "Recurring escalation friction recorded for review", "status": "observed" }
     ]
   },
   "operatingPath": [
-    { "code": "Chat / Voice / API", "label": "Say the outcome" },
-    { "code": "Task ledger", "label": "Work gets owned" },
-    { "code": "Approval gates", "label": "Risk waits for a yes" },
-    { "code": "Receipts", "label": "Evidence comes back" }
+    { "code": "MEANING", "label": "Resolve the company context" },
+    { "code": "WORK", "label": "Give the outcome an owner" },
+    { "code": "PROOF", "label": "Keep evidence with the result" },
+    { "code": "LEARNING", "label": "Improve the next run" }
   ],
   "proof": {
     "eyebrow": "Proof feed",
-    "headline": "Work you can inspect, not just answers you hope are right.",
-    "intro": "The first product artifact should feel like a live operating feed. Every row shows the request, the system action, the proof object, and what is waiting on a human.",
+    "headline": "See the work, the evidence, and the next decision.",
+    "intro": "An important result should not end as an unexplained answer. Company OS keeps the request, action, evidence, approval state, and outcome together.",
     "feed": [
       {
         "title": "Customer complaint triaged",
-        "description": "Support data checked, account history cited, escalation bead created.",
+        "description": "Support data checked, account history cited, follow-up task created.",
         "tag": "Evidence",
         "tone": "green",
         "status": "complete"
@@ -54,7 +56,7 @@
       {
         "title": "Invoice issue detected",
         "description": "Finance record mismatch found and routed to the right owner.",
-        "tag": "Bead",
+        "tag": "Task",
         "tone": "blue",
         "status": "assigned"
       },
@@ -70,14 +72,14 @@
       { "key": "Agent used", "value": "Support analyst routed with company context" },
       { "key": "Data checked", "value": "Tickets, customer tier, order history, prior approvals" },
       { "key": "Policy", "value": "Customer-impacting message requires human approval" },
-      { "key": "Tasks", "value": "Beads created for reply, refund review, and follow-up" },
-      { "key": "Learning", "value": "Correction pattern saved to company memory after review" }
+      { "key": "Tasks", "value": "Owned work created for reply, refund review, and follow-up" },
+      { "key": "Learning", "value": "Recurring friction recorded for review; approved knowledge remains curated" }
     ]
   },
   "trust": {
     "eyebrow": "Safe delegation",
     "headline": "Agents can act. Risk waits.",
-    "intro": "The trust story has to be visible. Company OS should show what was private, what was redacted, what needed approval, and what entered the audit trail.",
+    "intro": "Company OS makes the operating boundary visible: what was used, what was protected, what needs a person, and what entered the company record.",
     "items": [
       {
         "index": "01 / Visibility",
@@ -97,56 +99,56 @@
       {
         "index": "04 / Audit",
         "title": "The company remembers.",
-        "text": "Approvals, rejections, corrections, rollbacks, and outcomes become memory and reputation signals for the next run."
+        "text": "Approvals, rejections, corrections, rollbacks, outcomes, and papercuts remain reviewable. Only curated knowledge becomes reusable memory."
       }
     ]
   },
   "comparison": {
     "eyebrow": "Category difference",
-    "headline": "Not a chatbot with extra buttons.",
-    "intro": "The marketing needs to make the difference obvious to non-technical people before explaining the deeper system.",
+    "headline": "The company remains, even when the agent session ends.",
+    "intro": "An AI assistant helps inside a conversation. Company OS preserves the company task, authority, evidence, outcome, and learning around the work.",
     "columns": [
       {
         "title": "Normal AI chat",
         "items": [
           "Answers questions, then the user manages follow-up.",
           "Depends on pasted context or uploaded files.",
-          "Risk and approval live outside the conversation.",
-          "Accountability is mostly a transcript."
+          "Follow-up, risk, and approval often live elsewhere.",
+          "The transcript is usually the main record."
         ]
       },
       {
         "title": "Company OS",
         "items": [
-          "Turns requests into tasks, owners, agents, approvals, and receipts.",
-          "Uses company data, memory, files, graph context, and policy.",
-          "Pauses risky actions and shows why.",
-          "Learns from outcomes, corrections, approvals, and rollbacks."
+          "Connects requests to owned work, authority, execution, and outcomes.",
+          "Uses company knowledge, business definitions, files, and policy.",
+          "Keeps important evidence and pauses actions that need approval.",
+          "Turns reviewed outcomes and recurring friction into institutional improvement."
         ]
       }
     ]
   },
   "channels": {
-    "eyebrow": "Work entry points",
-    "headline": "Use the door your team already has open.",
-    "intro": "Chat is the familiar front door. The operating layer should also accept voice, API calls, workflow triggers, and team channels.",
+    "eyebrow": "How to use Company OS",
+    "headline": "One company system. Several front doors.",
+    "intro": "Start with the surface that fits the work. Company identity, policy, tasks, evidence, and outcomes remain under Company OS.",
     "items": [
-      { "title": "Chat", "text": "Ask for outcomes in plain language." },
-      { "title": "Voice", "text": "Dictate intent into structured work." },
-      { "title": "API", "text": "Create tasks and receipts from systems." },
-      { "title": "Team channels", "text": "Route approvals and status through Slack, Discord, or Telegram." },
-      { "title": "CLI", "text": "Run local proofs and developer workflows." },
-      { "title": "Automations", "text": "Trigger routines, checks, and handoffs." }
+      { "title": "Company Console", "text": "The primary browser workspace for business operators and first-time users." },
+      { "title": "Desktop app", "text": "Direct governed agents inside project folders and inspect their work." },
+      { "title": "Agent runtimes", "text": "Use Codex, Claude Code, OMP, or another admitted execution environment." },
+      { "title": "Approvals", "text": "Bring consequential decisions back to an authorized person." },
+      { "title": "APIs and automations", "text": "Connect governed workflows to other systems when configured." },
+      { "title": "Company record", "text": "Return tasks, evidence, receipts, and outcomes to the same authority." }
     ]
   },
   "try": {
-    "headline": "Run one proof task.",
-    "copy": "The first conversion goal is simple: open the proof path, send one request through Company OS, and see tasks, approvals, evidence, and memory come back as receipts.",
-    "primaryCta": { "label": "Open proof path", "href": "docs/guide/reference/company-os-agent-chat-launch.html" },
-    "secondaryCta": { "label": "Inspect docs", "href": "docs/" }
+    "headline": "Start with one bounded outcome.",
+    "copy": "Open the guide, choose the Company Console or desktop path, and run one small task with clear boundaries and proof. Learn the operating loop before expanding authority.",
+    "primaryCta": { "label": "Read the start guide", "href": "docs/guide/reference/company-os-start-here.html" },
+    "secondaryCta": { "label": "Browse technical docs", "href": "docs/" }
   },
   "footer": {
-    "left": "Company OS - AI work with memory, control, and proof",
-    "right": "Docs / Receipts / Approvals / Audit Trail"
+    "left": "Company OS - institutional machinery for human and AI work",
+    "right": "Meaning / Work / Authority / Evidence / Learning"
   }
 }

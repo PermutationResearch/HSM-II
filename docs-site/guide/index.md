@@ -1,24 +1,34 @@
-# Guide
+# Company OS guides
 
-Use this site as the **operator-facing handbook** for HSM-II: what the system is, how **Company OS** fits together, and how **agent-chat** drives real work through `hsm_console`.
+Start with the product explanation before opening the technical reference.
 
-## Start here
+## New to Company OS
 
-1. **[Company OS & operator chat](./operator-handbook)** — full narrative: capabilities, one-command bring-up, agent-chat flow, skills and recovery. Start with **[In 60 seconds](./operator-handbook#in-60-seconds)** for scope (what this doc covers vs the rest of the repo) and a **do-this / proof** table for humans and LLMs.
-2. **[Document hub](./operator-handbook#document-hub)** — on-site **`/guide/reference/…`** + **`/llm/*.md`** markdown, integration benchmark map, **Copy for LLM** blocks, MCP pointers, recommended **skills**.
-3. **[Reference](/guide/reference/)** — synced copies of repo `docs/` as **browsable pages** plus **`/llm/*.md`** plain markdown for agents.
-4. **Repository** — full tree on [GitHub](https://github.com/PermutationResearch/HSM-II/tree/main/docs).
+1. **[Company OS: start here](/guide/reference/company-os-start-here)** — what Company OS is, how it works, what it does today, and what remains in development.
+2. **[Use the Company OS Desktop app](/guide/reference/company-os-start-here#use-the-company-os-desktop-app)** — first-use requirements, the everyday workflow, the main controls, approvals, and safe stopping.
+3. **[Start with the Company Console](/guide/reference/company-os-start-here#start-with-the-company-console)** — the primary browser path for business operators and first-time users.
 
-## Quick commands
+## Technical operators and developers
+
+1. **[Company OS operator handbook](./operator-handbook)** — system capabilities, local startup, operator chat, skills, recovery, and technical operating details.
+2. **[Workspace and chat launch](/guide/reference/company-os-agent-chat-launch)** — prerequisites, startup commands, ports, model connections, and troubleshooting.
+3. **[Reference library](/guide/reference/)** — synchronized architecture, governance, runtime, connector, evaluation, and implementation documents.
+
+## The product in one line
+
+> Company OS connects what a company knows, what its work means, who has authority, how people and AI execute, and what evidence proves the outcome.
+
+## Local preview
+
+An administrator can start the self-hosted browser experience from the repository root:
 
 ```bash
-# From repository root — API + Next console + agent-chat
 bash scripts/company-os-up.sh
 ```
 
-```bash
-# From repository root — work on this documentation site
-cd docs-site && npm install && npm run dev
-```
+Default local addresses:
 
-Default URLs after `company-os-up`: console **http://127.0.0.1:3050**, API **http://127.0.0.1:3847**.
+- Company Console: `http://127.0.0.1:3050/workspace/start`
+- Company OS API: `http://127.0.0.1:3847`
+
+The native desktop app is currently a technical preview. Read its [first-use requirements](/guide/reference/company-os-start-here#before-first-use) before presenting it as a public download.
