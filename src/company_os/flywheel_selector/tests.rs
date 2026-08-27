@@ -784,9 +784,29 @@ async fn projection_reconciliation_health_preserves_failure_and_recovery(pool: P
     )
     .await;
     assert_eq!(failed, StatusCode::CREATED);
+    let failed_health = projection_health_request(state.clone(), company_id).await;
+    assert_eq!(failed_health["status"], "failed");
+    assert_eq!(failed_health["consecutive_failures"], 1);
+    assert_eq!(failed_health["failure_alarm"], false);
+    assert!(failed_health["failing_since"].is_string());
+
+    for _ in 0..4 {
+        sqlx::query(
+            r#"INSERT INTO company_beads_projection_reconciliation_events
+               (company_id,reconciliation_id,event_type,source_revision,summary,error_class)
+               VALUES($1,$2,'failed',NULL,'{"retryable":true}'::jsonb,'SnapshotUnavailable')"#,
+        )
+        .bind(company_id)
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let streak_health = projection_health_request(state.clone(), company_id).await;
+    assert_eq!(streak_health["consecutive_failures"], 5);
     assert_eq!(
-        projection_health_request(state.clone(), company_id).await["status"],
-        "failed"
+        streak_health["failure_alarm"], true,
+        "five consecutive failures must raise the alarm"
     );
 
     let (drift_refused, _) = projection_event_request(
@@ -846,6 +866,12 @@ async fn projection_reconciliation_health_preserves_failure_and_recovery(pool: P
         health["last_success"]["summary"]["unresolvedProjectionDrift"],
         0
     );
+    assert_eq!(
+        health["consecutive_failures"], 0,
+        "recovery resets the failure streak"
+    );
+    assert_eq!(health["failure_alarm"], false);
+    assert!(health["failing_since"].is_null());
 
     let foreign_company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('projection-health-foreign','Projection Health Foreign') RETURNING id",

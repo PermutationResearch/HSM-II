@@ -3426,3 +3426,105 @@ async fn subagent_dispatch_binds_spawn_in_the_canonical_admission_transaction(po
     .expect("bound events");
     assert_eq!(bound_events, 1);
 }
+
+#[test]
+fn dispatch_refusal_reason_reads_code_then_error_key() {
+    assert_eq!(
+        dispatch_refusal_reason(&json!({"error":"human message","code":"machine_code"})),
+        "machine_code"
+    );
+    assert_eq!(
+        dispatch_refusal_reason(&json!({"error":"human_approval_required"})),
+        "human_approval_required"
+    );
+    assert_eq!(dispatch_refusal_reason(&json!({"message":"no keys"})), "refused");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn dispatch_refusal_is_ledgered_as_task_event(pool: PgPool) {
+    let (company_id, task_id) = seed_native_receipt_task(&pool, "dispatch-refusal-receipt").await;
+    sqlx::query("UPDATE tasks SET requires_human=true WHERE id=$1")
+        .bind(task_id)
+        .execute(&pool)
+        .await
+        .expect("pause task on human approval");
+    let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+
+    let authority = run_authority::RunAuthority::scheduler(
+        company_id,
+        task_id,
+        ExecuteTaskWorkerBody {
+            actor: Some("refused-requester".to_string()),
+            ..ExecuteTaskWorkerBody::default()
+        },
+    );
+    let (status, body) = execute_worker_with_authority(&state, authority)
+        .await
+        .unwrap_err();
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body.0["error"], "human_approval_required");
+
+    let receipts: Vec<SqlxJson<Value>> = sqlx::query_scalar(
+        "SELECT payload FROM task_events
+          WHERE task_id=$1 AND company_id=$2 AND event_type='dispatch_refused'",
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .fetch_all(&pool)
+    .await
+    .expect("load refusal receipts");
+    assert_eq!(receipts.len(), 1, "one refused attempt, one receipt");
+    let payload = &receipts[0].0;
+    assert_eq!(payload["reason"], "human_approval_required");
+    assert_eq!(payload["http_status"], 409);
+    assert_eq!(payload["requested_actor"], "refused-requester");
+    assert_eq!(payload["detail"]["error"], "human_approval_required");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn dispatch_refusal_receipt_records_machine_code_for_code_shaped_bodies(pool: PgPool) {
+    let (company_id, task_id) =
+        seed_native_receipt_task(&pool, "dispatch-refusal-receipt-code-shape").await;
+    let id_interpretation: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,status) VALUES($1,'code-shape-target','active') RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed UUID identity");
+    sqlx::query("INSERT INTO company_agents(company_id,name,status) VALUES($1,$2,'active')")
+        .bind(company_id)
+        .bind(id_interpretation.to_string())
+        .execute(&pool)
+        .await
+        .expect("seed UUID-shaped name identity");
+    let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+
+    let authority = run_authority::RunAuthority::scheduler(
+        company_id,
+        task_id,
+        ExecuteTaskWorkerBody {
+            actor: Some(id_interpretation.to_string()),
+            ..ExecuteTaskWorkerBody::default()
+        },
+    );
+    let (status, _body) = execute_worker_with_authority(&state, authority)
+        .await
+        .unwrap_err();
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let reasons: Vec<SqlxJson<Value>> = sqlx::query_scalar(
+        "SELECT payload FROM task_events
+          WHERE task_id=$1 AND company_id=$2 AND event_type='dispatch_refused'",
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .fetch_all(&pool)
+    .await
+    .expect("load refusal receipts");
+    assert_eq!(reasons.len(), 1);
+    assert_eq!(
+        reasons[0].0["reason"], "active_agent_identity_required",
+        "code-shaped bodies must ledger the machine code, not the prose error"
+    );
+}

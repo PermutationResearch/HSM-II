@@ -3235,13 +3235,76 @@ pub(crate) async fn execute_worker_with_authority(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     use crate::control_loop_metrics::{Phase, PhaseOutcome, PhaseTimer};
     let timer = PhaseTimer::start(Phase::Execute);
+    let company_id = authority.company_id();
+    let task_id = authority.task_id();
+    let requested_actor = authority.requested_actor();
+    let runtime_surface = authority.runtime_surface();
     let result = execute_worker_inner_for_surface_timed(st, authority).await;
     timer.finish(if result.is_ok() {
         PhaseOutcome::Ok
     } else {
         PhaseOutcome::Failed
     });
+    if let Err((status, Json(body))) = &result {
+        if status.is_client_error() {
+            record_dispatch_refusal(
+                st,
+                company_id,
+                task_id,
+                requested_actor,
+                runtime_surface,
+                *status,
+                body,
+            )
+            .await;
+        }
+    }
     result
+}
+
+/// The machine-readable reason of a refusal body. Refusal bodies are
+/// heterogeneous: newer sites put the reason code under `code` with a human
+/// message under `error`; older sites use `error` as the code itself.
+fn dispatch_refusal_reason(body: &Value) -> &str {
+    body.get("code")
+        .or_else(|| body.get("error"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("refused")
+}
+
+/// A 4xx dispatch denial is a governance outcome, not just an HTTP response:
+/// ledger it as a `dispatch_refused` task event so operators and deny-path
+/// canaries can audit refusals without holding the caller's response. 5xx
+/// results are server failures, not refusals, and stay out of this receipt.
+/// Fire-and-forget on a task the company does not own (or that does not
+/// exist) appends nothing — the seq mint is task+company fenced.
+async fn record_dispatch_refusal(
+    st: &ConsoleState,
+    company_id: Uuid,
+    task_id: Uuid,
+    requested_actor: Option<String>,
+    runtime_surface: RuntimeSurface,
+    status: StatusCode,
+    body: &Value,
+) {
+    let Some(pool) = st.company_db.as_ref() else {
+        return;
+    };
+    super::execution_log::append_fire_and_forget(
+        pool,
+        task_id,
+        company_id,
+        "dispatch_refused",
+        "company-os-admission",
+        json!({
+            "reason": dispatch_refusal_reason(body),
+            "http_status": status.as_u16(),
+            "requested_actor": requested_actor,
+            "runtime_surface": runtime_surface,
+            "detail": body,
+        }),
+    )
+    .await;
 }
 
 async fn execute_worker_inner_for_surface_timed(

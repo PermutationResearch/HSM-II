@@ -121,6 +121,35 @@ impl RunAuthority {
         }
     }
 
+    pub(super) fn company_id(&self) -> Uuid {
+        self.company_id
+    }
+
+    pub(super) fn task_id(&self) -> Uuid {
+        self.task_id
+    }
+
+    pub(super) fn runtime_surface(&self) -> RuntimeSurface {
+        self.runtime_surface
+    }
+
+    /// Best-effort requested-actor attribution for refusal receipts. Branch
+    /// and subagent dispatches carry an immutable actor; other origins only
+    /// have the caller's claim, resolved before admission mints any identity.
+    pub(super) fn requested_actor(&self) -> Option<String> {
+        match &self.origin {
+            RunOrigin::Branch { dispatch, .. } => Some(dispatch.actor.clone()),
+            RunOrigin::Subagent { dispatch, .. } => Some(dispatch.actor.clone()),
+            RunOrigin::Console(_) | RunOrigin::Scheduler | RunOrigin::Native => self
+                .body
+                .actor
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+        }
+    }
+
     pub(super) fn into_parts(self) -> RunAuthorityParts {
         let (branch, subagent, turn_context) = match self.origin {
             RunOrigin::Console(context) => (None, None, Some(context)),

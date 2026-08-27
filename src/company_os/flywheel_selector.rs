@@ -1659,6 +1659,11 @@ async fn record_projection_reconciliation_event(
     ))
 }
 
+/// Failure streak at which projection health raises `failure_alarm`. Low on
+/// purpose: a projection that cannot reconcile five times in a row is broken
+/// (lapsed credential, schema drift), not transiently unlucky.
+const PROJECTION_CONSECUTIVE_FAILURE_ALARM: i64 = 5;
+
 async fn projection_reconciliation_health(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -1692,6 +1697,25 @@ async fn projection_reconciliation_health(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| db_err("read last successful projection reconciliation", error))?;
+    // Consecutive failures since the last success, however partial. The
+    // 2026-08 beads-projection incident failed 2,002 times in a row while
+    // health reported only the latest event; the streak is the alarm signal.
+    let (consecutive_failures, failing_since): (i64, Option<chrono::DateTime<Utc>>) =
+        sqlx::query_as(
+            r#"SELECT count(*), min(created_at)
+               FROM company_beads_projection_reconciliation_events
+               WHERE company_id=$1
+                 AND event_type='failed'
+                 AND created_at > COALESCE(
+                     (SELECT max(created_at)
+                        FROM company_beads_projection_reconciliation_events
+                       WHERE company_id=$1 AND event_type='succeeded'),
+                     'epoch'::timestamptz)"#,
+        )
+        .bind(company_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| db_err("read projection reconciliation failure streak", error))?;
     tx.commit()
         .await
         .map_err(|error| db_err("commit projection reconciliation health read", error))?;
@@ -1726,6 +1750,9 @@ async fn projection_reconciliation_health(
         "healthy":status == "healthy",
         "latest_event":latest,
         "last_success":last_success,
+        "consecutive_failures":consecutive_failures,
+        "failing_since":failing_since,
+        "failure_alarm":consecutive_failures >= PROJECTION_CONSECUTIVE_FAILURE_ALARM,
     })))
 }
 
