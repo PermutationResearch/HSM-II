@@ -9,6 +9,8 @@ import { bootstrapCompanion } from "./bootstrap.js";
 import { connectCompanyOsHost, type CompanyOsHost } from "./integration.js";
 import { defaultCliAuth, resolveCliClient, type CliAuthService } from "./cli-client.js";
 import { runCliDoctor } from "./cli-doctor.js";
+import { zshCompletionScript } from "./cli-completions.js";
+import { extractOutputMode, renderQuiet, renderTable } from "./cli-render.js";
 
 export type { CliAuthService } from "./cli-client.js";
 
@@ -39,6 +41,7 @@ export type CompanyOsCliCommand =
       start: boolean;
       openBrowser: boolean;
     }
+  | { kind: "completions"; shell: "zsh" }
   | { kind: "vocabulary" }
   | { kind: "utilities" }
   | {
@@ -175,7 +178,7 @@ export type CompanyOsCliCommand =
       dryRun?: true;
     };
 
-const BOOLEAN_OPTIONS = new Set(["confirm", "device", "dry-run", "follow", "help", "no-start", "no-open", "open", "resume-if-stale", "watch"]);
+const BOOLEAN_OPTIONS = new Set(["confirm", "device", "dry-run", "follow", "help", "no-start", "no-open", "open", "quiet", "resume-if-stale", "table", "watch"]);
 
 function usageError(message: string): Error {
   return new Error(`${message}\n\n${helpText()}`);
@@ -344,6 +347,14 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
       // for a browser unless they explicitly request it.
       openBrowser: parsed.booleans.has("open") && !parsed.booleans.has("no-open"),
     };
+  }
+  if (command === "completions") {
+    const parsed = parseFlags(rest, new Set());
+    positionalCount(parsed.positionals, 1, command);
+    if (parsed.positionals[0].toLowerCase() !== "zsh") {
+      throw usageError("completions currently supports zsh only");
+    }
+    return { kind: "completions", shell: "zsh" };
   }
   if (command === "vocabulary" || command === "operator-vocabulary") {
     const parsed = parseFlags(rest, new Set());
@@ -677,6 +688,7 @@ export async function executeCli(
   auth?: CliAuthService,
 ): Promise<unknown> {
   if (command.kind === "help") return helpText();
+  if (command.kind === "completions") return zshCompletionScript();
   const authService = auth ?? defaultCliAuth(command.kind === "login" ? command.openBrowser : true);
   if (command.kind === "login") {
     const input = { consoleUrl: command.consoleUrl, company: command.company, scopes: command.scopes };
@@ -1018,6 +1030,7 @@ Usage:
   company-os company use ID_OR_SLUG
   companyos connect codex|claude [--project-dir PATH] [--install-dir PATH] [--api-base URL] [--open]
   companyos connect codex|claude --no-start  # generate host config only
+  company-os completions zsh
   company-os vocabulary
   company-os utilities
   company-os doctor [--company-id ID] [--limit N]  # client preflight + authoritative server checks; exits nonzero on failure
@@ -1060,7 +1073,10 @@ Every mutating command accepts --dry-run: the real handler path runs
 (including authoritative pre-reads) but the mutation is printed as a
 planned request instead of being sent, and no --confirm is needed.
 --idempotency-key is sent as the Idempotency-Key header; task create
-registers it server-side and refuses duplicates with 409.`;
+registers it server-side and refuses duplicates with 409.
+--table renders list payloads as an aligned table and --quiet prints
+only primary ids (one per line); both are projections of the canonical
+JSON payload, which stays the default output.`;
 }
 
 function errorPayload(error: unknown): Record<string, unknown> {
@@ -1078,7 +1094,9 @@ export async function main(
   const stdout = io.stdout ?? ((text: string) => process.stdout.write(text));
   const stderr = io.stderr ?? ((text: string) => process.stderr.write(text));
   try {
-    const command = parseCliArgs(argv);
+    const output = extractOutputMode(argv);
+    const mode = output.mode;
+    const command = parseCliArgs(output.argv);
     if (command.kind === "utility" && command.utility === "doctor") {
       const report = await runCliDoctor(command);
       stdout(`${JSON.stringify(report, null, 2)}\n`);
@@ -1095,7 +1113,23 @@ export async function main(
       return 0;
     }
     const value = await executeCli(command);
-    stdout(`${typeof value === "string" ? value : JSON.stringify(value, null, 2)}\n`);
+    if (typeof value === "string") {
+      stdout(`${value}\n`);
+      return 0;
+    }
+    if (mode === "quiet") {
+      const quiet = renderQuiet(value);
+      if (quiet) stdout(`${quiet}\n`);
+      return 0;
+    }
+    if (mode === "table") {
+      const table = renderTable(value);
+      if (table !== null) {
+        stdout(`${table}\n`);
+        return 0;
+      }
+    }
+    stdout(`${JSON.stringify(value, null, 2)}\n`);
     return 0;
   } catch (error) {
     stderr(`${JSON.stringify(errorPayload(error), null, 2)}\n`);
