@@ -36,6 +36,14 @@ export type RequestOptions = {
   principalCompanyId?: string;
 };
 
+export type McpClientReadinessObservation = {
+  companyId: string;
+  instanceId: string;
+  operation: string;
+  idempotencyKey: string;
+  observedAt?: string;
+};
+
 const MAX_RESPONSE_BODY_BYTES = Math.max(
   1024,
   Number.parseInt(process.env["HSM_COMPANY_MCP_MAX_RESPONSE_BODY_BYTES"] ?? "1048576", 10) || 1_048_576,
@@ -137,6 +145,7 @@ export class CompanyOsMcpClient {
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
   private readonly apiOrigin: string;
+  private successfulCompanyOsRoundTrips = 0;
 
   constructor(options: ClientOptions = {}) {
     const envConfig = resolveConfig();
@@ -179,6 +188,28 @@ export class CompanyOsMcpClient {
       );
     }
     return resolved;
+  }
+
+  getSuccessfulCompanyOsRoundTripCount(): number {
+    return this.successfulCompanyOsRoundTrips;
+  }
+
+  async recordMcpClientReadinessObservation(
+    observation: McpClientReadinessObservation,
+  ): Promise<unknown> {
+    const companyId = this.requireCompanyId(observation.companyId);
+    return this.post(
+      `/api/company/companies/${encodeURIComponent(companyId)}/setup-readiness/observations`,
+      {
+        kind: "mcp_client",
+        status: "ready",
+        observed_at: observation.observedAt ?? new Date().toISOString(),
+        idempotency_key: observation.idempotencyKey,
+        instance_id: observation.instanceId,
+        protocol: "mcp_stdio",
+        operation: observation.operation,
+      },
+    );
   }
 
   async get<T = unknown>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -232,7 +263,18 @@ export class CompanyOsMcpClient {
           : res.statusText;
       throw new CompanyOsMcpApiError(res.status, message, parsed);
     }
+    if (this.countsAsCompanyOsRoundTrip(url)) {
+      this.successfulCompanyOsRoundTrips += 1;
+    }
     return parsed as T;
+  }
+
+  private countsAsCompanyOsRoundTrip(url: URL): boolean {
+    return (
+      url.origin === this.apiOrigin &&
+      url.pathname.startsWith("/api/company/") &&
+      !url.pathname.endsWith("/setup-readiness/observations")
+    );
   }
 
   private url(path: string, query?: Record<string, unknown>): URL {
@@ -493,6 +535,33 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     );
   };
 
+  const findApproval = async (params: WithCompany & { approval_id: string }) => {
+    const companyId = client.requireCompanyId(params.company_id);
+    let approval: Record<string, unknown> | undefined;
+    let offset: number | undefined;
+    for (let pageNumber = 0; pageNumber < 51 && !approval; pageNumber += 1) {
+      const inbox = await client.get<{ approvals?: unknown; page?: unknown }>(
+        `/api/company/companies/${encode(companyId)}/workflow-approvals`,
+        { query: { limit: 200, offset }, principalCompanyId: companyId },
+      );
+      approval = Array.isArray(inbox.approvals)
+        ? inbox.approvals.find((candidate) => {
+            return candidate !== null && typeof candidate === "object" &&
+              (candidate as { id?: unknown }).id === params.approval_id;
+          }) as Record<string, unknown> | undefined
+        : undefined;
+      const page = inbox.page !== null && typeof inbox.page === "object"
+        ? inbox.page as Record<string, unknown>
+        : undefined;
+      const nextOffset = page?.next_offset;
+      if (approval || typeof nextOffset !== "number" || !Number.isSafeInteger(nextOffset)) break;
+      if (nextOffset < 0 || nextOffset > 10_000 || nextOffset <= (offset ?? -1)) break;
+      offset = nextOffset;
+    }
+    if (!approval) throw new Error(`approval ${params.approval_id} was not present in the authoritative inbox`);
+    return { approval, companyId };
+  };
+
   return {
     company_os_health: () => client.get("/api/company/health"),
 
@@ -678,6 +747,127 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       });
     },
 
+    company_os_get_task: (params: WithCompany & { task_id: string }) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/tasks/${encode(params.task_id)}`,
+        { principalCompanyId: companyId },
+      );
+    },
+
+    company_os_assign_task: (
+      params: WithConfirm & WithCompany & { task_id: string; agent: string },
+    ) => {
+      requireConfirmation(client, `assigning governed Company OS task ${params.task_id}`, params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.patch(
+        `/api/company/tasks/${encode(params.task_id)}/context`,
+        { owner_persona: params.agent, actor: client.actor },
+        { principalCompanyId: companyId },
+      );
+    },
+
+    company_os_list_approvals: (
+      params: WithCompany & { status?: string; limit?: number; offset?: number },
+    ) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(`/api/company/companies/${encode(companyId)}/workflow-approvals`, {
+        query: { status: params.status, limit: params.limit, offset: params.offset },
+        principalCompanyId: companyId,
+      });
+    },
+
+    company_os_show_approval: async (params: WithCompany & { approval_id: string }) => {
+      return (await findApproval(params)).approval;
+    },
+
+    company_os_decide_approval: async (
+      params: WithConfirm & WithCompany & { approval_id: string; decision: "approved" | "rejected"; reason?: string },
+    ) => {
+      requireConfirmation(client, `deciding workflow approval ${params.approval_id}`, params);
+      const { approval, companyId } = await findApproval(params);
+      const decisionContract = approval.decision_contract;
+      const contract = decisionContract !== null && typeof decisionContract === "object"
+        ? decisionContract as Record<string, unknown>
+        : undefined;
+      const envelopeValue = contract?.envelope;
+      const envelope = envelopeValue !== null && typeof envelopeValue === "object"
+        ? envelopeValue as Record<string, unknown>
+        : undefined;
+      const digestsValue = envelope?.digests;
+      const digests = digestsValue !== null && typeof digestsValue === "object"
+        ? digestsValue as Record<string, unknown>
+        : undefined;
+      const revision = envelope?.presentation_revision;
+      const verifiable = contract?.classification === "verifiable";
+      if (
+        verifiable &&
+        (typeof digests?.subject !== "string" ||
+          typeof digests.presentation !== "string" ||
+          typeof digests.request !== "string" ||
+          typeof revision !== "number")
+      ) {
+        throw new Error(`approval ${params.approval_id} has an incomplete authoritative decision envelope`);
+      }
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/workflow-approvals/${encode(params.approval_id)}/decision`,
+        {
+          decision: params.decision,
+          reason: params.reason,
+          ...(verifiable
+            ? {
+                subject_digest: digests?.subject,
+                presentation_digest: digests?.presentation,
+                request_digest: digests?.request,
+                presentation_revision: revision,
+                source_channel: "company_os_api",
+                idempotency_key: `company-os-cli:${params.approval_id}:${params.decision}`,
+              }
+            : {}),
+        },
+        { principalCompanyId: companyId },
+      );
+    },
+
+    company_os_list_receipts: (params: WithCompany) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(`/api/company/companies/${encode(companyId)}/receipts`, {
+        principalCompanyId: companyId,
+      });
+    },
+
+    company_os_show_receipt: (params: WithCompany & { receipt_id: string }) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/receipts/${encode(params.receipt_id)}`,
+        { principalCompanyId: companyId },
+      );
+    },
+
+    company_os_verify_receipt: (params: WithCompany & { receipt_id: string }) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/receipts/${encode(params.receipt_id)}/verify`,
+        { principalCompanyId: companyId },
+      );
+    },
+
+    company_os_verify_task: (params: WithCompany & { task_id: string }) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/tasks/${encode(params.task_id)}/verify`,
+        { principalCompanyId: companyId },
+      );
+    },
+
+    company_os_verify_run: (params: WithCompany & { run_id: string }) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/verify`,
+        { principalCompanyId: companyId },
+      );
+    },
+
     company_os_create_task: (
       params: WithConfirm &
         WithCompany & {
@@ -704,6 +894,52 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
         dedupe_keys: params.dedupe_keys,
         actor: client.actor,
       });
+    },
+
+    company_os_execute_task: (
+      params: WithConfirm &
+        WithCompany & {
+          task_id: string;
+          prompt?: string;
+          skill_slug?: string;
+          risk_level?: string;
+          backend?: string;
+          worker_lane?: string;
+          resume_if_stale?: boolean;
+        },
+    ) => {
+      requireConfirmation(client, "executing a governed Company OS task", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(
+        `/api/company/tasks/${encode(params.task_id)}/execute-worker`,
+        {
+          actor: client.actor,
+          prompt: params.prompt,
+          skill_slug: params.skill_slug,
+          risk_level: params.risk_level,
+          backend: params.backend,
+          worker_lane: params.worker_lane,
+          resume_if_stale: params.resume_if_stale ?? false,
+        },
+        { principalCompanyId: companyId },
+      );
+    },
+
+    company_os_set_task_state: (
+      params: WithConfirm &
+        WithCompany & {
+          task_id: string;
+          state: "done" | "closed" | "cancelled" | "open" | "blocked" | "waiting_admin";
+          reason?: string;
+        },
+    ) => {
+      requireConfirmation(client, `changing a governed Company OS task to ${params.state}`, params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.patch(
+        `/api/company/tasks/${encode(params.task_id)}/state`,
+        { state: params.state, actor: client.actor, reason: params.reason },
+        { principalCompanyId: companyId },
+      );
     },
 
     company_os_delegate_subagent: (

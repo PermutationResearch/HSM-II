@@ -89,10 +89,55 @@ HSM_COMPANY_API_BASE=http://127.0.0.1:3847 HSM_COMPANY_ID=<company-uuid> \
   npx company-os what <run-uuid>
 ```
 
-The CLI exposes `vocabulary`, `ps`, `inspect`, `what`, `why`, `timeline`,
-`diff`, `preview`, `prepare-fork`, and `select-winner`. Fork preparation and
-Gate selection still require `--confirm`; API authentication, principal
-scoping, idempotency, spend, settlement, and receipts remain server-owned.
+The CLI exposes `vocabulary`, task lifecycle commands, paginated task/run
+events, `ps`, `inspect`, `what`, `why`, `timeline`, `diff`, `preview`,
+`prepare-fork`, and `select-winner`. The first daily-operator slice is:
+
+```bash
+company-os task list --state open
+company-os task create --title "Investigate deployment" --confirm
+company-os task run <task-id> --prompt "Collect evidence" --confirm
+company-os events <run-id> --follow
+company-os task cancel <task-id> --reason "Superseded" --confirm
+```
+
+`events --follow` emits canonical execution-event objects as JSONL, advances
+with the server's `last_seq`, and drains once more after the canonical run story
+reports a terminal state. Task creation, execution, cancellation, fork
+preparation, and Gate selection require `--confirm`; API authentication,
+principal scoping, idempotency, spend, settlement, and receipts remain
+server-owned.
+
+The approval inbox and receipt evidence commands are server-backed:
+
+```bash
+company-os approvals --status pending
+company-os approval decide <approval-id> --decision approved --confirm
+company-os receipt list
+company-os receipt show terminal:<receipt-uuid>
+company-os receipt verify terminal:<receipt-uuid>
+company-os verify task <task-id>
+company-os verify run <run-id>
+```
+
+`approvals` returns the authenticated company's canonical approval rows and
+explicitly classifies pre-envelope rows as `legacy_unverifiable`. The decision
+command requires confirmation, refreshes that authoritative inbox, and binds
+the submitted choice to the server-stored presentation, subject, and request
+digests. It never accepts a caller-invented approval projection.
+
+Receipt IDs are family-qualified (`terminal:`, `run_event:`, `governance:`, or
+`spend:`), so `show` can resolve the exact tenant-scoped source row. Terminal
+receipts are verified by recomputing the database-owned canonical hash and
+checking both chain linkage and the stored company head. Timeline families
+without a digest contract return `verification_supported=false` and never
+claim to be verified.
+
+`verify task` and `verify run` use the same authenticated company principal to
+replay immutable lifecycle histories and compare them with their live
+projections. The responses include `verified`, `has_drift`, `drift_kind`,
+aggregate versions, and redacted evidence for each checked projection; missing
+history or a replay failure is never reported as verified.
 
 ## Environment
 

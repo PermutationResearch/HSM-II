@@ -29,6 +29,7 @@ use super::host_model_binding::{
 };
 use super::normalize_capability_refs;
 use super::self_improvement;
+use super::work_package_governance::redact_value;
 use super::workspace_attachment_paths_json;
 use super::TaskRow;
 pub(super) mod feedback_learning;
@@ -208,6 +209,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/agent-runs/:run_id",
             get(get_agent_run).patch(patch_agent_run),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-runs/:run_id/verify",
+            get(verify_agent_run),
         )
         .route(
             "/api/company/companies/:company_id/agent-runs/:run_id/feedback",
@@ -480,6 +485,7 @@ async fn issue_desktop_run_capability_tx(
         "model": grant.claims.model,
         "scopes": grant.claims.scopes,
         "policy_version": grant.claims.policy_version,
+        "guardrail_contract_digest": grant.claims.guardrail_contract_digest,
         "mcp_tools": grant.claims.mcp_tools,
         "workspace_roots": grant.claims.workspace_roots,
         "command_prefixes": grant.claims.command_prefixes,
@@ -1211,7 +1217,7 @@ async fn post_agent_run(
                     "error": "run_subagent_request_invalid",
                     "message": "request_allow_subagents must be a boolean",
                 })),
-            ))
+            ));
         }
     };
     if let Some(obj) = meta_v.as_object_mut() {
@@ -1644,6 +1650,135 @@ async fn get_agent_run(
     Ok(Json(
         json!({ "run": public_run_with_lease(run, lease.as_ref()), "feedback": feedback }),
     ))
+}
+
+async fn begin_run_verification_read<'a>(
+    state: &'a ConsoleState,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<sqlx::Transaction<'a, sqlx::Postgres>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = state.company_db else {
+        return Err(no_db());
+    };
+    super::verify_company(pool, company_id).await?;
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| super::db_err("run verification transaction", error))?;
+    super::http_ops::require_company_read_principal_tx(&mut tx, company_id, headers).await?;
+    Ok(tx)
+}
+
+/// Verify the mutable run projection against its immutable lifecycle ledger.
+///
+/// The route intentionally returns a success-shaped response with
+/// `verified=false` when drift is found, matching receipt verification.  A
+/// malformed or unavailable replay is surfaced as a conflict and can never be
+/// mistaken for a verified run.
+async fn verify_agent_run(
+    State(state): State<ConsoleState>,
+    Path((company_id, run_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mut tx = begin_run_verification_read(&state, company_id, &headers).await?;
+    let run_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_runs WHERE company_id=$1 AND id=$2)")
+            .bind(company_id)
+            .bind(run_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| super::db_err("run verification lookup", error))?;
+    if !run_exists {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "run not found" })),
+        ));
+    }
+
+    let history_present: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_run_lifecycle_events WHERE company_id=$1 AND run_id=$2)",
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("run verification history lookup", error))?;
+    let lifecycle = if history_present {
+        let row = sqlx::query_scalar::<_, SqlxJson<Value>>(
+            "SELECT to_jsonb(drift) FROM company_run_lifecycle_projection_drift($1,$2) AS drift",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| {
+            tracing::error!(
+                target: "hsm.company_os.verification",
+                %company_id,
+                %run_id,
+                error = %error,
+                "run lifecycle verification query failed"
+            );
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "authoritative run verification failed",
+                    "code": "run_verification_unavailable",
+                })),
+            )
+        })?;
+        row.map(|value| {
+            let mut value = value.0;
+            if let Value::Object(ref mut object) = value {
+                object.insert("history_present".to_owned(), Value::Bool(true));
+            }
+            value
+        })
+        .unwrap_or_else(|| {
+            json!({
+                "run_id": run_id,
+                "aggregate_version": Value::Null,
+                "projected_snapshot": Value::Null,
+                "replayed_snapshot": Value::Null,
+                "history_present": false,
+                "has_drift": true,
+                "drift_kind": "history_missing",
+            })
+        })
+    } else {
+        json!({
+            "run_id": run_id,
+            "aggregate_version": Value::Null,
+            "projected_snapshot": Value::Null,
+            "replayed_snapshot": Value::Null,
+            "history_present": false,
+            "has_drift": true,
+            "drift_kind": "history_missing",
+        })
+    };
+
+    let has_drift = lifecycle
+        .get("has_drift")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let drift_kind = lifecycle
+        .get("drift_kind")
+        .and_then(Value::as_str)
+        .unwrap_or("verification_invalid");
+    let response = json!({
+        "schema": "hsm.company_os.run_verification.v1",
+        "company_id": company_id,
+        "run_id": run_id,
+        "verification_supported": true,
+        "verified": !has_drift,
+        "has_drift": has_drift,
+        "drift_kind": drift_kind,
+        "aggregate_version": lifecycle.get("aggregate_version"),
+        "evidence": { "lifecycle": lifecycle },
+    });
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("run verification commit", error))?;
+    Ok(Json(redact_value(&response)))
 }
 
 async fn patch_agent_run(
@@ -3061,6 +3196,21 @@ mod tests {
             .unwrap()
             .iter()
             .any(|tool| tool == "company_os_delegate_subagent"));
+        let issuance: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT payload FROM governance_events
+              WHERE company_id=$1 AND action='run_capability_grant_issued'
+                AND subject_type='agent_run' AND subject_id=$2
+              ORDER BY created_at DESC,id DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .bind(run["id"].as_str().unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            issuance.0["guardrail_contract_digest"],
+            run["meta"]["effective_guardrail_digest"]
+        );
         let sealed: (String, String, SqlxJson<Value>) = sqlx::query_as(
             "SELECT schema,digest,document FROM agent_run_guardrail_contracts WHERE company_id=$1 AND run_id=$2",
         )

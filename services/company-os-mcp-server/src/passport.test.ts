@@ -80,9 +80,15 @@ test("Passport commissioning stores scoped host authority out of band", async ()
 
   const ownerPath = join(authDir, "company-os-owner.binding.json");
   const hostPath = join(authDir, "company-os-host.binding.json");
+  const activePath = join(authDir, "company-os-active-company.env");
+  const tenantPath = join(authDir, "company-os-tenants", "11111111-1111-4111-8111-111111111111.env");
   assert.equal(statSync(ownerPath).mode & 0o777, 0o600);
   assert.equal(statSync(hostPath).mode & 0o777, 0o600);
+  assert.equal(statSync(activePath).mode & 0o777, 0o600);
+  assert.equal(statSync(tenantPath).mode & 0o777, 0o600);
   assert.match(readFileSync(ownerPath, "utf8"), /hsmp_owner_secret/);
   assert.match(readFileSync(hostPath, "utf8"), /hsmp_host_secret/);
+  assert.doesNotMatch(readFileSync(activePath, "utf8"), /hsmp_host_secret/);
+  assert.match(readFileSync(tenantPath, "utf8"), /hsmp_host_secret/);
   assert.equal(requests.filter((request) => request.url.endsWith("/delegations")).length, 8);
 });

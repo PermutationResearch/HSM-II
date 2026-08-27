@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::external_adapter;
-use super::no_db;
+use super::{no_db, verify_company};
 
 const RECEIPT_INSTALL_VERIFY: &str =
     "install_package_register_adapter_migrate_agent_verify_registered";
@@ -1461,15 +1461,64 @@ async fn route_squad(
     })))
 }
 
+type ReceiptApiError = (StatusCode, Json<Value>);
+
+async fn begin_receipt_read<'a>(
+    state: &'a ConsoleState,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<Transaction<'a, Postgres>, ReceiptApiError> {
+    let pool = state.company_db.as_ref().ok_or_else(no_db)?;
+    verify_company(pool, company_id).await?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":error.to_string()})),
+            )
+        })?;
+    super::http_ops::require_company_read_principal_tx(&mut tx, company_id, headers).await?;
+    Ok(tx)
+}
+
+fn receipt_db_error(error: sqlx::Error) -> ReceiptApiError {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":error.to_string()})),
+    )
+}
+
+fn parse_receipt_id(value: &str) -> Result<(&str, Uuid), ReceiptApiError> {
+    let (family, raw_id) = value.split_once(':').ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"receipt id must be family-qualified"})),
+        )
+    })?;
+    if !matches!(family, "terminal" | "run_event" | "governance" | "spend") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"unsupported receipt family"})),
+        ));
+    }
+    let id = Uuid::parse_str(raw_id).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"receipt id contains an invalid UUID"})),
+        )
+    })?;
+    Ok((family, id))
+}
+
 async fn receipts(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let Some(ref pool) = st.company_db else {
-        return Err(no_db());
-    };
+    headers: HeaderMap,
+) -> Result<Json<Value>, ReceiptApiError> {
+    let mut tx = begin_receipt_read(&st, company_id, &headers).await?;
     let run_events = sqlx::query(
-        r#"SELECT event.run_id::text AS subject_id,
+        r#"SELECT event.id,event.run_id::text AS subject_id,
                   CASE
                     WHEN run.status='settlement_pending'
                      AND event.event_type IN (
@@ -1508,45 +1557,337 @@ async fn receipts(
            LIMIT 100"#,
     )
     .bind(company_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
-    .unwrap_or_default();
+    .map_err(receipt_db_error)?;
     let governance_events = sqlx::query(
-        r#"SELECT subject_id, action AS kind, subject_type AS phase, created_at::text AS ts, payload
+        r#"SELECT id,subject_id, action AS kind, subject_type AS phase, created_at::text AS ts, payload
            FROM governance_events WHERE company_id = $1 ORDER BY created_at DESC LIMIT 100"#,
     )
     .bind(company_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
-    .unwrap_or_default();
+    .map_err(receipt_db_error)?;
     let spend_events = sqlx::query(
-        r#"SELECT COALESCE(task_id::text, agent_ref, id::text) AS subject_id,
+        r#"SELECT id,COALESCE(task_id::text, agent_ref, id::text) AS subject_id,
                   kind, 'spend' AS phase, created_at::text AS ts, meta AS payload
            FROM spend_events WHERE company_id = $1 ORDER BY created_at DESC LIMIT 100"#,
     )
     .bind(company_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
-    .unwrap_or_default();
+    .map_err(receipt_db_error)?;
+    let terminal_receipts = sqlx::query(
+        r#"SELECT id,task_id,run_id,sequence,terminal_generation,terminal_state,
+                  receipt_kind,previous_hash,receipt_hash,payload,created_at
+             FROM company_terminal_receipts
+            WHERE company_id=$1 ORDER BY sequence DESC LIMIT 100"#,
+    )
+    .bind(company_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(receipt_db_error)?;
 
     let mut items = Vec::new();
-    for row in run_events
-        .into_iter()
-        .chain(governance_events)
-        .chain(spend_events)
-    {
+    for row in run_events {
         let payload: SqlxJson<Value> = row.get("payload");
+        let id = row.get::<Uuid, _>("id");
         items.push(json!({
+            "id": format!("run_event:{id}"),
+            "source_id": id,
+            "family": "run_event",
             "subject_id": row.get::<String, _>("subject_id"),
             "kind": row.get::<String, _>("kind"),
             "phase": row.get::<Option<String>, _>("phase"),
             "ts": row.get::<String, _>("ts"),
             "payload": payload.0,
+            "verification_supported": false,
         }));
     }
-    Ok(Json(
-        json!({ "receipts": items, "receipt": RECEIPT_UNIFIED_TIMELINE }),
-    ))
+    for row in governance_events {
+        let payload: SqlxJson<Value> = row.get("payload");
+        let id = row.get::<Uuid, _>("id");
+        items.push(json!({
+            "id": format!("governance:{id}"),
+            "source_id": id,
+            "family": "governance",
+            "subject_id": row.get::<String, _>("subject_id"),
+            "kind": row.get::<String, _>("kind"),
+            "phase": row.get::<Option<String>, _>("phase"),
+            "ts": row.get::<String, _>("ts"),
+            "payload": payload.0,
+            "verification_supported": false,
+        }));
+    }
+    for row in spend_events {
+        let payload: SqlxJson<Value> = row.get("payload");
+        let id = row.get::<Uuid, _>("id");
+        items.push(json!({
+            "id": format!("spend:{id}"),
+            "source_id": id,
+            "family": "spend",
+            "subject_id": row.get::<String, _>("subject_id"),
+            "kind": row.get::<String, _>("kind"),
+            "phase": row.get::<Option<String>, _>("phase"),
+            "ts": row.get::<String, _>("ts"),
+            "payload": payload.0,
+            "verification_supported": false,
+        }));
+    }
+    for row in terminal_receipts {
+        let payload: SqlxJson<Value> = row.get("payload");
+        let id = row.get::<Uuid, _>("id");
+        items.push(json!({
+            "id": format!("terminal:{id}"),
+            "source_id": id,
+            "family": "terminal",
+            "subject_id": row.get::<Uuid, _>("task_id"),
+            "task_id": row.get::<Uuid, _>("task_id"),
+            "run_id": row.get::<Option<Uuid>, _>("run_id"),
+            "kind": row.get::<String, _>("receipt_kind"),
+            "phase": row.get::<String, _>("terminal_state"),
+            "sequence": row.get::<i64, _>("sequence"),
+            "terminal_generation": row.get::<i64, _>("terminal_generation"),
+            "previous_hash": row.get::<String, _>("previous_hash"),
+            "receipt_hash": row.get::<String, _>("receipt_hash"),
+            "ts": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+            "payload": payload.0,
+            "verification_supported": true,
+        }));
+    }
+    items.sort_by(|left, right| {
+        right
+            .get("ts")
+            .and_then(Value::as_str)
+            .cmp(&left.get("ts").and_then(Value::as_str))
+    });
+    tx.commit().await.map_err(receipt_db_error)?;
+    Ok(Json(json!({
+        "schema": "hsm.company_os.receipts.v1",
+        "company_id": company_id,
+        "receipts": items,
+        "receipt": RECEIPT_UNIFIED_TIMELINE
+    })))
+}
+
+async fn receipt_show(
+    State(st): State<ConsoleState>,
+    Path((company_id, receipt_id)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ReceiptApiError> {
+    let (family, source_id) = parse_receipt_id(&receipt_id)?;
+    let mut tx = begin_receipt_read(&st, company_id, &headers).await?;
+    let receipt = match family {
+        "terminal" => {
+            let row = sqlx::query(
+                r#"SELECT id,task_id,run_id,sequence,terminal_generation,terminal_state,
+                          receipt_kind,previous_hash,receipt_hash,payload,created_at
+                     FROM company_terminal_receipts WHERE company_id=$1 AND id=$2"#,
+            )
+            .bind(company_id)
+            .bind(source_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(receipt_db_error)?;
+            row.map(|row| {
+                let payload: SqlxJson<Value> = row.get("payload");
+                json!({
+                    "id": receipt_id,
+                    "source_id": source_id,
+                    "family": "terminal",
+                    "task_id": row.get::<Uuid, _>("task_id"),
+                    "run_id": row.get::<Option<Uuid>, _>("run_id"),
+                    "sequence": row.get::<i64, _>("sequence"),
+                    "terminal_generation": row.get::<i64, _>("terminal_generation"),
+                    "terminal_state": row.get::<String, _>("terminal_state"),
+                    "receipt_kind": row.get::<String, _>("receipt_kind"),
+                    "previous_hash": row.get::<String, _>("previous_hash"),
+                    "receipt_hash": row.get::<String, _>("receipt_hash"),
+                    "payload": payload.0,
+                    "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+                    "verification_supported": true,
+                })
+            })
+        }
+        "run_event" => {
+            let row = sqlx::query(
+                r#"SELECT event.id,event.run_id,event.task_id,event.event_type,event.phase,event.ts,
+                          CASE WHEN run.status='settlement_pending'
+                               THEN jsonb_build_object('external_close_required',true,
+                                                       'result_withheld_until_settlement',true)
+                               ELSE event.payload END AS payload
+                     FROM run_execution_events event
+                     JOIN agent_runs run ON run.company_id=event.company_id AND run.id=event.run_id
+                    WHERE event.company_id=$1 AND event.id=$2"#,
+            )
+            .bind(company_id)
+            .bind(source_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(receipt_db_error)?;
+            row.map(|row| {
+                let payload: SqlxJson<Value> = row.get("payload");
+                json!({
+                    "id": receipt_id,"source_id": source_id,"family":"run_event",
+                    "run_id": row.get::<Uuid, _>("run_id"),
+                    "task_id": row.get::<Option<Uuid>, _>("task_id"),
+                    "kind": row.get::<String, _>("event_type"),
+                    "phase": row.get::<Option<String>, _>("phase"),
+                    "ts": row.get::<chrono::DateTime<chrono::Utc>, _>("ts"),
+                    "payload": payload.0,"verification_supported":false,
+                })
+            })
+        }
+        "governance" => {
+            let row = sqlx::query(
+                r#"SELECT id,actor,action,subject_type,subject_id,payload,created_at
+                     FROM governance_events WHERE company_id=$1 AND id=$2"#,
+            )
+            .bind(company_id)
+            .bind(source_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(receipt_db_error)?;
+            row.map(|row| {
+                let payload: SqlxJson<Value> = row.get("payload");
+                json!({
+                    "id": receipt_id,"source_id":source_id,"family":"governance",
+                    "actor":row.get::<String,_>("actor"),"kind":row.get::<String,_>("action"),
+                    "phase":row.get::<String,_>("subject_type"),
+                    "subject_id":row.get::<String,_>("subject_id"),"payload":payload.0,
+                    "ts":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at"),
+                    "verification_supported":false,
+                })
+            })
+        }
+        "spend" => {
+            let row = sqlx::query(
+                r#"SELECT id,task_id,agent_ref,kind,amount::text AS amount,unit,meta,created_at
+                     FROM spend_events WHERE company_id=$1 AND id=$2"#,
+            )
+            .bind(company_id)
+            .bind(source_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(receipt_db_error)?;
+            row.map(|row| {
+                let payload: SqlxJson<Value> = row.get("meta");
+                json!({
+                    "id":receipt_id,"source_id":source_id,"family":"spend",
+                    "task_id":row.get::<Option<Uuid>,_>("task_id"),
+                    "agent_ref":row.get::<Option<String>,_>("agent_ref"),
+                    "kind":row.get::<String,_>("kind"),
+                    "amount":row.get::<String,_>("amount"),
+                    "unit":row.get::<String,_>("unit"),"payload":payload.0,
+                    "ts":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at"),
+                    "verification_supported":false,
+                })
+            })
+        }
+        _ => unreachable!("receipt family validated"),
+    };
+    let Some(receipt) = receipt else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"receipt not found"})),
+        ));
+    };
+    tx.commit().await.map_err(receipt_db_error)?;
+    Ok(Json(json!({
+        "schema":"hsm.company_os.receipt.v1",
+        "company_id":company_id,
+        "receipt":receipt,
+    })))
+}
+
+async fn receipt_verify(
+    State(st): State<ConsoleState>,
+    Path((company_id, receipt_id)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ReceiptApiError> {
+    let (family, source_id) = parse_receipt_id(&receipt_id)?;
+    if family != "terminal" {
+        let _ = receipt_show(State(st), Path((company_id, receipt_id.clone())), headers).await?;
+        return Ok(Json(json!({
+            "schema":"hsm.company_os.receipt_verification.v1",
+            "company_id":company_id,
+            "receipt_id":receipt_id,
+            "family":family,
+            "verification_supported":false,
+            "verified":Value::Null,
+            "reason":"no_authoritative_digest_contract",
+        })));
+    }
+    let mut tx = begin_receipt_read(&st, company_id, &headers).await?;
+    let row = sqlx::query(
+        r#"SELECT receipt.sequence,receipt.previous_hash,receipt.receipt_hash,
+                  company_terminal_receipt_hash(
+                      receipt.id,receipt.company_id,receipt.sequence,receipt.task_id,
+                      receipt.run_id,receipt.terminal_generation,receipt.terminal_state,
+                      receipt.receipt_kind,receipt.previous_hash,receipt.payload
+                  ) AS computed_hash,
+                  CASE WHEN receipt.sequence=1 THEN repeat('0',64)
+                       ELSE previous.receipt_hash END AS expected_previous_hash
+             FROM company_terminal_receipts receipt
+             LEFT JOIN company_terminal_receipts previous
+               ON previous.company_id=receipt.company_id
+              AND previous.sequence=receipt.sequence-1
+            WHERE receipt.company_id=$1 AND receipt.id=$2"#,
+    )
+    .bind(company_id)
+    .bind(source_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(receipt_db_error)?;
+    let Some(row) = row else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"receipt not found"})),
+        ));
+    };
+    let chain = sqlx::query(
+        r#"SELECT valid,checked_count,first_bad_sequence,expected_head_hash
+             FROM company_verify_terminal_receipt_chain($1)"#,
+    )
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(receipt_db_error)?;
+    let stored_hash = row.get::<String, _>("receipt_hash");
+    let computed_hash = row.get::<String, _>("computed_hash");
+    let previous_hash = row.get::<String, _>("previous_hash");
+    let expected_previous_hash = row.get::<Option<String>, _>("expected_previous_hash");
+    let hash_matches = stored_hash == computed_hash;
+    let previous_link_matches = expected_previous_hash
+        .as_deref()
+        .is_some_and(|expected| expected == previous_hash);
+    let chain_valid = chain.get::<bool, _>("valid");
+    let verified = hash_matches && previous_link_matches && chain_valid;
+    let response = json!({
+        "schema":"hsm.company_os.receipt_verification.v1",
+        "company_id":company_id,
+        "receipt_id":receipt_id,
+        "family":"terminal",
+        "verification_supported":true,
+        "verified":verified,
+        "evidence":{
+            "sequence":row.get::<i64,_>("sequence"),
+            "stored_hash":stored_hash,
+            "computed_hash":computed_hash,
+            "hash_matches":hash_matches,
+            "previous_hash":previous_hash,
+            "expected_previous_hash":expected_previous_hash,
+            "previous_link_matches":previous_link_matches,
+            "company_chain":{
+                "valid":chain_valid,
+                "checked_count":chain.get::<i64,_>("checked_count"),
+                "first_bad_sequence":chain.get::<Option<i64>,_>("first_bad_sequence"),
+                "expected_head_hash":chain.get::<String,_>("expected_head_hash"),
+            }
+        }
+    });
+    tx.commit().await.map_err(receipt_db_error)?;
+    Ok(Json(response))
 }
 
 async fn list_skills_store(
@@ -2223,6 +2564,14 @@ pub fn router() -> Router<ConsoleState> {
             post(route_squad),
         )
         .route("/api/company/companies/:company_id/receipts", get(receipts))
+        .route(
+            "/api/company/companies/:company_id/receipts/:receipt_id",
+            get(receipt_show),
+        )
+        .route(
+            "/api/company/companies/:company_id/receipts/:receipt_id/verify",
+            get(receipt_verify),
+        )
         .route(
             "/api/company/companies/:company_id/skills-store",
             get(list_skills_store),

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { loadCompanyOsAuthFiles } from "./auth-files.js";
+import { persistActiveCompanyBinding } from "./active-company-binding.js";
 import { CompanyOsMcpClient } from "./client.js";
 
 test("private install and host bindings hydrate MCP auth without returning secrets", () => {
@@ -55,4 +56,31 @@ test("private install and host bindings hydrate MCP auth without returning secre
 
   chmodSync(join(authDir, "company-os-host.binding.json"), 0o644);
   assert.throws(() => loadCompanyOsAuthFiles({ HSMII_HOME: authDir }), /mode 0600/);
+});
+
+test("the active tenant registry overrides a stale legacy host binding on refresh", async () => {
+  const authDir = mkdtempSync(join(tmpdir(), "companyos-active-auth-files-"));
+  writeFileSync(
+    join(authDir, "company-os-host.binding.json"),
+    JSON.stringify({
+      schema: "hsm.company_os.host_binding.v1",
+      company_id: "11111111-1111-4111-8111-111111111111",
+      principal: "legacy-host",
+      principal_token: "legacy-secret",
+    }),
+    { mode: 0o600 },
+  );
+  const env: Record<string, string | undefined> = { HSM_COMPANY_OS_AUTH_HOME: authDir };
+  await persistActiveCompanyBinding(
+    "22222222-2222-4222-8222-222222222222",
+    "active-secret",
+    env,
+  );
+
+  const result = loadCompanyOsAuthFiles(env, { refreshHostBinding: true });
+  assert.equal(result.host_binding_loaded, true);
+  assert.equal(env.HSM_COMPANY_ID, "22222222-2222-4222-8222-222222222222");
+  assert.equal(env.HSM_COMPANY_PRINCIPAL_COMPANY_ID, env.HSM_COMPANY_ID);
+  assert.equal(env.HSM_COMPANY_PRINCIPAL_TOKEN, "active-secret");
+  assert.doesNotMatch(JSON.stringify(result), /active-secret|legacy-secret/);
 });

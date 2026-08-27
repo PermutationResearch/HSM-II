@@ -51,6 +51,70 @@ export type CompanyOsCliCommand =
       limit?: number;
     }
   | {
+      kind: "task_list";
+      companyId?: string;
+      state?: string;
+      agent?: string;
+      limit?: number;
+      offset?: number;
+    }
+  | { kind: "task_show"; companyId?: string; taskId: string }
+  | { kind: "task_assign"; companyId?: string; taskId: string; agent: string; confirm: boolean }
+  | {
+      kind: "task_create";
+      companyId?: string;
+      title: string;
+      specification?: string;
+      ownerPersona?: string;
+      priority?: number;
+      confirm: boolean;
+    }
+  | { kind: "task_events"; companyId?: string; taskId: string; afterSeq?: number; limit?: number }
+  | {
+      kind: "task_run";
+      companyId?: string;
+      taskId: string;
+      prompt?: string;
+      skillSlug?: string;
+      riskLevel?: string;
+      backend?: string;
+      workerLane?: string;
+      resumeIfStale: boolean;
+      watch: boolean;
+      confirm: boolean;
+    }
+  | { kind: "task_cancel"; companyId?: string; taskId: string; reason?: string; confirm: boolean }
+  | {
+      kind: "run_events";
+      companyId?: string;
+      runId: string;
+      afterSeq?: number;
+      limit?: number;
+      follow: boolean;
+      pollMs?: number;
+    }
+  | {
+      kind: "approval_list";
+      companyId?: string;
+      status?: string;
+      limit?: number;
+      offset?: number;
+    }
+  | {
+      kind: "approval_decide";
+      companyId?: string;
+      approvalId: string;
+      decision: "approved" | "rejected";
+      reason?: string;
+      confirm: boolean;
+    }
+  | { kind: "approval_show"; companyId?: string; approvalId: string }
+  | { kind: "receipt_list"; companyId?: string }
+  | { kind: "receipt_show"; companyId?: string; receiptId: string }
+  | { kind: "receipt_verify"; companyId?: string; receiptId: string }
+  | { kind: "verify_task"; companyId?: string; taskId: string }
+  | { kind: "verify_run"; companyId?: string; runId: string }
+  | {
       kind: "ps";
       companyId?: string;
       taskId?: string;
@@ -106,7 +170,7 @@ export type CompanyOsCliCommand =
       confirm: boolean;
     };
 
-const BOOLEAN_OPTIONS = new Set(["confirm", "device", "help", "no-start", "no-open", "open"]);
+const BOOLEAN_OPTIONS = new Set(["confirm", "device", "follow", "help", "no-start", "no-open", "open", "resume-if-stale", "watch"]);
 
 function usageError(message: string): Error {
   return new Error(`${message}\n\n${helpText()}`);
@@ -302,6 +366,190 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
       limit: integer(parsed.values, "limit", 1, 200),
     };
   }
+  if (command === "task") {
+    const [rawSubcommand, ...tokens] = rest;
+    const subcommand = rawSubcommand?.replaceAll("_", "-").toLowerCase();
+    if (subcommand === "list") {
+      const parsed = parseFlags(tokens, new Set(["company-id", "state", "agent", "limit", "offset"]));
+      positionalCount(parsed.positionals, 0, "task list");
+      return {
+        kind: "task_list",
+        companyId: optional(parsed.values, "company-id"),
+        state: optional(parsed.values, "state"),
+        agent: optional(parsed.values, "agent"),
+        limit: integer(parsed.values, "limit", 1, 200),
+        offset: integer(parsed.values, "offset", 0, 100_000),
+      };
+    }
+    if (subcommand === "show") {
+      const parsed = parseFlags(tokens, new Set(["company-id"]));
+      positionalCount(parsed.positionals, 1, "task show");
+      return {
+        kind: "task_show",
+        companyId: optional(parsed.values, "company-id"),
+        taskId: parsed.positionals[0],
+      };
+    }
+    if (subcommand === "assign") {
+      const parsed = parseFlags(tokens, new Set(["company-id", "agent"]));
+      positionalCount(parsed.positionals, 1, "task assign");
+      return {
+        kind: "task_assign",
+        companyId: optional(parsed.values, "company-id"),
+        taskId: parsed.positionals[0],
+        agent: required(parsed.values, "agent"),
+        confirm: parsed.booleans.has("confirm"),
+      };
+    }
+    if (subcommand === "create") {
+      const parsed = parseFlags(tokens, new Set(["company-id", "title", "specification", "owner", "priority"]));
+      positionalCount(parsed.positionals, 0, "task create");
+      return {
+        kind: "task_create",
+        companyId: optional(parsed.values, "company-id"),
+        title: required(parsed.values, "title"),
+        specification: optional(parsed.values, "specification"),
+        ownerPersona: optional(parsed.values, "owner"),
+        priority: integer(parsed.values, "priority", 0, 100),
+        confirm: parsed.booleans.has("confirm"),
+      };
+    }
+    if (subcommand === "events") {
+      const parsed = parseFlags(tokens, new Set(["company-id", "after-seq", "limit"]));
+      positionalCount(parsed.positionals, 1, "task events");
+      return {
+        kind: "task_events",
+        companyId: optional(parsed.values, "company-id"),
+        taskId: parsed.positionals[0],
+        afterSeq: integer(parsed.values, "after-seq", 0, Number.MAX_SAFE_INTEGER),
+        limit: integer(parsed.values, "limit", 1, 200),
+      };
+    }
+    if (subcommand === "run") {
+      const parsed = parseFlags(tokens, new Set(["company-id", "prompt", "skill", "risk", "backend", "worker-lane"]));
+      positionalCount(parsed.positionals, 1, "task run");
+      return {
+        kind: "task_run",
+        companyId: optional(parsed.values, "company-id"),
+        taskId: parsed.positionals[0],
+        prompt: optional(parsed.values, "prompt"),
+        skillSlug: optional(parsed.values, "skill"),
+        riskLevel: optional(parsed.values, "risk"),
+        backend: optional(parsed.values, "backend"),
+        workerLane: optional(parsed.values, "worker-lane"),
+        resumeIfStale: parsed.booleans.has("resume-if-stale"),
+        watch: parsed.booleans.has("watch"),
+        confirm: parsed.booleans.has("confirm"),
+      };
+    }
+    if (subcommand === "cancel") {
+      const parsed = parseFlags(tokens, new Set(["company-id", "reason"]));
+      positionalCount(parsed.positionals, 1, "task cancel");
+      return {
+        kind: "task_cancel",
+        companyId: optional(parsed.values, "company-id"),
+        taskId: parsed.positionals[0],
+        reason: optional(parsed.values, "reason"),
+        confirm: parsed.booleans.has("confirm"),
+      };
+    }
+    throw usageError("task expects list, create, events, run, or cancel");
+  }
+  if (command === "events") {
+    const parsed = parseFlags(rest, new Set(["company-id", "after-seq", "limit", "poll-ms"]));
+    positionalCount(parsed.positionals, 1, command);
+    return {
+      kind: "run_events",
+      companyId: optional(parsed.values, "company-id"),
+      runId: parsed.positionals[0],
+      afterSeq: integer(parsed.values, "after-seq", 0, Number.MAX_SAFE_INTEGER),
+      limit: integer(parsed.values, "limit", 1, 200),
+      follow: parsed.booleans.has("follow"),
+      pollMs: integer(parsed.values, "poll-ms", 100, 60_000),
+    };
+  }
+  if (command === "approvals") {
+    const parsed = parseFlags(rest, new Set(["company-id", "status", "limit", "offset"]));
+    positionalCount(parsed.positionals, 0, command);
+    return {
+      kind: "approval_list",
+      companyId: optional(parsed.values, "company-id"),
+      status: optional(parsed.values, "status"),
+      limit: integer(parsed.values, "limit", 1, 200),
+      offset: integer(parsed.values, "offset", 0, 10_000),
+    };
+  }
+  if (command === "approval") {
+    const [rawSubcommand, ...tokens] = rest;
+    const subcommand = rawSubcommand?.replaceAll("_", "-").toLowerCase();
+    if (subcommand === "show") {
+      const parsed = parseFlags(tokens, new Set(["company-id"]));
+      positionalCount(parsed.positionals, 1, "approval show");
+      return {
+        kind: "approval_show",
+        companyId: optional(parsed.values, "company-id"),
+        approvalId: parsed.positionals[0],
+      };
+    }
+    if (!subcommand || !["decide", "approve", "reject"].includes(subcommand)) {
+      throw usageError("approval expects show, decide, approve, or reject");
+    }
+    const parsed = parseFlags(tokens, new Set(["company-id", "decision", "reason"]));
+    positionalCount(parsed.positionals, 1, `approval ${subcommand}`);
+    const decision = subcommand === "approve"
+      ? "approved"
+      : subcommand === "reject"
+        ? "rejected"
+        : required(parsed.values, "decision").toLowerCase();
+    if (decision !== "approved" && decision !== "rejected") {
+      throw usageError("--decision must be approved or rejected");
+    }
+    return {
+      kind: "approval_decide",
+      companyId: optional(parsed.values, "company-id"),
+      approvalId: parsed.positionals[0],
+      decision,
+      reason: optional(parsed.values, "reason"),
+      confirm: parsed.booleans.has("confirm"),
+    };
+  }
+  if (command === "receipt") {
+    const [rawSubcommand, ...tokens] = rest;
+    const subcommand = rawSubcommand?.replaceAll("_", "-").toLowerCase();
+    if (subcommand === "list") {
+      const parsed = parseFlags(tokens, new Set(["company-id"]));
+      positionalCount(parsed.positionals, 0, "receipt list");
+      return { kind: "receipt_list", companyId: optional(parsed.values, "company-id") };
+    }
+    if (subcommand === "show" || subcommand === "verify") {
+      const parsed = parseFlags(tokens, new Set(["company-id"]));
+      positionalCount(parsed.positionals, 1, `receipt ${subcommand}`);
+      return {
+        kind: subcommand === "show" ? "receipt_show" : "receipt_verify",
+        companyId: optional(parsed.values, "company-id"),
+        receiptId: parsed.positionals[0],
+      };
+    }
+    throw usageError("receipt expects list, show, or verify");
+  }
+  if (command === "verify") {
+    const [rawSubject, ...tokens] = rest;
+    const subject = rawSubject?.replaceAll("_", "-").toLowerCase();
+    if (subject !== "task" && subject !== "run") throw usageError("verify expects task or run");
+    const parsed = parseFlags(tokens, new Set(["company-id"]));
+    positionalCount(parsed.positionals, 1, `verify ${subject}`);
+    return subject === "task"
+      ? {
+          kind: "verify_task",
+          companyId: optional(parsed.values, "company-id"),
+          taskId: parsed.positionals[0],
+        }
+      : {
+          kind: "verify_run",
+          companyId: optional(parsed.values, "company-id"),
+          runId: parsed.positionals[0],
+        };
+  }
   if (command === "ps") {
     const parsed = parseFlags(rest, new Set(["company-id", "task-id", "status", "limit", "offset"]));
     positionalCount(parsed.positionals, 0, command);
@@ -490,6 +738,111 @@ export async function executeCli(
         run_id: command.runId,
         limit: command.limit,
       });
+    case "task_list":
+      return tools.company_os_list_tasks({
+        company_id: command.companyId,
+        state: command.state,
+        agent: command.agent,
+        limit: command.limit,
+        offset: command.offset,
+      });
+    case "task_show":
+      return tools.company_os_get_task({
+        company_id: command.companyId,
+        task_id: command.taskId,
+      });
+    case "task_assign":
+      return tools.company_os_assign_task({
+        company_id: command.companyId,
+        task_id: command.taskId,
+        agent: command.agent,
+        confirm: command.confirm,
+      });
+    case "task_create":
+      return tools.company_os_create_task({
+        company_id: command.companyId,
+        title: command.title,
+        specification: command.specification,
+        owner_persona: command.ownerPersona,
+        priority: command.priority,
+        confirm: command.confirm,
+      });
+    case "task_events":
+      return tools.company_os_list_task_events({
+        company_id: command.companyId,
+        task_id: command.taskId,
+        after_seq: command.afterSeq,
+        limit: command.limit,
+      });
+    case "task_run":
+      return tools.company_os_execute_task({
+        company_id: command.companyId,
+        task_id: command.taskId,
+        prompt: command.prompt,
+        skill_slug: command.skillSlug,
+        risk_level: command.riskLevel,
+        backend: command.backend,
+        worker_lane: command.workerLane,
+        resume_if_stale: command.resumeIfStale,
+        confirm: command.confirm,
+      });
+    case "task_cancel":
+      return tools.company_os_set_task_state({
+        company_id: command.companyId,
+        task_id: command.taskId,
+        state: "cancelled",
+        reason: command.reason,
+        confirm: command.confirm,
+      });
+    case "run_events":
+      return tools.company_os_list_run_events({
+        company_id: command.companyId,
+        run_id: command.runId,
+        after_seq: command.afterSeq,
+        limit: command.limit,
+      });
+    case "approval_list":
+      return tools.company_os_list_approvals({
+        company_id: command.companyId,
+        status: command.status,
+        limit: command.limit,
+        offset: command.offset,
+      });
+    case "approval_show":
+      return tools.company_os_show_approval({
+        company_id: command.companyId,
+        approval_id: command.approvalId,
+      });
+    case "approval_decide":
+      return tools.company_os_decide_approval({
+        company_id: command.companyId,
+        approval_id: command.approvalId,
+        decision: command.decision,
+        reason: command.reason,
+        confirm: command.confirm,
+      });
+    case "receipt_list":
+      return tools.company_os_list_receipts({ company_id: command.companyId });
+    case "receipt_show":
+      return tools.company_os_show_receipt({
+        company_id: command.companyId,
+        receipt_id: command.receiptId,
+      });
+    case "receipt_verify":
+      return tools.company_os_verify_receipt({
+        company_id: command.companyId,
+        receipt_id: command.receiptId,
+      });
+    case "verify_task":
+      return tools.company_os_verify_task({
+        company_id: command.companyId,
+        task_id: command.taskId,
+      });
+    case "verify_run":
+      return tools.company_os_verify_run({
+        company_id: command.companyId,
+        run_id: command.runId,
+      });
     case "ps":
       return tools.company_os_list_agent_runs({
         company_id: command.companyId,
@@ -555,6 +908,105 @@ export async function executeCli(
   }
 }
 
+type RunEventsCommand = Extract<CompanyOsCliCommand, { kind: "run_events" }>;
+type TaskRunCommand = Extract<CompanyOsCliCommand, { kind: "task_run" }>;
+
+type FollowRunEventsOptions = {
+  stdout?: (text: string) => void;
+  sleep?: (milliseconds: number) => Promise<void>;
+  maxPolls?: number;
+};
+
+function objectValue(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function emitRunEventPage(value: unknown, stdout: (text: string) => void, previousSeq: number): number {
+  const page = objectValue(value);
+  const events = Array.isArray(page?.events) ? page.events : [];
+  for (const event of events) stdout(`${JSON.stringify(event)}\n`);
+  const lastSeq = page?.last_seq;
+  return typeof lastSeq === "number" && Number.isSafeInteger(lastSeq) && lastSeq >= previousSeq
+    ? lastSeq
+    : previousSeq;
+}
+
+function canonicalRunState(value: unknown): { status: string; terminal: boolean } {
+  const run = objectValue(objectValue(value)?.run);
+  const status = run?.status;
+  const terminal = run?.terminal;
+  if (typeof status !== "string" || typeof terminal !== "boolean") {
+    throw new Error("Company OS run story did not contain canonical run.status and run.terminal");
+  }
+  return { status: status.trim().toLowerCase(), terminal };
+}
+
+export async function followRunEvents(
+  command: RunEventsCommand,
+  client?: CompanyOsMcpClient,
+  options: FollowRunEventsOptions = {},
+  auth?: CliAuthService,
+): Promise<{ run_id: string; status: string; last_seq: number }> {
+  const stdout = options.stdout ?? ((text: string) => process.stdout.write(text));
+  const sleep = options.sleep ?? ((milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
+  const maxPolls = options.maxPolls ?? Number.POSITIVE_INFINITY;
+  if (!(maxPolls > 0)) throw new Error("follow maxPolls must be positive");
+  let afterSeq = command.afterSeq ?? 0;
+  const limit = command.limit ?? 200;
+
+  for (let poll = 0; poll < maxPolls; poll += 1) {
+    const page = await executeCli({ ...command, afterSeq, limit, follow: false }, client, auth);
+    afterSeq = emitRunEventPage(page, stdout, afterSeq);
+    const story = await executeCli(
+      { kind: "run_story", view: "inspect", companyId: command.companyId, runId: command.runId },
+      client,
+      auth,
+    );
+    const state = canonicalRunState(story);
+    if (state.terminal) {
+      const trailing = await executeCli({ ...command, afterSeq, limit, follow: false }, client, auth);
+      afterSeq = emitRunEventPage(trailing, stdout, afterSeq);
+      return { run_id: command.runId, status: state.status, last_seq: afterSeq };
+    }
+    await sleep(command.pollMs ?? 1_000);
+  }
+  throw new Error(`run ${command.runId} did not reach a terminal status within the configured poll bound`);
+}
+
+function runIdFromTaskExecution(value: unknown): string {
+  const response = objectValue(value);
+  const direct = response?.run_id;
+  if (typeof direct === "string" && direct.trim()) return direct;
+  const nested = objectValue(response?.run)?.id;
+  if (typeof nested === "string" && nested.trim()) return nested;
+  throw new Error("Company OS task execution did not return a canonical run_id");
+}
+
+export async function runTaskAndWatch(
+  command: TaskRunCommand,
+  client?: CompanyOsMcpClient,
+  options: FollowRunEventsOptions = {},
+  auth?: CliAuthService,
+): Promise<{ run_id: string; status: string; last_seq: number }> {
+  const stdout = options.stdout ?? ((text: string) => process.stdout.write(text));
+  const started = await executeCli({ ...command, watch: false }, client, auth);
+  stdout(`${JSON.stringify(started)}\n`);
+  const runId = runIdFromTaskExecution(started);
+  return followRunEvents(
+    {
+      kind: "run_events",
+      companyId: command.companyId,
+      runId,
+      follow: true,
+    },
+    client,
+    options,
+    auth,
+  );
+}
+
 export function helpText(): string {
   return `Company OS operator CLI (server-authoritative JSON façade)
 
@@ -570,6 +1022,23 @@ Usage:
   company-os utilities
   company-os doctor|operator-status|usage|cost|mcp|stats [--company-id ID] [--limit N]
   company-os context --run-id RUN_ID [--company-id ID]
+  company-os task list [--company-id ID] [--state STATE] [--agent REF] [--limit N] [--offset N]
+  company-os task show TASK_ID [--company-id ID]
+  company-os task assign TASK_ID --agent REF [--company-id ID] --confirm
+  company-os task create --title TEXT [--specification TEXT] [--owner REF] [--priority N] [--company-id ID] [--confirm]
+  company-os task events TASK_ID [--after-seq N] [--limit N] [--company-id ID]
+  company-os task run TASK_ID [--prompt TEXT] [--skill SLUG] [--risk LEVEL] [--backend NAME] [--worker-lane NAME] [--resume-if-stale] [--watch] [--company-id ID] [--confirm]
+  company-os task cancel TASK_ID [--reason TEXT] [--company-id ID] [--confirm]
+  company-os events RUN_ID [--after-seq N] [--limit N] [--company-id ID] [--follow] [--poll-ms N]
+  company-os approvals [--status STATE] [--limit N] [--offset N] [--company-id ID]
+  company-os approval show APPROVAL_ID [--company-id ID]
+  company-os approval decide APPROVAL_ID --decision approved|rejected [--reason TEXT] [--company-id ID] --confirm
+  company-os approval approve|reject APPROVAL_ID [--reason TEXT] [--company-id ID] --confirm
+  company-os receipt list [--company-id ID]
+  company-os receipt show RECEIPT_ID [--company-id ID]
+  company-os receipt verify RECEIPT_ID [--company-id ID]
+  company-os verify task TASK_ID [--company-id ID]
+  company-os verify run RUN_ID [--company-id ID]
   company-os ps [--company-id ID] [--task-id ID] [--status STATE] [--limit N] [--offset N]
   company-os inspect RUN_ID [--company-id ID]
   company-os what RUN_ID [--company-id ID]
@@ -604,6 +1073,16 @@ export async function main(
   const stderr = io.stderr ?? ((text: string) => process.stderr.write(text));
   try {
     const command = parseCliArgs(argv);
+    if (command.kind === "task_run" && command.watch) {
+      const value = await runTaskAndWatch(command, undefined, { stdout });
+      stdout(`${JSON.stringify(value)}\n`);
+      return 0;
+    }
+    if (command.kind === "run_events" && command.follow) {
+      const value = await followRunEvents(command, undefined, { stdout });
+      stdout(`${JSON.stringify(value)}\n`);
+      return 0;
+    }
     const value = await executeCli(command);
     stdout(`${typeof value === "string" ? value : JSON.stringify(value, null, 2)}\n`);
     return 0;

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -47,6 +48,21 @@ const client = new CompanyOsMcpClient();
 const tools = createCompanyOsToolHandlers(client);
 const toolScope = parseCompanyOsMcpToolScope(process.env.HSM_COMPANY_OS_MCP_TOOLS);
 const registeredTools = new Set<string>();
+let authRefreshQueue: Promise<void> = Promise.resolve();
+const mcpProcessInstanceId = randomUUID();
+
+function withFreshClientAuth<T>(action: () => Promise<T> | T): Promise<T> {
+  const run = authRefreshQueue.then(async () => {
+    loadCompanyOsAuthFiles(process.env, { refreshHostBinding: true });
+    client.reloadAuthFromEnv();
+    return action();
+  });
+  authRefreshQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
 
 function result(value: unknown) {
   return {
@@ -81,8 +97,32 @@ function tool<I extends z.ZodRawShape>(
   if (toolScope !== null && !toolScope.has(name)) return;
   const callback = (async (input: unknown) => {
     try {
-      recordMcpCallAudit(name);
-      return result(await handler(input));
+      return await withFreshClientAuth(async () => {
+        recordMcpCallAudit(name);
+        const roundTripsBefore = client.getSuccessfulCompanyOsRoundTripCount();
+        const value = await handler(input);
+        const completedCompanyOsRoundTrip =
+          client.getSuccessfulCompanyOsRoundTripCount() > roundTripsBefore;
+        if (completedCompanyOsRoundTrip) {
+          const requestedCompanyId =
+            input && typeof input === "object" && "company_id" in input && typeof input.company_id === "string"
+              ? input.company_id.trim()
+              : "";
+          const observationCompanyId = requestedCompanyId || client.defaultCompanyId;
+          if (observationCompanyId) {
+            await client.recordMcpClientReadinessObservation({
+              companyId: observationCompanyId,
+              instanceId: mcpProcessInstanceId,
+              operation: name,
+              idempotencyKey: `mcp-${randomUUID()}`,
+            }).catch((error: unknown) => {
+              const message = error instanceof Error ? error.message : String(error);
+              console.error(`[company-os-mcp] readiness observation failed after ${name}: ${message}`);
+            });
+          }
+        }
+        return result(value);
+      });
     } catch (error) {
       return errorResult(error);
     }
@@ -452,13 +492,14 @@ tool(
 
 tool(
   "company_os_delegate_subagent",
-  "Ask Company OS to create and optionally dispatch one governed child run. Company OS owns the child task, lineage, policy checks, separate signed child grant, and settlement evidence; the parent never receives delegable authority. Requires confirm=true when strict approval mode or company policy requires approval.",
+  "Ask Company OS to create and optionally dispatch one governed child run. Company OS owns the child task, lineage, policy checks, separate signed child grant, and settlement evidence; the parent never receives delegable authority. When RuntimePolicy requires approval, confirm=true is necessary but not sufficient: approval_event_id must identify an immutable confirmed agent_spawn HITL event whose context exactly binds the parent run, role, directive digest, and spawn key.",
   {
     company_id: companyId,
     parent_run_id: z.string().uuid(),
     role: z.enum(["scout", "researcher", "reviewer", "oracle", "worker"]),
-    directive: z.string().min(1).max(32_000),
+    directive: z.string().min(1).max(8_192),
     spawn_key: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional(),
+    approval_event_id: z.string().uuid().optional(),
     dispatch: z.boolean().optional(),
     confirm,
   },

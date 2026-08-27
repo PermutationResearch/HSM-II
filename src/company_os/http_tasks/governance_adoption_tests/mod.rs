@@ -10,6 +10,7 @@ use chrono::DateTime;
 use tower::ServiceExt;
 
 mod close_pending_state_regression_tests;
+mod verification_tests;
 
 async fn test_company_and_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
     let company_id = sqlx::query_scalar::<_, Uuid>(

@@ -164,6 +164,10 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
     const gateTool = tools.tools.find((tool) => tool.name === "company_os_select_run_fork_winner");
     assert.ok(gateTool, "Gate winner selection must be advertised");
     assert.match(gateTool.description ?? "", /recomputes branch settlement/);
+    const delegateTool = tools.tools.find((tool) => tool.name === "company_os_delegate_subagent");
+    assert.ok(delegateTool, "governed subagent delegation must be advertised");
+    assert.match(delegateTool.description ?? "", /separate signed child grant/);
+    assert.match(delegateTool.description ?? "", /parent never receives delegable authority/);
     for (const passportTool of [
       "company_passport_start",
       "company_passport_get",
@@ -182,15 +186,31 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
   }
 });
 
-test("broker-scoped MCP initialization advertises only the governed read surface", async () => {
+test("broker-scoped MCP initialization advertises the governed lifecycle surface", async () => {
   const allowed = [
     "company_os_health",
+    "company_os_list_companies",
+    "company_os_get_company",
     "company_os_dashboard",
+    "company_os_list_tasks",
+    "company_os_list_task_events",
+    "company_os_append_task_evidence",
+    "company_os_create_task",
+    "company_os_record_task_decision",
+    "company_os_set_task_requires_human",
     "company_os_ps",
     "company_os_inspect",
     "company_os_timeline",
+    "company_os_workflow_frame_operation_preview",
     "company_os_discover_tools",
     "company_os_describe_tool",
+    "company_os_call_tool",
+    "company_os_resume_tool_execution",
+    "company_os_hitl_should_pause",
+    "company_os_hitl_record_override",
+    "company_os_hitl_preferences",
+    "company_os_search_memory",
+    "company_os_append_memory",
     "company_os_quality_pack",
     "company_os_quality_context",
     "company_os_quality_promotion_preview",

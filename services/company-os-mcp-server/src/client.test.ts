@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import {
   ApprovalRequiredError,
+  CompanyOsMcpApiError,
   CompanyOsMcpClient,
   createCompanyOsToolHandlers,
   resolveConfig,
@@ -195,6 +196,62 @@ test("client sends bearer auth, query params, and parses JSON", async () => {
   assert.equal(requests[0].method, "GET");
   assert.equal(requests[0].url, "http://company.test/api/company/companies/acme/tasks?state=open&limit=5");
   assert.equal(requests[0].headers.authorization, "Bearer token-1");
+});
+
+test("successful Company OS requests increment the round-trip counter", async () => {
+  const { fetchImpl } = mockFetch({ ok: true });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
+
+  assert.equal(client.getSuccessfulCompanyOsRoundTripCount(), 0);
+  await client.get("/api/company/health");
+  assert.equal(client.getSuccessfulCompanyOsRoundTripCount(), 1);
+});
+
+test("failed API requests and readiness observations do not increment the round-trip counter", async () => {
+  const requests: RecordedRequest[] = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = input.toString();
+    requests.push({
+      url,
+      method: init?.method ?? "GET",
+      headers: Object.fromEntries(new Headers(init?.headers).entries()),
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    });
+    const failed = url.endsWith("/api/company/health");
+    return new Response(JSON.stringify(failed ? { error: "unavailable" } : { accepted: true }), {
+      status: failed ? 503 : 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
+
+  await assert.rejects(() => client.get("/api/company/health"), CompanyOsMcpApiError);
+  assert.equal(client.getSuccessfulCompanyOsRoundTripCount(), 0);
+  await client.recordMcpClientReadinessObservation({
+    companyId: "company-1",
+    instanceId: "00000000-0000-0000-0000-000000000001",
+    operation: "company_os_get_company",
+    idempotencyKey: "mcp-00000000-0000-0000-0000-000000000002",
+    observedAt: "2026-08-26T12:00:00.000Z",
+  });
+  assert.equal(client.getSuccessfulCompanyOsRoundTripCount(), 0);
+  assert.deepEqual(requests[1].body, {
+    kind: "mcp_client",
+    status: "ready",
+    observed_at: "2026-08-26T12:00:00.000Z",
+    idempotency_key: "mcp-00000000-0000-0000-0000-000000000002",
+    instance_id: "00000000-0000-0000-0000-000000000001",
+    protocol: "mcp_stdio",
+    operation: "company_os_get_company",
+  });
 });
 
 test("runtime control adapter preserves typed operation, capability, and idempotency", async () => {

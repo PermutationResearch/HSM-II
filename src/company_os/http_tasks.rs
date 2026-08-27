@@ -3,7 +3,7 @@
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    routing::{delete, get, patch, post},
+    routing::{get, patch, post},
     Json, Router,
 };
 use chrono::Utc;
@@ -322,7 +322,11 @@ pub fn router() -> Router<ConsoleState> {
         )
         .route(
             "/api/company/companies/:company_id/tasks/:task_id",
-            delete(delete_task),
+            get(get_task).delete(delete_task),
+        )
+        .route(
+            "/api/company/companies/:company_id/tasks/:task_id/verify",
+            get(verify_task),
         )
         .route("/api/company/tasks/:task_id/state", patch(patch_task_state))
         .route(
@@ -1107,6 +1111,360 @@ fn normalize_list_tasks_query(
     Ok((state, agent, limit, offset))
 }
 
+async fn get_task(
+    State(st): State<ConsoleState>,
+    Path((company_id, task_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let task = sqlx::query_as::<_, TaskRow>(
+        r#"SELECT id, company_id, primary_goal_id, project_id, goal_ancestry, title, specification, workspace_attachment_paths, capability_refs, state,
+                  owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, due_at, blocked_by_task_id, created_at::text
+             FROM tasks WHERE company_id=$1 AND id=$2"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(task_db_err)?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "task not found" })),
+        )
+    })?;
+    let snapshot = sqlx::query_as::<_, TaskRunSnapRow>(
+        r#"SELECT task_id, run_id, dispatch_generation, run_status, tool_calls,
+                  log_tail, finished_at, updated_at
+             FROM task_run_snapshots
+            WHERE company_id=$1 AND task_id=$2"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(task_db_err)?;
+    let mut value = serde_json::to_value(task).map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    if let Value::Object(ref mut object) = value {
+        object.insert(
+            "run".into(),
+            snapshot.map_or(Value::Null, |run| {
+                json!({
+                    "run_id":run.run_id,
+                    "dispatch_generation":run.dispatch_generation,
+                    "status":run.run_status,
+                    "tool_calls":run.tool_calls,
+                    "log_tail":run.log_tail,
+                    "finished_at":run.finished_at,
+                    "updated_at":run.updated_at,
+                })
+            }),
+        );
+    }
+    Ok(Json(redact_value(&json!({ "task": value }))))
+}
+
+/// Begin the read-only transaction used by the operator verification endpoint.
+///
+/// Verification is a sensitive projection: transport bearer authentication
+/// alone is not enough to read the replay evidence.  Keep principal admission
+/// and every replay/drift query on the same tenant-bound snapshot so a caller
+/// cannot verify one version and receive evidence from another.
+async fn begin_task_verification_read<'a>(
+    state: &'a ConsoleState,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<Transaction<'a, Postgres>, ApiError> {
+    let Some(ref pool) = state.company_db else {
+        return Err(no_db());
+    };
+    super::verify_company(pool, company_id).await?;
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| super::db_err("task verification transaction", error))?;
+    super::http_ops::require_company_read_principal_tx(&mut tx, company_id, headers).await?;
+    Ok(tx)
+}
+
+async fn task_verification_history_present(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+) -> Result<(bool, bool, bool, bool, bool, bool), ApiError> {
+    sqlx::query_as::<_, (bool, bool, bool, bool, bool, bool)>(
+        r#"SELECT
+               EXISTS(
+                   SELECT 1 FROM company_task_state_events
+                    WHERE company_id=$1 AND task_id=$2
+               ) AS state_history,
+               EXISTS(
+                   SELECT 1 FROM company_task_metadata_events
+                    WHERE company_id=$1 AND task_id=$2
+               ) AS metadata_history,
+               EXISTS(
+                   SELECT 1 FROM company_task_context_events
+                    WHERE company_id=$1 AND task_id=$2
+               ) AS context_history,
+               EXISTS(
+                   SELECT 1 FROM company_task_operational_events
+                    WHERE company_id=$1 AND task_id=$2
+               ) AS operational_history,
+               EXISTS(
+                   SELECT 1 FROM company_task_run_snapshot_events
+                    WHERE company_id=$1 AND task_id=$2
+               ) AS run_snapshot_history,
+               EXISTS(
+                   SELECT 1 FROM task_run_snapshots
+                    WHERE company_id=$1 AND task_id=$2
+               ) AS run_snapshot_projection"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(task_db_err)
+}
+
+async fn query_task_verification_drift(
+    tx: &mut Transaction<'_, Postgres>,
+    query: &str,
+    company_id: Uuid,
+    task_id: Uuid,
+) -> Result<Option<Value>, ApiError> {
+    let row = sqlx::query_scalar::<_, SqlxJson<Value>>(query)
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| {
+            // Replay functions deliberately raise on a version gap, invalid
+            // predecessor, or unsupported schema.  A verification endpoint
+            // must fail closed instead of turning that database error into a
+            // success-shaped response.
+            tracing::error!(
+                target: "hsm.company_os.verification",
+                %company_id,
+                %task_id,
+                error = %error,
+                "task projection verification query failed"
+            );
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "authoritative task verification failed",
+                    "code": "task_verification_unavailable",
+                })),
+            )
+        })?;
+    Ok(row.map(|value| value.0))
+}
+
+fn task_verification_history_missing(task_id: Uuid, projection: &str) -> Value {
+    json!({
+        "task_id": task_id,
+        "projection": projection,
+        "aggregate_version": Value::Null,
+        "projected_snapshot": Value::Null,
+        "replayed_snapshot": Value::Null,
+        "history_present": false,
+        "has_drift": true,
+        "drift_kind": "history_missing",
+    })
+}
+
+fn mark_task_verification_history(mut value: Value) -> Value {
+    if let Value::Object(ref mut object) = value {
+        object.insert("history_present".to_owned(), Value::Bool(true));
+    }
+    value
+}
+
+fn verification_has_drift(value: &Value) -> bool {
+    value
+        .get("has_drift")
+        .and_then(Value::as_bool)
+        // A malformed server row is not evidence of a healthy projection.
+        .unwrap_or(true)
+}
+
+fn verification_drift_kind(value: &Value) -> &str {
+    value
+        .get("drift_kind")
+        .and_then(Value::as_str)
+        .unwrap_or("verification_invalid")
+}
+
+async fn verify_task(
+    State(state): State<ConsoleState>,
+    Path((company_id, task_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin_task_verification_read(&state, company_id, &headers).await?;
+    let task_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE company_id=$1 AND id=$2)")
+            .bind(company_id)
+            .bind(task_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(task_db_err)?;
+    if !task_exists {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "task not found" })),
+        ));
+    }
+
+    let (
+        state_history,
+        metadata_history,
+        context_history,
+        operational_history,
+        run_snapshot_history,
+        run_snapshot_projection,
+    ) = task_verification_history_present(&mut tx, company_id, task_id).await?;
+
+    let state = if state_history {
+        query_task_verification_drift(
+            &mut tx,
+            "SELECT to_jsonb(drift) FROM company_task_state_projection_drift($1) AS drift WHERE drift.task_id=$2",
+            company_id,
+            task_id,
+        )
+        .await?
+        .map(mark_task_verification_history)
+        .unwrap_or_else(|| task_verification_history_missing(task_id, "state"))
+    } else {
+        task_verification_history_missing(task_id, "state")
+    };
+    let metadata = if metadata_history {
+        query_task_verification_drift(
+            &mut tx,
+            "SELECT to_jsonb(drift) FROM company_task_metadata_projection_drift($1) AS drift WHERE drift.task_id=$2",
+            company_id,
+            task_id,
+        )
+        .await?
+        .map(mark_task_verification_history)
+        .unwrap_or_else(|| task_verification_history_missing(task_id, "metadata"))
+    } else {
+        task_verification_history_missing(task_id, "metadata")
+    };
+    let context = if context_history {
+        query_task_verification_drift(
+            &mut tx,
+            "SELECT to_jsonb(drift) FROM company_task_context_projection_drift($1,$2) AS drift",
+            company_id,
+            task_id,
+        )
+        .await?
+        .map(mark_task_verification_history)
+        .unwrap_or_else(|| task_verification_history_missing(task_id, "context"))
+    } else {
+        task_verification_history_missing(task_id, "context")
+    };
+    let operational = if operational_history {
+        query_task_verification_drift(
+            &mut tx,
+            "SELECT to_jsonb(drift) FROM company_task_operational_projection_drift($1,$2) AS drift",
+            company_id,
+            task_id,
+        )
+        .await?
+        .map(mark_task_verification_history)
+        .unwrap_or_else(|| task_verification_history_missing(task_id, "operational"))
+    } else {
+        task_verification_history_missing(task_id, "operational")
+    };
+
+    // A task without a run has no task-run snapshot aggregate yet.  That is a
+    // supported pre-execution state, not a projection drift.  Once either the
+    // projection or its immutable history exists, both sides become required.
+    let run_snapshot = if run_snapshot_history || run_snapshot_projection {
+        if run_snapshot_history {
+            query_task_verification_drift(
+                &mut tx,
+                "SELECT to_jsonb(drift) FROM company_task_run_snapshot_projection_drift($1,$2) AS drift",
+                company_id,
+                task_id,
+            )
+            .await?
+            .map(mark_task_verification_history)
+            .unwrap_or_else(|| task_verification_history_missing(task_id, "run_snapshot"))
+        } else {
+            task_verification_history_missing(task_id, "run_snapshot")
+        }
+    } else {
+        json!({
+            "task_id": task_id,
+            "projection": "run_snapshot",
+            "aggregate_version": Value::Null,
+            "history_present": false,
+            "projection_present": false,
+            "has_drift": false,
+            "drift_kind": "not_present",
+            "supported": false,
+        })
+    };
+
+    let evidence = json!({
+        "state": state,
+        "metadata": metadata,
+        "context": context,
+        "operational": operational,
+        "run_snapshot": run_snapshot,
+    });
+    let drift_values = [
+        &evidence["state"],
+        &evidence["metadata"],
+        &evidence["context"],
+        &evidence["operational"],
+        &evidence["run_snapshot"],
+    ];
+    let has_drift = drift_values
+        .iter()
+        .any(|value| verification_has_drift(value));
+    let drift_kind = [
+        "state",
+        "metadata",
+        "context",
+        "operational",
+        "run_snapshot",
+    ]
+    .into_iter()
+    .find_map(|name| {
+        let value = &evidence[name];
+        verification_has_drift(value).then(|| verification_drift_kind(value))
+    })
+    .unwrap_or("in_sync");
+    let response = json!({
+        "schema": "hsm.company_os.task_verification.v1",
+        "company_id": company_id,
+        "task_id": task_id,
+        "verification_supported": true,
+        "verified": !has_drift,
+        "has_drift": has_drift,
+        "drift_kind": drift_kind,
+        "aggregate_versions": {
+            "state": evidence["state"].get("aggregate_version"),
+            "metadata": evidence["metadata"].get("aggregate_version"),
+            "context": evidence["context"].get("aggregate_version"),
+            "operational": evidence["operational"].get("aggregate_version"),
+            "run_snapshot": evidence["run_snapshot"].get("aggregate_version"),
+        },
+        "evidence": evidence,
+    });
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("task verification commit", error))?;
+    Ok(Json(redact_value(&response)))
+}
+
 async fn list_tasks(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -1872,6 +2230,8 @@ struct PatchTaskContextBody {
     #[serde(default)]
     capability_refs: Option<Vec<Value>>,
     #[serde(default)]
+    owner_persona: Option<String>,
+    #[serde(default)]
     actor: Option<String>,
     /// Optional optimistic-concurrency fence for the immutable task-metadata
     /// aggregate. Omitting it preserves compatibility with older callers.
@@ -1891,11 +2251,12 @@ async fn patch_task_context(
     if body.specification.is_none()
         && body.workspace_attachment_paths.is_none()
         && body.capability_refs.is_none()
+        && body.owner_persona.is_none()
     {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(
-                json!({ "error": "specification, workspace_attachment_paths, or capability_refs required" }),
+                json!({ "error": "specification, workspace_attachment_paths, capability_refs, or owner_persona required" }),
             ),
         ));
     }
@@ -1925,6 +2286,14 @@ async fn patch_task_context(
     let claimed = body.actor.as_deref().unwrap_or("operator");
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, claimed, "operator").await?;
+    enforce_assignment_within_subtree_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        body.owner_persona.as_deref(),
+        "owner_persona",
+    )
+    .await?;
     // `task_company_id_tx` holds the task row before the authority lock and
     // this event-row lock, matching the database trigger's predecessor check
     // and preventing a stale expected_version from slipping into UPDATE.
@@ -1959,6 +2328,7 @@ async fn patch_task_context(
             specification = COALESCE($2, specification),
             workspace_attachment_paths = COALESCE($3, workspace_attachment_paths),
             capability_refs = COALESCE($4, capability_refs),
+            owner_persona = COALESCE($5, owner_persona),
             updated_at = NOW()
            WHERE id = $1
            RETURNING id, company_id, primary_goal_id, project_id, goal_ancestry, title, specification, workspace_attachment_paths, capability_refs, state,
@@ -1968,6 +2338,7 @@ async fn patch_task_context(
     .bind(body.specification.as_deref().map(redact_text))
     .bind(ws_bind)
     .bind(caps_bind)
+    .bind(body.owner_persona.as_deref().map(redact_text))
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
@@ -1993,6 +2364,7 @@ async fn patch_task_context(
             "specification":&task.specification,
             "workspace_attachment_paths":&task.workspace_attachment_paths,
             "capability_refs":&task.capability_refs.0,
+            "owner_persona":&task.owner_persona,
         }),
         &governance,
     )

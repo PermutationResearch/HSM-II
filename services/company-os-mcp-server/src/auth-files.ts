@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { readActiveCompanyBinding } from "./active-company-binding.js";
 
 type MutableEnv = Record<string, string | undefined>;
 type LoadAuthOptions = { refreshHostBinding?: boolean };
@@ -44,7 +45,10 @@ export function loadCompanyOsAuthFiles(
   env: MutableEnv = process.env,
   options: LoadAuthOptions = {},
 ): { service_bearer_loaded: boolean; host_binding_loaded: boolean } {
-  const authDir = resolve(env.HSMII_HOME ?? env.COMPANY_OS_INSTALL_DIR ?? join(homedir(), ".hsm-ii"));
+  const explicitAuthHome = env.HSM_COMPANY_OS_AUTH_HOME
+    ?? env.HSMII_HOME
+    ?? env.COMPANY_OS_INSTALL_DIR;
+  const authDir = resolve(explicitAuthHome ?? join(homedir(), ".hsm-ii"));
   let serviceBearerLoaded = false;
   let hostBindingLoaded = false;
 
@@ -58,38 +62,50 @@ export function loadCompanyOsAuthFiles(
   }
 
   if (!env.HSM_COMPANY_PRINCIPAL_TOKEN || options.refreshHostBinding) {
-    const rawBinding = readPrivateFile(join(authDir, "company-os-host.binding.json"));
-    if (rawBinding) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(rawBinding);
-      } catch (error) {
-        throw new Error(`Company OS host binding is invalid JSON: ${String(error)}`);
-      }
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("Company OS host binding root must be an object");
-      }
-      const binding = parsed as Record<string, unknown>;
-      if (binding.schema !== "hsm.company_os.host_binding.v1") {
-        throw new Error("Company OS host binding has an unsupported schema");
-      }
-      const companyId = requiredString(binding.company_id, "company_id");
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(companyId)) {
-        throw new Error("Company OS host binding has an invalid company_id");
-      }
-      const principal = requiredString(binding.principal, "principal");
-      const principalSecret = requiredString(binding.principal_token, "principal credential");
-      if (options.refreshHostBinding) {
-        env.HSM_COMPANY_ID = companyId;
-        env.HSM_COMPANY_PRINCIPAL_COMPANY_ID = companyId;
-      } else {
-        env.HSM_COMPANY_ID ??= companyId;
-        env.HSM_COMPANY_PRINCIPAL_COMPANY_ID ??= companyId;
-      }
-      env.HSM_COMPANY_PRINCIPAL_TOKEN = principalSecret;
-      if (options.refreshHostBinding) env.COMPANY_OS_ACTOR = principal;
-      else env.COMPANY_OS_ACTOR ??= principal;
+    const activeBinding = readActiveCompanyBinding(
+      explicitAuthHome
+        ? { ...env, HSM_COMPANY_OS_AUTH_HOME: authDir }
+        : env,
+    );
+    if (activeBinding) {
+      env.HSM_COMPANY_ID = activeBinding.companyId;
+      env.HSM_COMPANY_PRINCIPAL_COMPANY_ID = activeBinding.companyId;
+      env.HSM_COMPANY_PRINCIPAL_TOKEN = activeBinding.principalToken;
       hostBindingLoaded = true;
+    } else {
+      const rawBinding = readPrivateFile(join(authDir, "company-os-host.binding.json"));
+      if (rawBinding) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawBinding);
+        } catch (error) {
+          throw new Error(`Company OS host binding is invalid JSON: ${String(error)}`);
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("Company OS host binding root must be an object");
+        }
+        const binding = parsed as Record<string, unknown>;
+        if (binding.schema !== "hsm.company_os.host_binding.v1") {
+          throw new Error("Company OS host binding has an unsupported schema");
+        }
+        const companyId = requiredString(binding.company_id, "company_id");
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(companyId)) {
+          throw new Error("Company OS host binding has an invalid company_id");
+        }
+        const principal = requiredString(binding.principal, "principal");
+        const principalSecret = requiredString(binding.principal_token, "principal credential");
+        if (options.refreshHostBinding) {
+          env.HSM_COMPANY_ID = companyId;
+          env.HSM_COMPANY_PRINCIPAL_COMPANY_ID = companyId;
+        } else {
+          env.HSM_COMPANY_ID ??= companyId;
+          env.HSM_COMPANY_PRINCIPAL_COMPANY_ID ??= companyId;
+        }
+        env.HSM_COMPANY_PRINCIPAL_TOKEN = principalSecret;
+        if (options.refreshHostBinding) env.COMPANY_OS_ACTOR = principal;
+        else env.COMPANY_OS_ACTOR ??= principal;
+        hostBindingLoaded = true;
+      }
     }
   }
 

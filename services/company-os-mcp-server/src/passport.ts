@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, rename, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { ApprovalRequiredError, CompanyOsMcpClient, type JsonObject } from "./client.js";
 import type { CompanyOsHost } from "./integration.js";
+import { activeCompanyAuthHome, persistActiveCompanyBinding } from "./active-company-binding.js";
 
 export const HOST_DELEGATED_SCOPES = [
   "company_os:tasks",
@@ -149,7 +149,7 @@ async function writePrivateJson(path: string, value: RecordValue): Promise<void>
 }
 
 function defaultAuthDir(): string {
-  return resolve(process.env.HSMII_HOME ?? process.env.COMPANY_OS_INSTALL_DIR ?? join(homedir(), ".hsm-ii"));
+  return activeCompanyAuthHome(process.env);
 }
 
 export async function commissionPassportForHost(
@@ -258,6 +258,10 @@ export async function commissionPassportForHost(
     credential_id: hostCredentialId,
     expires_at: hostExpiresAt,
     delegated_scopes: HOST_DELEGATED_SCOPES,
+  });
+  await persistActiveCompanyBinding(companyId, hostSecret, {
+    ...process.env,
+    HSM_COMPANY_OS_AUTH_HOME: authDir,
   });
 
   return {
