@@ -1421,6 +1421,67 @@ document = {
 }
 pathlib.Path(output).write_text(json.dumps(document, separators=(",", ":")), encoding="utf-8")
 os.chmod(output, 0o600)
+
+# The redirected CLAUDE_CONFIG_DIR starts empty, so the CLI would advertise
+# only its generic model catalog: account-entitled rows (Fable) live in the
+# state file's model-catalog caches. Seed ONLY those caches — no identity,
+# credentials, or history — or governed runs can never select an entitled
+# model the picker legitimately offers.
+state = pathlib.Path(os.environ.get("HOME", "")) / ".claude.json"
+try:
+    source = json.loads(state.read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    source = {}
+catalog_keys = (
+    "additionalModelOptionsCache",
+    "additionalModelCostsCache",
+    "modelAccessCache",
+    # The account descriptor (no tokens live here) — without it the CLI
+    # treats the fresh config dir as logged out and never consults the
+    # keychain entry that actually holds the subscription credential.
+    "oauthAccount",
+)
+seed = {key: source[key] for key in catalog_keys if key in source}
+if seed:
+    seeded_state = pathlib.Path(output).parent / ".claude.json"
+    seeded_state.write_text(json.dumps(seed, separators=(",", ":")), encoding="utf-8")
+    os.chmod(seeded_state, 0o600)
+
+# The redirect also orphans the subscription login: under a custom
+# CLAUDE_CONFIG_DIR the CLI reads only $CLAUDE_CONFIG_DIR/.credentials.json
+# (it does not consult the default keychain entry) and reports
+# "Authentication required" despite a valid host login. Mirror the codex
+# bridge: materialize the credential into this mode-0700 per-run dir (0600,
+# removed by the EXIT trap) — from the file-backed login when one exists,
+# else from the macOS keychain entry the host login created.
+original_config = pathlib.Path(
+    os.environ.get("CLAUDE_CONFIG_DIR") or (pathlib.Path(os.environ.get("HOME", "")) / ".claude")
+)
+credential = original_config / ".credentials.json"
+try:
+    payload = credential.read_bytes()
+except OSError:
+    payload = None
+if payload is None:
+    security = pathlib.Path("/usr/bin/security")
+    if security.is_file():
+        import getpass
+        import subprocess
+        try:
+            result = subprocess.run(
+                [str(security), "find-generic-password", "-a", getpass.getuser(),
+                 "-s", "Claude Code-credentials", "-w"],
+                capture_output=True, text=True, timeout=5, check=False,
+            )
+            document = json.loads(result.stdout) if result.returncode == 0 else None
+            if isinstance(document, dict) and document:
+                payload = json.dumps(document, separators=(",", ":")).encode("utf-8")
+        except Exception:
+            payload = None
+if payload:
+    seeded_credential = pathlib.Path(output).parent / ".credentials.json"
+    seeded_credential.write_bytes(payload)
+    os.chmod(seeded_credential, 0o600)
 PY
     export CLAUDE_CONFIG_DIR="$provider_config"
   fi

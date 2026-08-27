@@ -240,9 +240,20 @@ fn target_within_roots(target: &str, roots: &[String]) -> bool {
         return false;
     };
     roots.iter().any(|root| {
-        lexical_absolute(root)
-            .as_deref()
-            .is_some_and(|root| target.starts_with(root))
+        let Some(root) = lexical_absolute(root) else {
+            return false;
+        };
+        if target.starts_with(&root) {
+            return true;
+        }
+        // Hooks resolve symlinks in targets (`/tmp/x` arrives as
+        // `/private/tmp/x` on macOS) while grants carry the root as the host
+        // spelled it. Compare against the root's canonical form too — same
+        // directory, two spellings is containment, not escape.
+        std::fs::canonicalize(&root)
+            .ok()
+            .and_then(|canonical| canonical.to_str().map(str::to_owned))
+            .is_some_and(|canonical| target.starts_with(&canonical))
     })
 }
 
@@ -538,6 +549,9 @@ pub fn issue(signing_material: &[u8], request: GrantRequest) -> Result<SignedGra
             "ls".into(),
             "grep".into(),
             "find".into(),
+            // Claude Code's read-only file-name discovery; same family as
+            // find/search_files and bound by the same workspace-root check.
+            "glob".into(),
             "search_files".into(),
             "skills_list".into(),
             "skill_md_read".into(),

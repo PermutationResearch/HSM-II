@@ -258,6 +258,9 @@ class GovernanceHookTests(unittest.TestCase):
             self.assertTrue(result["allowed"])
             intent = authority.call_args.args[1]
             self.assertEqual(intent["kind"], "file_read")
+            # Native tool identity must arrive in the signed ceiling's
+            # lowercase vocabulary, not the harness's spelling (`Read`).
+            self.assertEqual(intent["tool_name"], "read")
             self.assertEqual(intent["targets"], ["/workspace/README.md"])
             self.assertNotIn("principal_token", intent)
             state_files = list(Path(state_dir).glob("*.json"))

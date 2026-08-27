@@ -357,7 +357,8 @@ def native_action_intent(data: dict[str, Any], context: dict[str, Any]) -> dict[
     command = None
     egress_domain = None
     canonical_tool, mcp_arguments = _canonical_mcp_call(tool_name, tool_input)
-    if canonical_tool.startswith("company_os_") or lower.startswith("mcp__"):
+    is_mcp = canonical_tool.startswith("company_os_") or lower.startswith("mcp__")
+    if is_mcp:
         kind = "mcp"
         if mcp_arguments is not None:
             command = canonical_digest(mcp_arguments)
@@ -384,7 +385,11 @@ def native_action_intent(data: dict[str, Any], context: dict[str, Any]) -> dict[
         "grant_payload": context["payload"],
         "grant_signature": context["signature"],
         "kind": kind,
-        "tool_name": canonical_tool,
+        # Native (non-MCP) tools are judged against the grant's signed
+        # native-tool ceiling, whose vocabulary is lowercase; harness spellings
+        # differ per CLI (Claude Code sends `Read`, codex `read_file`). MCP
+        # tool identities keep their exact canonical name.
+        "tool_name": canonical_tool if is_mcp else lower,
         "targets": targets,
         "command": command,
         "egress_domain": egress_domain,
@@ -1190,7 +1195,16 @@ def main() -> int:
                 print(json.dumps(result, separators=(",", ":")))
                 return 0
             if args.phase == "pre" and result.get("allowed") is False:
-                return deny(str(result.get("reason") or "Company OS denied the native action"))
+                reason = str(result.get("reason") or "Company OS denied the native action")
+                denial_ref = result.get("denial_ref")
+                if isinstance(denial_ref, dict):
+                    # The desktop settles a hook-denied consequential action
+                    # only against this exact signed reference; without the
+                    # line the whole turn fails settlement at terminal.
+                    reason += "\nCompany-OS-Denial-Ref: " + json.dumps(
+                        denial_ref, separators=(",", ":"), sort_keys=True
+                    )
+                return deny(reason)
             return 0
         return pre_tool(data, mode) if args.phase == "pre" else post_tool(data, mode)
     except HookRefusal as exc:
