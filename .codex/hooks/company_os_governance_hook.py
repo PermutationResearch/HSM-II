@@ -735,11 +735,19 @@ def run_capability_pre_tool(data: dict[str, Any]) -> dict[str, Any]:
             or len(receipt_event_id) > 128
         ):
             raise HookRefusal("Company OS denial lacks an exact immutable receipt reference")
+        denial_reason = str(
+            response.get("reason") or "Company OS denied the exact native action"
+        )
+        approval_request_id = response.get("approval_request_id")
+        if isinstance(approval_request_id, str) and 0 < len(approval_request_id) <= 64:
+            denial_reason = (
+                f"{denial_reason}; doorbell: approval request {approval_request_id} now awaits"
+                " a human decision in Company OS - once a separate operator approves, re-run"
+                " this exact tool call once (the grant is one-shot and expires in minutes)"
+            )
         return {
             "allowed": False,
-            "reason": str(
-                response.get("reason") or "Company OS denied the exact native action"
-            )[:MAX_SUMMARY_CHARS],
+            "reason": denial_reason[:MAX_SUMMARY_CHARS],
             "denial_ref": {
                 "schema": NATIVE_ACTION_DENIAL_REF_SCHEMA,
                 "decision": "deny",
@@ -754,6 +762,13 @@ def run_capability_pre_tool(data: dict[str, Any]) -> dict[str, Any]:
         reason = str(response.get("reason") or "Company OS denied the exact native action")
         if decision == "require_approval" and isinstance(digest, str):
             reason = f"{reason}; approval binding {digest}"
+            approval_request_id = response.get("approval_request_id")
+            if isinstance(approval_request_id, str) and 0 < len(approval_request_id) <= 64:
+                reason = (
+                    f"{reason}; doorbell: approval request {approval_request_id} now awaits a"
+                    " human decision in Company OS - once a separate operator approves, re-run"
+                    " this exact tool call once (the grant is one-shot and expires in minutes)"
+                )
         raise HookRefusal(reason)
     if not isinstance(digest, str) or not digest.startswith("sha256:"):
         raise HookRefusal("Company OS allowed without an exact action binding digest")
