@@ -12,9 +12,9 @@ Abort if: resolution requires overwriting concurrent uncommitted changes, force-
 - [x] Trace the primary source and intent of each side.
 - [x] Resolve and finish the merge in isolation.
 - [x] Run focused checks and repository guards.
-- [ ] Push the conflict resolution without rewriting history.
+- [x] Push the conflict resolution without rewriting history.
 
-Outcome before push: all 15 explicit conflicts were resolved in an isolated
+Outcome: all 15 explicit conflicts were resolved in an isolated
 worktree. The newer feature-branch ledger, image workflow, governed runtime,
 refactored HTTP modules, and compaction-guideline lifecycle were preserved;
 main's deferred-compaction lane was ported into the newer transport executor,
