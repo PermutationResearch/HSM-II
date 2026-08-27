@@ -68,6 +68,24 @@ export class ApprovalRequiredError extends Error {
   }
 }
 
+export type PlannedMutation = {
+  method: string;
+  path: string;
+  query?: Record<string, unknown>;
+  body?: unknown;
+  headers?: Record<string, string>;
+};
+
+export class PlannedMutationError extends Error {
+  readonly plan: PlannedMutation;
+
+  constructor(plan: PlannedMutation) {
+    super("dry run: the mutation was planned, not sent");
+    this.name = "PlannedMutationError";
+    this.plan = plan;
+  }
+}
+
 function firstEnv(env: Env, keys: string[]): string | undefined {
   for (const key of keys) {
     const value = env[key]?.trim();
@@ -141,6 +159,8 @@ export class CompanyOsMcpClient {
   defaultCompanyId?: string;
   actor: string;
   readonly approvalMode: ApprovalMode;
+  /** When true, every non-GET request throws PlannedMutationError instead of reaching the server. */
+  planMutations = false;
 
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
@@ -225,6 +245,16 @@ export class CompanyOsMcpClient {
   }
 
   async request<T = unknown>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
+    if (this.planMutations && method !== "GET") {
+      // Captured before any auth header assembly so a plan never carries credentials.
+      throw new PlannedMutationError({
+        method,
+        path,
+        query: options.query,
+        body: options.body,
+        headers: options.headers,
+      });
+    }
     const url = this.url(path, options.query);
     const headers = new Headers({ Accept: "application/json", ...(options.headers ?? {}) });
     headers.delete("x-hsm-principal-token");
@@ -879,10 +909,12 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
           source?: string;
           source_ref?: string;
           dedupe_keys?: string[];
+          idempotency_key?: string;
         },
     ) => {
       requireConfirmation(client, "creating a governed Company OS task", params);
       const companyId = client.requireCompanyId(params.company_id);
+      const idempotencyKey = params.idempotency_key?.trim();
       return client.post(`/api/company/companies/${encode(companyId)}/tasks`, {
         title: params.title,
         specification: params.specification,
@@ -893,7 +925,7 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
         source_ref: params.source_ref,
         dedupe_keys: params.dedupe_keys,
         actor: client.actor,
-      });
+      }, idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {});
     },
 
     company_os_execute_task: (

@@ -3,6 +3,7 @@ import {
   CompanyOsMcpApiError,
   CompanyOsMcpClient,
   createCompanyOsToolHandlers,
+  PlannedMutationError,
 } from "./client.js";
 import { bootstrapCompanion } from "./bootstrap.js";
 import { connectCompanyOsHost, type CompanyOsHost } from "./integration.js";
@@ -56,7 +57,7 @@ export type CompanyOsCliCommand =
       offset?: number;
     }
   | { kind: "task_show"; companyId?: string; taskId: string }
-  | { kind: "task_assign"; companyId?: string; taskId: string; agent: string; confirm: boolean }
+  | { kind: "task_assign"; companyId?: string; taskId: string; agent: string; confirm: boolean; dryRun?: true }
   | {
       kind: "task_create";
       companyId?: string;
@@ -65,6 +66,8 @@ export type CompanyOsCliCommand =
       ownerPersona?: string;
       priority?: number;
       confirm: boolean;
+      dryRun?: true;
+      idempotencyKey?: string;
     }
   | { kind: "task_events"; companyId?: string; taskId: string; afterSeq?: number; limit?: number }
   | {
@@ -79,8 +82,9 @@ export type CompanyOsCliCommand =
       resumeIfStale: boolean;
       watch: boolean;
       confirm: boolean;
+      dryRun?: true;
     }
-  | { kind: "task_cancel"; companyId?: string; taskId: string; reason?: string; confirm: boolean }
+  | { kind: "task_cancel"; companyId?: string; taskId: string; reason?: string; confirm: boolean; dryRun?: true }
   | {
       kind: "run_events";
       companyId?: string;
@@ -104,6 +108,7 @@ export type CompanyOsCliCommand =
       decision: "approved" | "rejected";
       reason?: string;
       confirm: boolean;
+      dryRun?: true;
     }
   | { kind: "approval_show"; companyId?: string; approvalId: string }
   | { kind: "receipt_list"; companyId?: string }
@@ -148,6 +153,7 @@ export type CompanyOsCliCommand =
       runId: string;
       text: string;
       confirm: boolean;
+      dryRun?: true;
     }
   | {
       kind: "prepare_fork";
@@ -157,6 +163,7 @@ export type CompanyOsCliCommand =
       sourceCheckpointId: string;
       branches: Array<{ label: string; workspace_slug: string; budget_scope: string }>;
       confirm: boolean;
+      dryRun?: true;
     }
   | {
       kind: "select_winner";
@@ -165,9 +172,10 @@ export type CompanyOsCliCommand =
       winnerBranchId: string;
       rationale: string;
       confirm: boolean;
+      dryRun?: true;
     };
 
-const BOOLEAN_OPTIONS = new Set(["confirm", "device", "follow", "help", "no-start", "no-open", "open", "resume-if-stale", "watch"]);
+const BOOLEAN_OPTIONS = new Set(["confirm", "device", "dry-run", "follow", "help", "no-start", "no-open", "open", "resume-if-stale", "watch"]);
 
 function usageError(message: string): Error {
   return new Error(`${message}\n\n${helpText()}`);
@@ -396,10 +404,11 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
         taskId: parsed.positionals[0],
         agent: required(parsed.values, "agent"),
         confirm: parsed.booleans.has("confirm"),
+      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
       };
     }
     if (subcommand === "create") {
-      const parsed = parseFlags(tokens, new Set(["company-id", "title", "specification", "owner", "priority"]));
+      const parsed = parseFlags(tokens, new Set(["company-id", "title", "specification", "owner", "priority", "idempotency-key"]));
       positionalCount(parsed.positionals, 0, "task create");
       return {
         kind: "task_create",
@@ -409,6 +418,10 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
         ownerPersona: optional(parsed.values, "owner"),
         priority: integer(parsed.values, "priority", 0, 100),
         confirm: parsed.booleans.has("confirm"),
+      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
+        ...(optional(parsed.values, "idempotency-key") !== undefined
+          ? { idempotencyKey: optional(parsed.values, "idempotency-key") }
+          : {}),
       };
     }
     if (subcommand === "events") {
@@ -437,6 +450,7 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
         resumeIfStale: parsed.booleans.has("resume-if-stale"),
         watch: parsed.booleans.has("watch"),
         confirm: parsed.booleans.has("confirm"),
+      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
       };
     }
     if (subcommand === "cancel") {
@@ -448,6 +462,7 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
         taskId: parsed.positionals[0],
         reason: optional(parsed.values, "reason"),
         confirm: parsed.booleans.has("confirm"),
+      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
       };
     }
     throw usageError("task expects list, create, events, run, or cancel");
@@ -508,6 +523,7 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
       decision,
       reason: optional(parsed.values, "reason"),
       confirm: parsed.booleans.has("confirm"),
+      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
     };
   }
   if (command === "receipt") {
@@ -620,6 +636,7 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
       runId: parsed.positionals[0],
       text: required(parsed.values, "text"),
       confirm: parsed.booleans.has("confirm"),
+      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
     };
   }
   if (command === "prepare-fork") {
@@ -633,6 +650,7 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
       sourceCheckpointId: required(parsed.values, "source-checkpoint-id"),
       branches: parseBranches(required(parsed.values, "branches")),
       confirm: parsed.booleans.has("confirm"),
+      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
     };
   }
   if (command === "select-winner") {
@@ -645,6 +663,7 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
       winnerBranchId: parsed.positionals[1],
       rationale: required(parsed.values, "rationale"),
       confirm: parsed.booleans.has("confirm"),
+      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
     };
   }
   throw usageError(`unknown command ${rawCommand}`);
@@ -684,6 +703,26 @@ export async function executeCli(
   }
   const resolvedClient = client ?? (await resolveCliClient(authService));
   const tools = createCompanyOsToolHandlers(resolvedClient) as CompanyOsTools;
+  if ("dryRun" in command && command.dryRun) {
+    // planMutations turns every non-GET into PlannedMutationError inside the
+    // client, so the real handler path runs (including authoritative
+    // pre-reads) while the mutation itself is captured instead of sent.
+    resolvedClient.planMutations = true;
+    try {
+      return await dispatchCommand({ ...command, confirm: true }, tools);
+    } catch (error) {
+      if (error instanceof PlannedMutationError) {
+        return { dry_run: true, planned_request: error.plan };
+      }
+      throw error;
+    } finally {
+      resolvedClient.planMutations = false;
+    }
+  }
+  return dispatchCommand(command, tools);
+}
+
+async function dispatchCommand(command: CompanyOsCliCommand, tools: CompanyOsTools): Promise<unknown> {
   switch (command.kind) {
     case "company_list":
       return tools.company_os_list_companies();
@@ -725,6 +764,7 @@ export async function executeCli(
         specification: command.specification,
         owner_persona: command.ownerPersona,
         priority: command.priority,
+        idempotency_key: command.idempotencyKey,
         confirm: command.confirm,
       });
     case "task_events":
@@ -986,7 +1026,7 @@ Usage:
   company-os task list [--company-id ID] [--state STATE] [--agent REF] [--limit N] [--offset N]
   company-os task show TASK_ID [--company-id ID]
   company-os task assign TASK_ID --agent REF [--company-id ID] --confirm
-  company-os task create --title TEXT [--specification TEXT] [--owner REF] [--priority N] [--company-id ID] [--confirm]
+  company-os task create --title TEXT [--specification TEXT] [--owner REF] [--priority N] [--idempotency-key KEY] [--company-id ID] [--confirm]
   company-os task events TASK_ID [--after-seq N] [--limit N] [--company-id ID]
   company-os task run TASK_ID [--prompt TEXT] [--skill SLUG] [--risk LEVEL] [--backend NAME] [--worker-lane NAME] [--resume-if-stale] [--watch] [--company-id ID] [--confirm]
   company-os task cancel TASK_ID [--reason TEXT] [--company-id ID] [--confirm]
@@ -1015,7 +1055,12 @@ Usage:
 
 Read commands return the canonical Company OS payload unchanged. Mutating
 commands remain subject to the existing API principal, idempotency, spend,
-settlement, and Gate checks; --confirm is not an approval by itself.`;
+settlement, and Gate checks; --confirm is not an approval by itself.
+Every mutating command accepts --dry-run: the real handler path runs
+(including authoritative pre-reads) but the mutation is printed as a
+planned request instead of being sent, and no --confirm is needed.
+--idempotency-key is sent as the Idempotency-Key header; task create
+registers it server-side and refuses duplicates with 409.`;
 }
 
 function errorPayload(error: unknown): Record<string, unknown> {
@@ -1039,7 +1084,7 @@ export async function main(
       stdout(`${JSON.stringify(report, null, 2)}\n`);
       return report.ok ? 0 : 1;
     }
-    if (command.kind === "task_run" && command.watch) {
+    if (command.kind === "task_run" && command.watch && !command.dryRun) {
       const value = await runTaskAndWatch(command, undefined, { stdout });
       stdout(`${JSON.stringify(value)}\n`);
       return 0;
