@@ -697,6 +697,43 @@ async fn company_dashboard_identifies_its_authoritative_service(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn dashboard_recent_completions_exclude_cancelled_tasks(pool: PgPool) {
+    let company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name) VALUES('dashboard-completion-semantics','Dashboard Completion Semantics') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("seed company");
+    sqlx::query(
+        r#"INSERT INTO tasks(company_id,title,state,display_number)
+           VALUES($1,'shipped','done',1),
+                 ($1,'abandoned','cancelled',2)"#,
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("seed settled tasks");
+
+    let Json(body) = get_company_dashboard(
+        Path(company_id),
+        State(ConsoleState::new(std::env::temp_dir(), Some(pool))),
+    )
+    .await
+    .expect("load company dashboard");
+
+    let recent = body["recent_completions"]
+        .as_array()
+        .expect("recent_completions array");
+    assert_eq!(
+        recent.len(),
+        1,
+        "cancelled tasks must not be presented as completions"
+    );
+    assert_eq!(recent[0]["title"], "shipped");
+    assert_eq!(body["completed_last_24h"], json!(1));
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn ops_overview_database_failure_is_not_reported_as_zero(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('ops-db-failure','Ops DB Failure') RETURNING id",

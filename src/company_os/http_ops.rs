@@ -3922,10 +3922,11 @@ pub(super) async fn get_company_dashboard(
         state: String,
         updated_at: chrono::DateTime<chrono::Utc>,
     }
+    // Same definition as completed_last_24h above: cancellations are not completions.
     let recent = sqlx::query_as::<_, RecentTask>(
         r#"SELECT id, title, state, updated_at
            FROM tasks
-           WHERE company_id=$1 AND state IN ('done','closed','cancelled')
+           WHERE company_id=$1 AND state IN ('done','closed')
            ORDER BY updated_at DESC LIMIT 5"#,
     )
     .bind(company_id)
