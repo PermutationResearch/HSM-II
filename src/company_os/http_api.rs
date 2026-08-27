@@ -73,6 +73,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(agents::router())
         .merge(agent_runs::router())
         .merge(run_capability_actions::router())
+        .merge(run_capability_actions::approval_router())
         .merge(host_model_handoff::router())
         .merge(runtime_control_http::router())
         .merge(run_story::router())

@@ -6,7 +6,7 @@
 //! bounded metadata and digests are written to `governance_events`.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -31,6 +31,15 @@ use super::run_capability_grant::{
 const RECEIPT_SUBJECT: &str = "run_capability_action";
 pub(crate) const RUN_CAPABILITY_GRANT_HEADER: &str = "x-hsm-run-capability-grant";
 pub(crate) const RUN_CAPABILITY_SIGNATURE_HEADER: &str = "x-hsm-run-capability-signature";
+
+// One-shot human approval doorbell (hsm-denial-one-shot-grant-dwsc). A
+// require_approval authorization records a durable pending approval keyed to
+// the exact semantic action; a separate human's decision mints a single-use,
+// expiring grant that only the identical retried action can consume.
+const DOORBELL_SCHEMA: &str = "hsm.company_os.native_action_approval_request.v1";
+const DOORBELL_DECISION_SCHEMA: &str = "hsm.company_os.native_action_approval_decision.v1";
+const DOORBELL_PENDING_TTL_SECONDS: i64 = 86_400;
+const DOORBELL_GRANT_TTL_SECONDS: i64 = 900;
 
 fn capability_path_identity(path: &str) -> Option<(Uuid, Uuid, bool)> {
     let segments = path.trim_matches('/').split('/').collect::<Vec<_>>();
@@ -120,6 +129,15 @@ pub fn router() -> Router<ConsoleState> {
         )
 }
 
+/// Operator-facing decisions on native-action approval doorbells. Kept off the
+/// grant-transport paths so the normal mutation-admission middleware governs it.
+pub fn approval_router() -> Router<ConsoleState> {
+    Router::new().route(
+        "/api/company/companies/:company_id/native-action-approvals/:approval_id/decision",
+        post(decide_native_action_approval),
+    )
+}
+
 #[derive(Debug, Deserialize)]
 struct ActionApproval {
     binding_digest: String,
@@ -188,6 +206,31 @@ fn bounded_label(label: &str, value: &str, max: usize) -> Result<String, String>
         return Err(format!("{label} is invalid"));
     }
     Ok(value.to_owned())
+}
+
+/// Content identity of a native action within one run: identical retried tool
+/// calls share it even though each attempt mints a fresh `action_id`.
+fn semantic_action_digest(company_id: Uuid, run_id: Uuid, body: &AuthorizeActionBody) -> String {
+    super::event_signatures::payload_digest(&json!({
+        "schema": "hsm.company_os.native_action_semantic_identity.v1",
+        "company_id": company_id,
+        "run_id": run_id,
+        "kind": body.kind.trim().to_ascii_lowercase(),
+        "tool_name": body.tool_name.trim(),
+        "targets": body.targets,
+        "command": body.command,
+        "egress_domain": body.egress_domain,
+        "risk_score": body.risk_score,
+    }))
+}
+
+/// Operator-display truncation: control characters flattened, length capped.
+fn bounded_display(value: &str, max: usize) -> String {
+    value
+        .chars()
+        .map(|character| if character.is_control() { ' ' } else { character })
+        .take(max)
+        .collect()
 }
 
 fn eligible_action(
@@ -317,6 +360,439 @@ fn receipt_payload(
         "decision": decision,
         "reason": reason,
     })
+}
+
+/// Consume an approved one-shot grant for this exact semantic action, if one
+/// exists. Returns the full allow response on consumption. Fails closed to
+/// `None` (the normal Ask path) on any mismatch: no grant, expired grant, or a
+/// grant whose approver is the acting principal itself.
+#[allow(clippy::too_many_arguments)]
+async fn consume_one_shot_grant(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    claims: &RunCapabilityClaims,
+    body: &AuthorizeActionBody,
+    eligible: &EligibleAction,
+    digest: &str,
+    semantic_digest: &str,
+) -> Result<Option<Value>, (StatusCode, Json<Value>)> {
+    let grant = sqlx::query(
+        r#"SELECT id,decided_by FROM company_approval_requests
+           WHERE company_id=$1 AND action_type='native_action' AND subject_id=$2
+             AND status='approved' AND decided_by IS NOT NULL
+             AND (expires_at IS NULL OR expires_at>clock_timestamp())
+           FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(semantic_digest)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error_value| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "native_action_grant_lookup_failed",
+            error_value.to_string(),
+        )
+    })?;
+    let Some(grant) = grant else {
+        return Ok(None);
+    };
+    let decided_by: String = grant.get("decided_by");
+    if decided_by.trim().eq_ignore_ascii_case(actor.trim()) {
+        return Ok(None);
+    }
+    let approval_request_id: Uuid = grant.get("id");
+    let reason = "exact action approved once by a separate human operator";
+    let mut payload = receipt_payload(claims, body, eligible, digest, "allow", reason);
+    payload["approval"] = json!({
+        "approval_request_id": approval_request_id,
+        "decided_by": decided_by,
+        "source": "native_action_doorbell",
+        "one_shot": true,
+        "semantic_digest": semantic_digest,
+    });
+    let receipt_id = insert_run_capability_action_receipt(
+        tx,
+        company_id,
+        actor,
+        "run_capability_action_allowed",
+        body.action_id,
+        payload,
+        "info",
+    )
+    .await?;
+    sqlx::query(
+        r#"UPDATE company_approval_requests
+           SET status='consumed',consumed_at=clock_timestamp(),
+               consumed_receipt_id=$3,updated_at=clock_timestamp()
+           WHERE company_id=$1 AND id=$2"#,
+    )
+    .bind(company_id)
+    .bind(approval_request_id)
+    .bind(receipt_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error_value| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "native_action_grant_consume_failed",
+            error_value.to_string(),
+        )
+    })?;
+    Ok(Some(json!({
+        "action_id": body.action_id,
+        "decision": "allow",
+        "binding_digest": digest,
+        "reason": reason,
+        "receipt_event_id": receipt_id,
+        "approval_request_id": approval_request_id,
+        "one_shot": true,
+    })))
+}
+
+/// Record (idempotently) the durable pending doorbell for this semantic action
+/// and return the live approval-request id. Stale pending/approved rows past
+/// their expiry are lazily expired first so an abandoned doorbell can never
+/// wedge the action behind an unapprovable row.
+#[allow(clippy::too_many_arguments)]
+async fn upsert_pending_doorbell(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    claims: &RunCapabilityClaims,
+    body: &AuthorizeActionBody,
+    eligible: &EligibleAction,
+    digest: &str,
+    semantic_digest: &str,
+    reason: &str,
+) -> Result<Uuid, (StatusCode, Json<Value>)> {
+    let doorbell_error = |context: &'static str| {
+        move |error_value: sqlx::Error| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                context,
+                error_value.to_string(),
+            )
+        }
+    };
+    sqlx::query(
+        r#"UPDATE company_approval_requests
+           SET status='expired',updated_at=clock_timestamp()
+           WHERE company_id=$1 AND action_type='native_action' AND subject_id=$2
+             AND status IN ('pending','approved')
+             AND expires_at IS NOT NULL AND expires_at<=clock_timestamp()"#,
+    )
+    .bind(company_id)
+    .bind(semantic_digest)
+    .execute(&mut **tx)
+    .await
+    .map_err(doorbell_error("native_action_doorbell_expire_failed"))?;
+    let display_targets: Vec<String> = body
+        .targets
+        .iter()
+        .take(16)
+        .map(|target| bounded_display(target, 512))
+        .collect();
+    let request_payload = json!({
+        "schema": DOORBELL_SCHEMA,
+        "company_id": company_id,
+        "run_id": claims.run_id,
+        "task_id": claims.task_id,
+        "grant_id": claims.grant_id,
+        "principal": actor,
+        "semantic_digest": semantic_digest,
+        "first_action_id": body.action_id,
+        "binding_digest": digest,
+        "kind": eligible.kind,
+        "action_kind": eligible.action_kind,
+        "tool_name": body.tool_name.trim(),
+        "targets": display_targets,
+        "targets_total": body.targets.len(),
+        "command": body.command.as_deref().map(|command| bounded_display(command, 2_048)),
+        "egress_domain": body.egress_domain.as_deref().map(str::trim),
+        "risk_score": eligible.effective_risk,
+        "risk_band": risk_band(eligible.effective_risk),
+        "ask_reason": reason,
+    });
+    sqlx::query(
+        r#"INSERT INTO company_approval_requests
+             (company_id,risk_domain,risk_level,action_type,subject_type,subject_id,
+              request_payload,policy_reason,status,requested_by,expires_at)
+           VALUES($1,'agent_native_actions',$2,'native_action','run_capability_action',$3,
+                  $4,$5,'pending',$6,clock_timestamp()+($7::bigint*interval '1 second'))
+           ON CONFLICT (company_id,subject_id)
+             WHERE action_type='native_action' AND status IN ('pending','approved')
+             DO NOTHING"#,
+    )
+    .bind(company_id)
+    .bind(risk_band(eligible.effective_risk))
+    .bind(semantic_digest)
+    .bind(SqlxJson(request_payload))
+    .bind(reason)
+    .bind(actor)
+    .bind(DOORBELL_PENDING_TTL_SECONDS)
+    .execute(&mut **tx)
+    .await
+    .map_err(doorbell_error("native_action_doorbell_insert_failed"))?;
+    sqlx::query_scalar(
+        r#"SELECT id FROM company_approval_requests
+           WHERE company_id=$1 AND action_type='native_action' AND subject_id=$2
+             AND status IN ('pending','approved')"#,
+    )
+    .bind(company_id)
+    .bind(semantic_digest)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(doorbell_error("native_action_doorbell_load_failed"))
+}
+
+/// Transaction core of the operator decision on a native-action doorbell.
+/// Enforces exact-digest echo, pending status, expiry, and separation of
+/// duties before minting (or refusing) the one-shot grant.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn decide_native_action_approval_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    approval_id: Uuid,
+    actor: &str,
+    decision: &str,
+    semantic_digest: &str,
+    reason: Option<&str>,
+    governance: Value,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let row = sqlx::query(
+        r#"SELECT subject_id,status,requested_by,request_payload,
+                  (expires_at IS NOT NULL AND expires_at<=clock_timestamp()) AS lapsed
+           FROM company_approval_requests
+           WHERE company_id=$1 AND id=$2 AND action_type='native_action'
+           FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(approval_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error_value| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "native_action_approval_lookup_failed",
+            error_value.to_string(),
+        )
+    })?;
+    let Some(row) = row else {
+        return Err(error(
+            StatusCode::NOT_FOUND,
+            "native_action_approval_not_found",
+            "approval request not found",
+        ));
+    };
+    let subject_id: String = row.get("subject_id");
+    if subject_id != semantic_digest {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "native_action_approval_binding_invalid",
+            "decision is not bound to the exact pending native action",
+        ));
+    }
+    let status: String = row.get("status");
+    if status != "pending" {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "native_action_approval_not_pending",
+            format!("approval request is already {status}"),
+        ));
+    }
+    if row.get::<bool, _>("lapsed") {
+        sqlx::query(
+            r#"UPDATE company_approval_requests
+               SET status='expired',updated_at=clock_timestamp()
+               WHERE company_id=$1 AND id=$2"#,
+        )
+        .bind(company_id)
+        .bind(approval_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error_value| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "native_action_approval_expire_failed",
+                error_value.to_string(),
+            )
+        })?;
+        return Err(error(
+            StatusCode::CONFLICT,
+            "native_action_approval_expired",
+            "approval request expired before a decision",
+        ));
+    }
+    let requested_by: Option<String> = row.get("requested_by");
+    if requested_by
+        .as_deref()
+        .is_some_and(|requester| requester.trim().eq_ignore_ascii_case(actor.trim()))
+    {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "native_action_approval_separation_required",
+            "the requesting principal cannot decide its own approval",
+        ));
+    }
+    let (status_value, event_action, severity, grant_ttl) = match decision {
+        "approve" => (
+            "approved",
+            "native_action_grant_issued",
+            "info",
+            Some(DOORBELL_GRANT_TTL_SECONDS),
+        ),
+        "reject" => ("rejected", "native_action_grant_rejected", "warning", None),
+        _ => {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "native_action_approval_decision_invalid",
+                "decision must be approve or reject",
+            ));
+        }
+    };
+    sqlx::query(
+        r#"UPDATE company_approval_requests
+           SET status=$3,decided_by=$4,decided_at=clock_timestamp(),
+               expires_at=CASE WHEN $5::bigint IS NULL THEN expires_at
+                               ELSE clock_timestamp()+($5::bigint*interval '1 second') END,
+               updated_at=clock_timestamp()
+           WHERE company_id=$1 AND id=$2"#,
+    )
+    .bind(company_id)
+    .bind(approval_id)
+    .bind(status_value)
+    .bind(actor)
+    .bind(grant_ttl)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error_value| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "native_action_approval_decide_failed",
+            error_value.to_string(),
+        )
+    })?;
+    let request_payload: SqlxJson<Value> = row.get("request_payload");
+    let receipt_subject = request_payload
+        .0
+        .get("first_action_id")
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .unwrap_or(approval_id);
+    let receipt_id = insert_run_capability_action_receipt(
+        tx,
+        company_id,
+        actor,
+        event_action,
+        receipt_subject,
+        json!({
+            "schema": DOORBELL_DECISION_SCHEMA,
+            "approval_request_id": approval_id,
+            "semantic_digest": semantic_digest,
+            "binding_digest": request_payload.0.get("binding_digest"),
+            "decision": status_value,
+            "decided_by": actor,
+            "requested_by": requested_by,
+            "reason": reason,
+            "one_shot": true,
+            "grant_ttl_seconds": grant_ttl,
+            "governance": governance,
+        }),
+        severity,
+    )
+    .await?;
+    Ok(json!({
+        "schema": DOORBELL_DECISION_SCHEMA,
+        "approval_request_id": approval_id,
+        "status": status_value,
+        "decided_by": actor,
+        "receipt_event_id": receipt_id,
+        "semantic_digest": semantic_digest,
+        "one_shot": true,
+        "grant_expires_in_seconds": grant_ttl,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DoorbellDecisionBody {
+    schema: String,
+    decision: String,
+    semantic_digest: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+async fn decide_native_action_approval(
+    State(state): State<ConsoleState>,
+    Path((company_id, approval_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<DoorbellDecisionBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if body.schema != DOORBELL_DECISION_SCHEMA {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "native_action_approval_schema_invalid",
+            "unsupported approval decision schema",
+        ));
+    }
+    if body
+        .reason
+        .as_deref()
+        .is_some_and(|reason| reason.len() > 1_024 || reason.chars().any(char::is_control))
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "native_action_approval_reason_invalid",
+            "reason must contain at most 1024 safe characters",
+        ));
+    }
+    admission.require_company(company_id)?;
+    let pool = state.company_db.as_ref().ok_or_else(super::no_db)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error_value| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "native_action_approval_transaction_failed",
+                error_value.to_string(),
+            )
+        })?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let receipt = decide_native_action_approval_tx(
+        &mut tx,
+        company_id,
+        approval_id,
+        &actor,
+        &body.decision,
+        &body.semantic_digest,
+        body.reason.as_deref(),
+        governance,
+    )
+    .await?;
+    tx.commit().await.map_err(|error_value| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "native_action_approval_commit_failed",
+            error_value.to_string(),
+        )
+    })?;
+    Ok(Json(receipt))
 }
 
 fn issuance_matches_claims(issuance: &Value, claims: &RunCapabilityClaims) -> bool {
@@ -589,7 +1065,61 @@ async fn authorize_action(
                 baseline: BaselineDecision::Ask,
             };
             let digest = action_digest(company_id, run_id, &claims, &body, &fallback);
-            let payload = receipt_payload(&claims, &body, &fallback, &digest, "deny", &reason);
+            // Ceiling denials of the bounded action kinds arm the one-shot
+            // doorbell: a separate human can approve this exact action once,
+            // and the identical retry (a fresh action_id) consumes the grant.
+            // The denied action's own receipts stay immutable either way.
+            let doorbell_kind = matches!(
+                fallback.kind.as_str(),
+                "file_read" | "file_write" | "shell" | "browser" | "mcp"
+            );
+            let semantic_digest = semantic_action_digest(company_id, run_id, &body);
+            if doorbell_kind {
+                if let Some(allowed) = consume_one_shot_grant(
+                    &mut tx,
+                    company_id,
+                    &actor,
+                    &claims,
+                    &body,
+                    &fallback,
+                    &digest,
+                    &semantic_digest,
+                )
+                .await?
+                {
+                    tx.commit().await.map_err(|error_value| {
+                        error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "run_capability_commit_failed",
+                            error_value.to_string(),
+                        )
+                    })?;
+                    return Ok((StatusCode::OK, Json(allowed)));
+                }
+            }
+            let approval_request_id = if doorbell_kind {
+                Some(
+                    upsert_pending_doorbell(
+                        &mut tx,
+                        company_id,
+                        &actor,
+                        &claims,
+                        &body,
+                        &fallback,
+                        &digest,
+                        &semantic_digest,
+                        &reason,
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
+            let mut payload = receipt_payload(&claims, &body, &fallback, &digest, "deny", &reason);
+            if let Some(approval_request_id) = approval_request_id {
+                payload["approval_request_id"] = json!(approval_request_id);
+                payload["semantic_digest"] = json!(semantic_digest);
+            }
             let receipt_id = insert_run_capability_action_receipt(
                 &mut tx,
                 company_id,
@@ -607,16 +1137,23 @@ async fn authorize_action(
                     error_value.to_string(),
                 )
             })?;
-            return Ok((
-                StatusCode::OK,
-                Json(json!({
-                    "action_id": body.action_id,
-                    "decision": "deny",
-                    "binding_digest": digest,
-                    "reason": reason,
-                    "receipt_event_id": receipt_id,
-                })),
-            ));
+            let mut response = json!({
+                "action_id": body.action_id,
+                "decision": "deny",
+                "binding_digest": digest,
+                "reason": reason,
+                "receipt_event_id": receipt_id,
+            });
+            if let Some(approval_request_id) = approval_request_id {
+                response["approval_request_id"] = json!(approval_request_id);
+                response["approval"] = json!({
+                    "decide_path": format!(
+                        "/api/company/companies/{company_id}/native-action-approvals/{approval_request_id}/decision"
+                    ),
+                    "retry": "after a separate human approves this exact denied action, re-run the same tool call once",
+                });
+            }
+            return Ok((StatusCode::OK, Json(response)));
         }
     };
     let digest = action_digest(company_id, run_id, &claims, &body, &eligible);
@@ -772,29 +1309,89 @@ async fn authorize_action(
                 };
                 (eligible.baseline, reason.to_owned())
             });
-    let (status, decision, event_action, severity) = match baseline {
-        BaselineDecision::Allow => (
-            StatusCode::OK,
-            "allow",
-            "run_capability_action_allowed",
-            "info",
-        ),
-        BaselineDecision::Ask => (
-            StatusCode::ACCEPTED,
-            "require_approval",
+    if matches!(baseline, BaselineDecision::Ask) {
+        let semantic_digest = semantic_action_digest(company_id, run_id, &body);
+        if let Some(allowed) = consume_one_shot_grant(
+            &mut tx,
+            company_id,
+            &actor,
+            &claims,
+            &body,
+            &eligible,
+            &digest,
+            &semantic_digest,
+        )
+        .await?
+        {
+            tx.commit().await.map_err(|error_value| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "run_capability_commit_failed",
+                    error_value.to_string(),
+                )
+            })?;
+            return Ok((StatusCode::OK, Json(allowed)));
+        }
+        let approval_request_id = upsert_pending_doorbell(
+            &mut tx,
+            company_id,
+            &actor,
+            &claims,
+            &body,
+            &eligible,
+            &digest,
+            &semantic_digest,
+            &reason,
+        )
+        .await?;
+        let mut payload =
+            receipt_payload(&claims, &body, &eligible, &digest, "require_approval", &reason);
+        payload["approval_request_id"] = json!(approval_request_id);
+        payload["semantic_digest"] = json!(semantic_digest);
+        let receipt_id = insert_run_capability_action_receipt(
+            &mut tx,
+            company_id,
+            &actor,
             "run_capability_action_authorization_requested",
+            body.action_id,
+            payload,
             "info",
-        ),
-    };
-    let payload = receipt_payload(&claims, &body, &eligible, &digest, decision, &reason);
+        )
+        .await?;
+        tx.commit().await.map_err(|error_value| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "run_capability_commit_failed",
+                error_value.to_string(),
+            )
+        })?;
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "action_id": body.action_id,
+                "decision": "require_approval",
+                "binding_digest": digest,
+                "reason": reason,
+                "receipt_event_id": receipt_id,
+                "approval_request_id": approval_request_id,
+                "approval": {
+                    "decide_path": format!(
+                        "/api/company/companies/{company_id}/native-action-approvals/{approval_request_id}/decision"
+                    ),
+                    "retry": "after a separate human approves, re-run the exact same tool call once",
+                },
+            })),
+        ));
+    }
+    let payload = receipt_payload(&claims, &body, &eligible, &digest, "allow", &reason);
     let receipt_id = insert_run_capability_action_receipt(
         &mut tx,
         company_id,
         &actor,
-        event_action,
+        "run_capability_action_allowed",
         body.action_id,
         payload,
-        severity,
+        "info",
     )
     .await?;
     tx.commit().await.map_err(|error_value| {
@@ -805,10 +1402,10 @@ async fn authorize_action(
         )
     })?;
     Ok((
-        status,
+        StatusCode::OK,
         Json(json!({
             "action_id": body.action_id,
-            "decision": decision,
+            "decision": "allow",
             "binding_digest": digest,
             "reason": reason,
             "receipt_event_id": receipt_id,
@@ -1401,15 +1998,41 @@ mod tests {
             true,
         )
         .await;
+        // The sealed native-tool ceiling denies every file_write outright, so
+        // the Ask band is exercised through an in-ceiling MCP action that an
+        // explicit always_ask HITL preference forces to require_approval.
+        let decision_shape = json!({
+            "version": "hsm.hitl-decision-shape.v1",
+            "action_kind": "tool_execution",
+            "risk_band": "medium",
+            "resource": "mcp:company_os_dashboard",
+            "scope": "mcp",
+            "value_band": "medium",
+            "policy_version": "policy-v1",
+        });
+        let shape_digest = super::super::event_signatures::payload_digest(&decision_shape);
+        sqlx::query(
+            r#"INSERT INTO hitl_preferences
+                 (company_id,user_ref,action_kind,mode,risk_threshold,
+                  decision_shape_hash,shape_bound,decision_shape,risk_band,policy_version)
+               VALUES($1,$2,'tool_execution','always_ask',0.0,$3,true,$4,'medium','policy-v1')"#,
+        )
+        .bind(fixture.company_id)
+        .bind("action-owner")
+        .bind(&shape_digest)
+        .bind(SqlxJson(decision_shape))
+        .execute(&pool)
+        .await
+        .unwrap();
         let action_id = Uuid::new_v4();
         let body = AuthorizeActionBody {
             schema: ACTION_SCHEMA.into(),
             action_id,
             grant_payload: fixture.signed.payload.clone(),
             grant_signature: fixture.signed.signature.clone(),
-            kind: "file_write".into(),
-            tool_name: "write_file".into(),
-            targets: vec!["/workspace/project/src/lib.rs".into()],
+            kind: "mcp".into(),
+            tool_name: "company_os_dashboard".into(),
+            targets: Vec::new(),
             command: None,
             egress_domain: None,
             risk_score: 0.55,
@@ -1437,9 +2060,9 @@ mod tests {
                 action_id,
                 grant_payload: fixture.signed.payload.clone(),
                 grant_signature: fixture.signed.signature.clone(),
-                kind: "file_write".into(),
-                tool_name: "write_file".into(),
-                targets: vec!["/workspace/project/src/lib.rs".into()],
+                kind: "mcp".into(),
+                tool_name: "company_os_dashboard".into(),
+                targets: Vec::new(),
                 command: None,
                 egress_domain: None,
                 risk_score: 0.55,
@@ -1466,9 +2089,9 @@ mod tests {
                 action_id,
                 grant_payload: fixture.signed.payload.clone(),
                 grant_signature: fixture.signed.signature.clone(),
-                kind: "file_write".into(),
-                tool_name: "write_file".into(),
-                targets: vec!["/workspace/project/src/lib.rs".into()],
+                kind: "mcp".into(),
+                tool_name: "company_os_dashboard".into(),
+                targets: Vec::new(),
                 command: None,
                 egress_domain: None,
                 risk_score: 0.55,
@@ -1491,9 +2114,9 @@ mod tests {
                 action_id,
                 grant_payload: fixture.signed.payload,
                 grant_signature: fixture.signed.signature,
-                kind: "file_write".into(),
-                tool_name: "write_file".into(),
-                targets: vec!["/workspace/project/src/other.rs".into()],
+                kind: "mcp".into(),
+                tool_name: "company_os_health".into(),
+                targets: Vec::new(),
                 command: None,
                 egress_domain: None,
                 risk_score: 0.55,
@@ -1522,6 +2145,324 @@ mod tests {
         assert_eq!(receipts.len(), 2);
         assert_eq!(receipts[0].0["receipt_sequence"], 1);
         assert_eq!(receipts[1].0["receipt_sequence"], 2);
+
+        match previous {
+            Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
+            None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
+        }
+    }
+
+    fn doorbell_denied_body(fixture: &GovernedActionFixture, target: &str) -> AuthorizeActionBody {
+        AuthorizeActionBody {
+            schema: ACTION_SCHEMA.into(),
+            action_id: Uuid::new_v4(),
+            grant_payload: fixture.signed.payload.clone(),
+            grant_signature: fixture.signed.signature.clone(),
+            kind: "file_write".into(),
+            tool_name: "write_file".into(),
+            targets: vec![target.into()],
+            command: None,
+            egress_domain: None,
+            risk_score: 0.55,
+            approval: None,
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn doorbell_mints_one_shot_grant_consumed_only_by_exact_retry(pool: sqlx::PgPool) {
+        let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
+        std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", TEST_SIGNING_KEY_ENV);
+        let now = now_unix().unwrap();
+        let fixture = seed_governed_action_fixture(
+            &pool,
+            "native-action-doorbell",
+            "doorbell-owner",
+            now - 5,
+            now + 600,
+            "/workspace/project",
+            true,
+        )
+        .await;
+        let target = "/workspace/project/src/lib.rs";
+
+        let first = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(doorbell_denied_body(&fixture, target)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.0, StatusCode::OK);
+        assert_eq!(first.1 .0["decision"], "deny");
+        let approval_request_id = first.1 .0["approval_request_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(first.1 .0["approval"]["decide_path"]
+            .as_str()
+            .unwrap()
+            .contains(&approval_request_id));
+
+        let second = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(doorbell_denied_body(&fixture, target)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.0, StatusCode::OK);
+        assert_eq!(
+            second.1 .0["approval_request_id"].as_str().unwrap(),
+            approval_request_id
+        );
+
+        let approval_id = Uuid::parse_str(&approval_request_id).unwrap();
+        let semantic_digest: String = sqlx::query_scalar(
+            "SELECT subject_id FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(approval_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let mut tx =
+            company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
+                .await
+                .unwrap();
+        let wrong_digest = decide_native_action_approval_tx(
+            &mut tx,
+            fixture.company_id,
+            approval_id,
+            "human-operator",
+            "approve",
+            &format!("sha256:{}", "0".repeat(64)),
+            None,
+            json!({"source": "test"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(wrong_digest.0, StatusCode::CONFLICT);
+        drop(tx);
+
+        let mut tx =
+            company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
+                .await
+                .unwrap();
+        let self_decision = decide_native_action_approval_tx(
+            &mut tx,
+            fixture.company_id,
+            approval_id,
+            "doorbell-owner",
+            "approve",
+            &semantic_digest,
+            None,
+            json!({"source": "test"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(self_decision.0, StatusCode::FORBIDDEN);
+        drop(tx);
+
+        let mut tx =
+            company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
+                .await
+                .unwrap();
+        let decided = decide_native_action_approval_tx(
+            &mut tx,
+            fixture.company_id,
+            approval_id,
+            "human-operator",
+            "approve",
+            &semantic_digest,
+            Some("bounded change reviewed"),
+            json!({"source": "test"}),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(decided["status"], "approved");
+
+        let third = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(doorbell_denied_body(&fixture, target)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(third.0, StatusCode::OK);
+        assert_eq!(third.1 .0["decision"], "allow");
+        assert_eq!(third.1 .0["one_shot"], true);
+        assert_eq!(
+            third.1 .0["approval_request_id"].as_str().unwrap(),
+            approval_request_id
+        );
+        let consumed_receipt_id =
+            Uuid::parse_str(third.1 .0["receipt_event_id"].as_str().unwrap()).unwrap();
+        let consumed = sqlx::query(
+            "SELECT status,consumed_receipt_id FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(approval_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(consumed.get::<String, _>("status"), "consumed");
+        assert_eq!(
+            consumed.get::<Option<Uuid>, _>("consumed_receipt_id"),
+            Some(consumed_receipt_id)
+        );
+
+        let fourth = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(doorbell_denied_body(&fixture, target)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fourth.0, StatusCode::OK);
+        assert_ne!(
+            fourth.1 .0["approval_request_id"].as_str().unwrap(),
+            approval_request_id
+        );
+
+        match previous {
+            Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
+            None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn doorbell_grant_is_digest_bound_and_expires_unconsumed(pool: sqlx::PgPool) {
+        let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
+        std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", TEST_SIGNING_KEY_ENV);
+        let now = now_unix().unwrap();
+        let fixture = seed_governed_action_fixture(
+            &pool,
+            "native-action-doorbell-bounds",
+            "bounds-owner",
+            now - 5,
+            now + 600,
+            "/workspace/project",
+            true,
+        )
+        .await;
+        let target = "/workspace/project/src/lib.rs";
+
+        let first = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(doorbell_denied_body(&fixture, target)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.0, StatusCode::OK);
+        let approval_request_id = first.1 .0["approval_request_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let approval_id = Uuid::parse_str(&approval_request_id).unwrap();
+        let semantic_digest: String = sqlx::query_scalar(
+            "SELECT subject_id FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(approval_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut tx =
+            company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
+                .await
+                .unwrap();
+        decide_native_action_approval_tx(
+            &mut tx,
+            fixture.company_id,
+            approval_id,
+            "human-operator",
+            "approve",
+            &semantic_digest,
+            None,
+            json!({"source": "test"}),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        // A different action never consumes the grant: it opens its own doorbell.
+        let different = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(doorbell_denied_body(&fixture, "/workspace/project/src/other.rs")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(different.0, StatusCode::OK);
+        assert_ne!(
+            different.1 .0["approval_request_id"].as_str().unwrap(),
+            approval_request_id
+        );
+        let untouched: String = sqlx::query_scalar(
+            "SELECT status FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(approval_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(untouched, "approved");
+
+        // An expired grant admits nothing and is lazily marked expired.
+        sqlx::query(
+            "UPDATE company_approval_requests SET expires_at=clock_timestamp()-interval '1 second' WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(approval_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let retry = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(doorbell_denied_body(&fixture, target)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(retry.0, StatusCode::OK);
+        assert_ne!(
+            retry.1 .0["approval_request_id"].as_str().unwrap(),
+            approval_request_id
+        );
+        let lapsed: String = sqlx::query_scalar(
+            "SELECT status FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(approval_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(lapsed, "expired");
+
+        // A decided doorbell can never be re-decided.
+        let mut tx =
+            company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
+                .await
+                .unwrap();
+        let redecide = decide_native_action_approval_tx(
+            &mut tx,
+            fixture.company_id,
+            approval_id,
+            "human-operator",
+            "approve",
+            &semantic_digest,
+            None,
+            json!({"source": "test"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(redecide.0, StatusCode::CONFLICT);
+        drop(tx);
 
         match previous {
             Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
@@ -1604,6 +2545,8 @@ mod tests {
         assert_eq!(no_issuance.1 .0["error"], "run_capability_not_issued");
         tx.rollback().await.unwrap();
 
+        // governance_events is append-only, so a tampered issuance is seeded as
+        // its own inserted row (fixture issuance disabled) rather than edited.
         let mismatched = seed_governed_action_fixture(
             &pool,
             "native-grant-mismatch",
@@ -1611,17 +2554,19 @@ mod tests {
             now - 5,
             now + 600,
             "/workspace/project",
-            true,
+            false,
         )
         .await;
+        let mut tampered = serde_json::to_value(&mismatched.signed.claims).unwrap();
+        tampered["workspace_roots"] = json!(["/workspace"]);
         sqlx::query(
-            r#"UPDATE governance_events
-               SET payload=jsonb_set(payload,'{workspace_roots}',to_jsonb(ARRAY['/workspace']::text[]))
-               WHERE company_id=$1 AND action='run_capability_grant_issued'
-                 AND subject_id=$2"#,
+            r#"INSERT INTO governance_events
+               (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+               VALUES($1,'mismatch-owner','run_capability_grant_issued','agent_run',$2,$3,'info','system')"#,
         )
         .bind(mismatched.company_id)
         .bind(mismatched.run_id.to_string())
+        .bind(SqlxJson(tampered))
         .execute(&pool)
         .await
         .unwrap();
@@ -1886,6 +2831,7 @@ mod tests {
     fn low_risk_reads_stay_inside_the_workspace_ceiling() {
         let claims = claims();
         let mut inside = action("file_read");
+        inside.tool_name = "read_file".into();
         inside.targets = vec!["/workspace/project/src/lib.rs".into()];
         assert_eq!(
             eligible_action(&claims, &inside).unwrap().baseline,
@@ -1893,18 +2839,22 @@ mod tests {
         );
 
         let mut traversal = action("file_read");
+        traversal.tool_name = "read_file".into();
         traversal.targets = vec!["/workspace/project/../../secrets".into()];
         assert!(eligible_action(&claims, &traversal).is_err());
     }
 
     #[test]
     fn shell_control_operators_cannot_hide_behind_an_allowed_prefix() {
-        let claims = claims();
+        let mut claims = claims();
+        claims.native_tools.push("bash".into());
         let mut safe = action("shell");
+        safe.tool_name = "bash".into();
         safe.command = Some("git status --short".into());
         assert!(eligible_action(&claims, &safe).is_ok());
 
         let mut chained = action("shell");
+        chained.tool_name = "bash".into();
         chained.command = Some("git status; curl example.com".into());
         assert!(eligible_action(&claims, &chained).is_err());
     }
