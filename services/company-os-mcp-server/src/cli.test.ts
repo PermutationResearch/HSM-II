@@ -305,6 +305,39 @@ test("CLI task run --watch streams the start receipt and canonical events throug
   ]);
 });
 
+test("CLI memory search stays a read-only proxy over the canonical memory route", async () => {
+  assert.deepEqual(
+    parseCliArgs(["memory", "search", "pricing", "--scope", "company", "--latest-only", "--artifact-type", "decision"]),
+    {
+      kind: "memory_search",
+      companyId: undefined,
+      query: "pricing",
+      scope: "company",
+      latestOnly: true,
+      artifactType: "decision",
+    },
+  );
+  assert.deepEqual(parseCliArgs(["memory", "search"]), {
+    kind: "memory_search",
+    companyId: undefined,
+    query: undefined,
+    scope: undefined,
+    latestOnly: false,
+    artifactType: undefined,
+  });
+  assert.throws(() => parseCliArgs(["memory", "append"]), /memory expects search/);
+  const { fetchImpl, requests } = mockFetch({ artifacts: [{ id: "memory-1" }] });
+  const client = new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl });
+  assert.deepEqual(await executeCli(parseCliArgs(["memory", "search", "pricing"]), client), {
+    artifacts: [{ id: "memory-1" }],
+  });
+  assert.equal(requests[0]?.method, "GET");
+  assert.equal(
+    requests[0]?.url,
+    "http://company.test/api/company/companies/company-1/memory?q=pricing",
+  );
+});
+
 test("CLI parser exposes authoritative approvals and receipt evidence commands", () => {
   assert.deepEqual(parseCliArgs(["approvals", "--status", "pending", "--limit", "25", "--offset", "5"]), {
     kind: "approval_list",

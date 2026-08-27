@@ -23,6 +23,7 @@ export const COMMAND_SURFACE: CommandSurfaceEntry[] = [
   { command: "mcp", flags: ["--company-id", "--limit"], sample: ["mcp"] },
   { command: "context", flags: ["--company-id", "--run-id"], sample: ["context", "--run-id", "run-1"] },
   { command: "stats", flags: ["--company-id", "--limit"], sample: ["stats"] },
+  { command: "memory", subcommands: ["search"], flags: ["--company-id", "--scope", "--latest-only", "--artifact-type"], sample: ["memory", "search", "pricing", "--latest-only"] },
   {
     command: "task",
     subcommands: ["list", "show", "assign", "create", "events", "run", "cancel"],

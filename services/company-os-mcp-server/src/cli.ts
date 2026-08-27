@@ -52,6 +52,14 @@ export type CompanyOsCliCommand =
       limit?: number;
     }
   | {
+      kind: "memory_search";
+      companyId?: string;
+      query?: string;
+      scope?: string;
+      latestOnly: boolean;
+      artifactType?: string;
+    }
+  | {
       kind: "task_list";
       companyId?: string;
       state?: string;
@@ -178,7 +186,7 @@ export type CompanyOsCliCommand =
       dryRun?: true;
     };
 
-const BOOLEAN_OPTIONS = new Set(["confirm", "device", "dry-run", "follow", "help", "no-start", "no-open", "open", "quiet", "resume-if-stale", "table", "watch"]);
+const BOOLEAN_OPTIONS = new Set(["confirm", "device", "dry-run", "follow", "help", "latest-only", "no-start", "no-open", "open", "quiet", "resume-if-stale", "table", "watch"]);
 
 function usageError(message: string): Error {
   return new Error(`${message}\n\n${helpText()}`);
@@ -380,6 +388,21 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
       companyId: optional(parsed.values, "company-id"),
       runId,
       limit: integer(parsed.values, "limit", 1, 200),
+    };
+  }
+  if (command === "memory") {
+    const [rawSubcommand, ...tokens] = rest;
+    const subcommand = rawSubcommand?.replaceAll("_", "-").toLowerCase();
+    if (subcommand !== "search") throw usageError("memory expects search");
+    const parsed = parseFlags(tokens, new Set(["company-id", "scope", "artifact-type"]));
+    if (parsed.positionals.length > 1) throw usageError("memory search expects at most one query argument");
+    return {
+      kind: "memory_search",
+      companyId: optional(parsed.values, "company-id"),
+      query: parsed.positionals[0]?.trim() || undefined,
+      scope: optional(parsed.values, "scope"),
+      latestOnly: parsed.booleans.has("latest-only"),
+      artifactType: optional(parsed.values, "artifact-type"),
     };
   }
   if (command === "task") {
@@ -749,6 +772,14 @@ async function dispatchCommand(command: CompanyOsCliCommand, tools: CompanyOsToo
         run_id: command.runId,
         limit: command.limit,
       });
+    case "memory_search":
+      return tools.company_os_search_memory({
+        company_id: command.companyId,
+        q: command.query,
+        scope: command.scope,
+        latest_only: command.latestOnly ? true : undefined,
+        artifact_type: command.artifactType,
+      });
     case "task_list":
       return tools.company_os_list_tasks({
         company_id: command.companyId,
@@ -1036,6 +1067,7 @@ Usage:
   company-os doctor [--company-id ID] [--limit N]  # client preflight + authoritative server checks; exits nonzero on failure
   company-os operator-status|usage|cost|mcp|stats [--company-id ID] [--limit N]
   company-os context --run-id RUN_ID [--company-id ID]
+  company-os memory search [QUERY] [--scope SCOPE] [--latest-only] [--artifact-type TYPE] [--company-id ID]
   company-os task list [--company-id ID] [--state STATE] [--agent REF] [--limit N] [--offset N]
   company-os task show TASK_ID [--company-id ID]
   company-os task assign TASK_ID --agent REF [--company-id ID] --confirm
