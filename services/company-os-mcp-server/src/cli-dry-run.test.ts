@@ -101,3 +101,42 @@ test("steer --dry-run plans the governed mutation", async () => {
   assert.match(result.planned_request?.path ?? "", /run-1\/steer/);
   assert.equal(requests.length, 0);
 });
+
+test("run pause and resume are governed operator-hold verbs", async () => {
+  const parsed = parseCliArgs(["run", "pause", "run-1", "--reason", "hold for review", "--for", "2h", "--idempotency-key", "hold-1"]);
+  assert.equal(parsed.kind, "run_pause");
+  assert.equal((parsed as { holdMs?: number }).holdMs, 2 * 60 * 60 * 1000);
+  assert.throws(() => parseCliArgs(["run", "pause", "run-1", "--for", "8d"]), /at most 7d/);
+  assert.throws(() => parseCliArgs(["run", "attach", "run-1"]), /pause or resume/);
+
+  const { fetchImpl, requests } = capturingFetch({});
+  const client = new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl });
+  const before = Date.now();
+  await executeCli(
+    parseCliArgs(["run", "pause", "run-1", "--reason", "hold", "--for", "2h", "--idempotency-key", "hold-1", "--confirm"]),
+    client,
+  );
+  assert.equal(requests[0].method, "POST");
+  assert.equal(requests[0].pathname, "/api/company/companies/company-1/agent-runs/run-1/pause");
+  assert.equal(requests[0].idempotencyKey, "hold-1");
+  const body = requests[0].body as { reason?: string; deadline_ms?: number };
+  assert.equal(body.reason, "hold");
+  assert.ok(
+    typeof body.deadline_ms === "number" &&
+      body.deadline_ms >= before + 2 * 60 * 60 * 1000 &&
+      body.deadline_ms <= Date.now() + 2 * 60 * 60 * 1000,
+    "deadline must be now + the requested hold",
+  );
+
+  await executeCli(parseCliArgs(["run", "resume", "run-1", "--reason", "reviewed", "--confirm"]), client);
+  assert.equal(requests[1].pathname, "/api/company/companies/company-1/agent-runs/run-1/resume");
+  assert.deepEqual(requests[1].body, { reason: "reviewed" });
+
+  const plan = await executeCli(parseCliArgs(["run", "resume", "run-1", "--dry-run"]), client) as {
+    dry_run?: boolean;
+    planned_request?: { path: string };
+  };
+  assert.equal(plan.dry_run, true);
+  assert.match(plan.planned_request?.path ?? "", /run-1\/resume/);
+  assert.equal(requests.length, 2, "the dry run must not reach the server");
+});

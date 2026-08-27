@@ -34,6 +34,12 @@ export const COMMAND_SURFACE: CommandSurfaceEntry[] = [
     ],
     sample: ["task", "create", "--title", "sample", "--idempotency-key", "k", "--dry-run"],
   },
+  {
+    command: "run",
+    subcommands: ["pause", "resume"],
+    flags: ["--company-id", "--reason", "--for", "--idempotency-key", "--confirm", "--dry-run"],
+    sample: ["run", "pause", "run-1", "--reason", "hold", "--for", "2h", "--dry-run"],
+  },
   { command: "events", flags: ["--company-id", "--after-seq", "--limit", "--follow", "--poll-ms"], sample: ["events", "run-1", "--follow"] },
   { command: "approvals", flags: ["--company-id", "--status", "--limit", "--offset"], sample: ["approvals"] },
   {

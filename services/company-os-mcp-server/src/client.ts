@@ -1081,6 +1081,39 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       readFramePreview({ ...params, operation: "replay" }),
     company_os_steer: steerRun,
 
+    company_os_pause_run: (
+      params: WithConfirm &
+        WithCompany & { run_id: string; reason?: string; deadline_ms?: number; idempotency_key?: string },
+    ) => {
+      requireConfirmation(client, `pausing governed Company OS run ${params.run_id}`, params);
+      const companyId = client.requireCompanyId(params.company_id);
+      const idempotencyKey = params.idempotency_key?.trim();
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/pause`,
+        { reason: params.reason, deadline_ms: params.deadline_ms },
+        {
+          principalCompanyId: companyId,
+          ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
+        },
+      );
+    },
+
+    company_os_resume_run: (
+      params: WithConfirm & WithCompany & { run_id: string; reason?: string; idempotency_key?: string },
+    ) => {
+      requireConfirmation(client, `resuming governed Company OS run ${params.run_id}`, params);
+      const companyId = client.requireCompanyId(params.company_id);
+      const idempotencyKey = params.idempotency_key?.trim();
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/resume`,
+        { reason: params.reason },
+        {
+          principalCompanyId: companyId,
+          ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
+        },
+      );
+    },
+
     company_os_prepare_successor_fork: (
       params: WithConfirm &
         WithCompany & {

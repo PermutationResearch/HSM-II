@@ -106,6 +106,25 @@ export type CompanyOsCliCommand =
       pollMs?: number;
     }
   | {
+      kind: "run_pause";
+      companyId?: string;
+      runId: string;
+      reason?: string;
+      holdMs?: number;
+      confirm: boolean;
+      dryRun?: true;
+      idempotencyKey?: string;
+    }
+  | {
+      kind: "run_resume";
+      companyId?: string;
+      runId: string;
+      reason?: string;
+      confirm: boolean;
+      dryRun?: true;
+      idempotencyKey?: string;
+    }
+  | {
       kind: "approval_list";
       companyId?: string;
       status?: string;
@@ -292,6 +311,21 @@ function parseBranches(raw: string): Array<{ label: string; workspace_slug: stri
     }
     return { label, workspace_slug: workspaceSlug, budget_scope: budgetScope };
   });
+}
+
+const MAX_HOLD_MS = 7 * 24 * 60 * 60 * 1_000;
+
+function holdDuration(values: StringFlags): number | undefined {
+  const raw = optional(values, "for");
+  if (raw === undefined) return undefined;
+  const match = /^(\d+)(m|h|d)$/.exec(raw);
+  if (!match) throw usageError("--for must look like 30m, 2h, or 3d");
+  const unit = match[2] === "m" ? 60_000 : match[2] === "h" ? 3_600_000 : 86_400_000;
+  const ms = Number(match[1]) * unit;
+  if (!Number.isSafeInteger(ms) || ms <= 0 || ms > MAX_HOLD_MS) {
+    throw usageError("--for must be a positive hold of at most 7d");
+  }
+  return ms;
 }
 
 export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
@@ -500,6 +534,35 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
       };
     }
     throw usageError("task expects list, create, events, run, or cancel");
+  }
+  if (command === "run") {
+    const [rawSubcommand, ...tokens] = rest;
+    const subcommand = rawSubcommand?.replaceAll("_", "-").toLowerCase();
+    if (subcommand !== "pause" && subcommand !== "resume") {
+      throw usageError("run expects pause or resume");
+    }
+    const parsed = parseFlags(
+      tokens,
+      subcommand === "pause"
+        ? new Set(["company-id", "reason", "for", "idempotency-key"])
+        : new Set(["company-id", "reason", "idempotency-key"]),
+    );
+    positionalCount(parsed.positionals, 1, `run ${subcommand}`);
+    const shared = {
+      companyId: optional(parsed.values, "company-id"),
+      runId: parsed.positionals[0],
+      reason: optional(parsed.values, "reason"),
+      confirm: parsed.booleans.has("confirm"),
+      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
+      ...(optional(parsed.values, "idempotency-key") !== undefined
+        ? { idempotencyKey: optional(parsed.values, "idempotency-key") }
+        : {}),
+    };
+    if (subcommand === "pause") {
+      const holdMs = holdDuration(parsed.values);
+      return { kind: "run_pause", ...shared, ...(holdMs !== undefined ? { holdMs } : {}) };
+    }
+    return { kind: "run_resume", ...shared };
   }
   if (command === "events") {
     const parsed = parseFlags(rest, new Set(["company-id", "after-seq", "limit", "poll-ms"]));
@@ -844,6 +907,23 @@ async function dispatchCommand(command: CompanyOsCliCommand, tools: CompanyOsToo
         after_seq: command.afterSeq,
         limit: command.limit,
       });
+    case "run_pause":
+      return tools.company_os_pause_run({
+        company_id: command.companyId,
+        run_id: command.runId,
+        reason: command.reason,
+        deadline_ms: command.holdMs !== undefined ? Date.now() + command.holdMs : undefined,
+        idempotency_key: command.idempotencyKey,
+        confirm: command.confirm,
+      });
+    case "run_resume":
+      return tools.company_os_resume_run({
+        company_id: command.companyId,
+        run_id: command.runId,
+        reason: command.reason,
+        idempotency_key: command.idempotencyKey,
+        confirm: command.confirm,
+      });
     case "approval_list":
       return tools.company_os_list_approvals({
         company_id: command.companyId,
@@ -1076,6 +1156,8 @@ Usage:
   company-os task run TASK_ID [--prompt TEXT] [--skill SLUG] [--risk LEVEL] [--backend NAME] [--worker-lane NAME] [--resume-if-stale] [--watch] [--company-id ID] [--confirm]
   company-os task cancel TASK_ID [--reason TEXT] [--company-id ID] [--confirm]
   company-os events RUN_ID [--after-seq N] [--limit N] [--company-id ID] [--follow] [--poll-ms N]
+  company-os run pause RUN_ID [--reason TEXT] [--for 2h] [--idempotency-key KEY] [--company-id ID] --confirm
+  company-os run resume RUN_ID [--reason TEXT] [--idempotency-key KEY] [--company-id ID] --confirm
   company-os approvals [--status STATE] [--limit N] [--offset N] [--company-id ID]
   company-os approval show APPROVAL_ID [--company-id ID]
   company-os approval decide APPROVAL_ID --decision approved|rejected [--reason TEXT] [--company-id ID] --confirm
