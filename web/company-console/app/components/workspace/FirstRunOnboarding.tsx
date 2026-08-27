@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
   ArrowUp,
@@ -29,7 +30,8 @@ import { LiveWorkTrace } from "@/app/components/workspace/LiveWorkTrace";
 import { Input } from "@/app/components/ui/input";
 import { Textarea } from "@/app/components/ui/textarea";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
-import { useCompanyAgents } from "@/app/lib/hsm-queries";
+import { useCompanyAgents, useSetupReadiness } from "@/app/lib/hsm-queries";
+import type { HsmSetupReadinessStatus } from "@/app/lib/hsm-api-types";
 import { projectWorkTrace } from "@/app/lib/live-work-trace";
 import { cn } from "@/app/lib/utils";
 import { isRecordValue, isStringValue, type JsonObject } from "@/app/lib/json-value";
@@ -72,13 +74,19 @@ const PROMPT_STARTERS = [
   "Research competitors and draft a launch memo",
 ] as const;
 
-const CHECKS = [
-  { id: "workspace", label: "Workspace online" },
-  { id: "model", label: "Model ready" },
+const RUN_PROOF_CHECKS = [
   { id: "task", label: "Task completed" },
   { id: "evidence", label: "Evidence saved" },
   { id: "verifier", label: "Verifier passed" },
 ] as const;
+
+const SETUP_CHECK_LABELS = {
+  api: "Company API",
+  model: "Model execution",
+  worker: "Worker execution",
+  mcp: "Core MCP client",
+  desktop: "Desktop bridge",
+} as const;
 
 const BACKGROUND_JOBS = [
   { name: "Workspace index", detail: "Files and company context" },
@@ -223,14 +231,30 @@ function activityTone(status: string) {
   return "border-[color:var(--apple-separator)] bg-white text-[color:var(--apple-secondary-label)]";
 }
 
+function readinessStatusLabel(status: HsmSetupReadinessStatus): string {
+  return status.replaceAll("_", " ");
+}
+
+function readinessStatusTone(status: HsmSetupReadinessStatus): string {
+  if (status === "ready") return "text-emerald-700";
+  if (status === "failed") return "text-red-700";
+  if (status === "not_configured") return "text-[color:var(--apple-tertiary-label)]";
+  return "text-amber-700";
+}
+
+function readinessTime(value: string | null): string {
+  if (!value) return "No durable observation";
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.valueOf()) ? value : parsed.toLocaleString();
+}
+
 export function FirstRunOnboarding() {
+  const queryClient = useQueryClient();
   const {
     apiBase,
     companyId,
     setCompanyId,
     companies,
-    postgresOk,
-    apiHealthError,
     refreshWorkspace,
   } = useWorkspace();
   const [companyName, setCompanyName] = useState(companies[0]?.display_name ?? "Acme Launch Works");
@@ -252,6 +276,11 @@ export function FirstRunOnboarding() {
     [companies, companyId],
   );
   const { data: companyAgents = [], isLoading: agentsLoading, error: agentsError } = useCompanyAgents(apiBase, companyId);
+  const {
+    data: setupReadiness,
+    isLoading: setupReadinessLoading,
+    error: setupReadinessError,
+  } = useSetupReadiness(apiBase, companyId);
   const employeeAgents = useMemo(
     () => companyAgents
       .filter((agent) => agent.status.toLowerCase() !== "terminated")
@@ -270,9 +299,7 @@ export function FirstRunOnboarding() {
   const authorizationRequired = principalAuthorizationRequired || operatorAuthorizationRequired;
   const evidenceSeen = events.some((event) => event.worker_evidence === true) || /\bevidence\b/i.test(reply);
   const verifierPassed = /gate:\s*approve|verifier|passed|approve/i.test(reply) || done?.execution_verified === true;
-  const checklist = {
-    workspace: postgresOk && !apiHealthError,
-    model: modelChoice === "ui-only" || Boolean(runtime?.label),
+  const runProof = {
     task: done?.ok === true && done?.status === "success",
     evidence: evidenceSeen,
     verifier: verifierPassed,
@@ -339,6 +366,7 @@ export function FirstRunOnboarding() {
       }
       setCompanyId(id);
       await refreshWorkspace();
+      await queryClient.invalidateQueries({ queryKey: ["hsm", "setup-readiness", apiBase, String(id)] });
       return String(id);
     } finally {
       if (!preserveDemoBusy) setBusy(null);
@@ -401,8 +429,10 @@ export function FirstRunOnboarding() {
     setRunStartedAt(Date.now());
     setError("");
     setEvents([]);
+    let readinessCompanyId = companyOverride ?? companyId;
     try {
       const id = companyOverride ?? await ensureCompany(true);
+      readinessCompanyId = id;
       const principalSessionRes = await fetch("/api/governance-session", { cache: "no-store" });
       const principalSession = await principalSessionRes.json().catch(() => ({}));
       if (!principalSessionRes.ok || principalSession.active !== true || principalSession.company_id !== id) {
@@ -489,6 +519,11 @@ export function FirstRunOnboarding() {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(null);
+      if (readinessCompanyId) {
+        void queryClient.invalidateQueries({
+          queryKey: ["hsm", "setup-readiness", apiBase, readinessCompanyId],
+        });
+      }
     }
   }
 
@@ -504,8 +539,8 @@ export function FirstRunOnboarding() {
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <span className="mr-2 hidden items-center gap-1.5 text-[11px] text-[color:var(--apple-secondary-label)] sm:flex">
-            <span className={cn("size-1.5 rounded-full", postgresOk && !apiHealthError ? "bg-emerald-500" : "bg-amber-500")} />
-            {postgresOk && !apiHealthError ? "Ready" : "Needs attention"}
+            <span className={cn("size-1.5 rounded-full", setupReadiness?.overall.ready ? "bg-emerald-500" : "bg-amber-500")} />
+            {setupReadiness?.overall.ready ? "Ready" : "Needs attention"}
           </span>
           <Link href="/workspace/runs" className="flex size-8 items-center justify-center rounded-md text-[color:var(--apple-secondary-label)] hover:bg-[color:var(--apple-surface-2)]" title="Run receipts">
             <FileCheck2 className="size-3.5" strokeWidth={1.5} />
@@ -831,11 +866,46 @@ export function FirstRunOnboarding() {
               <div className="mx-auto w-full max-w-[920px] rounded-xl border border-[color:var(--apple-separator)] bg-white p-6">
                 <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-primary">Evidence</p>
                 <h2 className="mt-2 text-[22px] font-semibold tracking-[-0.035em] text-[color:var(--apple-label)]">Run proof and verification</h2>
-                <section className="mt-6 grid gap-2 sm:grid-cols-2">
-                  {CHECKS.map((check) => {
-                    const complete = Boolean(checklist[check.id]);
+                <section className="mt-6" data-testid="setup-readiness">
+                  <div className="flex items-end justify-between gap-4 border-b border-[color:var(--apple-separator)] pb-3">
+                    <div>
+                      <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--apple-tertiary-label)]">Setup readiness</p>
+                      <p className="mt-1 text-[11px] leading-5 text-[color:var(--apple-secondary-label)]">Fresh, company-scoped receipts only. Configuration and process startup do not count.</p>
+                    </div>
+                    <p className={cn("shrink-0 text-[11px] font-semibold", setupReadiness?.overall.ready ? "text-emerald-700" : "text-amber-700")}>
+                      {setupReadinessLoading ? "Checking…" : setupReadiness?.overall.ready ? "Ready" : "Blocked"}
+                    </p>
+                  </div>
+                  {setupReadinessError ? (
+                    <p className="border-b border-[color:var(--apple-separator)] py-3 text-[11px] leading-5 text-red-700">{setupReadinessError.message}</p>
+                  ) : null}
+                  <div className="grid gap-x-6 sm:grid-cols-2">
+                    {setupReadiness?.checks.map((check) => (
+                      <div key={check.id} className="flex items-start gap-2 border-b border-[color:var(--apple-separator)] py-3">
+                        {check.status === "ready" ? <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-emerald-600" /> : <Circle className="mt-0.5 size-3.5 shrink-0 text-[color:var(--apple-separator-strong)]" />}
+                        <div className="min-w-0">
+                          <p className="text-[12px] text-[color:var(--apple-label)]">{SETUP_CHECK_LABELS[check.id]}{check.required ? "" : " (optional)"}</p>
+                          <p className={cn("mt-0.5 text-[10px] capitalize", readinessStatusTone(check.status))}>{readinessStatusLabel(check.status)}</p>
+                          <p className="mt-0.5 truncate text-[9.5px] text-[color:var(--apple-tertiary-label)]">{readinessTime(check.observed_at)}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {setupReadiness?.next_actions.length ? (
+                    <div className="mt-3 space-y-1">
+                      {setupReadiness.next_actions.map((action) => <p key={action} className="text-[10.5px] leading-5 text-[color:var(--apple-secondary-label)]">Next: {action}</p>)}
+                    </div>
+                  ) : null}
+                </section>
+                <section className="mt-8" data-testid="run-proof-outcomes">
+                  <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--apple-tertiary-label)]">Run proof</p>
+                  <p className="mt-1 text-[11px] leading-5 text-[color:var(--apple-secondary-label)]">Outcome evidence for this request is separate from environment readiness.</p>
+                  <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                  {RUN_PROOF_CHECKS.map((check) => {
+                    const complete = Boolean(runProof[check.id]);
                     return <div key={check.id} className="flex items-center gap-2 border-b border-[color:var(--apple-separator)] py-2.5 text-[12px] text-[color:var(--apple-secondary-label)]">{complete ? <CheckCircle2 className="size-3.5 text-emerald-600" /> : <Circle className="size-3.5 text-[color:var(--apple-separator-strong)]" />}{check.label}</div>;
                   })}
+                  </div>
                 </section>
                 <div className="mt-7 divide-y divide-[color:var(--apple-separator)] border-y border-[color:var(--apple-separator)]">
                   {visibleEvents.length ? visibleEvents.map((event, index) => <p key={index} className="py-3 text-[11.5px] leading-5 text-[color:var(--apple-secondary-label)]">{eventText(event)}</p>) : <p className="py-5 text-[12px] text-[color:var(--apple-tertiary-label)]">Run a request to collect tool activity, evidence, and verifier events.</p>}

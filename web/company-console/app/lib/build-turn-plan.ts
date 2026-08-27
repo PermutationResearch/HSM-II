@@ -13,6 +13,7 @@ import {
 } from "@/app/lib/agent-chat-server";
 import { resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
 import { canonicalRunPreferred } from "@/app/lib/canonical-worker-dispatch";
+import { isReceiptOnlyNoToolReport } from "@/app/lib/receipt-only-routing.mjs";
 import {
   planOperatorTurn,
   type TurnPlanV1,
@@ -27,8 +28,9 @@ import {
 } from "@/app/lib/work-mode-policy.mjs";
 
 export function buildTurnSignals(text: string): TurnSignals {
-  const pureAnswer = looksLikePureAnswerRequest(text);
-  const quickTool = looksLikeQuickToolIntent(text);
+  const receiptOnlyNoTool = isReceiptOnlyNoToolReport(text);
+  const pureAnswer = receiptOnlyNoTool || looksLikePureAnswerRequest(text);
+  const quickTool = !receiptOnlyNoTool && looksLikeQuickToolIntent(text);
   const execution = !pureAnswer && (looksLikeExecutionIntent(text) || looksLikeCodingToolIntent(text));
   const actionable = !pureAnswer && looksLikeActionableWorkTurn(text);
   const repoOrTech =

@@ -4,6 +4,7 @@
 
 import { integrationRuntimeLabel, resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
 import { isThinHarnessModel } from "@/app/lib/agent-chat-server";
+import { isJsonValue, isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
 
 const MAX_RUNTIME_HEALTH_BYTES = 512 * 1024;
 
@@ -24,7 +25,13 @@ export function isSmallLocalModel(modelId: string, maxBillions = 3): boolean {
   return b !== null && b <= maxBillions;
 }
 
-async function readJsonCapped<T>(res: Response, maxBytes = MAX_RUNTIME_HEALTH_BYTES): Promise<T> {
+function parseRuntimeHealthJson(text: string): JsonValue {
+  const decoded: unknown = JSON.parse(text);
+  if (!isJsonValue(decoded)) throw new Error("runtime response was not valid JSON");
+  return decoded;
+}
+
+async function readJsonCapped(res: Response, maxBytes = MAX_RUNTIME_HEALTH_BYTES): Promise<JsonValue> {
   const contentLength = res.headers.get("content-length");
   if (contentLength) {
     const parsed = Number.parseInt(contentLength, 10);
@@ -37,7 +44,7 @@ async function readJsonCapped<T>(res: Response, maxBytes = MAX_RUNTIME_HEALTH_BY
     if (new TextEncoder().encode(text).byteLength > maxBytes) {
       throw new Error(`runtime response exceeded ${maxBytes} bytes`);
     }
-    return JSON.parse(text) as T;
+    return parseRuntimeHealthJson(text);
   }
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -62,7 +69,7 @@ async function readJsonCapped<T>(res: Response, maxBytes = MAX_RUNTIME_HEALTH_BY
     body.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return JSON.parse(new TextDecoder().decode(body)) as T;
+  return parseRuntimeHealthJson(new TextDecoder().decode(body));
 }
 
 export type AgentChatRuntimeSnapshot = {
@@ -115,7 +122,10 @@ export type AgentChatSidecarRuntimeSnapshot = {
     linked?: boolean;
     unavailable_reason?: string | null;
     compatibility_warning?: string | null;
-    [key: string]: unknown;
+    legacy_bd_alias?: {
+      installed?: boolean;
+      unavailable_reason?: string | null;
+    };
   }>;
   unavailable_reason?: string;
 };
@@ -161,17 +171,17 @@ export function summarizeSidecarRuntimeSnapshot(
 
   const normalized: AgentChatSidecarSummaryDependency[] = dependencies.flatMap(
     (dependency): AgentChatSidecarSummaryDependency[] => {
-      const source = typeof dependency.source === "string" ? dependency.source : "dependency";
+      const source = isStringValue(dependency.source) ? dependency.source : "dependency";
       const blockedDetail =
-        typeof dependency.unavailable_reason === "string" && dependency.unavailable_reason.trim()
+        isStringValue(dependency.unavailable_reason) && dependency.unavailable_reason.trim()
           ? dependency.unavailable_reason.trim()
-          : typeof dependency.compatibility_warning === "string" && dependency.compatibility_warning.trim()
+          : isStringValue(dependency.compatibility_warning) && dependency.compatibility_warning.trim()
             ? dependency.compatibility_warning.trim()
             : null;
       const installedReady = dependency.installed === true && !dependency.unavailable_reason;
 
       if (source === "beads_rust") {
-        const legacy = dependency.legacy_bd_alias as { installed?: boolean; unavailable_reason?: string | null } | undefined;
+        const legacy = dependency.legacy_bd_alias;
         return [
           {
             source: "beads_rust",
@@ -226,31 +236,39 @@ export function summarizeSidecarRuntimeSnapshot(
 }
 
 export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promise<AgentChatRuntimeSnapshot> {
-  let workerRaw: Record<string, unknown> | null = null;
+  let workerProviders: string[] = [];
+  let workerPrimary = "ollama";
+  let workerDefaultModel: string | null = null;
+  let workerOllamaModel: string | null = null;
   const base = upstreamBase.replace(/\/+$/, "");
   try {
     const res = await fetch(`${base}/api/company/health`, { cache: "no-store" });
     if (res.ok) {
-      const j = await readJsonCapped<{ agent_runtime?: { worker?: Record<string, unknown> } }>(res);
-      workerRaw = j?.agent_runtime?.worker ?? null;
+      const payload = await readJsonCapped(res);
+      const agentRuntime = isRecordValue(payload) && isRecordValue(payload.agent_runtime)
+        ? payload.agent_runtime
+        : null;
+      const worker = isRecordValue(agentRuntime?.worker) ? agentRuntime.worker : null;
+      workerProviders = Array.isArray(worker?.llm_providers)
+        ? worker.llm_providers.filter(isStringValue)
+        : [];
+      workerPrimary = isStringValue(worker?.primary_provider)
+        ? worker.primary_provider
+        : workerProviders[0] ?? "ollama";
+      workerDefaultModel = isStringValue(worker?.default_llm_model) && worker.default_llm_model.trim()
+        ? worker.default_llm_model.trim()
+        : null;
+      workerOllamaModel = isStringValue(worker?.ollama_model) && worker.ollama_model.trim()
+        ? worker.ollama_model.trim()
+        : null;
     }
   } catch {
-    workerRaw = null;
+    workerProviders = [];
+    workerPrimary = "ollama";
+    workerDefaultModel = null;
+    workerOllamaModel = null;
   }
 
-  const workerProviders = Array.isArray(workerRaw?.llm_providers)
-    ? workerRaw.llm_providers.filter((p): p is string => typeof p === "string")
-    : [];
-  const workerPrimary =
-    typeof workerRaw?.primary_provider === "string" ? workerRaw.primary_provider : workerProviders[0] ?? "ollama";
-  const workerDefaultModel =
-    typeof workerRaw?.default_llm_model === "string" && workerRaw.default_llm_model.trim()
-      ? workerRaw.default_llm_model.trim()
-      : null;
-  const workerOllamaModel =
-    typeof workerRaw?.ollama_model === "string" && workerRaw.ollama_model.trim()
-      ? workerRaw.ollama_model.trim()
-      : null;
   const workerModel = workerPrimary === "ollama" ? workerOllamaModel : workerDefaultModel ?? workerOllamaModel;
   const chatModel = (workerModel ?? "company-os-runtime").trim() || "company-os-runtime";
   const chat = {

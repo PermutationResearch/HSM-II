@@ -40,26 +40,53 @@ const ZERON_PROVIDERS = new Set([
   "local",
 ]);
 
-function token(name: string, value: unknown): string {
+const HOST_MODEL_BINDING_SOURCES: readonly HostModelBindingSource[] = [
+  "codex_host",
+  "claude_host",
+  "zeron_selected",
+  "company_adopted_fallback",
+];
+
+const HOST_MODEL_FALLBACK_POLICIES: readonly HostModelBinding["fallback_policy"][] = [
+  "deny",
+  "company_adopted",
+];
+
+function isHostModelBindingSource<T>(value: T): value is T & HostModelBindingSource {
+  return isStringValue(value) && HOST_MODEL_BINDING_SOURCES.some((source) => source === value);
+}
+
+function isHostModelFallbackPolicy<T>(value: T): value is T & HostModelBinding["fallback_policy"] {
+  return isStringValue(value) && HOST_MODEL_FALLBACK_POLICIES.some((policy) => policy === value);
+}
+
+function hasControlCharacters(value: string): boolean {
+  return [...value].some((character) => {
+    const code = character.codePointAt(0) ?? 0;
+    return code <= 31 || (code >= 127 && code <= 159);
+  });
+}
+
+function token<T>(name: string, value: T): string {
   if (!isStringValue(value)) throw new Error(`host model binding ${name} is required`);
   const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 256 || /\s/u.test(trimmed) || /[\0\r\n]/u.test(trimmed)) {
+  if (!trimmed || trimmed.length > 256 || /\s/u.test(trimmed) || hasControlCharacters(trimmed)) {
     throw new Error(`host model binding ${name} is invalid`);
   }
   return trimmed;
 }
 
-function reason(value: unknown): string | undefined {
+function reason<T>(value: T): string | undefined {
   if (value == null) return undefined;
   if (!isStringValue(value)) throw new Error("host model binding fallback_reason is invalid");
   const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 512 || /[\u0000-\u001f\u007f-\u009f]/u.test(trimmed)) {
+  if (!trimmed || trimmed.length > 512 || hasControlCharacters(trimmed)) {
     throw new Error("host model binding fallback_reason is invalid");
   }
   return trimmed;
 }
 
-export function validateHostModelBinding(value: unknown): asserts value is HostModelBinding {
+export function validateHostModelBinding<T>(value: T): asserts value is T & HostModelBinding {
   if (!isRecordValue(value)) throw new Error("host model binding is required");
   if (value.schema !== HOST_MODEL_BINDING_SCHEMA_V1) {
     throw new Error("host model binding schema is unsupported");
@@ -67,20 +94,20 @@ export function validateHostModelBinding(value: unknown): asserts value is HostM
   const provider = token("provider", value.provider).toLowerCase();
   const model = token("model", value.model);
   const effective = token("effective_model", value.effective_model);
-  const source = token("source", value.source) as HostModelBindingSource;
-  const policy = token("fallback_policy", value.fallback_policy) as HostModelBinding["fallback_policy"];
+  const source = value.source;
+  const policy = value.fallback_policy;
+  if (!isHostModelBindingSource(source)) {
+    throw new Error("host model binding source is unsupported");
+  }
+  if (!isHostModelFallbackPolicy(policy)) {
+    throw new Error("host model binding fallback policy is unsupported");
+  }
   const attestation = isRecordValue(value.attestation) ? value.attestation : null;
   const authority = token("attestation authority", attestation?.authority);
   token("attestation reference", attestation?.reference);
   const requested = value.requested_model == null ? null : token("requested_model", value.requested_model);
   const fallbackReason = reason(value.fallback_reason);
 
-  if (!["codex_host", "claude_host", "zeron_selected", "company_adopted_fallback"].includes(source)) {
-    throw new Error("host model binding source is unsupported");
-  }
-  if (!["deny", "company_adopted"].includes(policy)) {
-    throw new Error("host model binding fallback policy is unsupported");
-  }
   if (source === "codex_host" && (provider !== "codex" || authority !== "codex")) {
     throw new Error("codex host model binding authority contradicts provider");
   }
@@ -108,7 +135,7 @@ export function validateHostModelBinding(value: unknown): asserts value is HostM
   }
 }
 
-export function parseHostModelBinding(value: unknown): HostModelBinding | null {
+export function parseHostModelBinding<T>(value: T): HostModelBinding | null {
   try {
     validateHostModelBinding(value);
     return value;

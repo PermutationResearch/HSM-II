@@ -1,0 +1,69 @@
+import type { HostModelBinding } from "@/app/lib/host-model-binding";
+import type { JsonValue } from "@/app/lib/json-value";
+import type { PowerModeState } from "@/app/lib/power-mode";
+
+export type AgentChatNote = {
+  at: string;
+  actor: string;
+  text: string;
+};
+
+export type AgentChatTurnRequest = {
+  taskId: string;
+  persona: string;
+  companyId: string;
+  title?: string;
+  role?: string;
+  notes: AgentChatNote[];
+  forceWorkerDispatch?: boolean;
+  /** Immutable host authority supplied by the attended host or Company fallback. */
+  hostModelBinding?: HostModelBinding;
+  cookieHeader?: string | null;
+  powerMode?: PowerModeState | null;
+};
+
+export type AgentChatTurnEventType =
+  | "phase"
+  | "runtime"
+  | "runtime_raw"
+  | "stream_event"
+  | "operator_event"
+  | "turn_plan"
+  | "final_answer"
+  | "notebook_sources"
+  | "usage"
+  | "error"
+  | "done";
+
+export type AgentChatTurnEventValue = JsonValue | undefined;
+
+/**
+ * Stable event envelope shared by the streaming and JSON adapters. Individual
+ * phases carry domain-specific JSON fields, while `type` remains exhaustive.
+ */
+export type AgentChatTurnEvent = {
+  type: AgentChatTurnEventType;
+  [field: string]: AgentChatTurnEventValue;
+};
+
+export type AgentChatDoneEvent = AgentChatTurnEvent & {
+  type: "done";
+  ok: boolean;
+  outcome: string;
+  reply: string;
+  at: string;
+};
+
+export type AgentChatErrorEvent = AgentChatTurnEvent & {
+  type: "error";
+  message: string;
+  code?: string;
+  http_status?: number;
+};
+
+export type AgentChatTurnResult =
+  | { state: "done"; event: AgentChatDoneEvent }
+  | { state: "error"; event: AgentChatErrorEvent }
+  | { state: "incomplete" };
+
+export type AgentChatTurnEventWriter = (event: AgentChatTurnEvent) => Promise<void>;

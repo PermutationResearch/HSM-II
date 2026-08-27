@@ -1,6 +1,7 @@
 "use client";
 
 import type { ContextSectionUsage, ContextWindowUsage } from "@/app/lib/hsm-api-types";
+import { isNumberValue } from "@/app/lib/json-value";
 import { cn } from "@/app/lib/utils";
 
 /** Measured category palette — applied in payload order, then cycled. */
@@ -71,7 +72,7 @@ function deriveMetrics(usage: ContextWindowUsage): GaugeMetrics | null {
   if (!Number.isFinite(windowTokens) || windowTokens <= 0) return null;
 
   // Authoritative numerator per contract: the exact provider count when reported, else the estimate.
-  const provider = typeof usage.provider_prompt_tokens === "number" ? usage.provider_prompt_tokens : null;
+  const provider = isNumberValue(usage.provider_prompt_tokens) ? usage.provider_prompt_tokens : null;
   const exact = provider !== null;
   const used = Math.max(0, provider ?? usage.estimated_prompt_tokens);
   // No measurable prompt is not an empty context — render nothing rather than a misleading 0% ring.

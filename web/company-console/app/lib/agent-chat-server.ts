@@ -54,6 +54,7 @@ import {
   type ContextSectionUsage,
 } from "@/app/lib/hsm-api-types";
 import { selectCompanyOsQualityContextForPrompt } from "@/app/lib/company-os-quality-context";
+import { hostBoundRuntimeModel } from "@/app/lib/host-bound-runtime-model.mjs";
 export { planWorkflowEconomicsConversation, planWorkflowEconomicsFromNotes };
 export {
   buildContextWindowUsage,
@@ -255,12 +256,13 @@ export function readCompanyRuntimeChatBackend(
   companyId: string,
   hostModelBinding?: HostModelBinding,
 ): AgentChatBackend {
-  const model = normalizeModel(
-    hostModelBinding?.effective_model ??
+  const model =
+    hostBoundRuntimeModel(hostModelBinding) ??
+    normalizeModel(
       process.env.HSM_AGENT_CHAT_MODEL ??
       process.env.DEFAULT_LLM_MODEL ??
       DEFAULT_MODEL,
-  );
+    );
   return {
     provider: "company_os",
     label: "company_os_runtime",
@@ -376,49 +378,56 @@ export function repairPureAnswerFormatting(operatorText: string, reply: string):
   return `- ${first.replace(/[.!?]$/, "")}\n- ${second.replace(/[.!?]$/, "")}`;
 }
 
-export function looksLikeQuickToolIntent(text: string): boolean {
-  if (process.env.HSM_OPERATOR_CHAT_DISABLE_QUICK_TOOL === "1") return false;
-  const t = text.trim();
-  if (!t || t.length > 12_000) return false;
-  if (looksPurelyConversationalChitChat(text)) return false;
-  if (/```/.test(text)) return false;
-  const ext =
-    "ts|tsx|mts|cts|js|jsx|mjs|cjs|rs|go|py|toml|json|ya?ml|md|sh|html|htm|css|scss|less|sql|graphql|vue|svelte|kt|kts|java|rb|ex|exs|swift|cpp|hpp|cc|hh|c|h|zsh|fish|ps1|lock|wasm|wgsl|txt|ini|nix|bazel|bzl|gradle";
+const QUICK_TOOL_FILE_EXTENSIONS =
+  "ts|tsx|mts|cts|js|jsx|mjs|cjs|rs|go|py|toml|json|ya?ml|md|sh|html|htm|css|scss|less|sql|graphql|vue|svelte|kt|kts|java|rb|ex|exs|swift|cpp|hpp|cc|hh|c|h|zsh|fish|ps1|lock|wasm|wgsl|txt|ini|nix|bazel|bzl|gradle";
+
+function hasQuickToolPathReference(text: string): boolean {
+  const ext = QUICK_TOOL_FILE_EXTENSIONS;
   const seg = QUICK_TOOL_PATH_SEGMENT_ROOTS;
   const segmentPath = new RegExp(`\\b(?:${seg})\\/\\S+`, "i");
-  const relDotPath = /(?:^|[\s([{<,])\.{1,2}\/[\w./-]+/i.test(t);
+  const relDotPath = /(?:^|[\s([{<,])\.{1,2}\/[\w./-]+/i.test(text);
   const deepRelFile = new RegExp(`[\\w.-]+(?:\\/[\\w.-]+)+\\.(?:${ext})\\b`, "i");
-  const backtickPathLike = /`[^`\n]*(?:\/|\.\/|\.\.\/)[^`\n]{1,240}`/i.test(t);
-  const backtickFileish = new RegExp("`[^`\\n]{1,240}\\.(?:" + ext + ")\\b[^`\\n]{0,40}`", "i").test(t);
+  const backtickPathLike = /`[^`\n]*(?:\/|\.\/|\.\.\/)[^`\n]{1,240}`/i.test(text);
+  const backtickFileish = new RegExp("`[^`\\n]{1,240}\\.(?:" + ext + ")\\b[^`\\n]{0,40}`", "i").test(text);
   const fileWithExt = new RegExp(`\\b[\\w./-]*[\\w.-]+\\.(?:${ext})\\b`, "i");
-  const hasPathLike =
-    segmentPath.test(t) ||
+  return segmentPath.test(text) ||
     relDotPath ||
-    deepRelFile.test(t) ||
+    deepRelFile.test(text) ||
     /\bCargo\.toml\b|\bpackage\.json\b|\bpnpm-lock\.yaml\b|\bDockerfile\b|\bgo\.mod\b|\bflake\.nix\b|\b(?:WORKSPACE|MODULE\.bazel)\b/i.test(
-      t,
+      text,
     ) ||
     backtickPathLike ||
     backtickFileish ||
-    fileWithExt.test(t) ||
-    /`[^`\n]{2,260}`/.test(t);
-  if (!hasPathLike) return false;
+    fileWithExt.test(text) ||
+    /`[^`\n]{2,260}`/.test(text);
+}
+
+function hasQuickToolActionPhrase(text: string): boolean {
+  const ext = QUICK_TOOL_FILE_EXTENSIONS;
   const readPhrasing =
-    /\b(can you|could you|please)\s+(read|open|show|view|display|print|peek at|pull up|grab|load)\b/i.test(t) ||
-    /\b(show me|let me see|i(?:'d)?\s+like to see|i need to see|want to see|take a look at)\b/i.test(t) ||
-    /\b(what'?s?\s+in|what is in|contents of|content of|look inside|open up|snippet from|paste)\b/i.test(t) ||
-    /\b(read|open|view|show)\s+[`'"]?[\w./-]/i.test(t) ||
-    /\b(head|tail)\s+[`'"]?[\w./-]/i.test(t) ||
-    /\b(grep|rg)\b.{0,160}\bin\b/i.test(t);
+    /\b(can you|could you|please)\s+(read|open|show|view|display|print|peek at|pull up|grab|load)\b/i.test(text) ||
+    /\b(show me|let me see|i(?:'d)?\s+like to see|i need to see|want to see|take a look at)\b/i.test(text) ||
+    /\b(what'?s?\s+in|what is in|contents of|content of|look inside|open up|snippet from|paste)\b/i.test(text) ||
+    /\b(read|open|view|show)\s+[`'"]?[\w./-]/i.test(text) ||
+    /\b(head|tail)\s+[`'"]?[\w./-]/i.test(text) ||
+    /\b(grep|rg)\b.{0,160}\bin\b/i.test(text);
   const editPhrasing =
-    /\b(can you|could you|please)\s+(change|update|edit|modify|patch|fix|replace|rename)\b/i.test(t) ||
+    /\b(can you|could you|please)\s+(change|update|edit|modify|patch|fix|replace|rename)\b/i.test(text) ||
     new RegExp(
       "\\b(change|update|edit|modify|replace|append to|delete|remove from)\\s+.{0,140}(`[^`]{2,200}`|\\./|(?:src|web|apps|lib|tests?|app|components)/|\\S+\\.(?:" +
         ext +
         ")\\b)",
       "i",
-    ).test(t);
+    ).test(text);
   return readPhrasing || editPhrasing;
+}
+
+export function looksLikeQuickToolIntent(text: string): boolean {
+  if (process.env.HSM_OPERATOR_CHAT_DISABLE_QUICK_TOOL === "1") return false;
+  const candidate = text.trim();
+  if (!candidate || candidate.length > 12_000) return false;
+  if (looksPurelyConversationalChitChat(text) || /```/.test(text)) return false;
+  return hasQuickToolPathReference(candidate) && hasQuickToolActionPhrase(candidate);
 }
 
 export function looksLikeSkillsOrCatalogQuestion(text: string): boolean {
@@ -778,246 +787,239 @@ export function parseTaskManagementAction(text: string): TaskAction | null {
   return null;
 }
 
-/** Execute a parsed task management action deterministically against Company OS APIs. */
-export async function executeTaskAction(params: {
+type TaskActionExecution = {
   action: TaskAction;
   companyId: string;
   taskId: string;
   persona: string;
-}): Promise<TaskActionResult> {
+};
+
+async function postTaskActionNote(
+  taskId: string,
+  text: string,
+  actor: string,
+  failureContext: string,
+): Promise<void> {
+  await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, actor }),
+  }).catch((error) => logBestEffortFailure(failureContext, error));
+}
+
+async function executeCreateTaskAction(params: TaskActionExecution): Promise<TaskActionResult> {
   const { action, companyId, taskId, persona } = params;
+  const title = action.title ?? action.raw.slice(0, 120);
+  const body: CreateTaskPayload = { title, owner_persona: persona, priority: 0 };
+  if (action.spec) body.specification = action.spec;
+  const response = await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+  );
+  const payload = await readResponseObject(response);
+  const task = toObject(payload.task);
+  const newId = isStringValue(task?.id) ? task.id : undefined;
+  const displayNumber = isNumberValue(task?.display_number) ? task.display_number : undefined;
+  if (!response.ok) {
+    return {
+      ok: false,
+      kind: "create_task",
+      message: isStringValue(payload.error) ? payload.error : `API error ${response.status}`,
+    };
+  }
+  await postTaskActionNote(
+    taskId,
+    `Created follow-up task${displayNumber ? ` #${displayNumber}` : ""}${newId ? ` (${newId})` : ""}: **${title}**`,
+    persona,
+    "link follow-up task note",
+  );
+  return {
+    ok: true,
+    kind: "create_task",
+    taskId: newId,
+    message: `Created task${displayNumber ? ` #${displayNumber}` : ""}${newId ? ` \`${newId.slice(0, 8)}\`` : ""}: **${title}**`,
+    data: task,
+  };
+}
+
+async function executeAssignTaskAction(params: TaskActionExecution): Promise<TaskActionResult> {
+  const { action, companyId, taskId, persona } = params;
+  const target = action.targetPersona ?? persona;
+  const listResponse = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks`);
+  if (!listResponse.ok) {
+    return { ok: false, kind: "assign_task", message: `Could not load task list (${listResponse.status})` };
+  }
+  const patchResponse = await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks/${encodeURIComponent(taskId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ owner_persona: target }),
+    },
+  );
+  if (!patchResponse.ok) {
+    await postTaskActionNote(
+      taskId,
+      `Assign to **${target}**: ${action.raw}`,
+      persona,
+      "fallback assignment handoff note",
+    );
+    return {
+      ok: true,
+      kind: "assign_task",
+      taskId,
+      message: `Logged assignment handoff to **${target}** as a task note (PATCH not available).`,
+    };
+  }
+  await postTaskActionNote(
+    taskId,
+    `Task reassigned to **${target}** by ${persona}.`,
+    persona,
+    "assignment note",
+  );
+  return { ok: true, kind: "assign_task", taskId, message: `Task assigned to **${target}**.`, data: { target } };
+}
+
+async function executeHandBackAction(params: TaskActionExecution): Promise<TaskActionResult> {
+  const { taskId, persona } = params;
+  const response = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/release`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ actor: persona }),
+  });
+  const note = response.ok
+    ? `Task checkout released by ${persona}.`
+    : `Release request noted (release endpoint returned ${response.status}).`;
+  await postTaskActionNote(taskId, note, persona, "hand-back note");
+  return { ok: true, kind: "hand_back", taskId, message: note };
+}
+
+async function executeMarkDoneAction(params: TaskActionExecution): Promise<TaskActionResult> {
+  const { action, companyId, taskId, persona } = params;
+  const channelResponse = await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-channels`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "named", name: "agent-chat", actor: persona }),
+    },
+  );
+  const channelBody = await readResponseObject(channelResponse);
+  const channel = toObject(channelBody.channel);
+  const channelId = isStringValue(channel?.id) ? channel.id : undefined;
+  if (!channelResponse.ok || !channelId) {
+    return {
+      ok: false,
+      kind: "mark_done",
+      taskId,
+      message: (isStringValue(channelBody.error) ? channelBody.error : undefined)
+        ?? `Completion request channel failed (${channelResponse.status}).`,
+    };
+  }
+  const requestResponse = await fetch(
+    `${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/channel-decision-request`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        actor: persona,
+        proposed_state: "done",
+        reason: action.raw,
+        source_channel_id: channelId,
+        idempotency_key: `agent-chat-task-decision:${globalThis.crypto.randomUUID()}`,
+        body: `Completion proposed by ${persona}: ${action.raw}`,
+      }),
+    },
+  );
+  const requestBody = await readResponseObject(requestResponse);
+  if (!requestResponse.ok) {
+    return {
+      ok: false,
+      kind: "mark_done",
+      taskId,
+      message: (isStringValue(requestBody.error) ? requestBody.error : undefined)
+        ?? `Completion review request failed (${requestResponse.status}).`,
+    };
+  }
+  return {
+    ok: true,
+    kind: "mark_done",
+    taskId,
+    message: "Completion requested for human review. The task remains unchanged until approval.",
+    data: {
+      channel_id: channelId,
+      message_id: isStringValue(requestBody.source_message_id) ? requestBody.source_message_id : undefined,
+      proposed_state: "done",
+    },
+  };
+}
+
+async function executeRequiresHumanAction(params: TaskActionExecution): Promise<TaskActionResult> {
+  const { action, taskId, persona } = params;
+  const response = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/requires-human`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ requires_human: true, actor: persona, reason: action.raw }),
+  });
+  const message = response.ok
+    ? "Task flagged for human review."
+    : `Human-review flag noted (API returned ${response.status}); added task note.`;
+  await postTaskActionNote(
+    taskId,
+    `Flagged for human review by ${persona}: ${action.raw}`,
+    persona,
+    "requires-human note",
+  );
+  return { ok: true, kind: "requires_human", taskId, message };
+}
+
+async function executeAddNoteAction(params: TaskActionExecution): Promise<TaskActionResult> {
+  const { action, taskId, persona } = params;
+  const response = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: action.noteBody ?? action.raw, actor: persona }),
+  });
+  return {
+    ok: response.ok,
+    kind: "add_note",
+    taskId,
+    message: response.ok ? "Note added to task." : `Failed to add note (${response.status}).`,
+  };
+}
+
+async function executeInviteSpecialistAction(params: TaskActionExecution): Promise<TaskActionResult> {
+  const { action, taskId, persona } = params;
+  const target = action.targetPersona ?? persona;
+  const introText = action.reason
+    ? `**${persona}** invited **${target}** to this thread: ${action.reason}`
+    : `**${persona}** invited **${target}** to this thread.`;
+  await postTaskActionNote(taskId, introText, persona, "invite specialist note");
+  return {
+    ok: true,
+    kind: "invite_specialist",
+    taskId,
+    message: `Inviting **${target}** to the thread…`,
+    data: { target, reason: action.reason ?? null },
+  };
+}
+
+/** Execute a parsed task management action deterministically against Company OS APIs. */
+export async function executeTaskAction(params: TaskActionExecution): Promise<TaskActionResult> {
+  const { action } = params;
 
   switch (action.kind) {
-    case "create_task": {
-      const title = action.title ?? action.raw.slice(0, 120);
-      const body: CreateTaskPayload = {
-        title,
-        owner_persona: persona,
-        priority: 0,
-      };
-      if (action.spec) body["specification"] = action.spec;
-      const res = await fetch(
-        `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        },
-      );
-      const j = await readResponseObject(res);
-      const task = toObject(j.task);
-      const newId = isStringValue(task?.id) ? task.id : undefined;
-      const num = isNumberValue(task?.display_number) ? task.display_number : undefined;
-      if (!res.ok) {
-        return {
-          ok: false,
-          kind: "create_task",
-          message: isStringValue(j.error) ? j.error : `API error ${res.status}`,
-        };
-      }
-      // Post a stigmergic note on the source task linking to the new one
-      await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: `Created follow-up task${num ? ` #${num}` : ""}${newId ? ` (${newId})` : ""}: **${title}**`,
-          actor: persona,
-        }),
-      }).catch((error) => logBestEffortFailure("link follow-up task note", error));
-      return {
-        ok: true,
-        kind: "create_task",
-        taskId: newId,
-        message: `Created task${num ? ` #${num}` : ""}${newId ? ` \`${newId.slice(0, 8)}\`` : ""}: **${title}**`,
-        data: task,
-      };
-    }
-
-    case "assign_task": {
-      const target = action.targetPersona ?? persona;
-      const res = await fetch(
-        `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks`,
-      );
-      if (!res.ok) {
-        return { ok: false, kind: "assign_task", message: `Could not load task list (${res.status})` };
-      }
-      // PATCH the current task's owner_persona
-      const patchRes = await fetch(
-        `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks/${encodeURIComponent(taskId)}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ owner_persona: target }),
-        },
-      );
-      if (!patchRes.ok) {
-        // Fallback: post a stigmergic handoff note
-        await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: `Assign to **${target}**: ${action.raw}`, actor: persona }),
-        }).catch((error) => logBestEffortFailure("fallback assignment handoff note", error));
-        return {
-          ok: true,
-          kind: "assign_task",
-          taskId,
-          message: `Logged assignment handoff to **${target}** as a task note (PATCH not available).`,
-        };
-      }
-      await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: `Task reassigned to **${target}** by ${persona}.`,
-          actor: persona,
-        }),
-      }).catch((error) => logBestEffortFailure("assignment note", error));
-      return { ok: true, kind: "assign_task", taskId, message: `Task assigned to **${target}**.`, data: { target } };
-    }
-
-    case "hand_back": {
-      const releaseRes = await fetch(
-        `${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/release`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ actor: persona }),
-        },
-      );
-      const note = releaseRes.ok
-        ? `Task checkout released by ${persona}.`
-        : `Release request noted (release endpoint returned ${releaseRes.status}).`;
-      await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: note, actor: persona }),
-      }).catch((error) => logBestEffortFailure("hand-back note", error));
-      return { ok: true, kind: "hand_back", taskId, message: note };
-    }
-
-    case "mark_done": {
-      // AgentChat is a collaboration projection, never task authority. A
-      // completion utterance becomes durable, reviewable channel evidence;
-      // only the governed human-decision route may settle the task.
-      const channelRes = await fetch(
-        `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-channels`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ kind: "named", name: "agent-chat", actor: persona }),
-        },
-      );
-      const channelBody = await readResponseObject(channelRes);
-      const channel = toObject(channelBody.channel);
-      const channelId = isStringValue(channel?.id) ? channel.id : undefined;
-      if (!channelRes.ok || !channelId) {
-        return {
-          ok: false,
-          kind: "mark_done",
-          taskId,
-          message:
-            (isStringValue(channelBody.error) ? channelBody.error : undefined) ??
-            `Completion request channel failed (${channelRes.status}).`,
-        };
-      }
-      const requestNonce = globalThis.crypto.randomUUID();
-      const requestRes = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/channel-decision-request`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          actor: persona,
-          proposed_state: "done",
-          reason: action.raw,
-          source_channel_id: channelId,
-          idempotency_key: `agent-chat-task-decision:${requestNonce}`,
-          body: `Completion proposed by ${persona}: ${action.raw}`,
-        }),
-      });
-      const requestBody = await readResponseObject(requestRes);
-      if (!requestRes.ok) {
-        return {
-          ok: false,
-          kind: "mark_done",
-          taskId,
-          message:
-            (isStringValue(requestBody.error) ? requestBody.error : undefined) ??
-            `Completion review request failed (${requestRes.status}).`,
-        };
-      }
-      return {
-        ok: true,
-        kind: "mark_done",
-        taskId,
-        message: "Completion requested for human review. The task remains unchanged until approval.",
-        data: {
-          channel_id: channelId,
-          message_id: isStringValue(requestBody.source_message_id)
-            ? requestBody.source_message_id
-            : undefined,
-          proposed_state: "done",
-        },
-      };
-    }
-
-    case "requires_human": {
-      const rhRes = await fetch(
-        `${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/requires-human`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ requires_human: true, actor: persona, reason: action.raw }),
-        },
-      );
-      const msg = rhRes.ok
-        ? "Task flagged for human review."
-        : `Human-review flag noted (API returned ${rhRes.status}); added task note.`;
-      await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: `Flagged for human review by ${persona}: ${action.raw}`,
-          actor: persona,
-        }),
-      }).catch((error) => logBestEffortFailure("requires-human note", error));
-      return { ok: true, kind: "requires_human", taskId, message: msg };
-    }
-
-    case "add_note": {
-      const body = action.noteBody ?? action.raw;
-      const noteRes = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: body, actor: persona }),
-      });
-      return {
-        ok: noteRes.ok,
-        kind: "add_note",
-        taskId,
-        message: noteRes.ok ? `Note added to task.` : `Failed to add note (${noteRes.status}).`,
-      };
-    }
-
-    case "invite_specialist": {
-      // Post a context note to the task so the invited agent has thread context.
-      const target = action.targetPersona ?? persona;
-      const introText = action.reason
-        ? `**${persona}** invited **${target}** to this thread: ${action.reason}`
-        : `**${persona}** invited **${target}** to this thread.`;
-      await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: introText, actor: persona }),
-      }).catch((error) => logBestEffortFailure("invite specialist note", error));
-      // Return with data so the client can open the second stream
-      return {
-        ok: true,
-        kind: "invite_specialist",
-        taskId,
-        message: `Inviting **${target}** to the thread…`,
-        data: { target, reason: action.reason ?? null },
-      };
-    }
-
+    case "create_task": return executeCreateTaskAction(params);
+    case "assign_task": return executeAssignTaskAction(params);
+    case "hand_back": return executeHandBackAction(params);
+    case "mark_done": return executeMarkDoneAction(params);
+    case "requires_human": return executeRequiresHumanAction(params);
+    case "add_note": return executeAddNoteAction(params);
+    case "invite_specialist": return executeInviteSpecialistAction(params);
     default:
       return { ok: false, kind: action.kind, message: "Unknown action kind." };
   }
@@ -1304,6 +1306,72 @@ async function executeScenarioRunApi(params: {
   };
 }
 
+type WorkflowEconomicsDraftDecision =
+  | { ready: true; suppliedNonce: string; specification: JsonObject }
+  | { ready: false; result: ScenarioCommandResult };
+
+function evaluateWorkflowEconomicsDraft(
+  resolved: JsonValue | null,
+  resolvedObject: JsonObject | null,
+  economics: JsonObject,
+): WorkflowEconomicsDraftDecision {
+  const rendered = renderWorkflowEconomicsReply(resolved);
+  const suppliedNonce = isStringValue(economics.confirmation_nonce)
+    ? economics.confirmation_nonce.trim()
+    : "";
+  if (resolvedObject?.status !== "ready" || !suppliedNonce) {
+    return {
+      ready: false,
+      result: {
+        ok: rendered.status !== "integrity_error",
+        status: rendered.status === "integrity_error" ? 502 : 200,
+        message: rendered.message,
+        data: resolved,
+        needsInput: resolvedObject?.status === "needs_input",
+        confirmationRequired: resolvedObject?.status === "ready",
+        numericSources: rendered.numericSources,
+      },
+    };
+  }
+  const issuedNonce = toObject(resolvedObject.confirmation)?.nonce;
+  if (!isStringValue(issuedNonce) || !issuedNonce.trim()) {
+    return {
+      ready: false,
+      result: {
+        ok: false,
+        status: 502,
+        message: "The ready draft omitted its server-issued confirmation nonce.",
+        data: resolved,
+      },
+    };
+  }
+  if (issuedNonce === suppliedNonce) {
+    return {
+      ready: false,
+      result: {
+        ok: false,
+        status: 400,
+        message:
+          "The confirmation nonce must come from a previous draft turn; the nonce issued by this same resolve call cannot confirm it.",
+        data: resolved,
+      },
+    };
+  }
+  const specification = resolvedObject.workflow_economics;
+  if (!isRecordValue(specification)) {
+    return {
+      ready: false,
+      result: {
+        ok: false,
+        status: 502,
+        message: "The ready draft omitted its typed workflow-economics specification.",
+        data: resolved,
+      },
+    };
+  }
+  return { ready: true, suppliedNonce, specification };
+}
+
 export async function executeWorkflowEconomicsConversation(params: {
   plan: WorkflowEconomicsExecutionPlan;
   companyId: string;
@@ -1352,47 +1420,8 @@ export async function executeWorkflowEconomicsConversation(params: {
       data: resolved,
     };
   }
-  const renderedDraft = renderWorkflowEconomicsReply(resolved);
-  const suppliedNonce =
-    isStringValue(economics.confirmation_nonce) ? economics.confirmation_nonce.trim() : "";
-  if (resolvedObject?.status !== "ready" || !suppliedNonce) {
-    return {
-      ok: renderedDraft.status !== "integrity_error",
-      status: renderedDraft.status === "integrity_error" ? 502 : 200,
-      message: renderedDraft.message,
-      data: resolved,
-      needsInput: resolvedObject?.status === "needs_input",
-      confirmationRequired: resolvedObject?.status === "ready",
-      numericSources: renderedDraft.numericSources,
-    };
-  }
-  const issuedNonce = toObject(resolvedObject?.confirmation)?.nonce;
-  if (!isStringValue(issuedNonce) || !issuedNonce.trim()) {
-    return {
-      ok: false,
-      status: 502,
-      message: "The ready draft omitted its server-issued confirmation nonce.",
-      data: resolved,
-    };
-  }
-  if (issuedNonce === suppliedNonce) {
-    return {
-      ok: false,
-      status: 400,
-      message:
-        "The confirmation nonce must come from a previous draft turn; the nonce issued by this same resolve call cannot confirm it.",
-      data: resolved,
-    };
-  }
-  const specification = resolvedObject?.workflow_economics;
-  if (!isRecordValue(specification)) {
-    return {
-      ok: false,
-      status: 502,
-      message: "The ready draft omitted its typed workflow-economics specification.",
-      data: resolved,
-    };
-  }
+  const draft = evaluateWorkflowEconomicsDraft(resolved, resolvedObject, economics);
+  if (!draft.ready) return draft.result;
   const run = await executeScenarioRunApi({
     companyId: params.companyId,
     taskId: params.taskId,
@@ -1400,8 +1429,8 @@ export async function executeWorkflowEconomicsConversation(params: {
     prompt: String(planParameters.prompt ?? "Run workflow economics stress test."),
     scenarioType: "workflow_economics",
     createTasks: planParameters.create_tasks === true,
-    workflowEconomics: specification,
-    confirmationNonce: suppliedNonce,
+    workflowEconomics: draft.specification,
+    confirmationNonce: draft.suppliedNonce,
   });
   if (!run.ok) return run;
   const rendered = renderWorkflowEconomicsReply(run.data);
@@ -1983,6 +2012,44 @@ export type CreateAgentRunOptions = {
   hostModelBinding?: HostModelBinding;
 };
 
+type AgentRunIdentity = {
+  externalSystem: string;
+  executionMode: ExecutionMode;
+  externalRunId?: string;
+};
+
+function agentRunIdentity(taskId: string, opts?: CreateAgentRunOptions): AgentRunIdentity {
+  const externalSystem = (opts?.externalSystem ?? "operator-chat").trim() || "operator-chat";
+  const executionMode = opts?.executionMode
+    ?? (externalSystem === "operator-chat" ? "llm_simulated" : "worker");
+  const externalRunId = opts?.externalRunId?.trim()
+    || (externalSystem === "operator-chat" ? undefined : `${externalSystem}:${taskId}:${Date.now()}`);
+  return { externalSystem, executionMode, externalRunId };
+}
+
+function agentRunInitialMeta(
+  skillSlug: string,
+  externalSystem: string,
+  executionMode: ExecutionMode,
+  binding?: HostModelBinding,
+): RuntimeMetadata {
+  const meta: RuntimeMetadata = {
+    skill: skillSlug,
+    triggered_by: externalSystem,
+    ...formatRunExecutionMeta({ ...backendPhaseFromMode(executionMode), mode: executionMode }),
+    execution_verified: false,
+  };
+  if (!binding) return meta;
+  meta.host_model_binding = binding;
+  meta.provider = binding.provider;
+  meta.requested_model = binding.requested_model ?? null;
+  meta.effective_model = binding.effective_model;
+  meta.model = binding.effective_model;
+  meta.model_source = binding.source;
+  meta.fallback_reason = binding.fallback_reason ?? null;
+  return meta;
+}
+
 /** POST to agent-runs and return the run id, or null on failure. */
 export async function createAgentRun(
   companyId: string,
@@ -1992,44 +2059,15 @@ export async function createAgentRun(
   opts?: CreateAgentRunOptions,
 ): Promise<string | null> {
   try {
-    const external_system = (opts?.externalSystem ?? "operator-chat").trim() || "operator-chat";
-    const execution_mode: ExecutionMode =
-      opts?.executionMode ?? (external_system === "operator-chat" ? "llm_simulated" : "worker");
-    const executionMeta = formatRunExecutionMeta({
-      ...backendPhaseFromMode(execution_mode),
-      mode: execution_mode,
-    });
-    const computedExternalRunId =
-      opts?.externalRunId?.trim() ||
-      (external_system === "operator-chat"
-        ? undefined
-        : `${external_system}:${taskId}:${Date.now()}`);
+    const identity = agentRunIdentity(taskId, opts);
     const body: AgentRunCreatePayload = {
       task_id: taskId,
       company_agent_id: agentId ?? null,
-      external_system,
+      external_system: identity.externalSystem,
       summary: opts?.summary ?? `Skill dispatched: ${skillSlug}`,
-      meta: {
-        skill: skillSlug,
-        triggered_by: external_system,
-        ...executionMeta,
-        execution_verified: false,
-        ...(opts?.hostModelBinding
-          ? {
-              host_model_binding: opts.hostModelBinding,
-              provider: opts.hostModelBinding.provider,
-              requested_model: opts.hostModelBinding.requested_model ?? null,
-              effective_model: opts.hostModelBinding.effective_model,
-              model: opts.hostModelBinding.effective_model,
-              model_source: opts.hostModelBinding.source,
-              fallback_reason: opts.hostModelBinding.fallback_reason ?? null,
-            }
-          : {}),
-      },
+      meta: agentRunInitialMeta(skillSlug, identity.externalSystem, identity.executionMode, opts?.hostModelBinding),
     };
-    if (computedExternalRunId) {
-      body.external_run_id = computedExternalRunId;
-    }
+    if (identity.externalRunId) body.external_run_id = identity.externalRunId;
     const res = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2154,6 +2192,12 @@ export async function loadActiveRuntimePolicyAddendum(companyId?: string): Promi
     );
     const row = toObject(toObject(data)?.active_runtime_policy);
     const policy = toObject(row?.policy);
+    if (policy && Object.prototype.hasOwnProperty.call(policy, "prompt_program")) {
+      // Typed programs are compiled by the Company Runtime Rust gateway under
+      // the caller-owned system Constitution. Rendering here would create a
+      // second precedence/budget implementation and duplicate the layers.
+      return { source: "none" };
+    }
     const raw = policy?.prompt_addendum;
     if (isStringValue(raw) && raw.trim()) {
       return {
@@ -2170,6 +2214,288 @@ export async function loadActiveRuntimePolicyAddendum(companyId?: string): Promi
     return { addendum: fileRaw.trim(), source: "file" };
   }
   return { source: "none" };
+}
+
+type SelectedQualityContext = NonNullable<ReturnType<typeof selectCompanyOsQualityContextForPrompt>>;
+
+type PromptSectionSink = {
+  parts: string[];
+  usage?: ContextSectionUsage[];
+};
+
+type CompanyPromptMaterial = {
+  me?: AgentRecord;
+  mySkills: SkillRecord[];
+  memories: MemoryRecord[];
+  contextMaps: MemoryRecord[];
+  teammates: string[];
+  visionContent: string | null;
+  taskContext: TaskContextPayload | null;
+};
+
+type PromptRenderLimits = {
+  visionMax: number;
+  memoryMax: number;
+  memoryChars: number;
+  noteMax: number;
+  noteChars: number;
+  contextMax: number;
+  teamMax: number;
+};
+
+function appendPromptSection(
+  sink: PromptSectionSink,
+  section: string,
+  label: string,
+  text: string,
+): void {
+  sink.parts.push(text);
+  sink.usage?.push(contextSectionUsage(section, label, text));
+}
+
+function promptRenderLimits(thin: boolean): PromptRenderLimits {
+  return {
+    visionMax: thin ? 400 : 2000,
+    memoryMax: thin ? 4 : 8,
+    memoryChars: thin ? 80 : 120,
+    noteMax: thin ? 3 : 6,
+    noteChars: thin ? 120 : 200,
+    contextMax: thin ? 800 : 3000,
+    teamMax: thin ? 3 : Number.POSITIVE_INFINITY,
+  };
+}
+
+function selectPromptQualityContext(
+  qualityContext: { task: string; harness?: string } | undefined,
+  thin: boolean,
+): SelectedQualityContext | null {
+  if (!qualityContext?.task.trim()) return null;
+  return selectCompanyOsQualityContextForPrompt({
+    task: qualityContext.task,
+    harness: qualityContext.harness,
+    thin,
+  });
+}
+
+function buildUnscopedSystemPrompt(params: {
+  persona: string;
+  now: string;
+  audience: PromptAudience;
+  thin: boolean;
+  sections?: ContextSectionUsage[];
+  quality: SelectedQualityContext | null;
+}): string {
+  const identity = `You are ${params.persona}, a Company OS agent. Today is ${params.now}.`;
+  const stance = params.audience === "operator_chat"
+    ? renderAudienceModeSection("operator_chat", params.thin)
+    : "Execute the requested skill and report results clearly.";
+  const sink: PromptSectionSink = { parts: [identity, stance], usage: params.sections };
+  params.sections?.push(contextSectionUsage("identity", "Identity", identity));
+  params.sections?.push(contextSectionUsage("policy", "Harness policy", stance));
+  if (strictSecurityEnabled()) {
+    appendPromptSection(sink, "security", "Security guardrails", strictUntrustedContentInstruction());
+  }
+  if (params.quality) {
+    appendPromptSection(sink, "quality_evidence", "Relevant quality evidence", params.quality.rendered);
+  }
+  return sink.parts.join("\n");
+}
+
+function findPersonaAgent(agents: AgentRecord[], persona: string): AgentRecord | undefined {
+  return agents.find(
+    (agent) => agent.agent_ref === persona
+      || agent.title?.toLowerCase() === persona.toLowerCase()
+      || (agent.adapter_config?.paperclip?.agent_dir ?? "").includes(persona),
+  ) ?? agents.find((agent) => agent.title?.toLowerCase().includes(persona.toLowerCase()));
+}
+
+async function loadCompanyPromptMaterial(params: {
+  companyId: string;
+  persona: string;
+  skillSlug: string | null;
+  taskId: string;
+}): Promise<CompanyPromptMaterial> {
+  const taskContextRequest = params.skillSlug
+    ? safeFetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(params.taskId)}/llm-context`, 5000)
+    : Promise.resolve(null);
+  const [agentsData, skillsData, memoryData, visionContent, taskContextData, contextMapData] = await Promise.all([
+    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agents`),
+    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/skills`),
+    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/memory`),
+    fetchWorkspaceFile(params.companyId, "VISION.md"),
+    taskContextRequest,
+    safeFetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/memory?scope=shared&artifact_type=context_map&latest_only=true`,
+      3000,
+    ),
+  ]);
+  const agents = parseAgentRecords(agentsData);
+  const me = findPersonaAgent(agents, params.persona);
+  const skills = parseSkillRecords(skillsData);
+  const mySkillSlugs = me?.adapter_config?.paperclip?.skills ?? [];
+  return {
+    me,
+    mySkills: mySkillSlugs.length > 0 ? skills.filter((skill) => mySkillSlugs.includes(skill.slug)) : [],
+    memories: parseMemoryRecords(memoryData),
+    contextMaps: parseMemoryRecords(contextMapData),
+    teammates: agents
+      .filter((agent) => agent !== me && agent.title)
+      .map((agent) => `- **${agent.title}** (${agent.role ?? agent.agent_ref ?? "agent"})`),
+    visionContent,
+    taskContext: parseTaskContext(taskContextData),
+  };
+}
+
+function appendCompanyIdentity(
+  sink: PromptSectionSink,
+  material: CompanyPromptMaterial,
+  params: { persona: string; now: string; thin: boolean; limits: PromptRenderLimits },
+): void {
+  if (material.me?.briefing) {
+    const briefing = params.thin
+      ? material.me.briefing.trim().slice(0, 300)
+      : material.me.briefing.trim();
+    appendPromptSection(sink, "identity", "Identity", briefing);
+  } else {
+    const label = material.me?.title ?? params.persona;
+    const role = material.me?.role ? ` — ${material.me.role}` : "";
+    appendPromptSection(sink, "identity", "Identity", `You are ${label}${role} at this company.`);
+  }
+  appendPromptSection(sink, "date", "Date", `\nToday is ${params.now}.`);
+  if (material.visionContent) {
+    const snippet = material.visionContent.length > params.limits.visionMax
+      ? `${material.visionContent.slice(0, params.limits.visionMax)}\n…[truncated]`
+      : material.visionContent;
+    appendPromptSection(sink, "vision", "Company vision", `\n## Company Vision\n${snippet}`);
+  }
+}
+
+async function appendHarnessPolicy(
+  sink: PromptSectionSink,
+  companyId: string,
+  audience: PromptAudience,
+  thin: boolean,
+): Promise<void> {
+  if (audience !== "operator_chat") {
+    appendPromptSection(
+      sink,
+      "policy",
+      "Harness policy",
+      "\nThis run was triggered by automation (API or cron), not live chat. Produce a complete, self-contained skill report.",
+    );
+    return;
+  }
+  appendPromptSection(sink, "policy", "Harness policy", `\n${renderAudienceModeSection("operator_chat", thin)}`);
+  const policy = await loadActiveRuntimePolicyAddendum(companyId);
+  const addendum = policy.addendum?.trim();
+  if (!addendum) return;
+  const label = policy.source === "db"
+    ? `active runtime policy${policy.version ? ` (${policy.version})` : ""}`
+    : "Company OS runtime policy";
+  appendPromptSection(
+    sink,
+    "policy",
+    "Harness policy",
+    `\n## Company OS harness policy (${label})\n${addendum}`,
+  );
+}
+
+function appendContextMaps(
+  sink: PromptSectionSink,
+  contextMaps: MemoryRecord[],
+  thin: boolean,
+): void {
+  const mapMax = thin ? 2 : 4;
+  const mapChars = thin ? 500 : 1000;
+  const mapLines = contextMaps
+    .slice(0, mapMax)
+    .map((memory) => {
+      const body = (memory.summary_l1 ?? memory.content ?? memory.body ?? "").trim().slice(0, mapChars);
+      return `### ${memory.title ?? "Context map"}\n${body}`;
+    })
+    .filter((line) => line.trim().length > 0)
+    .join("\n\n");
+  if (!mapLines) return;
+  appendPromptSection(
+    sink,
+    "context_map",
+    "Context map",
+    `\n${renderPeekContextMapPolicy(thin)}\n\n## Context map (orientation cache)\n${mapLines}`,
+  );
+}
+
+function appendSkillExecution(
+  sink: PromptSectionSink,
+  material: CompanyPromptMaterial,
+  params: {
+    skillSlug: string | null;
+    audience: PromptAudience;
+    limits: PromptRenderLimits;
+  },
+): void {
+  if (!params.skillSlug) {
+    if (params.audience === "operator_chat") {
+      appendPromptSection(
+        sink,
+        "policy",
+        "Harness policy",
+        "Be direct, opinionated, and in-character. Refer to yourself by your role. No markdown headers.",
+      );
+    }
+    return;
+  }
+  const skill = material.mySkills.find((candidate) => candidate.slug === params.skillSlug);
+  appendPromptSection(sink, "skill", "Skill execution", "\n## SKILL EXECUTION MODE");
+  appendPromptSection(sink, "skill", "Skill execution", `Dispatched skill: **${params.skillSlug}**.`);
+  if (skill?.description) appendPromptSection(sink, "skill", "Skill execution", `Skill purpose: ${skill.description}`);
+  if (material.taskContext?.combined_system_addon) {
+    appendPromptSection(
+      sink,
+      "skill",
+      "Skill execution",
+      `\n### Task Context\n${material.taskContext.combined_system_addon.slice(0, params.limits.contextMax)}`,
+    );
+  }
+  if (material.taskContext?.context_notes.length) {
+    const notes = material.taskContext.context_notes
+      .slice(-params.limits.noteMax)
+      .map((note) => `[${note.actor ?? "?"}] ${(note.text ?? "").slice(0, params.limits.noteChars)}`);
+    appendPromptSection(sink, "skill", "Skill execution", `\n### Recent context\n${notes.join("\n")}`);
+  }
+  appendPromptSection(
+    sink,
+    "skill",
+    "Skill execution",
+    "\nExecute this skill now. Return a complete, structured output — as if you just ran the skill and are reporting the result. Be substantive, not conversational.",
+  );
+}
+
+function appendCompanyKnowledge(
+  sink: PromptSectionSink,
+  material: CompanyPromptMaterial,
+  thin: boolean,
+  limits: PromptRenderLimits,
+): void {
+  if (material.teammates.length > 0) {
+    const team = material.teammates.slice(0, limits.teamMax);
+    const suffix = thin && material.teammates.length > limits.teamMax
+      ? ` (+${material.teammates.length - limits.teamMax} more)`
+      : "";
+    appendPromptSection(sink, "team", "Team", `\n## Your team\n${team.join("\n")}${suffix}`);
+  }
+  if (material.mySkills.length > 0) {
+    const lines = thin
+      ? material.mySkills.map((skill) => `- ${skill.slug}`).join(", ")
+      : material.mySkills.map((skill) => `- **${skill.slug}**: ${skill.description ?? ""}`).join("\n");
+    appendPromptSection(sink, "skills", "Skill catalog", `${thin ? "\nYour skills: " : "\n## Your skills\n"}${lines}`);
+  }
+  if (material.memories.length > 0) {
+    const lines = material.memories
+      .slice(0, limits.memoryMax)
+      .map((memory) => `- [${memory.kind ?? "note"}] ${memory.title ?? ""}: ${(memory.content ?? "").slice(0, limits.memoryChars)}`)
+      .join("\n");
+    appendPromptSection(sink, "memory", "Company memory", `\n## Company memory (recent)\n${lines}`);
+  }
 }
 
 export async function buildSystemPrompt(
@@ -2193,220 +2519,49 @@ export async function buildSystemPrompt(
     minute: "2-digit",
     timeZoneName: "short",
   });
-  const selectedQualityContext = qualityContext?.task.trim()
-    ? selectCompanyOsQualityContextForPrompt({
-        task: qualityContext.task,
-        harness: qualityContext.harness,
-        thin,
-      })
-    : null;
+  const selectedQualityContext = selectPromptQualityContext(qualityContext, thin);
+  if (!companyId) return buildUnscopedSystemPrompt({
+    persona,
+    now,
+    audience,
+    thin,
+    sections,
+    quality: selectedQualityContext,
+  });
 
-  if (!companyId) {
-    const identity = `You are ${persona}, a Company OS agent. Today is ${now}.`;
-    const stance =
-      audience === "operator_chat"
-        ? renderAudienceModeSection("operator_chat", thin)
-        : `Execute the requested skill and report results clearly.`;
-    const base = [identity, stance];
-    sections?.push(contextSectionUsage("identity", "Identity", identity));
-    sections?.push(contextSectionUsage("policy", "Harness policy", stance));
-    if (strictSecurityEnabled()) {
-      const guardrails = strictUntrustedContentInstruction();
-      base.push(guardrails);
-      sections?.push(contextSectionUsage("security", "Security guardrails", guardrails));
-    }
-    if (selectedQualityContext) {
-      base.push(selectedQualityContext.rendered);
-      sections?.push(
-        contextSectionUsage("quality_evidence", "Relevant quality evidence", selectedQualityContext.rendered),
-      );
-    }
-    return base.join("\n");
-  }
+  const material = await loadCompanyPromptMaterial({ companyId, persona, skillSlug, taskId });
+  const limits = promptRenderLimits(thin);
+  const sink: PromptSectionSink = { parts: [], usage: sections };
 
-  const fetchTaskCtx = skillSlug
-    ? safeFetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/llm-context`, 5000)
-    : Promise.resolve(null);
+  appendCompanyIdentity(sink, material, { persona, now, thin, limits });
 
-  const [agentsData, skillsData, memoryData, visionContent, taskCtx] = await Promise.all([
-    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agents`),
-    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/skills`),
-    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/memory`),
-    fetchWorkspaceFile(companyId, "VISION.md"),
-    fetchTaskCtx,
-  ]);
-
-  const agents = parseAgentRecords(agentsData);
-  const me =
-    agents.find(
-      (a) =>
-        a.agent_ref === persona ||
-        a.title?.toLowerCase() === persona.toLowerCase() ||
-        (a.adapter_config?.paperclip?.agent_dir ?? "").includes(persona),
-    ) ?? agents.find((a) => a.title?.toLowerCase().includes(persona.toLowerCase()));
-
-  const skills = parseSkillRecords(skillsData);
-  const memories = parseMemoryRecords(memoryData);
-  const contextMaps = parseMemoryRecords(
-    await safeFetch(
-      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/memory?scope=shared&artifact_type=context_map&latest_only=true`,
-      3000,
-    ),
-  );
-
-  const mySkillSlugs = me?.adapter_config?.paperclip?.skills ?? [];
-  const mySkills =
-    mySkillSlugs.length > 0 ? skills.filter((s) => mySkillSlugs.includes(s.slug)) : [];
-
-  const teammates = agents
-    .filter((a) => a !== me && a.title)
-    .map((a) => `- **${a.title}** (${a.role ?? a.agent_ref ?? "agent"})`);
-
-  // Thin-mode limits — keep total system prompt under ~1 K tokens (~4 K chars)
-  const visionMax  = thin ? 400  : 2000;
-  const memMax     = thin ? 4    : 8;
-  const memChars   = thin ? 80   : 120;
-  const noteMax    = thin ? 3    : 6;
-  const noteChars  = thin ? 120  : 200;
-  const ctxMax     = thin ? 800  : 3000;
-  const teamMax    = thin ? 3    : Infinity;
-
-  const parts: string[] = [];
-  const push = (section: string, label: string, text: string) => {
-    parts.push(text);
-    sections?.push(contextSectionUsage(section, label, text));
-  };
-
-  if (me?.briefing) {
-    // Thin: cap briefing at 300 chars so it doesn't crowd everything else
-    const briefing = thin ? me.briefing.trim().slice(0, 300) : me.briefing.trim();
-    push("identity", "Identity", briefing);
-  } else {
-    const label = me?.title ?? persona;
-    const roleStr = me?.role ? ` — ${me.role}` : "";
-    push("identity", "Identity", `You are ${label}${roleStr} at this company.`);
-  }
-
-  push("date", "Date", `\nToday is ${now}.`);
-
-  if (visionContent) {
-    const snippet =
-      visionContent.length > visionMax
-        ? visionContent.slice(0, visionMax) + "\n…[truncated]"
-        : visionContent;
-    push("vision", "Company vision", `\n## Company Vision\n${snippet}`);
-  }
-
-  if (audience === "operator_chat") {
-    push("policy", "Harness policy", `\n${renderAudienceModeSection("operator_chat", thin)}`);
-    const policy = await loadActiveRuntimePolicyAddendum(companyId);
-    const addendum = policy.addendum?.trim() || null;
-    if (addendum) {
-      const label =
-        policy.source === "db"
-          ? `active runtime policy${policy.version ? ` (${policy.version})` : ""}`
-          : "Company OS runtime policy";
-      push("policy", "Harness policy", `\n## Company OS harness policy (${label})\n${addendum}`);
-    }
-  } else {
-    push(
-      "policy",
-      "Harness policy",
-      `\nThis run was triggered by automation (API or cron), not live chat. Produce a complete, self-contained skill report.`,
-    );
-  }
+  await appendHarnessPolicy(sink, companyId, audience, thin);
 
   if (selectedQualityContext) {
-    push(
+    appendPromptSection(
+      sink,
       "quality_evidence",
       "Relevant quality evidence",
       `\n${selectedQualityContext.rendered}`,
     );
   }
 
-  if (contextMaps.length > 0) {
-    const mapMax = thin ? 2 : 4;
-    const mapChars = thin ? 500 : 1000;
-    const mapLines = contextMaps
-      .slice(0, mapMax)
-      .map((m) => {
-        const body = (m.summary_l1 ?? m.content ?? m.body ?? "").trim().slice(0, mapChars);
-        return `### ${m.title ?? "Context map"}\n${body}`;
-      })
-      .filter((line) => line.trim().length > 0)
-      .join("\n\n");
-    if (mapLines) {
-      push(
-        "context_map",
-        "Context map",
-        `\n${renderPeekContextMapPolicy(thin)}\n\n## Context map (orientation cache)\n${mapLines}`,
-      );
-    }
-  }
+  appendContextMaps(sink, material.contextMaps, thin);
 
-  if (skillSlug) {
-    const skillDef = mySkills.find((s) => s.slug === skillSlug);
-    push("skill", "Skill execution", `\n## SKILL EXECUTION MODE`);
-    push("skill", "Skill execution", `Dispatched skill: **${skillSlug}**.`);
-    if (skillDef?.description) {
-      push("skill", "Skill execution", `Skill purpose: ${skillDef.description}`);
-    }
+  appendSkillExecution(sink, material, { skillSlug, audience, limits });
 
-    const ctxData = parseTaskContext(taskCtx);
-    if (ctxData?.combined_system_addon) {
-      push(
-        "skill",
-        "Skill execution",
-        `\n### Task Context\n${ctxData.combined_system_addon.slice(0, ctxMax)}`,
-      );
-    }
-    if (Array.isArray(ctxData?.context_notes) && ctxData.context_notes.length > 0) {
-      const noteLines = ctxData.context_notes
-        .slice(-noteMax)
-        .map((n) => `[${n.actor ?? "?"}] ${(n.text ?? "").slice(0, noteChars)}`);
-      push("skill", "Skill execution", `\n### Recent context\n${noteLines.join("\n")}`);
-    }
-
-    push(
-      "skill",
-      "Skill execution",
-      `\nExecute this skill now. Return a complete, structured output — as if you just ran the skill and are reporting the result. Be substantive, not conversational.`,
-    );
-  } else if (audience === "operator_chat") {
-    push(
-      "policy",
-      "Harness policy",
-      `Be direct, opinionated, and in-character. Refer to yourself by your role. No markdown headers.`,
-    );
-  }
-
-  if (teammates.length > 0) {
-    const team = teammates.slice(0, teamMax);
-    const suffix = thin && teammates.length > teamMax ? ` (+${teammates.length - teamMax} more)` : "";
-    push("team", "Team", `\n## Your team\n${team.join("\n")}${suffix}`);
-  }
-
-  if (mySkills.length > 0) {
-    const skillLines = thin
-      ? mySkills.map((s) => `- ${s.slug}`).join(", ")                    // thin: names only
-      : mySkills.map((s) => `- **${s.slug}**: ${s.description ?? ""}`).join("\n");
-    const header = thin ? `\nYour skills: ` : `\n## Your skills\n`;
-    push("skills", "Skill catalog", `${header}${skillLines}`);
-  }
-
-  if (memories.length > 0) {
-    const memLines = memories
-      .slice(0, memMax)
-      .map((m) => `- [${m.kind ?? "note"}] ${m.title ?? ""}: ${(m.content ?? "").slice(0, memChars)}`)
-      .join("\n");
-    push("memory", "Company memory", `\n## Company memory (recent)\n${memLines}`);
-  }
+  appendCompanyKnowledge(sink, material, thin, limits);
 
   if (strictSecurityEnabled()) {
-    push("security", "Security guardrails", `\n## Security Guardrails\n${strictUntrustedContentInstruction()}`);
+    appendPromptSection(
+      sink,
+      "security",
+      "Security guardrails",
+      `\n## Security Guardrails\n${strictUntrustedContentInstruction()}`,
+    );
   }
 
-  return parts.join("\n");
+  return sink.parts.join("\n");
 }
 
 export async function resolveAgentForPersona(
@@ -3064,74 +3219,72 @@ function stripLeadingReasoningLines(text: string): string {
   return kept || t;
 }
 
-export function sanitizeWorkerMirrorText(summary: string): string | null {
-  let text = summary.replace(/\r\n/g, "\n").trim();
+function stripWorkerReplyEnvelope(text: string): string {
   const lower = text.toLowerCase();
   const replyIdx = lower.lastIndexOf("worker reply:");
   const successIdx = lower.lastIndexOf("worker success:");
   const startIdx = Math.max(replyIdx, successIdx);
   if (startIdx >= 0) {
     const marker = lower.startsWith("worker reply:", startIdx) ? "worker reply:" : "worker success:";
-    text = text.slice(startIdx + marker.length).trim();
+    return text.slice(startIdx + marker.length).trim();
   }
+  return text;
+}
+
+function stripWorkerDoneMarker(text: string): string {
+  const doneIdx = text.toLowerCase().lastIndexOf("done:");
+  if (doneIdx < 0) return text;
+  const after = text
+    .slice(doneIdx + "done:".length)
+    .replace(/^['",\s]+/, "")
+    .trim();
+  return after || text;
+}
+
+function trimLeakedWorkerReasoning(text: string): string | null {
+  const stripped = stripLeadingReasoningLines(text);
+  if (!/^(we need to|i need to|need to|probably|unclear|hard to guess|maybe\b|might be\b)/i.test(stripped)) {
+    return stripped;
+  }
+  const anchors = [
+    /\bHere(?:'s| is)\b/i,
+    /\bIt looks like\b/i,
+    /\bIn\s+`?Cargo\.toml`?\b/i,
+    /\bThe\s+(?:package|project|repository)\b/i,
+  ];
+  let best = -1;
+  for (const pattern of anchors) {
+    const index = pattern.exec(stripped)?.index ?? -1;
+    if (index > 0 && (best < 0 || index < best)) best = index;
+  }
+  return best > 0 ? stripped.slice(best).trim() : null;
+}
+
+function isWorkerMirrorPlaceholder(text: string): boolean {
+  const lower = text.toLowerCase();
+  return lower.startsWith("routed this turn through the worker agent loop")
+    || lower.startsWith("routed to worker — no conversational")
+    || lower.startsWith("routed to worker (quick read/edit")
+    || lower.includes("agentic tool loop ended without a final answer")
+    || lower.includes("worker tool execution required but no tool calls were executed")
+    || lower.startsWith("worker error:");
+}
+
+export function sanitizeWorkerMirrorText(summary: string): string | null {
+  let text = stripWorkerReplyEnvelope(summary.replace(/\r\n/g, "\n").trim());
   text = text.replace(/\n{2,}---\n\*agentic tool loop:[\s\S]*$/i, "").trim();
   text = text
     .split("\n")
     .filter((line) => !/^\s*worker (start|error|success|reply):/i.test(line))
     .join("\n")
     .trim();
-  // Prefer the operator-facing answer after the last `DONE:` marker (rlm_repl
-  // actor contract: `console.log('DONE:', summary)`).
-  const doneIdx = text.toLowerCase().lastIndexOf("done:");
-  if (doneIdx >= 0) {
-    const after = text
-      .slice(doneIdx + "done:".length)
-      .replace(/^['",\s]+/, "")
-      .trim();
-    if (after) text = after;
-  }
-  // Strip leaked chain-of-thought / analysis preambles by skipping leading
-  // planning lines until a real-answer line is reached.
-  text = stripLeadingReasoningLines(text);
-  if (/^(we need to|i need to|need to|probably|unclear|hard to guess|maybe\b|might be\b)/i.test(text)) {
-    const anchors = [
-      /\bHere(?:'s| is)\b/i,
-      /\bIt looks like\b/i,
-      /\bIn\s+`?Cargo\.toml`?\b/i,
-      /\bThe\s+(?:package|project|repository)\b/i,
-    ];
-    let best = -1;
-    for (const re of anchors) {
-      const m = re.exec(text);
-      if (!m) continue;
-      const idx = m.index ?? -1;
-      if (idx <= 0) continue;
-      if (best < 0 || idx < best) best = idx;
-    }
-    if (best > 0) text = text.slice(best).trim();
-    if (best < 0) return null;
-  }
-  if (!text) return null;
-  const low = text.toLowerCase();
-  if (
-    low.startsWith("routed this turn through the worker agent loop") ||
-    low.startsWith("routed to worker — no conversational") ||
-    low.startsWith("routed to worker (quick read/edit")
-  ) {
-    return null;
-  }
-  if (low.includes("agentic tool loop ended without a final answer")) return null;
-  if (low.includes("worker tool execution required but no tool calls were executed")) return null;
-  if (low.startsWith("worker error:")) return null;
-  return text.slice(0, 12000);
+  text = stripWorkerDoneMarker(text);
+  const operatorFacingText = trimLeakedWorkerReasoning(text);
+  if (!operatorFacingText || isWorkerMirrorPlaceholder(operatorFacingText)) return null;
+  return operatorFacingText.slice(0, 12000);
 }
 
-
-/**
- * Worker-first dispatch for skill execution (checkout path), with optional
- * telemetry-based finalization of `agent_runs`.
- */
-export async function dispatchSkillToWorker(params: {
+type WorkerDispatchParams = {
   companyId: string;
   taskId: string;
   persona: string;
@@ -3149,26 +3302,1135 @@ export async function dispatchSkillToWorker(params: {
   powerMode?: PowerModeState | null;
   cookieHeader?: string | null;
   hostModelBinding?: HostModelBinding;
+};
+
+type ResolvedWorkerDispatchParams = {
+  companyId: string;
+  taskId: string;
+  persona: string;
+  skillSlug: string;
+  externalSystem: string;
+  externalRunId?: string;
+  persistAgentNote: boolean;
+  waitForTelemetryMs: number;
+  requireWorkerEvidence: boolean;
+  terminalOnTelemetryTimeout: boolean;
+  forceWorkerDispatch: boolean;
+  runSummary?: string;
+  extraMeta?: RuntimeMetadata;
+  dispatchNoteText?: string;
+  powerMode?: PowerModeState | null;
+  cookieHeader?: string | null;
+  hostModelBinding?: HostModelBinding;
+};
+
+function resolveWorkerDispatchParams(params: WorkerDispatchParams): ResolvedWorkerDispatchParams {
+  return {
+    ...params,
+    externalSystem: params.externalSystem ?? "skill-run-api",
+    persistAgentNote: params.persistAgentNote ?? true,
+    waitForTelemetryMs: params.waitForTelemetryMs ?? 15_000,
+    requireWorkerEvidence: params.requireWorkerEvidence ?? false,
+    terminalOnTelemetryTimeout: params.terminalOnTelemetryTimeout ?? false,
+    forceWorkerDispatch: params.forceWorkerDispatch ?? false,
+  };
+}
+
+type WorkerCheckoutResolution =
+  | { ok: true; activeTaskId: string; fallbackUsed: boolean }
+  | { ok: false; error: string; status: number };
+
+async function resolveWorkerCheckout(params: {
+  companyId: string;
+  taskId: string;
+  persona: string;
+  skillSlug: string;
+  externalSystem: string;
+  runSummary?: string;
+}): Promise<WorkerCheckoutResolution> {
+  let activeTaskId = params.taskId;
+  let checkout = await checkoutTaskForWorker(activeTaskId, params.persona);
+  let fallbackUsed = false;
+  const canFallback = params.externalSystem === "worker-dispatch-chat"
+    || params.externalSystem === "worker-dispatch";
+  const checkoutError = String(checkout.error ?? "").toLowerCase();
+  const shouldRetry = checkoutError.includes("task not found")
+    || checkoutError.includes("already checked out")
+    || checkoutError.includes("checkout failed");
+  if (!checkout.ok && canFallback && shouldRetry) {
+    const fallbackTaskId = await createFallbackDispatchTask({
+      companyId: params.companyId,
+      persona: params.persona,
+      skillSlug: params.skillSlug,
+      sourceTaskId: params.taskId,
+      runSummary: params.runSummary,
+    });
+    if (fallbackTaskId) {
+      activeTaskId = fallbackTaskId;
+      checkout = await checkoutTaskForWorker(activeTaskId, params.persona);
+      fallbackUsed = true;
+    }
+  }
+  return checkout.ok
+    ? { ok: true, activeTaskId, fallbackUsed }
+    : { ok: false, error: checkout.error ?? "checkout failed", status: checkout.status || 502 };
+}
+
+async function patchInitialWorkerRunMetadata(params: {
+  companyId: string;
+  runId: string;
+  skillSlug: string;
+  externalSystem: string;
+  activeTaskId: string;
+  sourceTaskId: string;
+  fallbackUsed: boolean;
+  extraMeta: RuntimeMetadata | null;
+  hostModelBinding?: HostModelBinding;
+}): Promise<void> {
+  if (!params.extraMeta || Object.keys(params.extraMeta).length === 0) return;
+  const meta: RuntimeMetadata = {
+    skill: params.skillSlug,
+    triggered_by: params.externalSystem,
+    execution_mode: "pending",
+    checkout_fallback_task: params.fallbackUsed ? params.activeTaskId : null,
+    checkout_source_task: params.fallbackUsed ? params.sourceTaskId : null,
+    ...params.extraMeta,
+  };
+  const binding = params.hostModelBinding;
+  if (binding) {
+    meta.host_model_binding = binding;
+    meta.provider = binding.provider;
+    meta.requested_model = binding.requested_model ?? null;
+    meta.effective_model = binding.effective_model;
+    meta.model = binding.effective_model;
+    meta.model_source = binding.source;
+    meta.fallback_reason = binding.fallback_reason ?? null;
+  }
+  await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.runId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ meta }),
+    },
+  ).catch((error) => logBestEffortFailure("initial agent-run metadata patch", error));
+}
+
+async function attachRecursiveWorkerScaffold(params: {
+  companyId: string;
+  runId: string;
+  persona: string;
+  skillSlug: string;
+  activeTaskId: string;
+  userPrompt: string;
+}): Promise<void> {
+  const scaffold = await ensureRecursiveDocsForRun({
+    companyId: params.companyId,
+    runId: params.runId,
+    persona: params.persona,
+    skillSlug: params.skillSlug,
+    taskId: params.activeTaskId,
+    userPrompt: params.userPrompt,
+  });
+  if (!scaffold) return;
+  let currentMeta: RuntimeMetadata = {};
+  try {
+    const response = await fetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.runId)}`,
+    );
+    const payload = await readResponseObject(response);
+    const run = toObject(payload.run);
+    currentMeta = isRecordValue(run?.meta) ? run.meta : {};
+  } catch {
+    currentMeta = {};
+  }
+  await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.runId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        meta: {
+          ...currentMeta,
+          recursive_run_path: scaffold.recursiveRunPath,
+          recursive_requirements_path: scaffold.recursiveReqPath,
+        },
+      }),
+    },
+  ).catch((error) => logBestEffortFailure("recursive scaffold metadata patch", error));
+}
+
+async function emitWorkerDispatchSignals(params: {
+  companyId: string;
+  activeTaskId: string;
+  persona: string;
+  skillSlug: string;
+  externalSystem: string;
+  persistAgentNote: boolean;
+  fallbackUsed: boolean;
+  dispatchNoteText?: string;
+}): Promise<void> {
+  const shouldPersist = params.persistAgentNote
+    && params.externalSystem !== "worker-dispatch-chat"
+    && params.externalSystem !== "worker-dispatch";
+  if (shouldPersist) {
+    const text = params.dispatchNoteText
+      ?? `Dispatched skill \`${params.skillSlug}\` to worker runtime.${params.fallbackUsed ? ` (fallback task ${params.activeTaskId})` : ""}`;
+    await postTaskActionNote(params.activeTaskId, text, "system", "dispatch stigmergic note");
+  }
+  await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/tasks/${encodeURIComponent(params.activeTaskId)}/spawn-subagents`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ actor: params.persona, reason: "operator-chat-dispatch" }),
+    },
+  ).catch((error) => logBestEffortFailure("spawn subagents hint", error));
+}
+
+type WorkerPreparedPrompt = {
+  operatorMessage: string;
+  prompt: string;
+  intelPrefix: string;
+};
+
+function workerOperatorMessage(
+  extraMeta: RuntimeMetadata | null,
+  runSummary: string | undefined,
+  skillSlug: string,
+  taskId: string,
+): string {
+  if (isStringValue(extraMeta?.operator_message) && extraMeta.operator_message.trim()) {
+    return extraMeta.operator_message.trim();
+  }
+  return runSummary?.trim() || `Run skill ${skillSlug} for task ${taskId}`;
+}
+
+function baseWorkerExecutionPrompt(
+  operatorMessage: string,
+  skillSlug: string,
+  externalSystem: string,
+): string {
+  if (skillSlug === "validate-delivery") {
+    return [
+      "Execute the Validate-Delivery Execution Protocol from your skill contract immediately.",
+      "Do NOT ask questions or wait for confirmation. Run all three steps now:",
+      "",
+      "Step 1 (orient): run `git log --oneline -10`, `git status --short`, list_directory on `.`",
+      "Step 2 (evidence): check build artifacts first — `ls -la target/debug/hsm_console 2>/dev/null` or `ls -la .next/`.",
+      "  If artifacts are stale or missing, run `timeout 25 cargo check --message-format short 2>&1 | tail -20`",
+      "  (or `timeout 25 npm run build 2>&1 | tail -20` for Node/TS).",
+      "Step 3 (verdict): end your response with exactly one of:",
+      "  PASS — <reason>",
+      "  FAIL — <specific failure>",
+      "  BLOCKED — <what is missing>",
+      "",
+      `Original request: ${operatorMessage}`,
+    ].join("\n");
+  }
+  const isDispatchChat = externalSystem === "worker-dispatch-chat" || externalSystem === "worker-dispatch";
+  const primeWorkspace = isDispatchChat
+    && (looksLikeImplicitWorkspacePointer(operatorMessage) || looksLikeCodingToolIntent(operatorMessage));
+  if (!primeWorkspace) return operatorMessage;
+  return [
+    operatorMessage,
+    "",
+    "Tool-first execution:",
+    "- Inspect the attached workspace with real tools before answering.",
+    "- For file/location requests, prefer glob/list_directory first, then read/grep as needed.",
+    "- Return concrete file paths and a short evidence-based summary; do not answer from assumptions.",
+  ].join("\n");
+}
+
+async function recordWorkerQualityContext(
+  companyId: string,
+  runId: string,
+  quality: SelectedQualityContext,
+): Promise<void> {
+  await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        meta: {
+          quality_context: {
+            schema: quality.schema,
+            pack_version: quality.packVersion,
+            read_only: true,
+            harness: quality.harness,
+            candidate_ids: quality.candidateIds,
+            consolidation_groups: quality.consolidationGroups,
+          },
+        },
+      }),
+    },
+  ).catch((error) => logBestEffortFailure("quality context receipt", error));
+}
+
+async function prepareWorkerPrompt(params: {
+  companyId: string;
+  runId: string;
+  activeTaskId: string;
+  skillSlug: string;
+  externalSystem: string;
+  runSummary?: string;
+  extraMeta: RuntimeMetadata | null;
+  hostModelBinding?: HostModelBinding;
+}): Promise<WorkerPreparedPrompt> {
+  const operatorMessage = workerOperatorMessage(
+    params.extraMeta,
+    params.runSummary,
+    params.skillSlug,
+    params.activeTaskId,
+  );
+  const executePrompt = baseWorkerExecutionPrompt(
+    operatorMessage,
+    params.skillSlug,
+    params.externalSystem,
+  );
+  const policy = await loadActiveRuntimePolicyAddendum(params.companyId);
+  const addendum = policy.addendum?.trim();
+  const policyLabel = policy.source === "db"
+    ? `active runtime policy${policy.version ? ` (${policy.version})` : ""}`
+    : policy.source === "file"
+      ? "file harness policy (fallback)"
+      : "Company OS runtime policy";
+  const quality = selectCompanyOsQualityContextForPrompt({
+    task: executePrompt,
+    harness: params.hostModelBinding?.provider ?? "company-os-worker",
+  });
+  if (quality) await recordWorkerQualityContext(params.companyId, params.runId, quality);
+  const governedPrompt = [
+    executePrompt,
+    quality?.rendered ?? "",
+    addendum ? `## Harness policy (${policyLabel})\n${addendum}` : "",
+  ].filter(Boolean).join("\n\n");
+  const notebook = isStringValue(params.extraMeta?.notebook_context)
+    ? params.extraMeta.notebook_context.trim()
+    : "";
+  const referenceAtlas = isStringValue(params.extraMeta?.reference_atlas_context)
+    ? params.extraMeta.reference_atlas_context.trim()
+    : "";
+  const contextBlocks = [notebook, referenceAtlas].filter(Boolean);
+  return {
+    operatorMessage,
+    prompt: contextBlocks.length > 0
+      ? `${contextBlocks.join("\n\n---\n\n")}\n\n---\n\n${governedPrompt}`
+      : governedPrompt,
+    intelPrefix: "",
+  };
+}
+
+type CanonicalWorkerExecution = Awaited<ReturnType<typeof runCanonicalWorker>>;
+
+type CanonicalHarnessHandling = {
+  turnPlan: TurnPlanV1;
+  result: WorkerDispatchResult | null;
+};
+
+async function rejectCanonicalHarnessEvidence(params: {
+  companyId: string;
+  runId: string;
+  turnPlan: TurnPlanV1;
+  sawEvidence: boolean;
 }): Promise<WorkerDispatchResult> {
+  const summary = "Canonical harness finished without tool evidence.";
+  await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.runId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        status: "error",
+        expected_status: "running",
+        summary,
+        finished_at: true,
+        meta: {
+          turn_plan: params.turnPlan,
+          execution_mode: "worker",
+          execution_verified: false,
+          needs_human: true,
+        },
+      }),
+    },
+  ).catch((error) => logBestEffortFailure("canonical harness evidence rejection", error));
+  return {
+    ok: false,
+    error: summary,
+    httpStatus: 409,
+    runId: params.runId,
+    executionMode: "worker",
+    workerEvidence: params.sawEvidence,
+    executionVerified: false,
+  };
+}
+
+async function finalizeCanonicalHarnessSuccess(params: {
+  companyId: string;
+  activeTaskId: string;
+  runId: string;
+  persona: string;
+  skillSlug: string;
+  externalSystem: string;
+  persistAgentNote: boolean;
+  turnPlan: TurnPlanV1;
+  summary: string;
+  sawEvidence: boolean;
+  sawHighValue: boolean;
+  toolEventCount: number;
+}): Promise<WorkerDispatchResult> {
+  const grade = await buildArtifactGradeMeta({
+    companyId: params.companyId,
+    runId: params.runId,
+    turnPlan: params.turnPlan,
+    summary: params.summary,
+    status: "success",
+    sawHighValueToolEvidence: params.sawHighValue,
+    evidenceItemCount: params.toolEventCount,
+    runMeta: null,
+  });
+  await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.runId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        status: "success",
+        summary: params.summary.slice(0, AGENT_RUN_SUMMARY_MAX_CHARS),
+        finished_at: true,
+        meta: {
+          turn_plan: params.turnPlan,
+          skill: params.skillSlug,
+          execution_mode: "worker",
+          execution_verified: params.sawEvidence && params.sawHighValue,
+          canonical_run: true,
+          artifact_grade: grade.artifact_grade,
+          promotion_gate: grade.promotion_gate,
+        },
+      }),
+    },
+  ).catch((error) => logBestEffortFailure("canonical harness finalize", error));
+  const isDispatch = params.externalSystem === "worker-dispatch-chat"
+    || params.externalSystem === "worker-dispatch";
+  if (params.persistAgentNote && isDispatch) {
+    const mirrorText = sanitizeWorkerMirrorText(params.summary);
+    if (mirrorText) {
+      await postTaskActionNote(
+        params.activeTaskId,
+        mirrorText,
+        params.persona,
+        "canonical harness mirror note",
+      );
+    }
+  }
+  return {
+    ok: true,
+    runId: params.runId,
+    status: "success",
+    executionMode: "worker",
+    workerEvidence: params.sawEvidence,
+    executionVerified: params.sawEvidence && params.sawHighValue,
+    summary: params.summary,
+    finalized: true,
+  };
+}
+
+async function handleCanonicalHarness(params: {
+  canonical: CanonicalWorkerExecution;
+  companyId: string;
+  activeTaskId: string;
+  runId: string;
+  persona: string;
+  skillSlug: string;
+  externalSystem: string;
+  persistAgentNote: boolean;
+  requireWorkerEvidence: boolean;
+  turnPlan: TurnPlanV1;
+}): Promise<CanonicalHarnessHandling> {
+  const harness = params.canonical.harnessCompleted ? params.canonical.harness : null;
+  if (!harness) return { turnPlan: params.turnPlan, result: null };
+  const sawEvidence = harness.toolEventCount > 0;
+  const sawHighValue = harness.highValueToolSeen || sawEvidence;
+  const summary = harness.summary?.trim() || "Harness run completed.";
+  const evidenceMissing = params.requireWorkerEvidence && (!sawEvidence || !sawHighValue);
+  if (evidenceMissing && params.turnPlan.lane !== "chat") {
+    return { turnPlan: withFallback(params.turnPlan, "canonical_run_incomplete"), result: null };
+  }
+  if (evidenceMissing) {
+    return {
+      turnPlan: params.turnPlan,
+      result: await rejectCanonicalHarnessEvidence({
+        companyId: params.companyId,
+        runId: params.runId,
+        turnPlan: params.turnPlan,
+        sawEvidence,
+      }),
+    };
+  }
+  if (!harness.ok) return { turnPlan: params.turnPlan, result: null };
+  const result = await finalizeCanonicalHarnessSuccess({
+    companyId: params.companyId,
+    activeTaskId: params.activeTaskId,
+    runId: params.runId,
+    persona: params.persona,
+    skillSlug: params.skillSlug,
+    externalSystem: params.externalSystem,
+    persistAgentNote: params.persistAgentNote,
+    turnPlan: params.turnPlan,
+    summary,
+    sawEvidence,
+    sawHighValue,
+    toolEventCount: harness.toolEventCount,
+  });
+  return { turnPlan: params.turnPlan, result };
+}
+
+type ExecutionProfileDispatch = Awaited<ReturnType<typeof resolveProfileDispatchFromRequest>>;
+
+type DirectWorkerStart =
+  | { ok: true; observedRunId: string; canonicalRunMeta: RuntimeMetadata }
+  | { ok: false; result: WorkerDispatchResult };
+
+async function startDirectWorkerExecution(params: {
+  companyId: string;
+  activeTaskId: string;
+  runId: string;
+  persona: string;
+  skillSlug: string;
+  prompt: string;
+  executeBackend: "rlm_repl" | "hsm_native_worker";
+  intelPrefix: string;
+  turnPlan: TurnPlanV1;
+  profileDispatch: ExecutionProfileDispatch;
+  profileReceipt: RuntimeMetadata;
+  powerMode?: PowerModeState | null;
+  hostModelBinding?: HostModelBinding;
+}): Promise<DirectWorkerStart> {
+  await patchRunTurnPlan(params.companyId, params.runId, params.turnPlan, {
+    skill: params.skillSlug,
+    worker_backend: params.executeBackend,
+    intel_prefix: Boolean(params.intelPrefix),
+    console_dispatch: "direct_execute_fallback",
+    fallback_reason: params.turnPlan.fallback_reason ?? "canonical_run_incomplete",
+    ...params.profileReceipt,
+  });
+  const payload: ExecuteWorkerPayload = {
+    actor: params.persona,
+    skill_slug: params.skillSlug,
+    prompt: params.prompt,
+    backend: powerModeExecuteBackend(params.powerMode ?? null) ?? params.executeBackend,
+    worker_lane: turnPlanWorkerLane(params.turnPlan),
+  };
+  if (params.hostModelBinding) payload.host_model_binding = params.hostModelBinding;
+  if (params.profileDispatch.ralphIterations > 0) {
+    payload.ralph_iterations = Math.min(5, params.profileDispatch.ralphIterations);
+  }
+  const response = await fetch(
+    `${UPSTREAM}/api/company/tasks/${encodeURIComponent(params.activeTaskId)}/execute-worker`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+  if (!response.ok) {
+    const detail = (await readTextCapped(response).catch(() => "")) || response.statusText;
+    return {
+      ok: false,
+      result: {
+        ok: false,
+        error: `worker execute start failed: ${detail || response.statusText}`,
+        httpStatus: response.status || 502,
+        runId: params.runId,
+      },
+    };
+  }
+  const payloadBody = await readResponseObject(response);
+  const canonicalRunId = isStringValue(payloadBody.run_id) && payloadBody.run_id.trim()
+    ? payloadBody.run_id.trim()
+    : null;
+  const canonicalRunMeta: RuntimeMetadata = {};
+  if (canonicalRunId) canonicalRunMeta.canonical_run_id = canonicalRunId;
+  return {
+    ok: true,
+    observedRunId: canonicalRunId ?? params.runId,
+    canonicalRunMeta,
+  };
+}
+
+type WorkerTelemetryState = {
+  latestSummary: string | null;
+  latestMode: ExecutionMode;
+  sawWorkerEvidence: boolean;
+  sawHighValueToolEvidence: boolean;
+  latestRunMeta: RuntimeMetadata;
+};
+
+type WorkerPollObservation = {
+  run: AgentRunSnapshot | null;
+  task: TaskSnapshot | undefined;
+  status: string;
+  taskToolCalls: number;
+  observedWorker: boolean;
+  observedHighValue: boolean;
+};
+
+function runtimeActivityToolName(value: JsonValue | null): string {
+  const activity = toObject(toObject(value)?.activity);
+  return isStringValue(activity?.tool_name) ? activity.tool_name.trim().toLowerCase() : "";
+}
+
+function workerEvidenceObservation(params: {
+  run: AgentRunSnapshot | null;
+  task: TaskSnapshot | undefined;
+  activity: JsonValue | null;
+  runSummary?: string;
+}): Pick<WorkerPollObservation, "taskToolCalls" | "observedWorker" | "observedHighValue"> {
+  const taskToolCalls = workerToolCallCount(params.run, params.task);
+  const runtimeToolName = runtimeActivityToolName(params.activity);
+  const highValueFromRuntime = isHighValueRuntimeTool(runtimeToolName);
+  const highValueFromText = hasHighValueWorkerTextEvidence(
+    [params.run?.summary ?? "", params.task?.run?.log_tail ?? "", params.runSummary ?? ""].join("\n"),
+    params.run?.meta ?? null,
+  );
+  const observedHighValue = highValueFromRuntime || highValueFromText;
+  return {
+    taskToolCalls,
+    observedHighValue,
+    observedWorker: taskToolCalls > 0 || observedHighValue,
+  };
+}
+
+function workerToolCallCount(run: AgentRunSnapshot | null, task: TaskSnapshot | undefined): number {
+  const summaryCount = (run?.summary ?? "").match(/\b(\d+)\s+tool calls?\b/i)?.[1];
+  const parsedSummaryCount = summaryCount ? Number.parseInt(summaryCount, 10) || 0 : 0;
+  return Math.max(task?.run?.tool_calls ?? 0, parsedSummaryCount);
+}
+
+function isHighValueRuntimeTool(toolName: string): boolean {
+  return toolName.length > 0
+    && toolName !== "worker_dispatch"
+    && toolName !== "claude_harness"
+    && HIGH_VALUE_WORKER_TOOLS.has(toolName);
+}
+
+function hasHighValueWorkerTextEvidence(text: string, meta: RuntimeMetadata | null): boolean {
+  return extractHighValueToolSignalsFromSummary(text).size > 0
+    || extractHighValueToolSignalsFromRunMeta(meta).size > 0;
+}
+
+async function pollWorkerTelemetry(params: {
+  companyId: string;
+  activeTaskId: string;
+  observedRunId: string;
+  runSummary?: string;
+  activityContext: string;
+}): Promise<WorkerPollObservation | null> {
+  const [runResponse, tasksResponse, activity] = await Promise.all([
+    fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.observedRunId)}`),
+    fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/tasks`),
+    fetchOptionalJson(`${UPSTREAM}/api/company/runtime/activity`, params.activityContext),
+  ]);
+  if (!runResponse.ok || !tasksResponse.ok) return null;
+  const runPayload = await readResponseObject(runResponse);
+  const run = parseAgentRunSnapshot(runPayload.run);
+  const tasksPayload = await readResponseObject(tasksResponse);
+  const task = parseTaskSnapshots(tasksPayload).find((candidate) => candidate.id === params.activeTaskId);
+  const evidence = workerEvidenceObservation({ run, task, activity, runSummary: params.runSummary });
+  return {
+    run,
+    task,
+    status: (run?.status ?? task?.run?.status ?? "").toLowerCase(),
+    ...evidence,
+  };
+}
+
+function mergeWorkerTelemetryState(
+  state: WorkerTelemetryState,
+  observation: WorkerPollObservation,
+): WorkerTelemetryState {
+  const sawWorkerEvidence = state.sawWorkerEvidence || observation.observedWorker;
+  return {
+    ...state,
+    latestMode: sawWorkerEvidence ? "worker" : state.latestMode,
+    sawWorkerEvidence,
+    sawHighValueToolEvidence: state.sawHighValueToolEvidence || observation.observedHighValue,
+    latestRunMeta: observation.run?.meta ?? state.latestRunMeta,
+  };
+}
+
+async function patchRejectedWorkerRun(params: {
+  companyId: string;
+  runId: string;
+  summary: string;
+  meta: RuntimeMetadata;
+  failureContext: string;
+}): Promise<void> {
+  await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.runId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        status: "error",
+        expected_status: "running",
+        summary: params.summary,
+        finished_at: true,
+        meta: params.meta,
+      }),
+    },
+  ).catch((error) => logBestEffortFailure(params.failureContext, error));
+}
+
+async function rejectNoEvidenceTimeout(params: {
+  companyId: string;
+  runId: string;
+  noEvidenceTimeoutMs: number;
+  dispatchStartedAt: number;
+}): Promise<WorkerDispatchResult> {
+  const elapsedMs = Date.now() - params.dispatchStartedAt;
+  const summary = `Worker run produced no tool evidence within ${Math.round(elapsedMs / 1000)}s; `
+    + "refusing optimistic completion (HSM_OPERATOR_CHAT_NO_EVIDENCE_TIMEOUT_MS).";
+  await patchRejectedWorkerRun({
+    companyId: params.companyId,
+    runId: params.runId,
+    summary,
+    failureContext: "worker no-evidence short-circuit patch",
+    meta: {
+      execution_mode: "pending",
+      execution_backend: "hsm_native_worker",
+      execution_phase: "done",
+      execution_verified: false,
+      needs_human: true,
+      no_evidence_short_circuit: true,
+      no_evidence_timeout_ms: params.noEvidenceTimeoutMs,
+    },
+  });
+  return { ok: false, error: summary, httpStatus: 409, runId: params.runId };
+}
+
+function waitingWorkerResult(
+  runId: string,
+  runSummary: string | undefined,
+  observation: WorkerPollObservation,
+  state: WorkerTelemetryState,
+): WorkerDispatchResult {
+  const logTail = observation.task?.run?.log_tail?.trim() || "";
+  const summary = pickWorkerFinalizeSummary({
+    runSummaryInitial: runSummary,
+    storedSummary: (observation.run?.summary ?? "").trim(),
+    logTail,
+    taskRunStatus: observation.status,
+    taskToolCalls: observation.taskToolCalls,
+  });
+  return {
+    ok: true,
+    runId,
+    status: "waiting",
+    executionMode: state.sawWorkerEvidence ? "worker" : state.latestMode,
+    workerEvidence: state.sawWorkerEvidence,
+    executionVerified: false,
+    summary,
+    finalized: true,
+  };
+}
+
+type WorkerCompletionRejection = { summary: string; operatorError: string; failureContext: string };
+
+function workerCompletionRejection(params: {
+  requireWorkerEvidence: boolean;
+  skillSlug: string;
+  observation: WorkerPollObservation;
+  state: WorkerTelemetryState;
+  summary: string;
+}): WorkerCompletionRejection | null {
+  const missingWorker = !params.state.sawWorkerEvidence;
+  const missingHighValue = !params.state.sawHighValueToolEvidence;
+  if (params.requireWorkerEvidence && (missingWorker || missingHighValue)) {
+    const summary = "Worker run finished without tool evidence; refusing optimistic completion.";
+    return {
+      summary,
+      operatorError: missingWorker
+        ? summary
+        : "Worker run finished without high-value tool evidence; need at least one successful bash/read/grep/edit/write/find/search/list_directory signal.",
+      failureContext: "worker evidence rejection patch",
+    };
+  }
+  const hardFailure = detectWorkerExecutionFailureReason(params.summary);
+  if ((params.observation.status === "success" && (missingWorker || missingHighValue)) || hardFailure) {
+    const summary = hardFailure
+      ? `${hardFailure} No non-dispatch tool execution observed.`
+      : missingWorker
+        ? "Worker run finished without non-dispatch tool evidence; refusing optimistic completion."
+        : "Worker run finished without high-value tool evidence; refusing optimistic completion.";
+    return { summary, operatorError: summary, failureContext: "worker optimistic-completion rejection patch" };
+  }
+  const validateDeliveryText = [params.summary ?? "", params.observation.task?.run?.log_tail ?? ""].join("\n");
+  if (params.skillSlug === "validate-delivery"
+    && params.observation.status === "success"
+    && !/\b(PASS|FAIL|BLOCKED)\b/.test(validateDeliveryText)) {
+    const summary = "validate-delivery finished without a PASS/FAIL/BLOCKED verdict; run rejected. "
+      + "The worker must inspect build/test/requirements evidence and state an explicit verdict.";
+    return { summary, operatorError: summary, failureContext: "validate-delivery rejection patch" };
+  }
+  return null;
+}
+
+async function finalizeTerminalWorker(params: {
+  companyId: string;
+  activeTaskId: string;
+  runId: string;
+  persona: string;
+  skillSlug: string;
+  externalSystem: string;
+  persistAgentNote: boolean;
+  turnPlan: TurnPlanV1;
+  canonicalRunMeta: RuntimeMetadata;
+  observation: WorkerPollObservation;
+  state: WorkerTelemetryState;
+  summary: string;
+}): Promise<WorkerDispatchResult> {
+  const finalMode = params.state.sawWorkerEvidence ? "worker" : "llm_simulated";
+  const grade = await buildArtifactGradeMeta({
+    companyId: params.companyId,
+    runId: params.runId,
+    turnPlan: params.turnPlan,
+    summary: params.summary,
+    status: params.observation.status,
+    sawHighValueToolEvidence: params.state.sawHighValueToolEvidence,
+    evidenceItemCount: params.observation.taskToolCalls,
+    runMeta: params.observation.run?.meta ?? {},
+  });
+  await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.runId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        status: params.observation.status,
+        summary: params.summary,
+        finished_at: true,
+        meta: {
+          ...params.observation.run?.meta,
+          ...params.canonicalRunMeta,
+          execution_mode: finalMode,
+          execution_verified: params.state.sawWorkerEvidence && params.state.sawHighValueToolEvidence,
+          artifact_grade: grade.artifact_grade,
+          promotion_gate: grade.promotion_gate,
+        },
+      }),
+    },
+  );
+  const shouldMirror = params.persistAgentNote
+    && params.observation.status === "success"
+    && params.state.sawWorkerEvidence
+    && (params.externalSystem === "worker-dispatch-chat" || params.externalSystem === "worker-dispatch");
+  if (shouldMirror && params.summary) {
+    const mirrorText = sanitizeWorkerMirrorText(params.summary);
+    if (mirrorText) await postTaskActionNote(params.activeTaskId, mirrorText, params.persona, "worker mirror note");
+  }
+  return {
+    ok: true,
+    runId: params.runId,
+    status: params.observation.status === "success" ? "success" : "error",
+    executionMode: finalMode,
+    workerEvidence: params.state.sawWorkerEvidence,
+    executionVerified: params.state.sawWorkerEvidence && params.state.sawHighValueToolEvidence,
+    summary: params.summary,
+    finalized: true,
+  };
+}
+
+async function handleTerminalWorker(params: {
+  companyId: string;
+  activeTaskId: string;
+  observedRunId: string;
+  runId: string;
+  persona: string;
+  skillSlug: string;
+  externalSystem: string;
+  persistAgentNote: boolean;
+  requireWorkerEvidence: boolean;
+  runSummary?: string;
+  turnPlan: TurnPlanV1;
+  canonicalRunMeta: RuntimeMetadata;
+  observation: WorkerPollObservation;
+  state: WorkerTelemetryState;
+}): Promise<WorkerDispatchResult> {
+  let state = params.state;
+  if (params.requireWorkerEvidence) {
+    const late = await pollWorkerTelemetry({
+      companyId: params.companyId,
+      activeTaskId: params.activeTaskId,
+      observedRunId: params.observedRunId,
+      runSummary: params.runSummary,
+      activityContext: "late runtime activity fetch",
+    });
+    if (late) state = mergeWorkerTelemetryState(state, late);
+  }
+  const logTail = params.observation.task?.run?.log_tail?.trim() || "";
+  const summary = pickWorkerFinalizeSummary({
+    runSummaryInitial: params.runSummary,
+    storedSummary: (params.observation.run?.summary ?? "").trim(),
+    logTail,
+    taskRunStatus: params.observation.status,
+    taskToolCalls: params.observation.taskToolCalls,
+  });
+  const rejection = workerCompletionRejection({
+    requireWorkerEvidence: params.requireWorkerEvidence,
+    skillSlug: params.skillSlug,
+    observation: params.observation,
+    state,
+    summary,
+  });
+  if (rejection) {
+    await patchRejectedWorkerRun({
+      companyId: params.companyId,
+      runId: params.runId,
+      summary: rejection.summary,
+      failureContext: rejection.failureContext,
+      meta: {
+        ...params.observation.run?.meta,
+        ...params.canonicalRunMeta,
+        execution_mode: "worker",
+        execution_backend: "hsm_native_worker",
+        execution_phase: "done",
+        execution_verified: false,
+        needs_human: true,
+      },
+    });
+    return { ok: false, error: rejection.operatorError, httpStatus: 409, runId: params.runId };
+  }
+  return finalizeTerminalWorker({ ...params, state, summary });
+}
+
+async function finishTerminalTelemetryTimeout(params: {
+  companyId: string;
+  runId: string;
+  waitForTelemetryMs: number;
+  canonicalRunMeta: RuntimeMetadata;
+  state: WorkerTelemetryState;
+}): Promise<WorkerDispatchResult> {
+  const summary = params.state.latestSummary
+    ?? (params.state.sawWorkerEvidence
+      ? "Worker dispatch did not reach terminal status within the telemetry window."
+      : "No worker tool activity observed within telemetry window.");
+  await patchRejectedWorkerRun({
+    companyId: params.companyId,
+    runId: params.runId,
+    summary,
+    failureContext: "worker terminal telemetry-timeout patch",
+    meta: {
+      ...params.state.latestRunMeta,
+      ...params.canonicalRunMeta,
+      execution_mode: params.state.latestMode,
+      execution_verified: false,
+      needs_human: true,
+      loop_state: "completed",
+      telemetry_timeout: true,
+      evidence_pending: !params.state.sawWorkerEvidence,
+      high_value_evidence_pending: !params.state.sawHighValueToolEvidence,
+      evidence_timeout_ms: params.waitForTelemetryMs,
+    },
+  });
+  return {
+    ok: false,
+    error: summary,
+    httpStatus: 409,
+    runId: params.runId,
+    executionMode: params.state.latestMode,
+    workerEvidence: params.state.sawWorkerEvidence,
+    executionVerified: false,
+    telemetryTimeout: true,
+    evidencePending: !params.state.sawWorkerEvidence,
+    highValueEvidencePending: !params.state.sawHighValueToolEvidence,
+  };
+}
+
+async function finishSoftTelemetryTimeout(params: {
+  companyId: string;
+  runId: string;
+  waitForTelemetryMs: number;
+  requireWorkerEvidence: boolean;
+  canonicalRunMeta: RuntimeMetadata;
+  state: WorkerTelemetryState;
+}): Promise<WorkerDispatchResult> {
+  const evidencePending = params.requireWorkerEvidence
+    && (!params.state.sawWorkerEvidence || !params.state.sawHighValueToolEvidence);
+  if (!evidencePending) {
+    return {
+      ok: true,
+      runId: params.runId,
+      status: "running",
+      executionMode: params.state.latestMode,
+      workerEvidence: params.state.sawHighValueToolEvidence,
+      executionVerified: false,
+      summary: params.state.latestSummary,
+      finalized: false,
+    };
+  }
+  const summary = params.state.latestSummary
+    ?? "No worker tool activity observed within telemetry window yet; run remains pending until evidence arrives.";
+  await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.runId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        status: "running",
+        summary,
+        meta: {
+          ...params.state.latestRunMeta,
+          ...params.canonicalRunMeta,
+          execution_mode: params.state.latestMode,
+          execution_verified: false,
+          evidence_pending: true,
+          high_value_evidence_pending: !params.state.sawHighValueToolEvidence,
+          evidence_timeout_ms: params.waitForTelemetryMs,
+        },
+      }),
+    },
+  ).catch((error) => logBestEffortFailure("worker pending-state patch", error));
+  return {
+    ok: true,
+    runId: params.runId,
+    status: "running",
+    executionMode: params.state.latestMode,
+    workerEvidence: params.state.sawHighValueToolEvidence,
+    executionVerified: false,
+    summary,
+    finalized: false,
+  };
+}
+
+type WorkerTelemetryMonitorParams = {
+  companyId: string;
+  activeTaskId: string;
+  observedRunId: string;
+  runId: string;
+  persona: string;
+  skillSlug: string;
+  externalSystem: string;
+  persistAgentNote: boolean;
+  requireWorkerEvidence: boolean;
+  terminalOnTelemetryTimeout: boolean;
+  waitForTelemetryMs: number;
+  runSummary?: string;
+  turnPlan: TurnPlanV1;
+  canonicalRunMeta: RuntimeMetadata;
+};
+
+type WorkerNoEvidenceWindow = { timeoutMs: number; deadline: number };
+
+function workerNoEvidenceWindow(): WorkerNoEvidenceWindow {
+  const timeoutMs = Math.max(
+    0,
+    Number(process.env.HSM_OPERATOR_CHAT_NO_EVIDENCE_TIMEOUT_MS ?? 30_000) || 0,
+  );
+  return {
+    timeoutMs,
+    deadline: timeoutMs > 0 ? Date.now() + timeoutMs : Number.MAX_SAFE_INTEGER,
+  };
+}
+
+async function monitorDirectWorker(params: WorkerTelemetryMonitorParams): Promise<WorkerDispatchResult> {
+  const endAt = Date.now() + Math.max(0, params.waitForTelemetryMs);
+  const noEvidence = workerNoEvidenceWindow();
+  const dispatchStartedAt = Date.now();
+  let state: WorkerTelemetryState = {
+    latestSummary: null,
+    latestMode: "pending",
+    sawWorkerEvidence: false,
+    sawHighValueToolEvidence: false,
+    latestRunMeta: {},
+  };
+  while (Date.now() < endAt) {
+    if (params.requireWorkerEvidence
+      && !state.sawHighValueToolEvidence
+      && Date.now() >= noEvidence.deadline) {
+      return rejectNoEvidenceTimeout({
+        companyId: params.companyId,
+        runId: params.runId,
+        noEvidenceTimeoutMs: noEvidence.timeoutMs,
+        dispatchStartedAt,
+      });
+    }
+    const observation = await pollWorkerTelemetry({
+      companyId: params.companyId,
+      activeTaskId: params.activeTaskId,
+      observedRunId: params.observedRunId,
+      runSummary: params.runSummary,
+      activityContext: "runtime activity fetch",
+    });
+    if (!observation) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      continue;
+    }
+    state = mergeWorkerTelemetryState(state, observation);
+    if (observation.observedWorker && observation.run?.meta?.execution_mode !== "worker") {
+      await patchRunMetaExecutionMode(
+        params.companyId,
+        params.runId,
+        { ...observation.run?.meta, ...params.canonicalRunMeta },
+        "worker",
+        false,
+      );
+    }
+    if (observation.status === "waiting") {
+      return waitingWorkerResult(params.runId, params.runSummary, observation, state);
+    }
+    if (observation.status === "success" || observation.status === "error") {
+      return handleTerminalWorker({ ...params, observation, state });
+    }
+    const evidenceMissing = params.requireWorkerEvidence
+      && (!state.sawWorkerEvidence || !state.sawHighValueToolEvidence);
+    await new Promise((resolve) => setTimeout(resolve, evidenceMissing ? 400 : 2500));
+  }
+  if (params.terminalOnTelemetryTimeout) {
+    return finishTerminalTelemetryTimeout({
+      companyId: params.companyId,
+      runId: params.runId,
+      waitForTelemetryMs: params.waitForTelemetryMs,
+      canonicalRunMeta: params.canonicalRunMeta,
+      state,
+    });
+  }
+  return finishSoftTelemetryTimeout({
+    companyId: params.companyId,
+    runId: params.runId,
+    waitForTelemetryMs: params.waitForTelemetryMs,
+    requireWorkerEvidence: params.requireWorkerEvidence,
+    canonicalRunMeta: params.canonicalRunMeta,
+    state,
+  });
+}
+
+
+/**
+ * Worker-first dispatch for skill execution (checkout path), with optional
+ * telemetry-based finalization of `agent_runs`.
+ */
+export async function dispatchSkillToWorker(params: WorkerDispatchParams): Promise<WorkerDispatchResult> {
   const {
     companyId,
     taskId,
     persona,
     skillSlug,
-    externalSystem = "skill-run-api",
+    externalSystem,
     externalRunId,
-    persistAgentNote = true,
-    waitForTelemetryMs = 15_000,
-    requireWorkerEvidence = false,
-    terminalOnTelemetryTimeout = false,
-    forceWorkerDispatch = false,
+    persistAgentNote,
+    waitForTelemetryMs,
+    requireWorkerEvidence,
+    terminalOnTelemetryTimeout,
+    forceWorkerDispatch,
     runSummary,
     extraMeta,
     dispatchNoteText,
     powerMode,
     cookieHeader,
     hostModelBinding,
-  } = params;
+  } = resolveWorkerDispatchParams(params);
   const effectiveForceWorkerDispatch =
     forceWorkerDispatch || externalSystem.startsWith("worker-dispatch");
 
@@ -3177,40 +4439,17 @@ export async function dispatchSkillToWorker(params: {
     logBestEffortFailure("ensure task workspace defaults", error),
   );
 
-  let activeTaskId = taskId;
-  let checkout = await checkoutTaskForWorker(activeTaskId, persona);
-  let checkoutFallbackUsed = false;
-  const canFallbackTask =
-    externalSystem === "worker-dispatch-chat" || externalSystem === "worker-dispatch";
-  if (!checkout.ok && canFallbackTask) {
-    const msg = String(checkout.error ?? "").toLowerCase();
-    const shouldRetryWithFreshTask =
-      msg.includes("task not found") ||
-      msg.includes("already checked out") ||
-      msg.includes("checkout failed");
-    if (shouldRetryWithFreshTask) {
-      const fallbackTaskId = await createFallbackDispatchTask({
-        companyId,
-        persona,
-        skillSlug,
-        sourceTaskId: taskId,
-        runSummary,
-      });
-      if (fallbackTaskId) {
-        activeTaskId = fallbackTaskId;
-        checkout = await checkoutTaskForWorker(activeTaskId, persona);
-        checkoutFallbackUsed = true;
-      }
-    }
-  }
-
-  if (!checkout.ok) {
-    return {
-      ok: false,
-      error: checkout.error ?? "checkout failed",
-      httpStatus: checkout.status || 502,
-    };
-  }
+  const checkout = await resolveWorkerCheckout({
+    companyId,
+    taskId,
+    persona,
+    skillSlug,
+    externalSystem,
+    runSummary,
+  });
+  if (!checkout.ok) return { ok: false, error: checkout.error, httpStatus: checkout.status };
+  const activeTaskId = checkout.activeTaskId;
+  const checkoutFallbackUsed = checkout.fallbackUsed;
 
   const runId = await createAgentRun(companyId, agentRegistryId, activeTaskId, skillSlug, {
     externalSystem,
@@ -3223,185 +4462,52 @@ export async function dispatchSkillToWorker(params: {
     return { ok: false, error: "Failed to create agent run", httpStatus: 502 };
   }
 
-  // Runtime dependency evidence is owned by Company OS and its worker-visible
-  // `company_persona_sidecar_status` tool. Console must not probe local processes.
-  const sidecarRunEvidence = null;
   const extraMetaObject = toObject(extraMeta);
-
-  if ((extraMetaObject && Object.keys(extraMetaObject).length > 0) || sidecarRunEvidence) {
-    await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        meta: {
-          skill: skillSlug,
-          triggered_by: externalSystem,
-          execution_mode: "pending",
-          checkout_fallback_task: checkoutFallbackUsed ? activeTaskId : null,
-          checkout_source_task: checkoutFallbackUsed ? taskId : null,
-          ...extraMetaObject,
-          ...(hostModelBinding
-            ? {
-                host_model_binding: hostModelBinding,
-                provider: hostModelBinding.provider,
-                requested_model: hostModelBinding.requested_model ?? null,
-                effective_model: hostModelBinding.effective_model,
-                model: hostModelBinding.effective_model,
-                model_source: hostModelBinding.source,
-                fallback_reason: hostModelBinding.fallback_reason ?? null,
-              }
-            : {}),
-        },
-      }),
-    }).catch((error) => logBestEffortFailure("initial agent-run metadata patch", error));
-  }
-
-  const recursiveScaffold = await ensureRecursiveDocsForRun({
+  await patchInitialWorkerRunMetadata({
+    companyId,
+    runId,
+    skillSlug,
+    externalSystem,
+    activeTaskId,
+    sourceTaskId: taskId,
+    fallbackUsed: checkoutFallbackUsed,
+    extraMeta: extraMetaObject,
+    hostModelBinding,
+  });
+  await attachRecursiveWorkerScaffold({
     companyId,
     runId,
     persona,
     skillSlug,
-    taskId: activeTaskId,
-    userPrompt:
-      (isStringValue(extraMetaObject?.operator_message)
-        ? extraMetaObject.operator_message
-        : runSummary) ??
-      "",
+    activeTaskId,
+    userPrompt: (isStringValue(extraMetaObject?.operator_message)
+      ? extraMetaObject.operator_message
+      : runSummary) ?? "",
   });
-  if (recursiveScaffold) {
-    let currentMeta: RuntimeMetadata = {};
-    try {
-      const runRes = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`);
-      const runJson = await readResponseObject(runRes);
-      const run = toObject(runJson.run);
-      currentMeta = isRecordValue(run?.meta) ? run.meta : {};
-    } catch {
-      currentMeta = {};
-    }
-    await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        meta: {
-          ...currentMeta,
-          recursive_run_path: recursiveScaffold.recursiveRunPath,
-          recursive_requirements_path: recursiveScaffold.recursiveReqPath,
-        },
-      }),
-    }).catch((error) => logBestEffortFailure("recursive scaffold metadata patch", error));
-  }
-
-  const shouldPersistDispatchNote =
-    persistAgentNote && externalSystem !== "worker-dispatch-chat" && externalSystem !== "worker-dispatch";
-  if (shouldPersistDispatchNote) {
-    await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(activeTaskId)}/stigmergic-note`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        text:
-          dispatchNoteText ??
-          `Dispatched skill \`${skillSlug}\` to worker runtime.${checkoutFallbackUsed ? ` (fallback task ${activeTaskId})` : ""}`,
-        // Use "system" so the UI poll does not treat this dispatch line as the persona's reply.
-        actor: "system",
-      }),
-    }).catch((error) => logBestEffortFailure("dispatch stigmergic note", error));
-  }
-  // Integrate existing coordinator path: allow spawn-rules to fan out background subtasks.
-  await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks/${encodeURIComponent(activeTaskId)}/spawn-subagents`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ actor: persona, reason: "operator-chat-dispatch" }),
-  }).catch((error) => logBestEffortFailure("spawn subagents hint", error));
-
-  const opMsg =
-    (isStringValue(extraMetaObject?.operator_message) && extraMetaObject.operator_message.trim().length > 0
-      ? extraMetaObject.operator_message.trim()
-      : runSummary?.trim()) ??
-    `Run skill ${skillSlug} for task ${activeTaskId}`;
-  const shouldPrimeWorkspaceTools =
-    (externalSystem === "worker-dispatch-chat" || externalSystem === "worker-dispatch") &&
-    (looksLikeImplicitWorkspacePointer(opMsg) || looksLikeCodingToolIntent(opMsg));
-  const executePrompt = skillSlug === "validate-delivery"
-    ? [
-        "Execute the Validate-Delivery Execution Protocol from your skill contract immediately.",
-        "Do NOT ask questions or wait for confirmation. Run all three steps now:",
-        "",
-        "Step 1 (orient): run `git log --oneline -10`, `git status --short`, list_directory on `.`",
-        "Step 2 (evidence): check build artifacts first — `ls -la target/debug/hsm_console 2>/dev/null` or `ls -la .next/`.",
-        "  If artifacts are stale or missing, run `timeout 25 cargo check --message-format short 2>&1 | tail -20`",
-        "  (or `timeout 25 npm run build 2>&1 | tail -20` for Node/TS).",
-        "Step 3 (verdict): end your response with exactly one of:",
-        "  PASS — <reason>",
-        "  FAIL — <specific failure>",
-        "  BLOCKED — <what is missing>",
-        "",
-        `Original request: ${opMsg}`,
-      ].join("\n")
-    : shouldPrimeWorkspaceTools
-    ? [
-        opMsg,
-        "",
-        "Tool-first execution:",
-        "- Inspect the attached workspace with real tools before answering.",
-        "- For file/location requests, prefer glob/list_directory first, then read/grep as needed.",
-        "- Return concrete file paths and a short evidence-based summary; do not answer from assumptions.",
-      ].join("\n")
-    : opMsg;
-  const runtimePolicy = await loadActiveRuntimePolicyAddendum(companyId);
-  const continualAddendum = runtimePolicy.addendum?.trim() || null;
-  const policyLabel =
-    runtimePolicy.source === "db"
-      ? `active runtime policy${runtimePolicy.version ? ` (${runtimePolicy.version})` : ""}`
-      : runtimePolicy.source === "file"
-        ? "file harness policy (fallback)"
-        : "Company OS runtime policy";
-  const selectedQualityContext = selectCompanyOsQualityContextForPrompt({
-    task: executePrompt,
-    harness: hostModelBinding?.provider ?? "company-os-worker",
+  await emitWorkerDispatchSignals({
+    companyId,
+    activeTaskId,
+    persona,
+    skillSlug,
+    externalSystem,
+    persistAgentNote,
+    fallbackUsed: checkoutFallbackUsed,
+    dispatchNoteText,
   });
-  const promptEvidence = selectedQualityContext?.rendered ?? "";
-  const finalExecutePrompt = [
-    executePrompt,
-    promptEvidence,
-    continualAddendum ? `## Harness policy (${policyLabel})\n${continualAddendum}` : "",
-  ].filter(Boolean).join("\n\n");
-  if (selectedQualityContext) {
-    await fetch(
-      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`,
-      {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          meta: {
-            quality_context: {
-              schema: selectedQualityContext.schema,
-              pack_version: selectedQualityContext.packVersion,
-              read_only: true,
-              harness: selectedQualityContext.harness,
-              candidate_ids: selectedQualityContext.candidateIds,
-              consolidation_groups: selectedQualityContext.consolidationGroups,
-            },
-          },
-        }),
-      },
-    ).catch((error) => logBestEffortFailure("quality context receipt", error));
-  }
-  // Optional repository-intelligence enrichment now belongs behind the
-  // Company OS worker/tool boundary; Console no longer spawns its Python host.
-  const intelPrefix = "";
-  const notebookBlock =
-    isStringValue(extraMetaObject?.notebook_context) && extraMetaObject.notebook_context.trim().length > 0
-      ? extraMetaObject.notebook_context.trim()
-      : "";
-  const referenceAtlasBlock =
-    isStringValue(extraMetaObject?.reference_atlas_context) && extraMetaObject.reference_atlas_context.trim().length > 0
-      ? extraMetaObject.reference_atlas_context.trim()
-      : "";
-  const contextBlocks = [notebookBlock, referenceAtlasBlock].filter(Boolean);
-  const promptCore = contextBlocks.length > 0
-    ? `${contextBlocks.join("\n\n---\n\n")}\n\n---\n\n${finalExecutePrompt}`
-    : finalExecutePrompt;
-  const promptForWorker = promptCore;
+
+  const preparedPrompt = await prepareWorkerPrompt({
+    companyId,
+    runId,
+    activeTaskId,
+    skillSlug,
+    externalSystem,
+    runSummary,
+    extraMeta: extraMetaObject,
+    hostModelBinding,
+  });
+  const opMsg = preparedPrompt.operatorMessage;
+  const promptForWorker = preparedPrompt.prompt;
+  const intelPrefix = preparedPrompt.intelPrefix;
   const workerBackend = resolveConsoleWorkerBackend(skillSlug, opMsg);
 
   // resolveConsoleWorkerBackend already applies the explicit environment/provider policy.
@@ -3470,584 +4576,56 @@ export async function dispatchSkillToWorker(params: {
     };
   }
 
-  if (canonical.harnessCompleted && canonical.harness) {
-    const harnessTurn = canonical.harness;
-    const sawEvidence = harnessTurn.toolEventCount > 0;
-    const sawHighValue = harnessTurn.highValueToolSeen || harnessTurn.toolEventCount > 0;
-    const summary = harnessTurn.summary?.trim() || "Harness run completed.";
-    const shouldFallbackAfterNoEvidence =
-      requireWorkerEvidence &&
-      (!sawEvidence || !sawHighValue) &&
-      turnPlan.lane !== "chat";
-    if (shouldFallbackAfterNoEvidence) {
-      turnPlan = withFallback(turnPlan, "canonical_run_incomplete");
-    } else if (requireWorkerEvidence && (!sawEvidence || !sawHighValue)) {
-      await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          status: "error",
-          expected_status: "running",
-          summary: "Canonical harness finished without tool evidence.",
-          finished_at: true,
-          meta: {
-            turn_plan: turnPlan,
-            execution_mode: "worker",
-            execution_verified: false,
-            needs_human: true,
-          },
-        }),
-      }).catch((error) => logBestEffortFailure("canonical harness evidence rejection", error));
-      return {
-        ok: false,
-        error: "Canonical harness finished without tool evidence.",
-        httpStatus: 409,
-        runId,
-        executionMode: "worker",
-        workerEvidence: sawEvidence,
-        executionVerified: false,
-      };
-    }
-    if (harnessTurn.ok) {
-      const gradeMeta = await buildArtifactGradeMeta({
-        companyId,
-        runId,
-        turnPlan,
-        summary,
-        status: "success",
-        sawHighValueToolEvidence: sawHighValue,
-        evidenceItemCount: harnessTurn.toolEventCount,
-        runMeta: null,
-      });
-      await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          status: "success",
-          summary: summary.slice(0, AGENT_RUN_SUMMARY_MAX_CHARS),
-          finished_at: true,
-          meta: {
-            turn_plan: turnPlan,
-            skill: skillSlug,
-            execution_mode: "worker",
-            execution_verified: sawEvidence && sawHighValue,
-            canonical_run: true,
-            artifact_grade: gradeMeta.artifact_grade,
-            promotion_gate: gradeMeta.promotion_gate,
-          },
-        }),
-      }).catch((error) => logBestEffortFailure("canonical harness finalize", error));
-      if (
-        persistAgentNote &&
-        (externalSystem === "worker-dispatch-chat" || externalSystem === "worker-dispatch")
-      ) {
-        const mirrorText = sanitizeWorkerMirrorText(summary);
-        if (mirrorText) {
-          await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(activeTaskId)}/stigmergic-note`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text: mirrorText, actor: persona }),
-          }).catch((error) => logBestEffortFailure("canonical harness mirror note", error));
-        }
-      }
-      return {
-        ok: true,
-        runId,
-        status: "success",
-        executionMode: "worker",
-        workerEvidence: sawEvidence,
-        executionVerified: sawEvidence && sawHighValue,
-        summary,
-        finalized: true,
-      };
-    }
-  }
-
-  await patchRunTurnPlan(companyId, runId, turnPlan, {
-    skill: skillSlug,
-    worker_backend: executeBackend,
-    intel_prefix: Boolean(intelPrefix),
-    console_dispatch: "direct_execute_fallback",
-    fallback_reason: turnPlan.fallback_reason ?? "canonical_run_incomplete",
-    ...profileReceipt,
-  });
-  const executePayload: ExecuteWorkerPayload = {
-    actor: persona,
-    skill_slug: skillSlug,
-    prompt: promptWithWorkModeContract,
-    backend: powerModeExecuteBackend(powerMode ?? null) ?? executeBackend,
-    worker_lane: turnPlanWorkerLane(turnPlan),
-    ...(hostModelBinding ? { host_model_binding: hostModelBinding } : {}),
-  };
-  if (profileDispatch.ralphIterations > 0) {
-    executePayload.ralph_iterations = Math.min(5, profileDispatch.ralphIterations);
-  }
-  const executeRes = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(activeTaskId)}/execute-worker`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(executePayload),
-  });
-  if (!executeRes.ok) {
-    const errText = (await readTextCapped(executeRes).catch(() => "")) || executeRes.statusText;
-    return {
-      ok: false,
-      error: `worker execute start failed: ${errText || executeRes.statusText}`,
-      httpStatus: executeRes.status || 502,
-      runId,
-    };
-  }
-
-  // `execute-worker` admits a canonical native run and returns its durable
-  // identity immediately. The dispatch run created above is only the console
-  // handoff record; polling that placeholder is incorrect because the task
-  // snapshot is intentionally hidden once the task reaches `done`. Follow the
-  // admitted run directly so a completed worker answer is never turned into a
-  // telemetry timeout.
-  const executeJson = await readResponseObject(executeRes);
-  const canonicalRunId =
-    isStringValue(executeJson.run_id) && executeJson.run_id.trim().length > 0
-      ? executeJson.run_id.trim()
-      : null;
-  const observedRunId = canonicalRunId ?? runId;
-  const canonicalRunMeta = canonicalRunId ? { canonical_run_id: canonicalRunId } : undefined;
-
-  const endAt = Date.now() + Math.max(0, waitForTelemetryMs);
-  // Evidence-budget short-circuit: if a worker run is dispatched but never
-  // emits *any* tool evidence, fail fast (default 30s) rather than burning the
-  // full waitForTelemetryMs window. Fixes the coord_priorities-style
-  // 332-second thrash where a small model talked but never tool-called.
-  // Override via HSM_OPERATOR_CHAT_NO_EVIDENCE_TIMEOUT_MS=0 to disable.
-  const noEvidenceTimeoutMs = Math.max(
-    0,
-    Number(process.env.HSM_OPERATOR_CHAT_NO_EVIDENCE_TIMEOUT_MS ?? 30_000) || 0,
-  );
-  const noEvidenceDeadline =
-    noEvidenceTimeoutMs > 0 ? Date.now() + noEvidenceTimeoutMs : Number.MAX_SAFE_INTEGER;
-  let latestSummary: string | null = null;
-  let latestMode: ExecutionMode = "pending";
-  let sawWorkerEvidence = false;
-  let sawHighValueToolEvidence = false;
-  const dispatchStartedAt = Date.now();
-  let latestRunMeta: RuntimeMetadata = {};
-
-  while (Date.now() < endAt) {
-    // Evidence-budget short-circuit: fail fast when a worker run produced no
-    // tool evidence within the budget. This catches the small-model "talks but
-    // never tool-calls" failure mode in ~30s instead of the full telemetry
-    // window. The terminal-branch 409 below still wins when the worker reaches
-    // success/error first; this only fires when the run hangs in pending.
-    if (
-      requireWorkerEvidence &&
-      !sawHighValueToolEvidence &&
-      Date.now() >= noEvidenceDeadline
-    ) {
-      const elapsedMs = Date.now() - dispatchStartedAt;
-      const summary =
-        `Worker run produced no tool evidence within ${Math.round(elapsedMs / 1000)}s; ` +
-        "refusing optimistic completion (HSM_OPERATOR_CHAT_NO_EVIDENCE_TIMEOUT_MS).";
-      await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          status: "error",
-          expected_status: "running",
-          summary,
-          finished_at: true,
-          meta: {
-            execution_mode: "pending",
-            execution_backend: "hsm_native_worker",
-            execution_phase: "done",
-            execution_verified: false,
-            needs_human: true,
-            no_evidence_short_circuit: true,
-            no_evidence_timeout_ms: noEvidenceTimeoutMs,
-          },
-        }),
-      }).catch((error) => logBestEffortFailure("worker no-evidence short-circuit patch", error));
-      return { ok: false, error: summary, httpStatus: 409, runId };
-    }
-
-    const [runRes, tasksRes, activityRes] = await Promise.all([
-      fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(observedRunId)}`),
-      fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks`),
-      fetchOptionalJson(`${UPSTREAM}/api/company/runtime/activity`, "runtime activity fetch"),
-    ]);
-    if (!runRes.ok || !tasksRes.ok) {
-      await new Promise((r) => setTimeout(r, 2000));
-      continue;
-    }
-
-    const runJsonObject = await readResponseObject(runRes);
-    const runJson = { run: parseAgentRunSnapshot(runJsonObject.run) };
-    latestRunMeta = runJson.run?.meta ?? latestRunMeta;
-    const tasksJson = await readResponseObject(tasksRes);
-    const task = parseTaskSnapshots(tasksJson).find((item) => item.id === activeTaskId);
-    // Prefer the canonical run status. A completed task may no longer expose
-    // its snapshot through the list endpoint, but the run detail remains the
-    // authoritative terminal record.
-    const taskRunStatus = (runJson.run?.status ?? task?.run?.status ?? "").toLowerCase();
-    const summaryToolCount = (runJson.run?.summary ?? "").match(/\b(\d+)\s+tool calls?\b/i)?.[1];
-    const taskToolCalls = Math.max(
-      task?.run?.tool_calls ?? 0,
-      summaryToolCount ? Number.parseInt(summaryToolCount, 10) || 0 : 0,
-    );
-    // Runtime snapshot tool_calls already reflects real tool completions (dispatch is excluded).
-    // Treat any successful tool completion as execution evidence.
-    const observedFromTask = taskToolCalls > 0;
-    let runtimeToolName = "";
-    if (activityRes) {
-      const activityJson = toObject(activityRes);
-      const activity = toObject(activityJson?.activity);
-      const toolName =
-        isStringValue(activity?.tool_name) ? activity.tool_name.trim().toLowerCase() : "";
-      runtimeToolName = toolName;
-    }
-    const highValueFromRuntime =
-      runtimeToolName.length > 0 &&
-      runtimeToolName !== "worker_dispatch" &&
-      runtimeToolName !== "claude_harness" &&
-      HIGH_VALUE_WORKER_TOOLS.has(runtimeToolName);
-    const highValueFromSummary = extractHighValueToolSignalsFromSummary(
-      [runJson.run?.summary ?? "", task?.run?.log_tail ?? "", runSummary ?? ""].join("\n"),
-    );
-    const highValueFromMeta = extractHighValueToolSignalsFromRunMeta(runJson.run?.meta ?? null);
-    sawHighValueToolEvidence =
-      sawHighValueToolEvidence ||
-      highValueFromRuntime ||
-      highValueFromSummary.size > 0 ||
-      highValueFromMeta.size > 0;
-    const observedWorker =
-      observedFromTask || highValueFromRuntime || highValueFromSummary.size > 0 || highValueFromMeta.size > 0;
-    sawWorkerEvidence = sawWorkerEvidence || observedWorker;
-
-    latestMode = sawWorkerEvidence ? "worker" : latestMode;
-    if (observedWorker && runJson.run?.meta?.execution_mode !== "worker") {
-      // Tool evidence proves that the worker lane started doing real work, but
-      // it does not prove terminal completion. Keep `execution_verified=false`
-      // until the task snapshot reaches success/error and the finalization
-      // branch below patches a terminal run status.
-      await patchRunMetaExecutionMode(
-        companyId,
-        runId,
-        { ...runJson.run?.meta, ...canonicalRunMeta },
-        "worker",
-        false,
-      );
-    }
-
-    if (taskRunStatus === "waiting") {
-      const logTail =
-        isStringValue(task?.run?.log_tail) && task.run.log_tail.trim() ? task.run.log_tail : "";
-      latestSummary = pickWorkerFinalizeSummary({
-        runSummaryInitial: runSummary,
-        storedSummary: (runJson.run?.summary ?? "").trim(),
-        logTail,
-        taskRunStatus,
-        taskToolCalls,
-      });
-      return {
-        ok: true,
-        runId,
-        status: "waiting",
-        executionMode: sawWorkerEvidence ? "worker" : latestMode,
-        workerEvidence: sawWorkerEvidence,
-        executionVerified: false,
-        summary: latestSummary,
-        finalized: true,
-      };
-    }
-
-    if (taskRunStatus === "success" || taskRunStatus === "error") {
-      // Terminal transition often lands on the same poll as the first snapshot with tool_counts /
-      // log_tail populated — re-fetch once before rejecting so we do not 409 a run that did tools.
-      if (requireWorkerEvidence) {
-        const [lateRunRes, lateTasksRes, lateActivityRes] = await Promise.all([
-          fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(observedRunId)}`),
-          fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks`),
-          fetchOptionalJson(`${UPSTREAM}/api/company/runtime/activity`, "late runtime activity fetch"),
-        ]);
-        if (lateRunRes.ok && lateTasksRes.ok) {
-          const lateRunPayload = await readResponseObject(lateRunRes);
-          const lateRunJson = { run: parseAgentRunSnapshot(lateRunPayload.run) };
-          const lateTasksPayload = await readResponseObject(lateTasksRes);
-          const lateTask = parseTaskSnapshots(lateTasksPayload).find((item) => item.id === activeTaskId);
-          if ((lateTask?.run?.tool_calls ?? 0) > 0) {
-            sawWorkerEvidence = true;
-          }
-          const lateText = [lateRunJson.run?.summary ?? "", lateTask?.run?.log_tail ?? "", runSummary ?? ""].join("\n");
-          const hvSummary = extractHighValueToolSignalsFromSummary(lateText);
-          const hvMeta = extractHighValueToolSignalsFromRunMeta(lateRunJson.run?.meta ?? null);
-          if (hvSummary.size > 0 || hvMeta.size > 0) {
-            sawHighValueToolEvidence = true;
-            sawWorkerEvidence = true;
-          }
-          if (lateActivityRes) {
-            const aj = toObject(lateActivityRes);
-            const activity = toObject(aj?.activity);
-            const tn =
-              isStringValue(activity?.tool_name) ? activity.tool_name.trim().toLowerCase() : "";
-            if (tn.length > 0 && tn !== "worker_dispatch" && tn !== "claude_harness") {
-              sawWorkerEvidence = true;
-              if (HIGH_VALUE_WORKER_TOOLS.has(tn)) sawHighValueToolEvidence = true;
-            }
-          }
-        }
-      }
-      if (requireWorkerEvidence && (!sawWorkerEvidence || !sawHighValueToolEvidence)) {
-        const summary = "Worker run finished without tool evidence; refusing optimistic completion.";
-        await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            status: "error",
-            expected_status: "running",
-            summary,
-            finished_at: true,
-            meta: {
-              ...runJson.run?.meta,
-              ...canonicalRunMeta,
-              execution_mode: "worker",
-              execution_backend: "hsm_native_worker",
-              execution_phase: "done",
-              execution_verified: false,
-              needs_human: true,
-            },
-          }),
-        }).catch((error) => logBestEffortFailure("worker evidence rejection patch", error));
-        return {
-          ok: false,
-          error: !sawWorkerEvidence
-            ? summary
-            : "Worker run finished without high-value tool evidence; need at least one successful bash/read/grep/edit/write/find/search/list_directory signal.",
-          httpStatus: 409,
-          runId,
-        };
-      }
-      const terminalStatus: "success" | "error" = taskRunStatus === "success" ? "success" : "error";
-      const finalMode = sawWorkerEvidence ? "worker" : "llm_simulated";
-      const logTail =
-        isStringValue(task?.run?.log_tail) && task.run.log_tail.trim() ? task.run.log_tail : "";
-      latestSummary = pickWorkerFinalizeSummary({
-        runSummaryInitial: runSummary,
-        storedSummary: (runJson.run?.summary ?? "").trim(),
-        logTail,
-        taskRunStatus,
-        taskToolCalls,
-      });
-      const hardFailureReason = detectWorkerExecutionFailureReason(latestSummary);
-      if ((taskRunStatus === "success" && (!sawWorkerEvidence || !sawHighValueToolEvidence)) || hardFailureReason) {
-        const summary = hardFailureReason
-          ? `${hardFailureReason} No non-dispatch tool execution observed.`
-          : !sawWorkerEvidence
-            ? "Worker run finished without non-dispatch tool evidence; refusing optimistic completion."
-            : "Worker run finished without high-value tool evidence; refusing optimistic completion.";
-        await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            status: "error",
-            expected_status: "running",
-            summary,
-            finished_at: true,
-            meta: {
-              ...runJson.run?.meta,
-              ...canonicalRunMeta,
-              execution_mode: "worker",
-              execution_backend: "hsm_native_worker",
-              execution_phase: "done",
-              execution_verified: false,
-              needs_human: true,
-            },
-          }),
-        }).catch((error) => logBestEffortFailure("worker optimistic-completion rejection patch", error));
-        return {
-          ok: false,
-          error: summary,
-          httpStatus: 409,
-          runId,
-        };
-      }
-      // Skill-specific acceptance gate: validate-delivery must emit PASS / FAIL / BLOCKED.
-      if (skillSlug === "validate-delivery" && taskRunStatus === "success") {
-        const combinedText = [latestSummary ?? "", task?.run?.log_tail ?? ""].join("\n");
-        const hasVerdict = /\b(PASS|FAIL|BLOCKED)\b/.test(combinedText);
-        if (!hasVerdict) {
-          const summary =
-            "validate-delivery finished without a PASS/FAIL/BLOCKED verdict; run rejected. " +
-            "The worker must inspect build/test/requirements evidence and state an explicit verdict.";
-          await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              status: "error",
-              expected_status: "running",
-              summary,
-              finished_at: true,
-              meta: {
-                ...runJson.run?.meta,
-                ...canonicalRunMeta,
-                execution_mode: "worker",
-                execution_verified: false,
-                needs_human: true,
-              },
-            }),
-          }).catch((error) => logBestEffortFailure("validate-delivery rejection patch", error));
-          return { ok: false, error: summary, httpStatus: 409, runId };
-        }
-      }
-      const gradeMeta = await buildArtifactGradeMeta({
-        companyId,
-        runId,
-        turnPlan,
-        summary: latestSummary,
-        status: taskRunStatus,
-        sawHighValueToolEvidence,
-        evidenceItemCount: taskToolCalls,
-        runMeta: runJson.run?.meta ?? {},
-      });
-      await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          status: taskRunStatus,
-          summary: latestSummary,
-          finished_at: true,
-          meta: {
-            ...runJson.run?.meta,
-            ...canonicalRunMeta,
-            execution_mode: finalMode,
-            execution_verified: sawWorkerEvidence && sawHighValueToolEvidence,
-            artifact_grade: gradeMeta.artifact_grade,
-            promotion_gate: gradeMeta.promotion_gate,
-          },
-        }),
-      });
-      // Mirror the worker reply back into the task thread as a stigmergic note.
-      if (
-        persistAgentNote &&
-        taskRunStatus === "success" &&
-        sawWorkerEvidence &&
-        (externalSystem === "worker-dispatch-chat" || externalSystem === "worker-dispatch") &&
-        isStringValue(latestSummary)
-      ) {
-        const mirrorText = sanitizeWorkerMirrorText(latestSummary);
-        if (mirrorText) {
-          await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(activeTaskId)}/stigmergic-note`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text: mirrorText, actor: persona }),
-          }).catch((error) => logBestEffortFailure("worker mirror note", error));
-        }
-      }
-      return {
-        ok: true,
-        runId,
-        status: terminalStatus,
-        executionMode: finalMode,
-        workerEvidence: sawWorkerEvidence,
-        executionVerified: sawWorkerEvidence && sawHighValueToolEvidence,
-        summary: latestSummary,
-        finalized: true,
-      };
-    }
-
-    // Fast polls while evidence is still missing — worker runs often finish in under 5s and the
-    // previous 2.5s cadence missed tool_snapshots before task_run flipped to success (false 409).
-    const pollMs =
-      requireWorkerEvidence && (!sawWorkerEvidence || !sawHighValueToolEvidence)
-        ? 400
-        : 2500;
-    await new Promise((r) => setTimeout(r, pollMs));
-  }
-
-  if (terminalOnTelemetryTimeout) {
-    const summary =
-      latestSummary ??
-      (sawWorkerEvidence
-        ? "Worker dispatch did not reach terminal status within the telemetry window."
-        : "No worker tool activity observed within telemetry window.");
-    await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        status: "error",
-        expected_status: "running",
-        summary,
-        finished_at: true,
-        meta: {
-          ...latestRunMeta,
-          ...canonicalRunMeta,
-          execution_mode: latestMode,
-          execution_verified: false,
-          needs_human: true,
-          loop_state: "completed",
-          telemetry_timeout: true,
-          evidence_pending: !sawWorkerEvidence,
-          high_value_evidence_pending: !sawHighValueToolEvidence,
-          evidence_timeout_ms: waitForTelemetryMs,
-        },
-      }),
-    }).catch((error) => logBestEffortFailure("worker terminal telemetry-timeout patch", error));
-    return {
-      ok: false,
-      error: summary,
-      httpStatus: 409,
-      runId,
-      executionMode: latestMode,
-      workerEvidence: sawWorkerEvidence,
-      executionVerified: false,
-      telemetryTimeout: true,
-      evidencePending: !sawWorkerEvidence,
-      highValueEvidencePending: !sawHighValueToolEvidence,
-    };
-  }
-
-  // Soft-timeout behavior: keep the run alive if no evidence was observed yet.
-  // We still enforce strict proof if/when the task reaches success/error without evidence.
-  if (requireWorkerEvidence && (!sawWorkerEvidence || !sawHighValueToolEvidence)) {
-    const pendingSummary =
-      latestSummary ??
-      "No worker tool activity observed within telemetry window yet; run remains pending until evidence arrives.";
-    await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        status: "running",
-        summary: pendingSummary,
-        meta: {
-          ...latestRunMeta,
-          ...canonicalRunMeta,
-          execution_mode: latestMode,
-          execution_verified: false,
-          evidence_pending: true,
-          high_value_evidence_pending: !sawHighValueToolEvidence,
-          evidence_timeout_ms: waitForTelemetryMs,
-        },
-      }),
-    }).catch((error) => logBestEffortFailure("worker pending-state patch", error));
-    return {
-      ok: true,
-      runId,
-      status: "running",
-      executionMode: latestMode,
-      workerEvidence: sawHighValueToolEvidence,
-      executionVerified: false,
-      summary: pendingSummary,
-      finalized: false,
-    };
-  }
-
-  return {
-    ok: true,
+  const canonicalHandling = await handleCanonicalHarness({
+    canonical,
+    companyId,
+    activeTaskId,
     runId,
-    status: "running",
-    executionMode: latestMode,
-    workerEvidence: sawHighValueToolEvidence,
-    // Never mark verified while still running — meta-harness must poll until terminal status.
-    executionVerified: false,
-    summary: latestSummary,
-    finalized: false,
-  };
+    persona,
+    skillSlug,
+    externalSystem,
+    persistAgentNote,
+    requireWorkerEvidence,
+    turnPlan,
+  });
+  turnPlan = canonicalHandling.turnPlan;
+  if (canonicalHandling.result) return canonicalHandling.result;
+
+  const directStart = await startDirectWorkerExecution({
+    companyId,
+    activeTaskId,
+    runId,
+    persona,
+    skillSlug,
+    prompt: promptWithWorkModeContract,
+    executeBackend,
+    intelPrefix,
+    turnPlan,
+    profileDispatch,
+    profileReceipt,
+    powerMode,
+    hostModelBinding,
+  });
+  if (!directStart.ok) return directStart.result;
+  const observedRunId = directStart.observedRunId;
+  const canonicalRunMeta = directStart.canonicalRunMeta;
+
+  return monitorDirectWorker({
+    companyId,
+    activeTaskId,
+    observedRunId,
+    runId,
+    persona,
+    skillSlug,
+    externalSystem,
+    persistAgentNote,
+    requireWorkerEvidence,
+    terminalOnTelemetryTimeout,
+    waitForTelemetryMs,
+    runSummary,
+    turnPlan,
+    canonicalRunMeta,
+  });
 }
 
 // ---------------------------------------------------------------------------

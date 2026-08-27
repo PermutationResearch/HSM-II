@@ -73,12 +73,13 @@ test("workspace family children activate their collapsed primary parent", () => 
   for (const path of ["/workspace/issues", "/workspace/my-work", "/workspace/approvals", "/workspace/beads/abc"]) {
     assert.equal(workspaceNavActive(path, "/workspace/issues"), true, path);
   }
-  for (const path of ["/workspace/quality", "/workspace/runs", "/workspace/trace/abc"]) {
+  for (const path of ["/workspace/quality", "/workspace/runs", "/workspace/trace/abc", "/workspace/papercuts"]) {
     assert.equal(workspaceNavActive(path, "/workspace/quality"), true, path);
   }
   assert.equal(workspaceNavActive("/workspace/governance", "/workspace/operate"), true);
   assert.equal(workspaceNavActive("/workspace/daemons", "/workspace/operate"), true);
   assert.equal(workspaceNavActive("/workspace/issues", "/workspace/operate"), false);
+  assert.equal(workspaceNavActive("/workspace/papercuts", "/workspace/operate"), false);
   assert.equal(workspaceNavActive("/workspace/dashboard", "/workspace/operate"), false);
   assert.match(read("app/components/console/ConsoleAppShell.tsx"), /import \{ workspaceNavActive \}/);
 });
@@ -107,4 +108,17 @@ test("governance mount does not erase a valid shared principal session", () => {
   const companyResetEffect = panel.match(/useEffect\(\(\) => \{[\s\S]*?\}, \[companyId\]\)/)?.[0] ?? "";
   assert.ok(companyResetEffect, "company reset effect not found");
   assert.doesNotMatch(companyResetEffect, /governance-session[\s\S]*DELETE/);
+});
+
+test("operational and process-spawning routes require operator authentication", () => {
+  for (const route of [
+    "app/api/eval-run/route.ts",
+    "app/api/apple-container-sandboxes/route.ts",
+    "app/api/architecture/route.ts",
+    "app/api/agent-chat-runtime/route.ts",
+  ]) {
+    const source = read(route);
+    assert.match(source, /verifyOperatorToken/);
+    assert.match(source, /unauthorizedResponse/);
+  }
 });

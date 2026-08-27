@@ -45,6 +45,9 @@
       "src/company_os/web_run_*.rs",
       "src/company_os/dialogue_api.rs",
       "src/company_os/webauthn_api.rs",
+      "src/company_os/host_model_handoff.rs",
+      "src/company_os/operator_utilities.rs",
+      "src/company_os/runtime_control_http.rs",
       "src/company_os/mod.rs",
       "src/api/**"
     ]
@@ -52,7 +55,9 @@
   "api-layer": {
     "owns": [
       "crates/company-os-api/**",
-      "crates/hsm-api-contract/**"
+      "crates/company-os-run-capability/**",
+      "crates/hsm-api-contract/**",
+      "src/company_os/runtime_control_protocol.rs"
     ]
   },
   "integrations": {
@@ -161,7 +166,11 @@
       "src/company_os/wait_poller.rs",
       "src/company_os/wait_poller/**",
       "src/company_os/work_wake.rs",
-      "src/company_os/operator_turn_routing.rs"
+      "src/company_os/operator_turn_routing.rs",
+      "src/company_os/host_model_binding.rs",
+      "src/company_os/runtime_event.rs",
+      "src/company_os/session_projection.rs",
+      "src/company_os/subagent_delegation.rs"
     ]
   },
   "planning": {
@@ -237,6 +246,7 @@
       "crates/hsm-agent-bindings/**",
       "crates/hsm-agent-cli/**",
       "crates/hsm-agent-context/**",
+      "crates/hsm-agent-web/**",
       "crates/hsm-core/**",
       "crates/hsm-session-mux/**"
     ]
@@ -249,6 +259,7 @@
   },
   "agent-transport": {
     "owns": [
+      "crates/hsm-agent-provider-http/**",
       "crates/hsm-agent-transport/**",
       "crates/hsm-asupersync-runtime-adapter/**"
     ]

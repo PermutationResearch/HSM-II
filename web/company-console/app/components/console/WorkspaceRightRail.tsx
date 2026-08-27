@@ -1,30 +1,21 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState, memo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import {
-  Bot,
-  ChevronDown,
   ChevronRight,
   FilePlus,
   FileText,
   FolderOpen,
   FolderPlus,
   MessageSquare,
-  Mic,
   RefreshCw,
-  Send,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 
-import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/app/components/ui/collapsible";
 import { Input } from "@/app/components/ui/input";
 import { Textarea } from "@/app/components/ui/textarea";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
@@ -44,11 +35,17 @@ import {
 import { getAgentChatReplyStreamUrl } from "@/app/lib/console-api-base";
 import { useCompanyAgents, useCompanyTasks, useMemoryArtifacts } from "@/app/lib/hsm-queries";
 import { companyScopedAgentHref } from "@/app/lib/company-scoped-routes";
-import { ExecutionLaneChip } from "@/app/components/console/ExecutionProfileControl";
 import {
-  ContextWindowGaugeBadge,
-  ContextWindowGaugeBreakdown,
-} from "@/app/components/console/ContextWindowGauge";
+  WorkspaceAgentRunPanel,
+  type WorkspaceLiveRun as LiveRun,
+  type WorkspaceRunTimelineEntry as RunTimelineEntry,
+} from "@/app/components/console/WorkspaceAgentRunPanel";
+import { WorkspaceMarkdownBody } from "@/app/components/console/WorkspaceMarkdownBody";
+import { WorkspaceTaskInspector } from "@/app/components/console/WorkspaceTaskInspector";
+import {
+  WorkspaceRightRailTabs,
+  type WorkspaceRightRailTab,
+} from "@/app/components/console/WorkspaceRightRailTabs";
 import { DocumentSourcesNotebook } from "@/app/components/console/DocumentSourcesNotebook";
 import { MarkdownWithSourceFootnotes } from "@/app/components/console/MarkdownWithSourceFootnotes";
 import type { NotebookSource } from "@/app/lib/notebook-sources";
@@ -62,9 +59,7 @@ import {
   parseRunExecution,
   parseRunLoopState,
   parseRunStatus,
-  type ExecutionBackend,
-  type ExecutionMode,
-  type ExecutionPhase,
+  type AgentRunMeta,
   type RunStatus as ContractRunStatus,
 } from "@/app/lib/runtime-contract";
 import { cn } from "@/app/lib/utils";
@@ -76,52 +71,37 @@ import {
   AnthropicToolUseWireAssembler,
   extractAnthropicStreamTextEffect,
 } from "@/app/lib/claude-stream-shape";
-import { formatLiveAgentTranscriptText } from "@/app/lib/llm-text-content";
+import {
+  type AgentChatClientStreamEffect,
+} from "@/app/lib/agent-chat-client-stream";
+import {
+  useAgentChatSessionController,
+  type AgentChatSessionSelection,
+} from "@/app/lib/use-agent-chat-session-controller";
 import { OPERATOR_CHAT_CLIENT_POLL_MAX_MS } from "@/app/lib/operator-chat-timeouts";
 import { AgentChatTurnHarness, type HarnessTurnItem } from "@/app/lib/agent-chat-harness";
 import { AgentChatRuntimeBadge } from "@/app/components/console/AgentChatRuntimeBadge";
+import { formatLiveAgentTranscriptText } from "@/app/lib/llm-text-content";
 import {
-  isTerminalAgentChatStatus,
   isWorkerDispatchRoutingStubText,
-  shouldSkipAgentChatNotePoll,
   shouldSuppressAgentChatToolEvent,
 } from "@/app/lib/agent-chat-stream-policy.mjs";
-import { buildIssueSpecFromPlan, buildIssueTitleFromPlan, isDoneTask, isPlanTask } from "@/app/lib/workspace-issue";
+import { buildIssueSpecFromPlan, buildIssueTitleFromPlan } from "@/app/lib/workspace-issue";
 import { AGENT_TEMPLATES } from "@/app/lib/agent-templates";
-import { detectMissingCredential, detectAgentInviteSignal } from "@/app/lib/agent-chat-detectors";
+import { detectMissingCredential } from "@/app/lib/agent-chat-detectors";
 import { useOperatorDictation } from "@/app/lib/use-operator-dictation";
 import { companyOsUrl } from "@/app/lib/company-api-url";
-import { AgentChatRefinementPreview } from "@/app/components/console/AgentChatRefinementPreview";
+import {
+  WorkspaceAgentChatComposer,
+  type AgentChatRefinement,
+} from "@/app/components/console/WorkspaceAgentChatComposer";
+import {
+  WorkspaceAgentTranscript,
+  type WorkspaceChatTranscriptItem as ChatTranscriptItem,
+  type WorkspaceRuntimeToolEvent as RuntimeToolEvent,
+  type WorkspaceStigNote as StigNote,
+} from "@/app/components/console/WorkspaceAgentTranscript";
 import { parseRefinementTrigger } from "@/app/lib/agent-chat-refinement.mjs";
-import { companyAdoptedFallback } from "@/app/lib/host-model-binding";
-
-/** Markdown body for file preview and agent transcript (stream + notes) — same styling end-to-end. */
-const WORKSPACE_MARKDOWN_PROSE_CN = cn(
-  "min-w-0 font-serif text-[14px] leading-relaxed text-[#c8c8c8]",
-  "[&_a]:text-[#7ab8ff] [&_a]:underline-offset-2 hover:[&_a]:underline",
-  "[&_code]:rounded [&_code]:bg-[#1a1a1a] [&_code]:px-1 [&_code]:font-mono [&_code]:text-[12px] [&_code]:text-[#e8c96b]",
-  "[&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-[#0a0a0a] [&_pre]:p-2 [&_pre]:font-mono [&_pre]:text-[11px]",
-  "[&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5",
-  "[&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5",
-  "[&_h1]:mb-2 [&_h1]:font-sans [&_h1]:text-[15px] [&_h1]:font-semibold [&_h2]:mb-1 [&_h2]:mt-3 [&_h2]:font-sans [&_h2]:text-[14px] [&_h2]:font-semibold",
-  "[&_h3]:mb-1 [&_h3]:mt-2 [&_h3]:font-sans [&_h3]:text-[13px] [&_h3]:font-semibold",
-  "[&_blockquote]:border-l-2 [&_blockquote]:border-[#444444] [&_blockquote]:pl-3 [&_blockquote]:text-[#999999]",
-  "[&_p]:my-1 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
-);
-
-const WorkspaceMarkdownBody = memo(function WorkspaceMarkdownBody({
-  text,
-  className,
-}: {
-  text: string;
-  className?: string;
-}) {
-  return (
-    <div className={cn(WORKSPACE_MARKDOWN_PROSE_CN, className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
-    </div>
-  );
-});
 
 /** Scrollable preview — avoids `line-clamp` cutting mid-word (e.g. "wo…"). */
 function ScrollablePreviewText({
@@ -257,69 +237,6 @@ function FrontmatterBox({ fm }: { fm: Record<string, string> }) {
 }
 
 type RunStatus = ContractRunStatus;
-type LiveRun = {
-  runId: string;
-  skill: string;
-  status: RunStatus;
-  summary: string | null;
-  taskId?: string | null;
-  executionMode?: ExecutionMode;
-  executionBackend?: ExecutionBackend;
-  executionPhase?: ExecutionPhase;
-  executionLabel?: string;
-  executionVerified?: boolean;
-  pendingInteractions?: Array<{
-    kind?: "approval" | "elicitation";
-    resume_token?: string;
-    tool_name?: string;
-    call_id?: string | null;
-    message?: string;
-    ts_ms?: number;
-  }>;
-  todoQueue?: Array<{
-    id?: string;
-    content?: string;
-    status?: string;
-    updated_at?: string;
-  }>;
-  subagentTasks?: Array<{
-    id?: string;
-    description?: string;
-    subagent_type?: string;
-    model?: string;
-    status?: string;
-    updated_at?: string;
-  }>;
-  bridgeProxy?: {
-    mode?: string;
-    status?: string;
-    last_tool?: string | null;
-    last_mcp_server?: string | null;
-    last_mcp_tool?: string | null;
-    call_count?: number;
-    last_error?: string | null;
-  } | null;
-  executionLane?: string;
-  executionProfileLabel?: string;
-  executionProfileBlocked?: string | null;
-  /** Latest `usage` NDJSON line for this run — absent until the provider closes a turn. */
-  contextWindowUsage?: ContextWindowUsage | null;
-};
-type RuntimeToolEvent = {
-  event_type?: string;
-  harness_state?: string;
-  interaction_kind?: string;
-  resume_token?: string;
-  checkpoint_ref?: string;
-  interaction?: JsonObject | null;
-  task_key?: string | null;
-  tool_name?: string | null;
-  call_id?: string | null;
-  success?: boolean;
-  message?: string;
-  input?: unknown;
-  ts_ms?: number;
-};
 
 type LiveRunTodoItem = NonNullable<LiveRun["todoQueue"]>[number];
 type LiveRunSubagentTask = NonNullable<LiveRun["subagentTasks"]>[number];
@@ -381,116 +298,43 @@ function parseBridgeProxy(value: JsonValue | undefined): NonNullable<LiveRun["br
   };
 }
 
-/**
- * NDJSON `usage` payload → gauge input. A window of 0 or a foreign schema yields null so the
- * rail renders no ring rather than an empty-context 0%.
- */
-function parseContextWindowUsage(value: JsonValue | undefined): ContextWindowUsage | null {
-  if (!isRecordValue(value)) return null;
-  if (value.schema !== "company_os.context_window_usage.v1") return null;
-  const windowTokens = value.window_tokens;
-  if (!isNumberValue(windowTokens) || windowTokens <= 0) return null;
-  const sections = Array.isArray(value.sections)
-    ? value.sections.flatMap((raw) => {
-        if (!isRecordValue(raw)) return [];
-        const section = isStringValue(raw.section) ? raw.section : "";
-        if (!section) return [];
-        return [{
-          section,
-          label: isStringValue(raw.label) ? raw.label : section,
-          chars: isNumberValue(raw.chars) ? raw.chars : 0,
-          tokens: isNumberValue(raw.tokens) ? raw.tokens : 0,
-        }];
-      })
-    : [];
-  // A provider count of 0 means "provider reported nothing", not "prompt was empty" — stay on the estimate.
-  const providerTokens =
-    isNumberValue(value.provider_prompt_tokens) && value.provider_prompt_tokens > 0
-      ? value.provider_prompt_tokens
-      : null;
-  return {
-    schema: "company_os.context_window_usage.v1",
-    window_tokens: windowTokens,
-    estimated_prompt_tokens: isNumberValue(value.estimated_prompt_tokens) ? value.estimated_prompt_tokens : 0,
-    provider_prompt_tokens: providerTokens,
-    compaction_threshold_percent: isNumberValue(value.compaction_threshold_percent)
-      ? value.compaction_threshold_percent
-      : 0.85,
-    sections,
-  };
-}
+type RunTimelinePhase = RunTimelineEntry["phase"];
 
-function parseNotebookSources(value: JsonValue | undefined): NotebookSource[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item) => {
-    if (!isRecordValue(item)) return [];
-    if (
-      !isStringValue(item.id) ||
-      !isNumberValue(item.index) ||
-      !isStringValue(item.title) ||
-      !isStringValue(item.excerpt)
-    ) return [];
-    const matchedVia = Array.isArray(item.matchedVia)
-      ? item.matchedVia.filter(isStringValue)
-      : undefined;
-    return [{
-      id: item.id,
-      index: item.index,
-      title: item.title,
-      excerpt: item.excerpt,
-      artifactId: isStringValue(item.artifactId) || item.artifactId === null ? item.artifactId : undefined,
-      memoryId: isStringValue(item.memoryId) || item.memoryId === null ? item.memoryId : undefined,
-      sourceUri: isStringValue(item.sourceUri) || item.sourceUri === null ? item.sourceUri : undefined,
-      mediaType: isStringValue(item.mediaType) || item.mediaType === null ? item.mediaType : undefined,
-      chunkLabel: isStringValue(item.chunkLabel) || item.chunkLabel === null ? item.chunkLabel : undefined,
-      matchedVia,
-    }];
-  });
-}
-type RunTimelinePhase =
-  | "run_start"
-  | "tool_start"
-  | "tool_complete"
-  | "tool_error"
-  | "checkpoint"
-  | "resume"
-  | "run_status";
-type RunTimelineEntry = {
-  seq: number;
-  runId: string;
-  tsMs: number;
-  phase: RunTimelinePhase;
-  message: string;
-  toolName?: string | null;
-  callId?: string | null;
+type AgentChatClientStreamHandlers = {
+  notebookSources: (sources: NotebookSource[]) => void;
+  runtimePayload: (payload: JsonValue) => void;
+  runtimeBadge: (runtime: { label: string; demoLine?: string; smallModelDemo: boolean }) => void;
+  thinHarness: (model: string) => void;
+  executionLane: (effect: Extract<AgentChatClientStreamEffect, { kind: "execution_lane" }>) => void;
+  streamEvent: (effect: Extract<AgentChatClientStreamEffect, { kind: "stream_event" }>) => void;
+  usage: (usage: ContextWindowUsage) => void;
+  compaction: (value: { notesCompacted: number; notesKept: number }) => void;
+  slashCommand: (value: { command: string; skill?: string }) => void;
 };
-type ChatTranscriptItem =
-  | { kind: "note"; key: string; note: StigNote; typing: boolean }
-  | { kind: "tool"; key: string; event: RuntimeToolEvent }
-  | { kind: "status"; key: string; text: string };
 
-type AgentChatReplyState = {
-  ok: boolean;
-  reply?: string;
-  at?: string;
-  context_notes?: JsonValue;
-  error?: string;
-  outcome?: string;
-  run_id?: string;
-  skill?: string;
-  status?: string;
-  execution_mode?: string;
-  worker_evidence?: boolean;
-  execution_verified?: boolean;
-  finalized?: boolean;
-};
+function applyAgentChatClientStreamEffect(
+  effect: AgentChatClientStreamEffect,
+  handlers: AgentChatClientStreamHandlers,
+): void {
+  switch (effect.kind) {
+    case "notebook_sources": handlers.notebookSources(effect.sources); break;
+    case "runtime_payload": handlers.runtimePayload(effect.payload); break;
+    case "runtime_badge": handlers.runtimeBadge(effect); break;
+    case "thin_harness": handlers.thinHarness(effect.model); break;
+    case "execution_lane": handlers.executionLane(effect); break;
+    case "stream_event": handlers.streamEvent(effect); break;
+    case "usage": handlers.usage(effect.contextWindowUsage); break;
+    case "compaction": handlers.compaction(effect); break;
+    case "slash_command": handlers.slashCommand(effect); break;
+  }
+}
 
 function formatTurnOrdinal(n: number): string {
   return `#${Math.max(1, Math.trunc(n))}`;
 }
 
 function extractRunOperationalMeta(
-  meta: JsonObject | null,
+  meta: AgentRunMeta | JsonObject | null,
 ): Pick<
   LiveRun,
   | "todoQueue"
@@ -739,7 +583,6 @@ const CHANNEL_STORAGE_KEY = "pc-ws-agent-channels-v2";
 const AGENT_REGISTRY_UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-type StigNote = { at: string; actor: string; text: string };
 
 type ChannelPersist = { taskId: string; notes: StigNote[]; toolEvents?: RuntimeToolEvent[] };
 type ChannelStore = Map<string, Record<string, ChannelPersist>>;
@@ -885,6 +728,34 @@ type AgentRow = {
   role: string | null;
 };
 
+function buildAgentChatSessionSelection(params: {
+  apiBase: string;
+  companyId: string | null;
+  focusedPersona: string;
+  fallbackPersona: string;
+  draft: string;
+  channels: Record<string, ChannelPersist>;
+  tasks: HsmTaskRow[];
+  selectedRow?: AgentRow;
+  propertiesKind?: string;
+}): AgentChatSessionSelection {
+  const persona = (params.focusedPersona || params.fallbackPersona).trim();
+  const taskId = persona
+    ? params.channels[persona]?.taskId ?? findBestTaskForPersona(params.tasks, persona) ?? null
+    : null;
+  return {
+    apiBase: params.apiBase,
+    companyId: params.companyId,
+    persona,
+    draft: params.draft,
+    taskId,
+    title: params.selectedRow?.title,
+    role: params.selectedRow?.role,
+    registryId: params.selectedRow?.registryId,
+    invalidateOperatorThread: params.propertiesKind === "agent" && Boolean(params.companyId),
+  };
+}
+
 function liveRunExecutionFromMeta(
   meta: JsonObject | null | undefined,
   status?: RunStatus,
@@ -948,17 +819,6 @@ function isInternalHarnessToolName(name: string | null | undefined): boolean {
   const t = (name ?? "").trim().toLowerCase();
   if (!t) return false;
   return t === "worker_dispatch";
-}
-
-function isLikelyCompanionNarration(text: string): boolean {
-  const t = text.trim().toLowerCase();
-  if (!t) return false;
-  if (t.includes("i’ll begin by inspecting the repository layout")) return true;
-  if (t.includes("i'll begin by inspecting the repository layout")) return true;
-  if (t.includes("let me kick things off with a quick ls")) return true;
-  if (t.includes("i’ll stream the tool events")) return true;
-  if (t.includes("i'll stream the tool events")) return true;
-  return false;
 }
 
 /** One transcript row per tool invocation — collapses noisy start/result spam for the same `call_id`. */
@@ -1691,11 +1551,7 @@ export function WorkspaceRightRail() {
   const [sendErr, setSendErr] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [refining, setRefining] = useState(false);
-  const [refinementPreview, setRefinementPreview] = useState<{
-    original: string;
-    refined: string;
-    model?: string;
-  } | null>(null);
+  const [refinementPreview, setRefinementPreview] = useState<AgentChatRefinement | null>(null);
   const [refinementUndo, setRefinementUndo] = useState<string | null>(null);
   const [thinking, setThinking] = useState(false);
   const [thinkingLabel, setThinkingLabel] = useState<string | null>(null);
@@ -1714,7 +1570,7 @@ export function WorkspaceRightRail() {
   const [runNeedsApproval, setRunNeedsApproval] = useState(false);
   const [runActionBusy, setRunActionBusy] = useState(false);
   const [runActionErr, setRunActionErr] = useState<string | null>(null);
-  const [railTab, setRailTab] = useState<"agents" | "files" | "sources">("agents");
+  const [railTab, setRailTab] = useState<WorkspaceRightRailTab>("agents");
   const [turnNotebookSources, setTurnNotebookSources] = useState<NotebookSource[]>([]);
   const [highlightedSourceId, setHighlightedSourceId] = useState<string | null>(null);
   const [fileBrowserFocusPath, setFileBrowserFocusPath] = useState<string | null>(null);
@@ -1753,7 +1609,6 @@ export function WorkspaceRightRail() {
   const toolWireAssemblerRef = useRef(new AnthropicToolUseWireAssembler());
   /** Skip duplicate harness rows when both Anthropic wire + `runtime` carry the same tool. */
   const harnessToolDedupeRef = useRef<Set<string>>(new Set());
-
   useEffect(() => {
     liveToolEventsRef.current = liveToolEvents;
   }, [liveToolEvents]);
@@ -2598,546 +2453,251 @@ export function WorkspaceRightRail() {
     [activeTaskTitle, chatPersona, companyId],
   );
 
-  const sendHandoff = useCallback(async () => {
-    const persona = (focusedPersona || agentChatPersonaRef.current).trim();
-    if (!companyId || !persona) return;
-    const text = draft.trim();
-    if (!text) {
-      setSendErr("Message required.");
-      return;
-    }
-    if (parseRefinementTrigger(text)) {
-      await requestRefinement(text);
-      return;
-    }
-    setSendErr(null);
-    setSending(true);
-    if (pollingRef.current) clearInterval(pollingRef.current);
-    setThinking(false);
-    setTypeoutNote(null);
-    setLiveToolEvents([]);
-    liveToolEventsRef.current = [];
-    runtimeSeenRef.current.clear();
-    turnHarnessRef.current.reset();
-    toolWireAssemblerRef.current.reset();
-    harnessToolDedupeRef.current.clear();
-    setHarnessUiVersion((v) => v + 1);
-
-    try {
-      // Browser-originated console work is unattended from the host-harness
-      // perspective. Capture the currently adopted model explicitly and send
-      // the immutable fallback snapshot with the run; the server refuses to
-      // mint one from ambient environment defaults.
-      const activeModelRes = await fetch(
-        companyOsUrl(apiBase, `/api/company/companies/${companyId}/models/active`),
-        { cache: "no-store", credentials: "include" },
-      );
-      const activeModelBody = asObject(await activeModelRes.json().catch(() => ({})));
-      const activeModel = isStringValue(activeModelBody?.active_model) ? activeModelBody.active_model.trim() : "";
-      if (!activeModelRes.ok || !activeModel) {
-        throw new Error("No Company-adopted model is available; console work is fail-closed");
-      }
-      const hostModelBinding = companyAdoptedFallback(activeModel);
-
-      let taskId: string | null =
-        channels[persona]?.taskId ?? findBestTaskForPersona(tasks, persona) ?? null;
-
-      // Step 1: Save the operator note (or create task).
-      // If the cached taskId no longer exists (e.g. was deleted, DB wiped), evict it and
-      // fall through to task creation so the user never sees a hard "TASK NOT FOUND" error.
-      let notesAfterSend: StigNote[] = [];
-      if (taskId) {
-        try {
-          const j = await postTaskStigmergicNote(apiBase, taskId, { text, actor: "operator" });
-          notesAfterSend = parseNotesFromResponse(j.context_notes);
-          persistNotes(persona, taskId, notesAfterSend, null);
-        } catch (noteErr) {
-          const msg = (noteErr instanceof Error ? noteErr.message : String(noteErr)).toLowerCase();
-          if (/not found|404|no rows|task/i.test(msg)) {
-            // Stale task ID — evict channel cache and fall through to creating a fresh task
-            taskId = null;
-            if (companyId) {
-              saveChannel(companyId, persona, { taskId: "", notes: [] });
-              setChannels((prev) => {
-                const next = { ...prev };
-                delete next[persona];
-                return next;
-              });
-            }
-          } else {
-            throw noteErr; // unrelated error — surface it
-          }
+  const ingestAgentChatRuntimePayload = useCallback((raw: JsonValue) => {
+    const obj = asObject(raw);
+    const parsed: RuntimeToolEvent | null = obj
+      ? {
+          event_type: isStringValue(obj.event_type) ? obj.event_type : undefined,
+          harness_state: isStringValue(obj.harness_state) ? obj.harness_state : undefined,
+          interaction_kind: isStringValue(obj.interaction_kind) ? obj.interaction_kind : undefined,
+          resume_token: isStringValue(obj.resume_token) ? obj.resume_token : undefined,
+          checkpoint_ref: isStringValue(obj.checkpoint_ref) ? obj.checkpoint_ref : undefined,
+          interaction: asObject(obj.interaction),
+          task_key: isStringValue(obj.task_key) || obj.task_key === null ? obj.task_key : undefined,
+          tool_name: isStringValue(obj.tool_name) || obj.tool_name === null ? obj.tool_name : undefined,
+          call_id: isStringValue(obj.call_id) || obj.call_id === null ? obj.call_id : undefined,
+          success: isBooleanValue(obj.success) ? obj.success : undefined,
+          message: isStringValue(obj.message) ? obj.message : undefined,
+          input: Object.prototype.hasOwnProperty.call(obj, "input") ? obj.input : undefined,
+          ts_ms: isNumberValue(obj.ts_ms) ? obj.ts_ms : undefined,
         }
+      : null;
+    if (!parsed || shouldSuppressAgentChatToolEvent(parsed)) return;
+    const key = `${parsed.ts_ms ?? 0}:${parsed.call_id ?? ""}:${parsed.event_type ?? ""}:${parsed.message ?? ""}`;
+    if (runtimeSeenRef.current.has(key)) return;
+    runtimeSeenRef.current.add(key);
+    if (parsed.success === false || parsed.event_type === "tool_error") {
+      const credential = detectMissingCredential(parsed.tool_name, parsed.message);
+      if (credential) {
+        const id = `${credential.provider}:${credential.toolName}`;
+        setMissingCredentials((previous) =>
+          previous.some((item) => item.id === id)
+            ? previous
+            : [...previous, { ...credential, id }],
+        );
       }
-      if (!taskId) {
-        const j = await createCompanyTask(apiBase, companyId, {
-          title: `Operator · ${persona}`,
-          specification: text,
-          owner_persona: persona,
+    }
+    setLiveToolEvents((previous) => [parsed, ...previous].slice(0, 24));
+    if (isStringValue(parsed.tool_name) && parsed.tool_name.trim()) {
+      const harnessKey = `${(parsed.call_id ?? "").trim()}::${parsed.tool_name.trim()}`;
+      if (!harnessToolDedupeRef.current.has(harnessKey)) {
+        harnessToolDedupeRef.current.add(harnessKey);
+        turnHarnessRef.current.appendTool(parsed);
+        setHarnessUiVersion((version) => version + 1);
+      }
+    }
+    const runId = liveRun?.runId;
+    if (!runId) return;
+    const phase: RunTimelinePhase =
+      parsed.event_type === "tool_start" || parsed.event_type === "tool_start_delta"
+        ? "tool_start"
+        : parsed.event_type === "waiting_approval"
+          || parsed.event_type === "waiting_elicitation"
+          || parsed.event_type === "checkpoint_write"
+          || parsed.harness_state === "checkpointed"
+          ? "checkpoint"
+          : parsed.event_type === "resuming" || parsed.harness_state === "resuming"
+            ? "resume"
+            : parsed.success === false || /error|fail|blocked|denied/i.test(parsed.message ?? "")
+              ? "tool_error"
+              : "tool_complete";
+    pushRunTimeline({
+      runId,
+      phase,
+      toolName: parsed.tool_name ?? "tool",
+      callId: parsed.call_id ?? null,
+      tsMs: parsed.ts_ms,
+      message: `${parsed.tool_name ?? "tool"}${parsed.call_id ? ` (${parsed.call_id})` : ""}${parsed.message ? ` — ${parsed.message}` : ""}`,
+    });
+  }, [liveRun?.runId, pushRunTimeline]);
+
+  const consumeAgentChatStreamEffect = useCallback((effect: AgentChatClientStreamEffect) => {
+    const handlers: AgentChatClientStreamHandlers = {
+      notebookSources: setTurnNotebookSources,
+      runtimePayload: ingestAgentChatRuntimePayload,
+      runtimeBadge: (runtime) => {
+        if (runtime.label) setLiveRuntime(runtime);
+      },
+      thinHarness: (model) => {
+        setLiveRuntime((previous) => ({
+          label: previous?.label ? `${previous.label} · thin harness` : `Thin harness · ${model}`,
+          demoLine: previous?.demoLine,
+          smallModelDemo: true,
+        }));
+      },
+      executionLane: ({ lane, profileLabel, blocked }) => {
+        setLiveRun((previous) => {
+          if (!previous) return previous;
+          const updates: Pick<LiveRun, "executionLane" | "executionProfileLabel" | "executionProfileBlocked"> = {};
+          if (lane) updates.executionLane = lane;
+          if (profileLabel) updates.executionProfileLabel = profileLabel;
+          if (blocked !== undefined) updates.executionProfileBlocked = blocked;
+          return { ...previous, ...updates };
         });
-        const newId = j.taskId;
-        if (!newId) throw new Error("Created task missing id");
-        taskId = newId;
-        const now = new Date().toISOString();
-        notesAfterSend = [{ at: now, actor: "operator", text }];
-        persistNotes(persona, newId, notesAfterSend, null);
-      }
-
-      setDraft("");
-      setMissingCredentials([]);
-      setPendingInvite(null);
-
-      // Step 2: NDJSON stream — runtime/tool events + model token deltas (same-origin for Electron reliability)
-      setLiveRuntime(null);
-      setThinking(true);
-      setSending(false);
-      resetStreamAppend();
-      let hadStreamedText = false;
-
-      const streamUrl = getAgentChatReplyStreamUrl();
-
-      const ingestRuntimeFromPayload = (raw: JsonValue) => {
-        const obj = asObject(raw);
-        const parsed: RuntimeToolEvent | null = obj
-          ? {
-              event_type: isStringValue(obj.event_type) ? obj.event_type : undefined,
-              harness_state: isStringValue(obj.harness_state) ? obj.harness_state : undefined,
-              interaction_kind: isStringValue(obj.interaction_kind) ? obj.interaction_kind : undefined,
-              resume_token: isStringValue(obj.resume_token) ? obj.resume_token : undefined,
-              checkpoint_ref: isStringValue(obj.checkpoint_ref) ? obj.checkpoint_ref : undefined,
-              interaction: asObject(obj.interaction),
-              task_key: isStringValue(obj.task_key) || obj.task_key === null ? obj.task_key : undefined,
-              tool_name: isStringValue(obj.tool_name) || obj.tool_name === null ? obj.tool_name : undefined,
-              call_id: isStringValue(obj.call_id) || obj.call_id === null ? obj.call_id : undefined,
-              success: isBooleanValue(obj.success) ? obj.success : undefined,
-              message: isStringValue(obj.message) ? obj.message : undefined,
-              input: Object.prototype.hasOwnProperty.call(obj, "input") ? obj.input : undefined,
-              ts_ms: isNumberValue(obj.ts_ms) ? obj.ts_ms : undefined,
+      },
+      streamEvent: ({ event, textEffect }) => {
+        const completed = toolWireAssemblerRef.current.consume(event);
+        if (completed) {
+          let input: JsonValue;
+          try {
+            input = completed.input_json.trim() ? JSON.parse(completed.input_json) : {};
+          } catch {
+            input = { _raw_json: completed.input_json };
+          }
+          const harnessKey = `${completed.tool_use_id.trim()}::${completed.name.trim()}`;
+          if (!harnessToolDedupeRef.current.has(harnessKey)) {
+            harnessToolDedupeRef.current.add(harnessKey);
+            const toolEvent: RuntimeToolEvent = {
+              event_type: "tool_start",
+              tool_name: completed.name,
+              call_id: completed.tool_use_id,
+              success: true,
+              message: "tool (stream_event tool_use)",
+              input,
+              ts_ms: Date.now(),
+            };
+            if (!shouldSuppressAgentChatToolEvent(toolEvent)) {
+              turnHarnessRef.current.appendTool(toolEvent);
+              setHarnessUiVersion((version) => version + 1);
             }
-          : null;
-        if (!parsed) return;
-        if (shouldSuppressAgentChatToolEvent(parsed)) return;
-        const key = `${parsed.ts_ms ?? 0}:${parsed.call_id ?? ""}:${parsed.event_type ?? ""}:${parsed.message ?? ""}`;
-        if (runtimeSeenRef.current.has(key)) return;
-        runtimeSeenRef.current.add(key);
-        // Detect missing credentials from tool errors
-        if (parsed.success === false || parsed.event_type === "tool_error") {
-          const cred = detectMissingCredential(parsed.tool_name, parsed.message);
-          if (cred) {
-            const credId = `${cred.provider}:${cred.toolName}`;
-            setMissingCredentials((prev) =>
-              prev.some((c) => c.id === credId) ? prev : [...prev, { ...cred, id: credId }],
-            );
           }
         }
-        setLiveToolEvents((prev) => [parsed, ...prev].slice(0, 24));
-        if (isStringValue(parsed.tool_name) && parsed.tool_name.trim().length > 0) {
-          const hk = `${(parsed.call_id ?? "").trim()}::${parsed.tool_name.trim()}`;
-          if (!harnessToolDedupeRef.current.has(hk)) {
-            harnessToolDedupeRef.current.add(hk);
-            turnHarnessRef.current.appendTool(parsed);
-            setHarnessUiVersion((v) => v + 1);
-          }
+        if (textEffect === "reset") {
+          turnHarnessRef.current.beginFreshTextSegment();
+          resetStreamAppend();
+        } else if (textEffect?.append) {
+          scheduleStreamAppend(textEffect.append);
         }
-        const rid = liveRun?.runId;
-        if (rid) {
-          const eventPhase: RunTimelinePhase =
-            parsed.event_type === "tool_start" || parsed.event_type === "tool_start_delta"
-              ? "tool_start"
-              : parsed.event_type === "waiting_approval" ||
-                parsed.event_type === "waiting_elicitation" ||
-                parsed.event_type === "checkpoint_write" ||
-                parsed.harness_state === "checkpointed"
-                ? "checkpoint"
-                : parsed.event_type === "resuming" || parsed.harness_state === "resuming"
-                  ? "resume"
-              : parsed.success === false || /error|fail|blocked|denied/i.test(parsed.message ?? "")
-                ? "tool_error"
-                : "tool_complete";
-          pushRunTimeline({
-            runId: rid,
-            phase: eventPhase,
-            toolName: parsed.tool_name ?? "tool",
-            callId: parsed.call_id ?? null,
-            tsMs: parsed.ts_ms,
-            message: `${parsed.tool_name ?? "tool"}${parsed.call_id ? ` (${parsed.call_id})` : ""}${parsed.message ? ` — ${parsed.message}` : ""}`,
-          });
-        }
-      };
+      },
+      usage: (contextWindowUsage) => {
+        setLiveRun((previous) => previous ? { ...previous, contextWindowUsage } : previous);
+      },
+      compaction: ({ notesCompacted, notesKept }) => {
+        setCompactionBanner({ notesCompacted, notesKept });
+      },
+      slashCommand: ({ command, skill }) => {
+        ingestAgentChatRuntimePayload({
+          event_type: "checkpoint",
+          tool_name: "slash_command",
+          success: true,
+          message: `/${command}${skill ? ` · ${skill}` : ""}`,
+          ts_ms: Date.now(),
+        });
+      },
+    };
+    applyAgentChatClientStreamEffect(effect, handlers);
+  }, [ingestAgentChatRuntimePayload, resetStreamAppend, scheduleStreamAppend]);
 
-      const replyRes = await fetch(streamUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          taskId,
-          persona,
-          companyId,
-          title: selectedRow?.title,
-          role: selectedRow?.role,
-          notes: notesAfterSend,
-          host_model_binding: hostModelBinding,
-        }),
-      });
-
-      let replyJ: AgentChatReplyState = { ok: false };
-
-      if (!replyRes.ok || !replyRes.body) {
-        const errText = await replyRes.text().catch(() => replyRes.statusText);
+  const agentChatSessionSelection = buildAgentChatSessionSelection({
+    apiBase,
+    companyId,
+    focusedPersona,
+    fallbackPersona: agentChatPersonaRef.current,
+    draft,
+    channels,
+    tasks,
+    selectedRow,
+    propertiesKind: propertiesSelection?.kind,
+  });
+  const { sendHandoff } = useAgentChatSessionController(
+    agentChatSessionSelection,
+    {
+      requestRefinement,
+      evictTask: (persona) => {
+        if (companyId) saveChannel(companyId, persona, { taskId: "", notes: [] });
+        setChannels((previous) => {
+          const next = { ...previous };
+          delete next[persona];
+          return next;
+        });
+      },
+      persistNotes,
+      startPollingForReply,
+      consumeStreamEffect: consumeAgentChatStreamEffect,
+      getStreamedText: () => streamAppendAccRef.current,
+      getLiveToolEvents: () => liveToolEventsRef.current,
+      resetStreamText: resetStreamAppend,
+      flushStreamText: flushStreamAppendNow,
+      beginTurn: () => {
+        setSendErr(null);
+        setSending(true);
+        if (pollingRef.current) clearInterval(pollingRef.current);
         setThinking(false);
-        setSendErr(errText || `Chat stream failed (${replyRes.status})`);
+        setTypeoutNote(null);
+        setLiveToolEvents([]);
+        liveToolEventsRef.current = [];
+        runtimeSeenRef.current.clear();
         turnHarnessRef.current.reset();
         toolWireAssemblerRef.current.reset();
         harnessToolDedupeRef.current.clear();
+        setHarnessUiVersion((version) => version + 1);
+      },
+      beginStream: () => {
+        setLiveRuntime(null);
+        setThinking(true);
+        setSending(false);
+        resetStreamAppend();
+      },
+      taskReady: () => {
+        setDraft("");
+        setMissingCredentials([]);
+        setPendingInvite(null);
+      },
+      resetTurnArtifacts: () => {
+        turnHarnessRef.current.reset();
+        toolWireAssemblerRef.current.reset();
+        harnessToolDedupeRef.current.clear();
+        setHarnessUiVersion((version) => version + 1);
+      },
+      clearLiveToolEvents: () => {
         setLiveToolEvents([]);
         liveToolEventsRef.current = [];
-        setHarnessUiVersion((v) => v + 1);
-        await refreshWorkspace();
-        return;
-      }
-
-      const reader = replyRes.body.getReader();
-      const dec = new TextDecoder();
-      let lineBuf = "";
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        lineBuf += dec.decode(value, { stream: true });
-        for (;;) {
-          const nl = lineBuf.indexOf("\n");
-          if (nl < 0) break;
-          const line = lineBuf.slice(0, nl).trim();
-          lineBuf = lineBuf.slice(nl + 1);
-          if (!line) continue;
-          let ev: JsonObject;
-          try {
-            const parsed = asObject(JSON.parse(line));
-            if (!parsed) continue;
-            ev = parsed;
-          } catch {
-            continue;
-          }
-          const t = isStringValue(ev.type) ? ev.type : "";
-          if (t === "notebook_sources") {
-            const srcs = parseNotebookSources(ev.sources);
-            if (srcs.length > 0) setTurnNotebookSources(srcs);
-          } else if (t === "runtime") {
-            if (ev.payload) {
-              ingestRuntimeFromPayload(ev.payload);
-            } else if (ev.kind === "agent_chat_config" || isStringValue(ev.label)) {
-              const lbl = isStringValue(ev.label) ? ev.label : "";
-              if (lbl) {
-                setLiveRuntime({
-                  label: lbl,
-                  demoLine: isStringValue(ev.demo_line) ? ev.demo_line : undefined,
-                  smallModelDemo: ev.small_model_demo === true,
-                });
-              }
-            }
-          } else if (t === "phase" && ev.phase === "thin_harness" && isStringValue(ev.model)) {
-            setLiveRuntime((prev) => ({
-              label: prev?.label ? `${prev.label} · thin harness` : `Thin harness · ${ev.model}`,
-              demoLine: prev?.demoLine,
-              smallModelDemo: true,
-            }));
-          } else if (t === "phase" && ev.phase === "execution_lane") {
-            const lane = isStringValue(ev.lane) ? ev.lane : undefined;
-            const profileLabel =
-              isStringValue(ev.profile_label) ? ev.profile_label : undefined;
-            const blocked =
-              isStringValue(ev.blocked)
-                ? ev.blocked
-                : ev.blocked === null
-                  ? null
-                  : undefined;
-            setLiveRun((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    ...(() => {
-                      const updates: Pick<LiveRun, "executionLane" | "executionProfileLabel" | "executionProfileBlocked"> = {};
-                      if (lane) updates.executionLane = lane;
-                      if (profileLabel) updates.executionProfileLabel = profileLabel;
-                      if (blocked !== undefined) updates.executionProfileBlocked = blocked;
-                      return updates;
-                    })(),
-                  }
-                : prev,
-            );
-          } else if (t === "stream_event") {
-            const inner = ev.event;
-            const completed = toolWireAssemblerRef.current.consume(inner);
-            if (completed) {
-              let input: JsonValue;
-              try {
-                input = completed.input_json.trim().length > 0 ? JSON.parse(completed.input_json) : {};
-              } catch {
-                input = { _raw_json: completed.input_json };
-              }
-              const hk = `${completed.tool_use_id.trim()}::${completed.name.trim()}`;
-              if (!harnessToolDedupeRef.current.has(hk)) {
-                harnessToolDedupeRef.current.add(hk);
-                const toolEv: RuntimeToolEvent = {
-                  event_type: "tool_start",
-                  tool_name: completed.name,
-                  call_id: completed.tool_use_id,
-                  success: true,
-                  message: "tool (stream_event tool_use)",
-                  input,
-                  ts_ms: Date.now(),
-                };
-                if (shouldSuppressAgentChatToolEvent(toolEv)) {
-                  continue;
-                }
-                turnHarnessRef.current.appendTool(toolEv);
-                setHarnessUiVersion((v) => v + 1);
-              }
-            }
-            const eff = extractAnthropicStreamTextEffect(inner);
-            if (eff === "reset") {
-              hadStreamedText = true;
-              turnHarnessRef.current.beginFreshTextSegment();
-              resetStreamAppend();
-            } else if (eff && "append" in eff && eff.append.length > 0) {
-              hadStreamedText = true;
-              scheduleStreamAppend(eff.append);
-            }
-          } else if (t === "usage") {
-            const contextWindowUsage = parseContextWindowUsage(ev.context_window_usage);
-            if (contextWindowUsage) {
-              setLiveRun((prev) => (prev ? { ...prev, contextWindowUsage } : prev));
-            }
-          } else if (t === "phase" && ev.phase === "context_compaction") {
-            // Server compacted old messages into the system prompt — show banner.
-            setCompactionBanner({
-              notesCompacted: isNumberValue(ev.notes_compacted) ? ev.notes_compacted : 0,
-              notesKept: isNumberValue(ev.notes_kept) ? ev.notes_kept : 0,
-            });
-          } else if (t === "phase" && ev.phase === "slash_command") {
-            const command = isStringValue(ev.command) ? ev.command : "command";
-            const skill = isStringValue(ev.skill) ? ` · ${ev.skill}` : "";
-            ingestRuntimeFromPayload({
-              event_type: "checkpoint",
-              tool_name: "slash_command",
-              success: true,
-              message: `/${command}${skill}`,
-              ts_ms: Date.now(),
-            });
-          } else if (t === "error") {
-            replyJ = {
-              ok: false,
-              error: isStringValue(ev.message) ? ev.message : "Stream error",
-              run_id: isStringValue(ev.run_id) ? ev.run_id : undefined,
-            };
-          } else if (t === "done") {
-            replyJ = {
-              ok: ev.ok === true,
-              outcome: isStringValue(ev.outcome) ? ev.outcome : undefined,
-              reply: isStringValue(ev.reply) ? ev.reply : undefined,
-              at: isStringValue(ev.at) ? ev.at : undefined,
-              context_notes: ev.context_notes,
-              run_id: isStringValue(ev.run_id) ? ev.run_id : undefined,
-              skill: isStringValue(ev.skill) ? ev.skill : undefined,
-              status: isStringValue(ev.status) ? ev.status : undefined,
-              execution_mode: isStringValue(ev.execution_mode) ? ev.execution_mode : undefined,
-              worker_evidence: ev.worker_evidence === true,
-              execution_verified: ev.execution_verified === true,
-              finalized: ev.finalized === true,
-            };
-          }
-        }
-      }
-
-      flushStreamAppendNow();
-
-      let handoffBaselineNotes = notesAfterSend;
-      let mergedCompanionIntoNotes = false;
-      let companionFingerprintForPoll: string | null = null;
-      const streamedFinal = streamAppendAccRef.current.trim();
-      const suppressCompanionNarration = isLikelyCompanionNarration(streamedFinal);
-
-      // Detect agent invite signal in the final streamed text
-      if (streamedFinal) {
-        const invite = detectAgentInviteSignal(streamedFinal);
-        if (invite && invite.persona && invite.persona !== persona) {
-          setPendingInvite(invite);
-        }
-      }
-      const allowCompanionPersist =
-        replyJ.worker_evidence === true || replyJ.execution_verified === true;
-      if (
-        streamedFinal &&
-        replyJ.run_id &&
-        !replyJ.reply &&
-        replyJ.ok === true &&
-        !replyJ.error &&
-        allowCompanionPersist &&
-        !suppressCompanionNarration &&
-        companyId
-      ) {
-        const at = replyJ.at ?? new Date().toISOString();
-        const agentStreamNote: StigNote = {
-          at,
-          actor: persona,
-          text: streamedFinal,
-        };
-        handoffBaselineNotes = [...notesAfterSend, agentStreamNote];
-        mergedCompanionIntoNotes = true;
-        companionFingerprintForPoll = streamedFinal;
-        const toolSnap = [...liveToolEventsRef.current].filter((event) => !shouldSuppressAgentChatToolEvent(event));
-        persistNotes(persona, taskId, handoffBaselineNotes, toolSnap.length > 0 ? toolSnap : null);
-        void postTaskStigmergicNote(apiBase, taskId, {
-          text: streamedFinal,
-          actor: persona,
-        }).catch(() => {});
-        setTypeoutNote(null);
-        resetStreamAppend();
-      }
-
-      if (replyJ.run_id && companyId) {
-        const rid = replyJ.run_id;
-        const streamStatus =
-          isStringValue(replyJ.status) && replyJ.status.length > 0
-            ? parseRunStatus(replyJ.status)
-            : parseRunStatus("running");
-        /** Server finished the worker turn in-band — do not poll for a “second” persona note (often never arrives → stuck UI). */
-        const streamTerminal = isTerminalAgentChatStatus(replyJ.status);
-        const skipWaitForNotePoll = shouldSkipAgentChatNotePoll(replyJ);
-
+      },
+      setSending,
+      setThinking,
+      setError: setSendErr,
+      setTypeoutNote,
+      setInvite: setPendingInvite,
+      setRun: (run) => {
         setLiveRun({
-          runId: rid,
-          skill: replyJ.skill ?? "worker-dispatch",
-          status: streamTerminal ? streamStatus : "running",
+          ...run,
           summary: null,
-          executionVerified: replyJ.execution_verified === true,
-          executionMode: replyJ.execution_mode ? parseExecutionMode(replyJ.execution_mode) : undefined,
         });
-        void (async () => {
-          try {
-            const data = await getAgentRun(apiBase, companyId, rid);
-            const run = data.run;
-            const runMeta = asObject(run?.meta);
-            setLiveRun((prev) =>
-              prev?.runId === rid
-                ? {
-                    ...prev,
-                    status: parseRunStatus(run?.status),
-                    summary: isStringValue(run?.summary) ? run.summary : null,
-                    taskId: isStringValue(run?.task_id) ? run.task_id : null,
-                    executionMode: parseExecutionMode(run?.meta?.execution_mode),
-                    executionVerified: run?.meta?.execution_verified === true,
-                    pendingInteractions: parsePendingInteractions(runMeta?.pending_interactions),
-                    ...extractRunOperationalMeta(runMeta),
-                  }
-              : prev,
-            );
-          } catch {
-            /* ignore */
-          }
-        })();
-
-        if (!skipWaitForNotePoll) {
-          const knownKeys = new Set(handoffBaselineNotes.map((n) => `${n.at}::${n.text.slice(0, 40)}`));
-          startPollingForReply(
-            taskId,
-            selectedRow?.registryId ?? null,
-            knownKeys,
-            persona,
-            companionFingerprintForPoll,
-          );
-        }
-      } else {
-        setThinking(false);
-      }
-
-      const keepStreamBubble =
-        hadStreamedText &&
-        streamedFinal.length > 0 &&
-        Boolean(replyJ.run_id) &&
-        !mergedCompanionIntoNotes &&
-        !suppressCompanionNarration;
-      if (!keepStreamBubble) {
-        resetStreamAppend();
-      }
-      const effectiveReply =
-        isStringValue(replyJ.reply) && isWorkerDispatchRoutingStubText(replyJ.reply)
-          ? ""
-          : replyJ.reply;
-
-      if (!replyJ.ok || replyJ.error) {
-        setThinking(false);
-        setSendErr(replyJ.error ?? "Agent did not reply");
-      } else if (effectiveReply) {
-        const agentNote: StigNote = {
-          at: replyJ.at ?? new Date().toISOString(),
-          actor: persona,
-          text: effectiveReply,
-        };
-        const fullNotes = parseNotesFromResponse(replyJ.context_notes);
-        const notesToPersist = fullNotes.length > 0 ? fullNotes : [...notesAfterSend, agentNote];
-        const toolSnapRaw = liveToolEventsRef.current.length > 0 ? [...liveToolEventsRef.current] : undefined;
-        const toolSnap = toolSnapRaw?.filter((event) => !shouldSuppressAgentChatToolEvent(event));
-        persistNotes(persona, taskId, notesToPersist, toolSnap);
-        if (hadStreamedText) {
-          setTypeoutNote(null);
-        } else {
-          setTypeoutNote(agentNote);
-        }
-        setThinking(false);
-      } else if (replyJ.ok) {
-        /* Worker dispatch: `done` often has run_id but no reply text; companion stream fills the bubble. */
-        setThinking(false);
-      }
-
-      await refreshWorkspace();
-      turnHarnessRef.current.reset();
-      toolWireAssemblerRef.current.reset();
-      harnessToolDedupeRef.current.clear();
-      setLiveToolEvents([]);
-      liveToolEventsRef.current = [];
-      setHarnessUiVersion((v) => v + 1);
-      if (propertiesSelection?.kind === "agent" && companyId) {
+      },
+      mergeFetchedRun: (runId, value) => {
+        const meta = value?.meta;
+        setLiveRun((previous) => previous?.runId === runId
+          ? {
+              ...previous,
+              status: parseRunStatus(value?.status),
+              summary: isStringValue(value?.summary) ? value.summary : null,
+              taskId: isStringValue(value?.task_id) ? value.task_id : null,
+              executionMode: parseExecutionMode(meta?.execution_mode),
+              executionVerified: meta?.execution_verified === true,
+              pendingInteractions: parsePendingInteractions(meta?.pending_interactions),
+              ...extractRunOperationalMeta(meta ?? null),
+            }
+          : previous);
+      },
+      refreshWorkspace,
+      invalidateThread: () => {
+        if (propertiesSelection?.kind !== "agent" || !companyId) return;
         void qc.invalidateQueries({
           queryKey: ["hsm", "operator-thread", apiBase, companyId, propertiesSelection.id],
         });
-      }
-    } catch (e) {
-      setThinking(false);
-      turnHarnessRef.current.reset();
-      toolWireAssemblerRef.current.reset();
-      harnessToolDedupeRef.current.clear();
-      setLiveToolEvents([]);
-      liveToolEventsRef.current = [];
-      setHarnessUiVersion((v) => v + 1);
-      const msg = e instanceof Error ? e.message : String(e);
-      const low = msg.toLowerCase();
-      setSendErr(
-        low.includes("failed to fetch") || low.includes("load failed")
-          ? `${msg} — Network/CORS/offline: task APIs use NEXT_PUBLIC_API_BASE (Rust) when set; the chat stream is Next-only at /api/agent-chat-reply/stream on this page’s origin. Run the company-console app (e.g. next dev or the desktop UI port), or set NEXT_PUBLIC_AGENT_CHAT_STREAM_URL to the full stream URL if the UI is opened from elsewhere.`
-          : msg,
-      );
-    } finally {
-      setSending(false);
-    }
-  }, [
-    apiBase,
-    channels,
-    companyId,
-    draft,
-    flushStreamAppendNow,
-    chatPersona,
-    focusedPersona,
-    persistNotes,
-    propertiesSelection,
-    qc,
-    refreshWorkspace,
-    resetStreamAppend,
-    scheduleStreamAppend,
-    startPollingForReply,
-    selectedRow,
-    tasks,
-    pushRunTimeline,
-    requestRefinement,
-  ]);
+      },
+    },
+  );
 
   const onRefreshList = useCallback(() => {
     if (!companyId) return;
@@ -3440,205 +3000,34 @@ export function WorkspaceRightRail() {
   }, [showChat, chatPersona]);
 
   const headerBar = (
-    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#1a1a1a] px-4 py-2.5">
-      <div className="flex items-center gap-1">
-        <div className="flex rounded-lg bg-[#111113] p-0.5">
-          <button
-            type="button"
-            title="Agents and chat"
-            onClick={() => setRailTab("agents")}
-            className={cn(
-              "rounded-md px-3 py-1 font-sans text-[12px] font-medium transition-colors",
-              railTab === "agents" ? "bg-white/[0.1] text-[#e0e0e0]" : "text-[#555555] hover:text-[#999999]",
-            )}
-          >
-            Agents
-          </button>
-          <button
-            type="button"
-            title="Notebook document sources"
-            onClick={() => setRailTab("sources")}
-            className={cn(
-              "rounded-md px-3 py-1 font-sans text-[12px] font-medium transition-colors",
-              railTab === "sources" ? "bg-white/[0.1] text-[#e0e0e0]" : "text-[#555555] hover:text-[#999999]",
-            )}
-          >
-            Sources
-            {notebookSourceCount > 0 ? (
-              <span className="ml-1.5 rounded-full bg-[#8ab4ff]/15 px-1.5 py-0.5 font-mono text-[9px] text-[#8ab4ff]">
-                {notebookSourceCount}
-              </span>
-            ) : null}
-          </button>
-          <button
-            type="button"
-            title="Workspace files"
-            onClick={() => setRailTab("files")}
-            className={cn(
-              "rounded-md px-3 py-1 font-sans text-[12px] font-medium transition-colors",
-              railTab === "files" ? "bg-white/[0.1] text-[#e0e0e0]" : "text-[#555555] hover:text-[#999999]",
-            )}
-          >
-            Files
-          </button>
-        </div>
-      </div>
-      <div className="flex items-center gap-1">
-        <button
-          type="button"
-          title="Refresh"
-          onClick={() => onRefreshList()}
-          className="flex size-7 items-center justify-center rounded-lg text-[#444444] transition-colors hover:bg-white/[0.06] hover:text-[#999999]"
-        >
-          <RefreshCw className="size-3" strokeWidth={1.5} />
-        </button>
-      </div>
-    </div>
+    <WorkspaceRightRailTabs
+      activeTab={railTab}
+      sourceCount={notebookSourceCount}
+      onSelect={setRailTab}
+      onRefresh={onRefreshList}
+    />
   );
 
   /** Single collapsible run harness — tools + tokens live in the transcript (NDJSON stream_event + runtime). */
   const renderRunHarnessFooter = (edge: "top" | "bottom") => {
     if (!liveRun || !companyId) return null;
-    const borderClass = edge === "top" ? "border-b border-[#1a1a1a]" : "border-t border-[#1a1a1a]";
     return (
-      <Collapsible open={runHarnessOpen} onOpenChange={setRunHarnessOpen} className={cn("shrink-0 bg-[#0a0a0c]", borderClass)}>
-        <CollapsibleTrigger className="flex w-full items-center gap-2 px-4 py-2 text-left outline-none hover:bg-white/[0.03] [&[data-state=open]>svg:first-child]:rotate-180">
-          <ChevronDown className="size-3.5 shrink-0 text-[#444444] transition-transform" aria-hidden />
-          <Badge
-            variant="outline"
-            className={cn(
-              "shrink-0 border font-mono text-[9px] uppercase",
-              liveRun.status === "running" && "border-amber-500/50 text-amber-200",
-              liveRun.status === "waiting" && "border-sky-500/50 text-sky-200",
-              liveRun.status === "success" && "border-emerald-500/40 text-emerald-200",
-              liveRun.status === "error" && "border-red-500/40 text-red-200",
-              liveRun.status === "cancelled" && "border-[#444444] text-[#999999]",
-            )}
-          >
-            {liveRun.status}
-          </Badge>
-          <ContextWindowGaugeBadge usage={liveRun.contextWindowUsage} />
-          <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-[#a8a8a8]">
-            Run · {liveRun.skill}
-            {liveRun.executionLabel ? <span className="text-[#555555]"> · {liveRun.executionLabel}</span> : null}
-          </span>
-        </CollapsibleTrigger>
-        <CollapsibleContent className="space-y-2 border-t border-[#1a1a1a] px-3 pb-3 pt-2">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0 flex-1 space-y-1">
-              <p className="font-mono text-[9px] text-[#777777]">
-                mode {liveRun.executionLabel ?? liveRun.executionMode ?? "pending"}
-                {liveRun.executionVerified ? " · verified" : " · unverified"}
-                {liveRun.taskId ? (
-                  <>
-                    {" "}
-                    ·{" "}
-                    <Link
-                      href={`/workspace/issues?focus=${encodeURIComponent(liveRun.taskId)}`}
-                      className="text-[#6b8cae] hover:underline"
-                    >
-                      task {liveRun.taskId.slice(0, 8)}…
-                    </Link>
-                  </>
-                ) : null}
-              </p>
-              {liveRun.executionLane || liveRun.executionProfileLabel ? (
-                <ExecutionLaneChip
-                  lane={liveRun.executionLane}
-                  profileLabel={liveRun.executionProfileLabel}
-                  blocked={liveRun.executionProfileBlocked}
-                />
-              ) : null}
-              {liveRun.summary ? (
-                <ScrollablePreviewText
-                  text={operatorRunText(liveRun.summary)}
-                  maxHeightClass="max-h-40"
-                  className="font-mono text-[9px] text-[#888888]"
-                />
-              ) : (
-                <p className="font-mono text-[9px] text-[#555555]">Tool traces stream in the transcript above.</p>
-              )}
-            </div>
-            <button
-              type="button"
-              title="Dismiss run panel"
-              className="flex size-7 shrink-0 items-center justify-center rounded-md text-[#666666] hover:bg-white/[0.06] hover:text-[#e8e8e8]"
-              onClick={() => setLiveRun(null)}
-            >
-              <X className="size-3.5" strokeWidth={1.5} />
-            </button>
-          </div>
-          {(liveRun.status === "error" || liveRun.status === "cancelled" || liveRun.status === "success") &&
-          liveRun.taskId ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="outline"
-                size="xs"
-                className="border-amber-500/40 bg-transparent font-mono text-[10px] text-amber-200 hover:bg-amber-500/10"
-                disabled={runActionBusy}
-                onClick={() => void escalateRunToHuman()}
-              >
-                {runActionBusy ? "Working…" : "Needs Human"}
-              </Button>
-              <Button
-                variant="outline"
-                size="xs"
-                className="border-[#3b82f6]/40 bg-transparent font-mono text-[10px] text-[#8cc2ff] hover:bg-[#3b82f6]/10"
-                disabled={runActionBusy}
-                onClick={() => void promoteRunFollowupTask()}
-              >
-                {runActionBusy ? "Working…" : "Promote Follow-up"}
-              </Button>
-            </div>
-          ) : null}
-          {runActionErr ? (
-            <p className="font-mono text-[10px] uppercase tracking-wide text-[#D4A843]">[ERROR: {runActionErr}]</p>
-          ) : null}
-          {runNeedsApproval ? (
-            <div className="rounded border border-amber-500/30 bg-amber-500/5 px-2 py-1.5">
-              <p className="font-mono text-[10px] text-amber-200">Blocked tool action queued for operator approval.</p>
-              <div className="mt-1 flex flex-wrap items-center gap-2">
-                <Link
-                  href="/workspace/approvals"
-                  className="font-mono text-[10px] text-amber-100 underline underline-offset-2"
-                >
-                  Open approvals inbox
-                </Link>
-                <Button
-                  variant="outline"
-                  size="xs"
-                  className="border-emerald-500/40 bg-transparent font-mono text-[10px] text-emerald-200 hover:bg-emerald-500/10"
-                  disabled={runActionBusy}
-                  onClick={() => void resumeBlockedRun()}
-                >
-                  {runActionBusy ? "Working…" : "Resume Run"}
-                </Button>
-              </div>
-            </div>
-          ) : null}
-          <ContextWindowGaugeBreakdown usage={liveRun.contextWindowUsage} />
-          {runTimeline.length > 0 ? (
-            <div className="rounded border border-[#2b2b2b] bg-black/50 p-1.5">
-              <p className="mb-1 font-mono text-[9px] uppercase tracking-wide text-[#8ea3bd]">Run timeline</p>
-              <div className="max-h-36 space-y-0.5 overflow-y-auto">
-                {runTimeline.map((evt) => {
-                  const tone =
-                    evt.phase === "tool_error" || evt.phase === "checkpoint"
-                      ? "text-amber-200"
-                      : evt.phase === "run_status" && /error|cancelled/i.test(evt.message)
-                        ? "text-red-200"
-                        : "text-[#9bb4d0]";
-                  return (
-                    <p key={`${evt.runId}-${evt.seq}`} className={cn("font-mono text-[9px]", tone)}>
-                      #{evt.seq} [{evt.phase}] {evt.message}
-                    </p>
-                  );
-                })}
-              </div>
-            </div>
-          ) : null}
-        </CollapsibleContent>
-      </Collapsible>
+      <WorkspaceAgentRunPanel
+        edge={edge}
+        open={runHarnessOpen}
+        liveRun={liveRun}
+        companyId={companyId}
+        summaryText={operatorRunText(liveRun.summary)}
+        actionBusy={runActionBusy}
+        actionError={runActionErr}
+        needsApproval={runNeedsApproval}
+        timeline={runTimeline}
+        onOpenChange={setRunHarnessOpen}
+        onDismiss={() => setLiveRun(null)}
+        onEscalate={() => void escalateRunToHuman()}
+        onPromoteFollowup={() => void promoteRunFollowupTask()}
+        onResume={() => void resumeBlockedRun()}
+      />
     );
   };
 
@@ -3657,170 +3046,19 @@ export function WorkspaceRightRail() {
       {!showChat ? renderRunHarnessFooter("top") : null}
 
       {propertiesSelection?.kind === "task" ? (
-        <div className="shrink-0 overflow-y-auto border-b border-[#2c2c2e] px-4 py-4" style={{ maxHeight: "60%" }}>
-          {/* Header */}
-          <div className="mb-3 flex items-start justify-between gap-2">
-            <div className="min-w-0 flex-1">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-[#636366]">Task</p>
-              <p className="mt-1 font-sans text-[14px] font-semibold leading-snug text-[#ebebf5]">
-                {propertiesSelection.title ?? propertiesSelection.id}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setPropertiesSelection(null)}
-              className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md text-[#636366] transition-colors hover:bg-white/[0.08] hover:text-[#ebebf5]"
-              title="Close"
-            >
-              <X className="size-3.5" />
-            </button>
-          </div>
-
-          {selectedTask ? (
-            <>
-              {/* State row */}
-              <div className="mb-3 flex flex-wrap items-center gap-2">
-                {(() => {
-                  const s = (selectedTask.state ?? "").toLowerCase();
-                  const isDone = s === "done" || s === "completed";
-                  const isActive = s === "active" || s === "in_progress" || s === "running";
-                  const isFailed = s === "failed" || s === "error" || s === "cancelled";
-                  const dotCn = isDone
-                    ? "bg-[#30d158]"
-                    : isActive
-                      ? "bg-[#0a84ff] nd-agent-status-dot--busy"
-                      : isFailed
-                        ? "bg-[#ff453a]"
-                        : "bg-[#636366]";
-                  return (
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className={cn("size-2 shrink-0 rounded-full", dotCn)} />
-                      <span className="font-sans text-[12px] font-medium text-[#8e8e93]">{selectedTask.state}</span>
-                    </span>
-                  );
-                })()}
-                {selectedTask.owner_persona ? (
-                  <span className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-2 py-0.5">
-                    <Bot className="size-3 text-[#636366]" />
-                    <span className="font-sans text-[12px] text-[#8e8e93]">{selectedTask.owner_persona}</span>
-                  </span>
-                ) : null}
-                {isPlanTask(selectedTask) ? (
-                  <span className="rounded-md border border-violet-500/40 px-1.5 py-0.5 font-sans text-[11px] text-violet-400">
-                    plan
-                  </span>
-                ) : null}
-              </div>
-
-              {/* Run outcome */}
-              {selectedTask.run ? (
-                <div className="mb-3 rounded-lg border border-[#2c2c2e] bg-[#1c1c1e] p-3">
-                  <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[#636366]">Run outcome</p>
-                  <div className="space-y-1.5">
-                    {/* Tool calls */}
-                    <div className="flex items-center justify-between">
-                      <span className="font-sans text-[12px] text-[#636366]">Tool calls</span>
-                      <span className={cn(
-                        "font-sans text-[13px] font-medium",
-                        (selectedTask.run.tool_calls ?? 0) > 0 ? "text-[#ebebf5]" : "text-[#636366]"
-                      )}>
-                        {(selectedTask.run.tool_calls ?? 0) > 0
-                          ? `${selectedTask.run.tool_calls} executed`
-                          : "No tool calls executed"}
-                      </span>
-                    </div>
-                    {/* Status */}
-                    <div className="flex items-center justify-between">
-                      <span className="font-sans text-[12px] text-[#636366]">Status</span>
-                      <span className={cn(
-                        "font-sans text-[12px] font-medium",
-                        selectedTask.run.status === "done" || selectedTask.run.status === "completed"
-                          ? "text-[#30d158]"
-                          : selectedTask.run.status === "failed" || selectedTask.run.status === "error"
-                            ? "text-[#ff453a]"
-                            : "text-[#8e8e93]"
-                      )}>
-                        {selectedTask.run.status}
-                      </span>
-                    </div>
-                    {/* Finished at */}
-                    {selectedTask.run.finished_at ? (
-                      <div className="flex items-center justify-between">
-                        <span className="font-sans text-[12px] text-[#636366]">Finished</span>
-                        <span className="font-sans text-[12px] text-[#8e8e93]">
-                          {new Date(selectedTask.run.finished_at).toLocaleString(undefined, {
-                            month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
-                          })}
-                        </span>
-                      </div>
-                    ) : null}
-                    {/* Log tail */}
-                    {selectedTask.run.log_tail?.trim() ? (
-                      <div className="mt-2 border-t border-[#2c2c2e] pt-2">
-                        <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#636366]">Outcome</p>
-                        <ScrollablePreviewText
-                          text={operatorRunText(selectedTask.run.log_tail)}
-                          maxHeightClass="max-h-48"
-                          className="font-sans text-[12px] leading-relaxed text-[#8e8e93]"
-                        />
-                      </div>
-                    ) : null}
-                  </div>
-                </div>
-              ) : (
-                <div className="mb-3 rounded-lg border border-[#2c2c2e] bg-[#1c1c1e] px-3 py-2.5">
-                  <p className="font-sans text-[12px] text-[#636366]">No run data yet</p>
-                </div>
-              )}
-
-              {/* Specification */}
-              {selectedTask.specification?.trim() ? (
-                <div className="mb-3">
-                  <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#636366]">Objective</p>
-                  <ScrollablePreviewText
-                    text={selectedTask.specification.trim()}
-                    maxHeightClass="max-h-40"
-                    className="font-sans text-[13px] leading-relaxed text-[#8e8e93]"
-                  />
-                </div>
-              ) : null}
-
-              {/* Plan → Build action */}
-              {isPlanTask(selectedTask) && isDoneTask(selectedTask) ? (
-                <div className="mb-3">
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    className="border-violet-500/50 bg-transparent font-sans text-[12px] text-violet-300 hover:bg-violet-500/10"
-                    disabled={buildIssue.isPending}
-                    onClick={() => buildIssue.mutate(selectedTask)}
-                  >
-                    {buildIssue.isPending ? "Building…" : "Build issue from plan"}
-                  </Button>
-                  {buildIssue.isError ? (
-                    <p className="mt-1 text-[11px] text-red-400">
-                      {buildIssue.error instanceof Error ? buildIssue.error.message : String(buildIssue.error)}
-                    </p>
-                  ) : null}
-                </div>
-              ) : null}
-            </>
-          ) : (
-            <div className="mb-3 rounded-lg border border-[#2c2c2e] bg-[#1c1c1e] px-3 py-2.5">
-              <p className="font-mono text-[11px] text-[#636366]">{propertiesSelection.id}</p>
-            </div>
-          )}
-
-          {/* Footer actions */}
-          <div className="flex items-center gap-2">
-            <Link
-              href={`/workspace/issues?focus=${encodeURIComponent(propertiesSelection.id)}`}
-              className="flex-1 rounded-lg border border-[#3a3a3c] bg-transparent px-3 py-1.5 text-center font-sans text-[13px] font-medium text-[#8e8e93] transition-colors duration-[130ms] hover:bg-white/[0.06] hover:text-[#ebebf5]"
-            >
-              View in Issues
-            </Link>
-          </div>
-        </div>
+        <WorkspaceTaskInspector
+          selection={propertiesSelection}
+          task={selectedTask ?? null}
+          building={buildIssue.isPending}
+          buildError={buildIssue.isError
+            ? buildIssue.error instanceof Error
+              ? buildIssue.error.message
+              : String(buildIssue.error)
+            : null}
+          formatRunText={operatorRunText}
+          onClose={() => setPropertiesSelection(null)}
+          onBuildIssue={(task) => buildIssue.mutate(task)}
+        />
       ) : null}
 
       {railTab === "sources" && companyId ? (
@@ -4007,97 +3245,28 @@ export function WorkspaceRightRail() {
             </div>
           ) : null}
 
-          <div ref={chatScrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-5">
-            {transcriptItems.length === 0 && !harnessLayoutActive ? (
-              <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
-                <Bot className="size-8 text-[#333333]" strokeWidth={1} aria-hidden />
-                <p className="max-w-[220px] font-sans text-[14px] leading-relaxed text-[#555555]">
-                  Send a message to start a conversation with {chatPersona}.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {transcriptItems.map((item) => {
-                  if (item.kind === "note") {
-                    const n = item.note;
-                    const isUser = n.actor === "operator" || n.actor === "operator_resume";
-                    const renderedNoteText = isUser ? n.text : formatLiveAgentTranscriptText(n.text);
-                    const useNotebookFootnotes =
-                      !isUser && item.key === lastAgentNoteKey && turnNotebookSources.length > 0;
-                    return (
-                      <div key={item.key} className={cn("flex flex-col", isUser ? "items-end" : "items-start")}>
-                        <div className={cn("chat-bubble", isUser ? "chat-bubble--user" : "chat-bubble--agent")}>
-                          {item.typing && typeoutNote ? (
-                            <div className="nd-stream-assistant__body">
-                              <div className="min-w-0 flex-1">
-                                {useNotebookFootnotes ? (
-                                  <MarkdownWithSourceFootnotes
-                                    text={
-                                      isUser
-                                        ? typeoutNote.text.slice(0, typeoutIdx)
-                                        : formatLiveAgentTranscriptText(typeoutNote.text.slice(0, typeoutIdx))
-                                    }
-                                    sources={turnNotebookSources}
-                                    onSourceClick={onNotebookSourceClick}
-                                  />
-                                ) : (
-                                  <WorkspaceMarkdownBody
-                                    text={
-                                      isUser
-                                        ? typeoutNote.text.slice(0, typeoutIdx)
-                                        : formatLiveAgentTranscriptText(typeoutNote.text.slice(0, typeoutIdx))
-                                    }
-                                  />
-                                )}
-                              </div>
-                              {typeoutIdx < typeoutNote.text.length ? (
-                                <span
-                                  className="nd-stream-assistant__caret nd-stream-assistant__caret--pulse"
-                                  aria-hidden
-                                />
-                              ) : null}
-                            </div>
-                          ) : useNotebookFootnotes ? (
-                            <MarkdownWithSourceFootnotes
-                              text={renderedNoteText}
-                              sources={turnNotebookSources}
-                              onSourceClick={onNotebookSourceClick}
-                            />
-                          ) : (
-                            <WorkspaceMarkdownBody text={renderedNoteText} />
-                          )}
-                        </div>
-                        {n.at ? (
-                          <p className={cn("chat-bubble__time", isUser && "chat-bubble__time--right")}>
-                            {n.at.slice(11, 16)}
-                          </p>
-                        ) : null}
-                      </div>
-                    );
-                  }
-                  if (item.kind === "tool") {
-                    return <OperatorTranscriptToolRow key={item.key} event={item.event} />;
-                  }
-                  return (
-                    <div key={item.key} className="flex items-center gap-2 px-1 py-1">
-                      <span className="size-1 shrink-0 rounded-full bg-[#333333]" aria-hidden />
-                      <p className="font-sans text-[12px] text-[#666666]">{item.text}</p>
-                    </div>
-                  );
-                })}
-                {harnessLayoutActive ? (
-                  <OperatorHarnessTurnCard
-                    items={harnessSnapshot}
-                    thinking={thinking}
-                    thinkingLabel={thinkingLabel}
-                    chatPersona={chatPersona}
-                    notebookSources={turnNotebookSources}
-                    onSourceClick={onNotebookSourceClick}
-                  />
-                ) : null}
-              </div>
+          <WorkspaceAgentTranscript
+            scrollRef={chatScrollRef}
+            items={transcriptItems}
+            harnessLayoutActive={harnessLayoutActive}
+            harnessContent={(
+              <OperatorHarnessTurnCard
+                items={harnessSnapshot}
+                thinking={thinking}
+                thinkingLabel={thinkingLabel}
+                chatPersona={chatPersona}
+                notebookSources={turnNotebookSources}
+                onSourceClick={onNotebookSourceClick}
+              />
             )}
-          </div>
+            persona={chatPersona}
+            typeoutNote={typeoutNote}
+            typeoutIndex={typeoutIdx}
+            lastAgentNoteKey={lastAgentNoteKey}
+            notebookSources={turnNotebookSources}
+            onSourceClick={onNotebookSourceClick}
+            renderToolRow={(key, event) => <OperatorTranscriptToolRow key={key} event={event} />}
+          />
 
           {(runNeedsApproval || runActionErr || liveRun?.status === "error" || liveRun?.status === "cancelled")
             ? renderRunHarnessFooter("bottom")
@@ -4186,122 +3355,43 @@ export function WorkspaceRightRail() {
             </div>
           ) : null}
 
-          <div className="chat-composer">
-            {sendErr ? (
-              <p className="mb-2 font-sans text-[12px] text-[#c45a5a]">
-                {sendErr}
-              </p>
-            ) : null}
-            {refinementPreview ? (
-              <AgentChatRefinementPreview
-                original={refinementPreview.original}
-                refined={refinementPreview.refined}
-                model={refinementPreview.model}
-                onCancel={() => {
-                  setDraft(refinementPreview.original);
-                  setRefinementPreview(null);
-                  chatInputRef.current?.focus();
-                }}
-                onAccept={() => {
-                  setRefinementUndo(refinementPreview.original);
-                  setDraft(refinementPreview.refined);
-                  setRefinementPreview(null);
-                  chatInputRef.current?.focus();
-                }}
-              />
-            ) : null}
-            <div className="relative">
-              <Textarea
-                ref={chatInputRef}
-                value={draft}
-                onChange={(e) => {
-                  setDraft(e.target.value);
-                  setRefinementPreview(null);
-                  setRefinementUndo(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key !== "Enter") return;
-                  if (e.shiftKey) return;
-                  if (e.nativeEvent.isComposing) return;
-                  e.preventDefault();
-                  void sendHandoff();
-                }}
-                placeholder={`Message ${chatPersona}…`}
-                rows={1}
-                disabled={sending || refining}
-                className="chat-composer__input min-h-[44px] max-h-[160px] pr-28"
-              />
-              <button
-                type="button"
-                disabled={sending || refining || dictation.busy || !draft.trim()}
-                title="Refine intent before sending"
-                aria-label="Refine intent before sending"
-                className={cn(
-                  "absolute bottom-2.5 right-[5.25rem] flex size-8 items-center justify-center rounded-lg transition-colors",
-                  refining
-                    ? "text-[#6f9ac9]"
-                    : draft.trim()
-                      ? "text-[#7593b1] hover:bg-[#202a33] hover:text-[#b9d2ea]"
-                      : "text-[#444444]",
-                )}
-                onClick={() => void requestRefinement(draft)}
-              >
-                <Sparkles className={cn("size-4", refining && "animate-pulse")} strokeWidth={1.5} />
-              </button>
-              <button
-                type="button"
-                disabled={sending || refining || dictation.busy}
-                title={dictation.listening ? "Stop FluidVoice dictation" : "Dictate with FluidVoice"}
-                aria-pressed={dictation.listening}
-                className={cn(
-                  "absolute bottom-2.5 right-11 flex size-8 items-center justify-center rounded-lg transition-colors",
-                  dictation.listening
-                    ? "bg-[#0a84ff] text-white"
-                    : dictation.processing
-                      ? "text-[#666666]"
-                      : "text-[#888888] hover:bg-[#2c2c2e] hover:text-[#cccccc]",
-                )}
-                onClick={() => dictation.toggleListening()}
-              >
-                <Mic className="size-4" strokeWidth={1.5} />
-              </button>
-              <button
-                type="button"
-                disabled={sending || refining || !draft.trim()}
-                title="Send"
-                className={cn(
-                  "absolute bottom-2.5 right-3 flex size-8 items-center justify-center rounded-lg transition-colors",
-                  draft.trim()
-                    ? "bg-white text-black hover:bg-[#e0e0e0]"
-                    : "text-[#444444]",
-                )}
-                onClick={() => void sendHandoff()}
-              >
-                <Send className="size-4" strokeWidth={1.5} />
-              </button>
-            </div>
-            <div className="chat-composer__hint flex items-center justify-between gap-3">
-              <p>
-                <kbd className="font-sans">↵</kbd> send · <kbd className="font-sans">⇧↵</kbd> new line
-                {dictation.busy
-                  ? " · FluidVoice listening…"
-                  : " · FluidVoice voice input · /refine previews intent"}
-              </p>
-              {refinementUndo ? (
-                <button
-                  type="button"
-                  className="shrink-0 text-[#7593b1] hover:text-[#b9d2ea]"
-                  onClick={() => {
-                    setDraft(refinementUndo);
-                    setRefinementUndo(null);
-                    chatInputRef.current?.focus();
-                  }}
-                >
-                  Undo refinement
-                </button>
-              ) : null}
-            </div>
-          </div>
+          <WorkspaceAgentChatComposer
+            inputRef={chatInputRef}
+            persona={chatPersona}
+            draft={draft}
+            sendError={sendErr}
+            sending={sending}
+            refining={refining}
+            refinement={refinementPreview}
+            refinementUndo={refinementUndo}
+            dictation={dictation}
+            onDraftChange={(value) => {
+              setDraft(value);
+              setRefinementPreview(null);
+              setRefinementUndo(null);
+            }}
+            onRefine={() => void requestRefinement(draft)}
+            onSend={() => void sendHandoff()}
+            onCancelRefinement={() => {
+              if (!refinementPreview) return;
+              setDraft(refinementPreview.original);
+              setRefinementPreview(null);
+              chatInputRef.current?.focus();
+            }}
+            onAcceptRefinement={() => {
+              if (!refinementPreview) return;
+              setRefinementUndo(refinementPreview.original);
+              setDraft(refinementPreview.refined);
+              setRefinementPreview(null);
+              chatInputRef.current?.focus();
+            }}
+            onUndoRefinement={() => {
+              if (!refinementUndo) return;
+              setDraft(refinementUndo);
+              setRefinementUndo(null);
+              chatInputRef.current?.focus();
+            }}
+          />
         </div>
       )}
     </div>

@@ -95,6 +95,11 @@ export function DialogueThreadViewer({ sessionId }: { sessionId: string }) {
   const { apiBase, companyId } = useWorkspace();
   const [actionState, setActionState] = useState<{ ok: boolean; message: string } | null>(null);
   const [forkTarget, setForkTarget] = useState("");
+  const [compactSummary, setCompactSummary] = useState("");
+  const [compactLossReport, setCompactLossReport] = useState("");
+  const [compactTarget, setCompactTarget] = useState("");
+  const [compactIdempotencyKey, setCompactIdempotencyKey] = useState<string | null>(null);
+  const [compactPending, setCompactPending] = useState(false);
   const enabled = Boolean(companyId && sessionId);
 
   const base = companyId
@@ -128,6 +133,54 @@ export function DialogueThreadViewer({ sessionId }: { sessionId: string }) {
     },
     [apiBase, base, thread],
   );
+
+  const compactAndContinue = useCallback(async () => {
+    const summary = compactSummary.trim();
+    if (!summary) {
+      setActionState({ ok: false, message: "A compacted summary is required." });
+      return;
+    }
+    const idempotencyKey = compactIdempotencyKey ?? crypto.randomUUID();
+    setCompactIdempotencyKey(idempotencyKey);
+    setCompactPending(true);
+    setActionState(null);
+    try {
+      const body: JsonObject = {
+        idempotency_key: idempotencyKey,
+        summary,
+        loss_report: compactLossReport.trim(),
+      };
+      if (compactTarget.trim()) body.target_session_id = compactTarget.trim();
+      const res = await fetch(companyOsUrl(apiBase, `${base}/compact-continue`), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const response = await readJsonValue(res);
+      const json = isRecordValue(response) ? response : null;
+      if (!res.ok) throw new Error(String(json?.error ?? res.statusText));
+      if (
+        !json ||
+        !isStringValue(json.target_session_id) ||
+        !isStringValue(json.state) ||
+        !isStringValue(json.latest_receipt_id)
+      ) {
+        throw new Error("Compact & Continue returned an invalid receipt.");
+      }
+      setActionState({
+        ok: true,
+        message: `compacted into ${json.target_session_id} — ${json.state} — receipt ${json.latest_receipt_id.slice(0, 8)}`,
+      });
+      setCompactIdempotencyKey(null);
+    } catch (err) {
+      setActionState({
+        ok: false,
+        message: err instanceof Error ? err.message : "Compact & Continue failed",
+      });
+    } finally {
+      setCompactPending(false);
+    }
+  }, [apiBase, base, compactIdempotencyKey, compactLossReport, compactSummary, compactTarget]);
 
   if (!companyId) {
     return (
@@ -202,6 +255,59 @@ export function DialogueThreadViewer({ sessionId }: { sessionId: string }) {
             />
             <span className="text-[10px] text-muted-foreground">Fork creates an independent session; the source is untouched.</span>
           </div>
+
+          <section
+            className="space-y-2 rounded-lg border border-admin-border bg-card/60 p-3"
+            data-testid="dialogue-compact-continue"
+          >
+            <div>
+              <h3 className="text-xs font-semibold text-foreground">Compact &amp; Continue</h3>
+              <p className="text-[10px] text-muted-foreground">
+                Preserve this source and create a continuation from an explicit compacted summary.
+              </p>
+            </div>
+            <textarea
+              className="min-h-20 w-full rounded-md border border-admin-border bg-background px-2 py-1.5 text-xs text-foreground"
+              placeholder="Required: durable summary for the continuation"
+              value={compactSummary}
+              onChange={(event) => {
+                setCompactSummary(event.target.value);
+                setCompactIdempotencyKey(null);
+              }}
+              data-testid="dialogue-compact-summary"
+            />
+            <textarea
+              className="min-h-14 w-full rounded-md border border-admin-border bg-background px-2 py-1.5 text-xs text-foreground"
+              placeholder="Optional: details omitted or compressed by the summary"
+              value={compactLossReport}
+              onChange={(event) => {
+                setCompactLossReport(event.target.value);
+                setCompactIdempotencyKey(null);
+              }}
+              data-testid="dialogue-compact-loss-report"
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                className="h-8 min-w-64 rounded-md border border-admin-border bg-background px-2 text-xs text-foreground"
+                placeholder="optional continuation session id"
+                value={compactTarget}
+                onChange={(event) => {
+                  setCompactTarget(event.target.value);
+                  setCompactIdempotencyKey(null);
+                }}
+                data-testid="dialogue-compact-target"
+              />
+              <button
+                type="button"
+                className="h-8 rounded-md border border-sky-500/40 bg-sky-500/10 px-3 text-xs font-medium text-sky-700 hover:bg-sky-500/15 disabled:cursor-not-allowed disabled:opacity-50 dark:text-sky-300"
+                disabled={compactPending || !compactSummary.trim()}
+                onClick={compactAndContinue}
+                data-testid="dialogue-compact-submit"
+              >
+                {compactPending ? "Compacting…" : "Compact & Continue"}
+              </button>
+            </div>
+          </section>
 
           {actionState ? (
             <p

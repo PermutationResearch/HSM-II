@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 type QualityRecord = {
   id: string;
@@ -63,15 +64,40 @@ const DOMAIN_TERMS: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
 
 let cachedPack: QualityPack | null | undefined;
 
+function isOptionalString<T>(value: T): boolean {
+  return value === undefined || isStringValue(value);
+}
+
+function isQualityRecord<T>(value: T): value is T & QualityRecord {
+  if (!isRecordValue(value) || !isRecordValue(value.support)) return false;
+  if (!isStringValue(value.id) || !isStringValue(value.type) || !isStringValue(value.title)
+    || !isStringValue(value.candidate) || !isStringValue(value.consolidationGroup)
+    || !isStringValue(value.applicability)
+    || !isNumberValue(value.support.distinct_conversations)) return false;
+  if (!isOptionalString(value.failureClass) || !isOptionalString(value.candidateSection)) return false;
+  return value.observedSequence === undefined
+    || (Array.isArray(value.observedSequence) && value.observedSequence.every(isStringValue));
+}
+
+function isQualityPack<T>(value: T): value is T & QualityPack {
+  if (!isRecordValue(value) || value.schema !== "hsm.company_os_quality_pack.v1"
+    || !isStringValue(value.version) || value.readOnly !== true
+    || !isRecordValue(value.sections)) return false;
+  return [
+    value.sections.memory,
+    value.sections.skills,
+    value.sections.evals,
+    value.sections.documentation,
+  ].every((section) => Array.isArray(section) && section.every(isQualityRecord));
+}
+
 function loadPack(): QualityPack | null {
   if (cachedPack !== undefined) return cachedPack;
   const candidate = PACK_PATHS.find((value) => existsSync(value));
   if (!candidate) return (cachedPack = null);
   try {
-    const parsed = JSON.parse(readFileSync(candidate, "utf8")) as QualityPack;
-    if (parsed.schema !== "hsm.company_os_quality_pack.v1" || parsed.readOnly !== true) {
-      return (cachedPack = null);
-    }
+    const parsed: unknown = JSON.parse(readFileSync(candidate, "utf8"));
+    if (!isQualityPack(parsed)) return (cachedPack = null);
     return (cachedPack = parsed);
   } catch {
     return (cachedPack = null);

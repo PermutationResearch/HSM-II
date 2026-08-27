@@ -5,6 +5,7 @@ import { join } from "path";
 import { tmpdir } from "os";
 import { repoRootFromCwd, resolveMetaHarnessPython } from "@/app/lib/meta-harness-python";
 import { isBooleanValue } from "@/app/lib/json-value";
+import { unauthorizedResponse, verifyOperatorToken } from "@/app/lib/auth";
 
 const LOCAL_PROCESS_CONFIRM_HEADER = "x-company-os-operator-confirm";
 const LOCAL_PROCESS_CONFIRM_VALUE = "run-local-process";
@@ -108,6 +109,7 @@ function packToYaml(pack: PackConfig): string {
 }
 
 export async function POST(req: NextRequest) {
+  if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
   const gate = requireLocalProcessOperatorGate(req);
   if (gate) return gate;
 

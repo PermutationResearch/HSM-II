@@ -8,10 +8,11 @@ async function source(path) {
   return readFile(new URL(path, ROOT), "utf8");
 }
 
-test("company-scoped AgentChat uses the authenticated Company OS runtime client", async () => {
-  const [replyRoute, streamRoute, streamServer, temporal, chatServer, provider, integrations] = await Promise.all([
+test("company-scoped AgentChat uses one authenticated Company OS turn engine", async () => {
+  const [replyRoute, streamRoute, turnEngine, streamServer, temporal, chatServer, provider, integrations] = await Promise.all([
     source("app/api/agent-chat-reply/route.ts"),
     source("app/api/agent-chat-reply/stream/route.ts"),
+    source("app/lib/agent-chat-turn-engine.ts"),
     source("app/lib/agent-chat-stream-server.ts"),
     source("app/lib/agent-chat-temporal.ts"),
     source("app/lib/agent-chat-server.ts"),
@@ -19,18 +20,21 @@ test("company-scoped AgentChat uses the authenticated Company OS runtime client"
     source("app/lib/agent-chat-integrations.ts"),
   ]);
 
-  assert.match(replyRoute, /readCompanyRuntimeChatBackend\(companyId\)/);
-  assert.match(replyRoute, /const fetch = companyOsServerFetch/);
+  assert.match(replyRoute, /runAgentChatTurn/);
+  assert.match(streamRoute, /runAgentChatTurn/);
+  assert.match(turnEngine, /executeAgentChatTurnImplementation/);
   assert.match(replyRoute, /companyId, taskId, and persona required/);
   assert.match(streamRoute, /companyId, taskId, and persona required/);
-  assert.match(streamServer, /readCompanyRuntimeChatBackend\(companyId\)/);
+  assert.match(streamServer, /readCompanyRuntimeChatBackend\(companyId, hostModelBinding\)/);
   assert.match(streamServer, /const fetch = companyOsServerFetch/);
   assert.match(temporal, /const fetch = companyOsServerFetch/);
   assert.match(chatServer, /provider: "company_os"/);
   assert.match(chatServer, /\/runtime\/v1/);
   assert.match(provider, /backend\?\.provider === "company_os"/);
   assert.doesNotMatch(replyRoute, /readAgentChatBackend/);
+  assert.doesNotMatch(replyRoute, /readCompanyRuntimeChatBackend/);
   assert.doesNotMatch(streamRoute, /readAgentChatBackend/);
+  assert.doesNotMatch(streamRoute, /readCompanyRuntimeChatBackend/);
   assert.doesNotMatch(streamServer, /readAgentChatBackend\s*\(/);
   assert.doesNotMatch(streamServer, /process\.cwd\s*\(/);
   for (const [name, sourceText] of [

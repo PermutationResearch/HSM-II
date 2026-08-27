@@ -139,7 +139,8 @@ test("governance controls trust the validated HttpOnly session instead of plaint
 
 test("failed integration imports preserve server receipts for partial-state recovery", () => {
   const panel = read("app/components/workspace/CompanyIntegrationDiscoveryPanel.tsx");
-  assert.match(panel, /body\?\.result\?\.receipts/);
+  assert.match(panel, /const result = isRecordValue\(body\.result\)/);
+  assert.match(panel, /const receipts = Array\.isArray\(result\.receipts\)/);
   assert.match(panel, /if \(!response\.ok\)[\s\S]{0,220}receipts/);
 });
 

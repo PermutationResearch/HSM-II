@@ -73,7 +73,7 @@ test("business data layer is reachable from workspace and scenario proof", () =>
 
 test("Scenario Lab is registered as a schema-routed AgentChat tool", () => {
   const agentChat = read("app/lib/agent-chat-server.ts");
-  const replyRoute = read("app/api/agent-chat-reply/route.ts");
+  const turnImplementation = read("app/lib/agent-chat-stream-server.ts");
   const rustTools = read("../../src/tools/company_os_tools.rs");
   const rustMod = read("../../src/tools/mod.rs");
   const _registry = read("../../src/tools/registry.rs");
@@ -81,10 +81,10 @@ test("Scenario Lab is registered as a schema-routed AgentChat tool", () => {
   assert.match(agentChat, /COMPANY_SCENARIO_RUN_TOOL_SCHEMA/);
   assert.match(agentChat, /planScenarioToolCall/);
   assert.match(agentChat, /executeScenarioToolCall/);
-  assert.match(replyRoute, /tool_call_route:\s*scenarioToolCall\.route/);
-  assert.match(replyRoute, /tool_name:\s*"company_scenario_run"/);
-  assert.match(replyRoute, /deterministic_command_lane/);
-  assert.match(replyRoute, /reputation_gate/);
+  assert.match(turnImplementation, /tool_call_route:\s*scenarioToolCall\.route/);
+  assert.match(turnImplementation, /tool_name:\s*"company_scenario_run"/);
+  assert.match(turnImplementation, /deterministic_command_lane/);
+  assert.match(turnImplementation, /reputation_gate/);
   assert.match(rustTools, /TOOL_SCENARIO_RUN:\s*&str\s*=\s*"company_scenario_run"/);
   assert.match(rustTools, /pub struct CompanyScenarioRunTool/);
   assert.match(rustTools, /company_scenario_run completed/);

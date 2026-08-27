@@ -18,6 +18,7 @@ test("company tools deep-link to the surface that owns their receipts", () => {
   assert.equal(surfaceForTool("company_beads_insight")?.href, "/workspace/beads");
   assert.equal(surfaceForTool("company_task_requires_human")?.href, "/workspace/approvals");
   assert.equal(surfaceForTool("company_memory_search")?.href, "/workspace/files");
+  assert.equal(surfaceForTool("company_papercut")?.href, "/workspace/papercuts");
   assert.equal(surfaceForTool("bash"), null, "generic tools get no deep link");
   assert.equal(surfaceForTool(""), null);
   assert.equal(surfaceForTool(null), null);

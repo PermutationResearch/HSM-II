@@ -21,6 +21,7 @@ const TOOL_SURFACE_RULES: Array<[prefix: string, link: ToolSurfaceLink]> = [
   ["company_integration", { href: "/workspace/credentials", label: "Open connectors" }],
   ["company_tool_", { href: "/workspace/credentials", label: "Open connectors" }],
   ["company_memory", { href: "/workspace/files", label: "Open files & evidence" }],
+  ["company_papercut", { href: "/workspace/papercuts", label: "Open papercuts" }],
   ["company_task", { href: "/workspace/issues", label: "Open tasks" }],
   ["company_create_task", { href: "/workspace/issues", label: "Open tasks" }],
   ["company_run_feedback", { href: "/workspace/quality", label: "Open proof" }],

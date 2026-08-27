@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -32,6 +33,13 @@ type WorkspaceContextValue = {
   apiBase: string;
   companyId: string | null;
   setCompanyId: (id: string | null) => void;
+  companySession: {
+    companyId: string;
+    principal: string;
+    role: string | null;
+  } | null;
+  companySelectionPending: boolean;
+  companySelectionError: string | null;
   companies: HsmCompanyRow[];
   companiesLoading: boolean;
   companiesError: Error | null;
@@ -133,19 +141,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   } = useCompanies(apiBase);
 
   const [companyId, setCompanyId] = useState<string | null>(null);
+  const [companySession, setCompanySession] = useState<WorkspaceContextValue["companySession"]>(null);
+  const [companySelectionPending, setCompanySelectionPending] = useState(false);
+  const [companySelectionError, setCompanySelectionError] = useState<string | null>(null);
+  const selectionRequest = useRef(0);
   const [propertiesSelection, setPropertiesSelection] = useState<PropertiesSelection>(null);
 
   useEffect(() => {
     if (companies.length === 0) return;
 
     let cancelled = false;
-    const fallbackCompanyId = companies[0]?.id ?? null;
-
-    // A principal session is the strongest signal for the company the
-    // operator is currently authorised to work in.  The old first-company
-    // default selected a demo tenant (often Acme Launch Works) even after the
-    // operator had completed the governed bootstrap flow, so the next send
-    // immediately hit the authorization gate again after a refresh.
+    // The verified principal session is the only tenant-selection authority.
+    // A catalog row or workspace path may suggest a company, but neither may
+    // silently become the company used for governed runs.
     void fetch("/api/governance-session", { cache: "no-store", credentials: "include" })
       .then(async (response) => {
         if (!response.ok) return null;
@@ -162,12 +170,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         const authorisedCompanyId = companies.some((company) => company.id === sessionCompanyId)
           ? sessionCompanyId
           : null;
-
-        setCompanyId((previous) => {
-          // Preserve an intentional company choice once the catalog is loaded;
-          // only replace the initial/invalid selection with the active session.
-          if (previous && companies.some((company) => company.id === previous)) return previous;
-          return authorisedCompanyId ?? fallbackCompanyId;
+        if (!authorisedCompanyId) {
+          setCompanyId(null);
+          setCompanySession(null);
+          return;
+        }
+        setCompanyId(authorisedCompanyId);
+        setCompanySession({
+          companyId: authorisedCompanyId,
+          principal: isStringValue(session?.principal) ? session.principal : "verified principal",
+          role: isStringValue(session?.role) ? session.role : null,
         });
       });
 
@@ -175,6 +187,81 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       cancelled = true;
     };
   }, [companies]);
+
+  const selectCompany = useCallback((requestedCompanyId: string | null) => {
+    if (requestedCompanyId === null) {
+      const requestId = selectionRequest.current + 1;
+      selectionRequest.current = requestId;
+      setCompanySelectionPending(true);
+      setCompanySelectionError(null);
+      void fetch("/api/governance-session", {
+        method: "DELETE",
+        cache: "no-store",
+        credentials: "include",
+      })
+        .then(async (response) => {
+          const raw = await response.json().catch(() => null);
+          const body = isRecordValue(raw) ? raw : {};
+          if (!response.ok) {
+            throw new Error(isStringValue(body.error) ? body.error : "Company OS rejected session deactivation");
+          }
+          if (selectionRequest.current !== requestId) return;
+          setCompanyId(null);
+          setCompanySession(null);
+        })
+        .catch((error) => {
+          if (selectionRequest.current !== requestId) return;
+          setCompanySelectionError(error instanceof Error ? error.message : String(error));
+        })
+        .finally(() => {
+          if (selectionRequest.current === requestId) setCompanySelectionPending(false);
+        });
+      return;
+    }
+    if (requestedCompanyId === companySession?.companyId) {
+      setCompanyId(requestedCompanyId);
+      setCompanySelectionError(null);
+      return;
+    }
+
+    const requestId = selectionRequest.current + 1;
+    selectionRequest.current = requestId;
+    setCompanySelectionPending(true);
+    setCompanySelectionError(null);
+    void fetch("/api/governance-session", {
+      method: "PATCH",
+      cache: "no-store",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ companyId: requestedCompanyId }),
+    })
+      .then(async (response) => {
+        const raw = await response.json().catch(() => null);
+        const body = isRecordValue(raw) ? raw : {};
+        if (!response.ok) {
+          throw new Error(isStringValue(body.error) ? body.error : "Company OS rejected the company selection");
+        }
+        const verifiedCompanyId = isStringValue(body.company_id) ? body.company_id.trim() : "";
+        const principal = isStringValue(body.principal) ? body.principal.trim() : "";
+        if (verifiedCompanyId !== requestedCompanyId || !principal) {
+          throw new Error("Company OS returned a mismatched active-company session");
+        }
+        if (selectionRequest.current !== requestId) return;
+        setCompanyId(verifiedCompanyId);
+        setCompanySession({
+          companyId: verifiedCompanyId,
+          principal,
+          role: isStringValue(body.role) ? body.role : null,
+        });
+      })
+      .catch((error) => {
+        if (selectionRequest.current !== requestId) return;
+        setCompanySelectionError(error instanceof Error ? error.message : String(error));
+      })
+      .finally(() => {
+        if (selectionRequest.current === requestId) setCompanySelectionPending(false);
+      });
+  }, [companySession?.companyId]);
 
   const refreshWorkspace = useCallback(async () => {
     await qc.invalidateQueries({ queryKey: ["hsm"] });
@@ -198,7 +285,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     (): WorkspaceContextValue => ({
       apiBase,
       companyId,
-      setCompanyId,
+      setCompanyId: selectCompany,
+      companySession,
+      companySelectionPending,
+      companySelectionError,
       companies,
       companiesLoading,
       companiesError: companiesError instanceof Error ? companiesError : companiesError ? new Error(String(companiesError)) : null,
@@ -216,6 +306,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [
       apiBase,
       companyId,
+      selectCompany,
+      companySession,
+      companySelectionPending,
+      companySelectionError,
       companies,
       companiesLoading,
       companiesError,

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getConsoleApiBase } from "./console-api-base";
 import { companyOsUrl } from "./company-api-url";
+import { getErrorMessage, readJsonObject } from "./hsm-query-utils";
 import { asArray, asObject } from "./runtime-contract";
 import {
   isBooleanValue,
@@ -57,19 +58,12 @@ import type {
   HsmAdmissionPolicyInput,
   HsmAdmissionPolicyPreview,
   HsmCompanyHealth,
+  HsmSetupReadiness,
+  HsmSetupReadinessCheck,
 } from "./hsm-api-types";
 
 export function getApiBase(): string {
   return getConsoleApiBase();
-}
-
-async function readJsonObject(r: Response): Promise<JsonObject> {
-  const raw = await r.json().catch(() => ({}));
-  return asObject(raw) ?? {};
-}
-
-function getErrorMessage(obj: JsonObject, fallback: string): string {
-  return isStringValue(obj.error) && obj.error.trim() ? obj.error : fallback;
 }
 
 /** Values that can arrive from a decoded JSON boundary, including parsed domain rows. */
@@ -119,7 +113,9 @@ type BoundaryValue =
   | HsmAdmissionOverrides
   | HsmAdmissionOverrideReceipt
   | HsmAdmissionPolicyPreview
-  | HsmAdmissionPolicyConfirmation;
+  | HsmAdmissionPolicyConfirmation
+  | HsmSetupReadiness
+  | HsmSetupReadinessCheck;
 type JsonGuard<T extends BoundaryValue> = (value: BoundaryValue) => value is T;
 
 function hasStringFields(value: BoundaryValue, fields: readonly string[]): value is JsonObject {
@@ -201,6 +197,42 @@ function isHsmTaskRow(value: BoundaryValue): value is HsmTaskRow {
 
 function isHsmCompanyAgentRow(value: BoundaryValue): value is HsmCompanyAgentRow {
   return hasStringFields(value, ["id", "company_id", "name", "role", "status"]);
+}
+
+function isHsmSetupReadinessCheck(value: BoundaryValue): value is HsmSetupReadinessCheck {
+  const object = asObject(value);
+  if (object === null) return false;
+  const id = object.id;
+  const status = object.status;
+  const observedAt = object.observed_at;
+  const freshUntil = object.fresh_until;
+  return (
+    isStringValue(id) && ["api", "model", "worker", "mcp", "desktop"].includes(id) &&
+    isBooleanValue(object.required) &&
+    isStringValue(status) &&
+    ["ready", "failed", "stale", "not_observed", "not_configured"].includes(status) &&
+    (observedAt === null || isStringValue(observedAt)) &&
+    (freshUntil === null || isStringValue(freshUntil)) &&
+    asObject(object.evidence) !== null
+  );
+}
+
+function isHsmSetupReadiness(value: BoundaryValue): value is HsmSetupReadiness {
+  const object = asObject(value);
+  const overall = object ? asObject(object.overall) : null;
+  return (
+    object !== null &&
+    object.schema === "company_os.setup_readiness.v1" &&
+    isStringValue(object.company_id) &&
+    isStringValue(object.observed_at) &&
+    overall !== null &&
+    (overall.status === "ready" || overall.status === "blocked") &&
+    isBooleanValue(overall.ready) &&
+    Array.isArray(object.checks) &&
+    object.checks.every(isHsmSetupReadinessCheck) &&
+    Array.isArray(object.next_actions) &&
+    object.next_actions.every(isStringValue)
+  );
 }
 
 function isHsmAgentInventory(value: BoundaryValue): value is HsmAgentInventory {
@@ -729,6 +761,26 @@ export function useCompanyAgents(apiBase: string, companyId: string | null) {
       return parseArray(j.agents, isHsmCompanyAgentRow);
     },
     enabled: !!companyId,
+  });
+}
+
+export function useSetupReadiness(apiBase: string, companyId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "setup-readiness", apiBase, companyId],
+    queryFn: async () => {
+      if (!companyId) throw new Error("missing company");
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/setup-readiness`),
+        { cache: "no-store" },
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `setup readiness ${r.status}`));
+      return requireObject(j, isHsmSetupReadiness, "setup readiness");
+    },
+    enabled: Boolean(companyId),
+    staleTime: 5_000,
+    refetchInterval: 15_000,
+    retry: false,
   });
 }
 

@@ -33,6 +33,7 @@ import { useWorkspace } from "@/app/context/WorkspaceContext";
 import {
   EMPTY_PASSPORT_SESSION,
   PASSPORT_STAGES,
+  buildExistingBusinessImportReview,
   buildOnboardingTranscript,
   canAdvanceFrom,
   changeSetCounts,
@@ -40,10 +41,17 @@ import {
   identityMissing,
   nextStage,
   normalizePassportDraft,
+  planExistingBusinessOnboarding,
+  previewExistingBusinessExtraction,
   previousStage,
   stageIndex,
   stageState,
+  summarizeExistingBusinessFolder,
   unsatisfiedRequiredGates,
+  type ExistingBusinessChoice,
+  type ExistingBusinessExtractionPreview,
+  type ExistingBusinessImportReview,
+  type ExistingBusinessSelection,
   type PassportDraft,
   type PassportIdentity,
   type PassportMode,
@@ -53,6 +61,7 @@ import {
   type PassportWorkflow,
   type StagedEvidence,
 } from "@/app/lib/company-passport";
+import type { HsmCompanyRow } from "@/app/lib/hsm-api-types";
 import { isRecordValue } from "@/app/lib/json-value";
 import type { JsonObject } from "@/app/lib/json-value";
 import { cn } from "@/app/lib/utils";
@@ -109,8 +118,8 @@ const MODE_OPTIONS: Array<{
   },
   {
     id: "import",
-    title: "Import an existing workspace",
-    description: "Review an existing Company OS export before bringing it into this workspace.",
+    title: "Bring an existing business",
+    description: "Review a business folder before selectively bringing evidence into a new Passport.",
     icon: FolderOpen,
   },
 ];
@@ -302,14 +311,464 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
   );
 }
 
-function IdentityStage({
+function ExistingBusinessOnboarding({
   session,
-  onMode,
+  companies,
+  onSelection,
   onIdentity,
+  onVerifyCompany,
+  durableReady,
+  importBusy,
+  onApproveImport,
+  onRollbackImport,
 }: {
   session: PassportSession;
+  companies: HsmCompanyRow[];
+  onSelection: (selection: ExistingBusinessSelection) => void;
+  onIdentity: (identity: PassportIdentity) => void;
+  onVerifyCompany: (companyId: string) => Promise<void>;
+  durableReady: boolean;
+  importBusy: "approve" | "rollback" | null;
+  onApproveImport: (files: File[], review: ExistingBusinessImportReview) => Promise<void>;
+  onRollbackImport: () => Promise<void>;
+}) {
+  const selection = session.existingBusiness;
+  const [selectedCompanyId, setSelectedCompanyId] = useState(selection?.linkedCompanyId ?? "");
+  const [localFiles, setLocalFiles] = useState<File[]>([]);
+  const [extractionPreview, setExtractionPreview] = useState<ExistingBusinessExtractionPreview[]>([]);
+  const [reviewError, setReviewError] = useState("");
+  const [linking, setLinking] = useState(false);
+  const [linkError, setLinkError] = useState("");
+  const review = selection?.review;
+  const importApproved = selection?.importReceipt?.status === "approved";
+
+  function rebuildReview({
+    selectedSourceIndexes = review?.files.filter((file) => file.selected).map((file) => file.sourceIndex) ?? [],
+    duplicateDisposition = review?.duplicateDisposition ?? "unresolved",
+    commissioningApproved = review?.commissioningApproved ?? false,
+  }: {
+    selectedSourceIndexes?: number[];
+    duplicateDisposition?: ExistingBusinessImportReview["duplicateDisposition"];
+    commissioningApproved?: boolean;
+  } = {}) {
+    if (!selection || !localFiles.length || importApproved) return;
+    const nextReview = buildExistingBusinessImportReview({
+      files: localFiles,
+      companies,
+      selectedSourceIndexes,
+      duplicateDisposition,
+      commissioningApproved,
+    });
+    onSelection({ ...selection, choice: "create_new", review: nextReview, bindingVerified: false });
+    setExtractionPreview([]);
+    setReviewError("");
+  }
+
+  function choose(choice: ExistingBusinessChoice) {
+    if (!selection) return;
+    const plan = planExistingBusinessOnboarding({ choice, preview: selection.preview, companyId: selectedCompanyId });
+    onSelection({
+      ...selection,
+      choice,
+      linkedCompanyId: plan.companyId,
+      bindingVerified: false,
+    });
+    setLinkError("");
+  }
+
+  async function verifyExistingCompany() {
+    if (!selection) return;
+    const plan = planExistingBusinessOnboarding({
+      choice: "link_existing",
+      preview: selection.preview,
+      companyId: selectedCompanyId,
+    });
+    if (!plan.ok || !plan.companyId) {
+      setLinkError("Choose a company already authorized on this computer.");
+      return;
+    }
+    setLinking(true);
+    setLinkError("");
+    try {
+      await onVerifyCompany(plan.companyId);
+      onSelection({
+        ...selection,
+        choice: "link_existing",
+        linkedCompanyId: plan.companyId,
+        bindingVerified: true,
+      });
+    } catch (cause) {
+      setLinkError(customerSafeError(cause));
+    } finally {
+      setLinking(false);
+    }
+  }
+
+  return (
+    <section
+      className="mt-8 border-y border-[color:var(--border)] py-7"
+      aria-labelledby="existing-business-heading"
+      data-testid="existing-business-onboarding"
+    >
+      <div className="grid gap-7 lg:grid-cols-[minmax(0,0.85fr)_minmax(320px,1.15fr)]">
+        <div>
+          <p className="font-mono text-[9px] uppercase tracking-[0.14em] text-primary">Local discovery</p>
+          <h3 id="existing-business-heading" className="mt-2 font-serif text-[22px] leading-tight text-foreground">
+            Bring the business you already have.
+          </h3>
+          <p className="mt-3 max-w-md text-[12px] leading-5 text-[color:var(--muted-foreground)]">
+            Select one folder. Company OS inspects bounded names and sizes in this browser to prepare a Passport preview.
+          </p>
+          <label className="mt-5 inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-md border border-primary/30 bg-primary/[0.06] px-3.5 text-[12px] font-medium text-primary transition-colors hover:bg-primary/[0.1] focus-within:ring-2 focus-within:ring-primary/30">
+            <FolderOpen className="size-4" strokeWidth={1.6} aria-hidden />
+            {selection ? "Choose another folder" : "Choose business folder"}
+            <input
+              className="sr-only"
+              type="file"
+              multiple
+              disabled={importApproved}
+              {...{ webkitdirectory: "", directory: "" }}
+              onChange={(event) => {
+                const files = Array.from(event.target.files ?? []);
+                setLocalFiles(files);
+                setExtractionPreview([]);
+                const preview = summarizeExistingBusinessFolder(files);
+                const choice = selection?.choice ?? "create_new";
+                const plan = planExistingBusinessOnboarding({ choice, preview, companyId: selectedCompanyId });
+                const nextReview = buildExistingBusinessImportReview({ files, companies });
+                onSelection({ choice, preview, linkedCompanyId: plan.companyId, bindingVerified: false, review: nextReview });
+              }}
+            />
+          </label>
+          <div className="mt-5 flex items-start gap-2.5 border-l border-[color:var(--nd-warning)]/50 pl-3">
+            <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-[color:var(--nd-warning)]" strokeWidth={1.6} aria-hidden />
+            <p className="text-[10.5px] leading-4 text-[color:var(--muted-foreground)]">
+              <strong className="font-medium text-foreground">Folder evidence is not company authority.</strong> No files have been uploaded, and a folder name can never grant tenant access.
+            </p>
+          </div>
+        </div>
+
+        <div className="min-w-0">
+          {selection ? (
+            <>
+              <div className="flex items-start justify-between gap-4 border-b border-[color:var(--border)] pb-4">
+                <div className="min-w-0">
+                  <p className="truncate text-[14px] font-semibold text-foreground">{selection.preview.rootName}</p>
+                  <p className="mt-1 text-[10.5px] text-[color:var(--muted-foreground)]">
+                    {selection.preview.fileCount.toLocaleString()} files · {humanFileSize(selection.preview.totalBytes)} reviewed locally
+                  </p>
+                </div>
+                <span className="shrink-0 rounded-full border border-[color:var(--border)] px-2 py-1 font-mono text-[8.5px] uppercase tracking-[0.08em] text-[color:var(--muted-foreground)]">Preview only</span>
+              </div>
+
+              {selection.preview.signals.length ? (
+                <div className="mt-3 flex flex-wrap gap-1.5" aria-label="Detected business evidence">
+                  {selection.preview.signals.map((signal) => (
+                    <span key={signal} className="rounded border border-[color:var(--border)] px-2 py-1 font-mono text-[8.5px] uppercase tracking-[0.06em] text-[color:var(--muted-foreground)]">
+                      {signal.replaceAll("_", " ")}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+
+              <fieldset className="mt-5">
+                <legend className="text-[11px] font-medium text-foreground">What should Company OS do with it?</legend>
+                <div className="mt-2 divide-y divide-[color:var(--border)] border-y border-[color:var(--border)]">
+                  {([
+                    ["link_existing", "Link an existing company", "Verify a company already authorized on this computer."],
+                    ["create_new", "Create a new company", "Prefill a new Passport; review evidence before commissioning."],
+                    ["context_only", "Use as local context only", "Keep the selection local without creating, linking, or importing a tenant."],
+                  ] as const).map(([choice, label, description]) => (
+                    <button
+                      key={choice}
+                      type="button"
+                      onClick={() => choose(choice)}
+                      aria-pressed={selection.choice === choice}
+                      className={cn(
+                        "flex w-full items-start gap-3 px-1 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/30",
+                        selection.choice === choice ? "text-foreground" : "text-[color:var(--muted-foreground)] hover:text-foreground",
+                      )}
+                    >
+                      <span className={cn("mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border", selection.choice === choice ? "border-primary bg-primary text-primary-foreground" : "border-[color:var(--nd-border-visible)]")}>
+                        {selection.choice === choice ? <Check className="size-2.5" strokeWidth={2.2} aria-hidden /> : null}
+                      </span>
+                      <span>
+                        <span className="block text-[11.5px] font-medium">{label}</span>
+                        <span className="mt-0.5 block text-[10px] leading-4 text-[color:var(--muted-foreground)]">{description}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </fieldset>
+
+              {selection.choice === "link_existing" ? (
+                <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+                  <label className="sr-only" htmlFor="existing-business-company">Existing company</label>
+                  <select
+                    id="existing-business-company"
+                    value={selectedCompanyId}
+                    onChange={(event) => {
+                      setSelectedCompanyId(event.target.value);
+                      onSelection({ ...selection, linkedCompanyId: event.target.value, bindingVerified: false });
+                    }}
+                    className="h-10 min-w-0 flex-1 rounded-md border border-[color:var(--border)] bg-[color:var(--muted)]/55 px-3 text-[11.5px] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+                  >
+                    <option value="">Choose an authorized company</option>
+                    {companies.map((company) => <option key={company.id} value={company.id}>{company.display_name}</option>)}
+                  </select>
+                  <Button type="button" variant="outline" onClick={() => void verifyExistingCompany()} disabled={linking || !selectedCompanyId}>
+                    {linking ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <ShieldCheck className="size-3.5" aria-hidden />}
+                    Verify and link
+                  </Button>
+                </div>
+              ) : null}
+
+              {selection.bindingVerified ? (
+                <p className="mt-3 flex items-center gap-2 text-[10.5px] text-[color:var(--nd-success)]" role="status">
+                  <CheckCircle2 className="size-3.5" aria-hidden /> Company binding verified on this computer.
+                </p>
+              ) : null}
+              {selection.choice === "context_only" ? (
+                <p className="mt-3 text-[10.5px] leading-4 text-[color:var(--muted-foreground)]" role="status">
+                  Metadata preview is ready. This does not attach the folder or its files to model context, and no tenant action will be taken.
+                </p>
+              ) : null}
+              {linkError ? <p className="mt-3 text-[10.5px] text-destructive" role="alert">{linkError}</p> : null}
+
+              {selection.choice === "create_new" && review ? (
+                <div className="mt-7 space-y-6 border-t border-[color:var(--border)] pt-6">
+                  <section aria-labelledby="suggested-company-identity-heading">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <h4 id="suggested-company-identity-heading" className="text-[12px] font-semibold text-foreground">Suggested company identity</h4>
+                        <p className="mt-1 text-[10.5px] text-[color:var(--muted-foreground)]">Recommendation from folder metadata. It is not company authority.</p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={importApproved}
+                        onClick={() => onIdentity({
+                          ...session.identity,
+                          companyName: review.identity.companyName,
+                          industry: review.identity.industry ?? session.identity.industry,
+                        })}
+                      >
+                        Apply suggestion
+                      </Button>
+                    </div>
+                    <dl className="mt-3 grid gap-2 rounded-md border border-[color:var(--border)] bg-[color:var(--muted)]/30 p-3 sm:grid-cols-2">
+                      <div><dt className="font-mono text-[8.5px] uppercase text-[color:var(--muted-foreground)]">Name</dt><dd className="mt-1 text-[11.5px] text-foreground">{review.identity.companyName}</dd></div>
+                      <div><dt className="font-mono text-[8.5px] uppercase text-[color:var(--muted-foreground)]">Industry</dt><dd className="mt-1 text-[11.5px] text-foreground">{review.identity.industry ?? "No confident suggestion"}</dd></div>
+                    </dl>
+                  </section>
+
+                  <section aria-labelledby="duplicate-company-heading">
+                    <h4 id="duplicate-company-heading" className="text-[12px] font-semibold text-foreground">Duplicate-company detection</h4>
+                    {review.duplicates.length ? (
+                      <div className="mt-2 rounded-md border border-[color:var(--nd-warning)]/35 bg-[color:var(--nd-warning)]/[0.05] p-3">
+                        <p className="text-[11px] font-medium text-foreground">Possible existing company</p>
+                        {review.duplicates.map((duplicate) => (
+                          <div key={duplicate.companyId} className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[10.5px] text-[color:var(--muted-foreground)]">{duplicate.displayName}</span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={importApproved}
+                              onClick={() => {
+                                setSelectedCompanyId(duplicate.companyId);
+                                onSelection({ ...selection, choice: "link_existing", linkedCompanyId: duplicate.companyId, bindingVerified: false });
+                              }}
+                            >Use existing company</Button>
+                          </div>
+                        ))}
+                        <label className="mt-3 flex items-start gap-2 text-[10.5px] text-foreground">
+                          <input
+                            type="checkbox"
+                            className="mt-0.5"
+                            checked={review.duplicateDisposition === "separate_company"}
+                            disabled={importApproved || !localFiles.length}
+                            onChange={(event) => rebuildReview({ duplicateDisposition: event.target.checked ? "separate_company" : "unresolved" })}
+                          />
+                          I confirm this is a separate company.
+                        </label>
+                      </div>
+                    ) : (
+                      <p className="mt-2 text-[10.5px] text-[color:var(--muted-foreground)]">No normalized-name match was found among companies already authorized on this computer.</p>
+                    )}
+                  </section>
+
+                  <section aria-labelledby="document-categories-heading">
+                    <h4 id="document-categories-heading" className="text-[12px] font-semibold text-foreground">Document categories</h4>
+                    <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                      {review.categories.map((category) => (
+                        <div key={category.id} className="rounded border border-[color:var(--border)] px-3 py-2">
+                          <p className="text-[10.5px] font-medium text-foreground">{category.label}</p>
+                          <p className="mt-0.5 font-mono text-[8.5px] text-[color:var(--muted-foreground)]">{category.fileCount} files · {humanFileSize(category.totalBytes)}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+
+                  <section aria-labelledby="secret-personal-review-heading">
+                    <h4 id="secret-personal-review-heading" className="text-[12px] font-semibold text-foreground">Secret & personal-data review</h4>
+                    <div className="mt-2 grid grid-cols-3 gap-2 text-center">
+                      {[
+                        ["Secrets blocked", review.risks.secretFileCount],
+                        ["Personal data", review.risks.personalDataFileCount],
+                        ["Financial", review.risks.financialFileCount],
+                      ].map(([label, count]) => (
+                        <div key={String(label)} className="rounded border border-[color:var(--border)] p-2"><strong className="block font-mono text-[13px] text-foreground">{count}</strong><span className="text-[8.5px] text-[color:var(--muted-foreground)]">{label}</span></div>
+                      ))}
+                    </div>
+                    <p className="mt-2 text-[9.5px] leading-4 text-[color:var(--muted-foreground)]">Secret-shaped paths are hidden and cannot be selected. Personal and financial files require individual selection.</p>
+                  </section>
+
+                  <section aria-labelledby="selective-ingestion-heading">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h4 id="selective-ingestion-heading" className="text-[12px] font-semibold text-foreground">Selective ingestion</h4>
+                        <p className="mt-1 text-[10px] text-[color:var(--muted-foreground)]">Nothing is selected by default.</p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={importApproved || !localFiles.length || !review.files.some((file) => file.selected)}
+                        onClick={() => {
+                          void previewExistingBusinessExtraction({ files: localFiles, review })
+                            .then(setExtractionPreview)
+                            .catch((cause) => setReviewError(customerSafeError(cause)));
+                        }}
+                      >Preview selected extraction</Button>
+                    </div>
+                    {!localFiles.length && !importApproved ? <p className="mt-2 text-[10px] text-[color:var(--nd-warning)]">Choose the folder again to change selection or generate extraction previews; browser file access is never persisted.</p> : null}
+                    <div className="mt-3 max-h-64 divide-y divide-[color:var(--border)] overflow-y-auto border-y border-[color:var(--border)]">
+                      {review.files.map((file) => (
+                        <label key={`${file.sourceIndex}-${file.displayPath}`} className={cn("flex items-start gap-2 py-2 text-[10px]", file.selectable ? "text-foreground" : "text-[color:var(--muted-foreground)]")}>
+                          <input
+                            type="checkbox"
+                            className="mt-0.5"
+                            checked={file.selected}
+                            disabled={importApproved || !localFiles.length || !file.selectable}
+                            onChange={(event) => {
+                              const selected = new Set(review.files.filter((item) => item.selected).map((item) => item.sourceIndex));
+                              if (event.target.checked) selected.add(file.sourceIndex); else selected.delete(file.sourceIndex);
+                              rebuildReview({ selectedSourceIndexes: [...selected] });
+                            }}
+                          />
+                          <span className="min-w-0 flex-1"><span className="block truncate">{file.displayPath}</span><span className="mt-0.5 block font-mono text-[8px] uppercase text-[color:var(--muted-foreground)]">{file.category.replaceAll("_", " ")} · {file.risk ?? file.extraction.replaceAll("_", " ")}</span></span>
+                        </label>
+                      ))}
+                    </div>
+                    {extractionPreview.length ? (
+                      <div className="mt-3 space-y-2" aria-label="Extraction preview">
+                        <p className="text-[10.5px] font-medium text-foreground">Extraction preview</p>
+                        {extractionPreview.map((item) => (
+                          <div key={item.sourceIndex} className="rounded border border-[color:var(--border)] p-3">
+                            <p className="truncate font-mono text-[8.5px] text-[color:var(--muted-foreground)]">{item.displayPath} · {item.status.replaceAll("_", " ")}</p>
+                            {item.snippet ? <pre className="mt-2 max-h-28 overflow-auto whitespace-pre-wrap text-[9.5px] leading-4 text-foreground">{item.snippet}</pre> : null}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </section>
+
+                  <section aria-labelledby="proposed-workflows-policies-heading">
+                    <h4 id="proposed-workflows-policies-heading" className="text-[12px] font-semibold text-foreground">Proposed workflows & policies</h4>
+                    <p className="mt-1 text-[10px] text-[color:var(--muted-foreground)]">These are recommendations for the later operating draft, not active rules.</p>
+                    <ul className="mt-2 space-y-2">
+                      {[...review.proposedWorkflows, ...review.proposedPolicies].map((proposal) => (
+                        <li key={proposal.id} className="border-l border-primary/30 pl-3 text-[10px] leading-4"><strong className="font-medium text-foreground">{proposal.title}</strong><span className="block text-[color:var(--muted-foreground)]">{proposal.rationale}</span></li>
+                      ))}
+                    </ul>
+                  </section>
+
+                  <section aria-labelledby="explicit-commissioning-heading" className="rounded-md border border-primary/25 bg-primary/[0.035] p-4">
+                    <h4 id="explicit-commissioning-heading" className="text-[12px] font-semibold text-foreground">Explicit commissioning approval</h4>
+                    <label className="mt-3 flex items-start gap-2 text-[10.5px] leading-4 text-foreground">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        checked={review.commissioningApproved}
+                        disabled={importApproved || !localFiles.length}
+                        onChange={(event) => rebuildReview({ commissioningApproved: event.target.checked })}
+                      />
+                      I approve importing only the checked evidence and carrying these recommendations into the Passport review. I understand this does not silently activate workflows or policies.
+                    </label>
+                    {!durableReady ? <p className="mt-2 text-[9.5px] text-[color:var(--nd-warning)]">A durable Company Passport connection is required to issue an import receipt.</p> : null}
+                    {review.approvalBlockers.length ? <p className="mt-2 text-[9.5px] text-[color:var(--muted-foreground)]">Still needed: {review.approvalBlockers.map((item) => item.replaceAll("_", " ")).join(", ")}.</p> : null}
+                    <Button
+                      type="button"
+                      className="mt-3"
+                      disabled={importApproved || importBusy !== null || !durableReady || !localFiles.length || review.approvalBlockers.length > 0}
+                      onClick={() => {
+                        setReviewError("");
+                        void onApproveImport(localFiles, review).catch((cause) => setReviewError(customerSafeError(cause)));
+                      }}
+                    >
+                      {importBusy === "approve" ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <ShieldCheck className="size-3.5" aria-hidden />}
+                      Approve selective ingestion
+                    </Button>
+                    {reviewError ? <p className="mt-2 text-[10px] text-destructive" role="alert">{reviewError}</p> : null}
+                  </section>
+
+                  {selection.importReceipt ? (
+                    <section aria-labelledby="import-receipt-heading" className="rounded-md border border-[color:var(--nd-success)]/30 bg-[color:var(--nd-success)]/[0.035] p-4">
+                      <h4 id="import-receipt-heading" className="text-[12px] font-semibold text-foreground">Import receipt &amp; rollback plan</h4>
+                      <p className="mt-2 text-[10px] text-[color:var(--muted-foreground)]">Status: <strong className="text-foreground">{selection.importReceipt.status.replaceAll("_", " ")}</strong></p>
+                      <p className="mt-1 break-all font-mono text-[8px] text-[color:var(--muted-foreground)]">Receipt {selection.importReceipt.receiptHash}</p>
+                      {selection.importReceipt.rollbackReceiptHash ? <p className="mt-1 break-all font-mono text-[8px] text-[color:var(--muted-foreground)]">Rollback {selection.importReceipt.rollbackReceiptHash}</p> : null}
+                      <p className="mt-2 text-[9.5px] leading-4 text-[color:var(--muted-foreground)]">{review.rollback.effect}</p>
+                      {selection.importReceipt.rollbackAvailable ? (
+                        <Button type="button" size="sm" variant="outline" className="mt-3" disabled={importBusy !== null} onClick={() => void onRollbackImport().catch((cause) => setReviewError(customerSafeError(cause)))}>
+                          {importBusy === "rollback" ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <RefreshCw className="size-3.5" aria-hidden />}
+                          Rollback imported evidence
+                        </Button>
+                      ) : null}
+                    </section>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <div className="flex min-h-[250px] items-center border-y border-dashed border-[color:var(--nd-border-visible)]">
+              <div className="py-8">
+                <FileText className="size-5 text-[color:var(--muted-foreground)]" strokeWidth={1.4} aria-hidden />
+                <p className="mt-4 text-[12px] font-medium text-foreground">No folder selected</p>
+                <p className="mt-1 max-w-sm text-[10.5px] leading-4 text-[color:var(--muted-foreground)]">Company OS will show a bounded metadata preview before asking whether to link, create, or keep it local.</p>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function IdentityStage({
+  session,
+  companies,
+  onMode,
+  onIdentity,
+  onExistingBusiness,
+  onVerifyCompany,
+  durableReady,
+  importBusy,
+  onApproveImport,
+  onRollbackImport,
+}: {
+  session: PassportSession;
+  companies: HsmCompanyRow[];
   onMode: (mode: PassportMode) => void;
   onIdentity: (identity: PassportIdentity) => void;
+  onExistingBusiness: (selection: ExistingBusinessSelection) => void;
+  onVerifyCompany: (companyId: string) => Promise<void>;
+  durableReady: boolean;
+  importBusy: "approve" | "rollback" | null;
+  onApproveImport: (files: File[], review: ExistingBusinessImportReview) => Promise<void>;
+  onRollbackImport: () => Promise<void>;
 }) {
   const identity = session.identity;
   return (
@@ -352,6 +811,20 @@ function IdentityStage({
           })}
         </div>
       </section>
+
+      {session.mode === "import" ? (
+        <ExistingBusinessOnboarding
+          session={session}
+          companies={companies}
+          onSelection={onExistingBusiness}
+          onIdentity={onIdentity}
+          onVerifyCompany={onVerifyCompany}
+          durableReady={durableReady}
+          importBusy={importBusy}
+          onApproveImport={onApproveImport}
+          onRollbackImport={onRollbackImport}
+        />
+      ) : null}
 
       <section className="mt-8 border-t border-[color:var(--border)] pt-7" aria-labelledby="company-identity-heading">
         <div className="flex items-start justify-between gap-4">
@@ -1076,11 +1549,12 @@ function PassportInspector({ session, savedAt }: { session: PassportSession; sav
 }
 
 export function CompanyPassportOnboarding() {
-  const { apiBase, postgresOk, setCompanyId, refreshWorkspace } = useWorkspace();
+  const { apiBase, companies, postgresOk, setCompanyId, refreshWorkspace } = useWorkspace();
   const [session, setSession] = useState<PassportSession>(EMPTY_PASSPORT_SESSION);
   const [hydrated, setHydrated] = useState(false);
   const [savedAt, setSavedAt] = useState("");
   const [busy, setBusy] = useState<"draft" | "apply" | null>(null);
+  const [importBusy, setImportBusy] = useState<"approve" | "rollback" | null>(null);
   const [error, setError] = useState("");
   const [receipt, setReceipt] = useState<ApplyReceipt | null>(null);
   const [tokenCopied, setTokenCopied] = useState(false);
@@ -1202,8 +1676,27 @@ export function CompanyPassportOnboarding() {
     return body.version;
   }
 
+  async function refreshDurablePassport(): Promise<PassportSession> {
+    if (!passportIdRef.current) throw new Error("The durable Company Passport is not ready.");
+    const response = await fetch(
+      `${apiBase}/api/company/passports/${encodeURIComponent(passportIdRef.current)}`,
+      { cache: "no-store" },
+    );
+    const body = await readJsonResponse<DurablePassportResponse>(response);
+    if (!response.ok || !body.session) {
+      throw new Error(body.error ?? body.message ?? "The Company Passport could not be refreshed.");
+    }
+    const next = mergeStoredSession(body.session);
+    passportVersionRef.current = body.version;
+    sessionRef.current = next;
+    lastServerSnapshotRef.current = JSON.stringify(next);
+    setPassportVersion(body.version);
+    setSession(next);
+    return next;
+  }
+
   useEffect(() => {
-    if (!hydrated || receipt) return;
+    if (!hydrated || receipt || importBusy) return;
     const timer = window.setTimeout(() => {
       const serializable = { ...session, evidence: session.evidence.map((item) => ({ ...item })) };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(serializable));
@@ -1220,7 +1713,7 @@ export function CompanyPassportOnboarding() {
         });
     }, 650);
     return () => window.clearTimeout(timer);
-  }, [durableReady, hydrated, receipt, session]);
+  }, [durableReady, hydrated, importBusy, receipt, session]);
 
   useEffect(() => {
     workingSheetRef.current?.scrollTo({ top: 0, behavior: "auto" });
@@ -1301,6 +1794,152 @@ export function CompanyPassportOnboarding() {
       evidence: [...current.evidence, ...additions],
       extractedText: [current.extractedText, ...textParts].filter(Boolean).join("\n\n"),
     }));
+  }
+
+  async function uploadDurableEvidence(files: File[]): Promise<Array<{ evidence: StagedEvidence; created: boolean }>> {
+    if (!durableReady || !passportIdRef.current || passportVersionRef.current === null) {
+      throw new Error("A durable Company Passport connection is required before evidence can be imported.");
+    }
+    const uploaded: Array<{ evidence: StagedEvidence; created: boolean }> = [];
+    for (const file of files) {
+      const form = new FormData();
+      form.append("version", String(passportVersionRef.current));
+      form.append("file", file, file.name);
+      const response = await fetch(
+        `${apiBase}/api/company/passports/${encodeURIComponent(passportIdRef.current)}/evidence`,
+        { method: "POST", body: form },
+      );
+      const body = await readJsonResponse<{
+        version?: number;
+        error?: string;
+        evidence?: StagedEvidence;
+        created?: boolean;
+      }>(response);
+      if (!response.ok || !body.evidence || body.version === undefined) {
+        throw new Error(body.error ?? `Could not import ${file.name} (${response.status}).`);
+      }
+      passportVersionRef.current = body.version;
+      setPassportVersion(body.version);
+      uploaded.push({ evidence: body.evidence, created: body.created === true });
+    }
+    return uploaded;
+  }
+
+  async function removeUploadedEvidence(evidenceIds: string[]): Promise<void> {
+    if (!passportIdRef.current || passportVersionRef.current === null) return;
+    for (const evidenceId of [...evidenceIds].reverse()) {
+      const response: Response = await fetch(
+        `${apiBase}/api/company/passports/${encodeURIComponent(passportIdRef.current)}/evidence/${encodeURIComponent(evidenceId)}`,
+        {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ version: passportVersionRef.current }),
+        },
+      );
+      const body: { version?: number } = await readJsonResponse<{ version?: number }>(response);
+      if (!response.ok || body.version === undefined) return;
+      passportVersionRef.current = body.version;
+      setPassportVersion(body.version);
+    }
+  }
+
+  async function approveExistingBusinessImport(files: File[], review: ExistingBusinessImportReview) {
+    if (!durableReady || !passportIdRef.current || passportVersionRef.current === null) {
+      throw new Error("A durable Company Passport connection is required to issue an import receipt.");
+    }
+    const selectedFiles = review.files
+      .filter((file) => file.selected && file.selectable && file.risk !== "secret")
+      .map((planned) => files[planned.sourceIndex])
+      .filter((file): file is File => Boolean(file));
+    if (!selectedFiles.length || selectedFiles.length !== review.files.filter((file) => file.selected).length) {
+      throw new Error("The selected folder files are no longer available. Choose the folder again and review the selection.");
+    }
+    if (review.approvalBlockers.length || !review.commissioningApproved) {
+      throw new Error("Complete the import review and explicit approval before ingestion.");
+    }
+
+    setImportBusy("approve");
+    setError("");
+    const uploadedIds: string[] = [];
+    const cleanupEvidenceIds: string[] = [];
+    let approvalCommitted = false;
+    try {
+      await saveQueueRef.current;
+      const currentSelection = sessionRef.current.existingBusiness;
+      if (!currentSelection || currentSelection.choice !== "create_new") {
+        throw new Error("Choose Create a new company before approving the selective import.");
+      }
+      const next: PassportSession = {
+        ...sessionRef.current,
+        existingBusiness: { ...currentSelection, review },
+      };
+      sessionRef.current = next;
+      setSession(next);
+      const version = await persistPassport(next, true);
+      if (version === null) throw new Error("The Company Passport review could not be saved.");
+
+      const uploaded = await uploadDurableEvidence(selectedFiles);
+      uploadedIds.push(...uploaded.map((item) => item.evidence.id));
+      cleanupEvidenceIds.push(...uploaded.filter((item) => item.created).map((item) => item.evidence.id));
+      const response = await fetch(
+        `${apiBase}/api/company/passports/${encodeURIComponent(passportIdRef.current)}/import-review`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ version: passportVersionRef.current, evidence_ids: uploadedIds }),
+        },
+      );
+      const body = await readJsonResponse<{ version?: number; error?: string; message?: string }>(response);
+      if (!response.ok || body.version === undefined) {
+        throw new Error(body.message ?? body.error ?? `The import review could not be approved (${response.status}).`);
+      }
+      approvalCommitted = true;
+      passportVersionRef.current = body.version;
+      setPassportVersion(body.version);
+      await refreshDurablePassport();
+      setSavedAt("import receipt issued");
+    } catch (cause) {
+      if (!approvalCommitted && cleanupEvidenceIds.length) {
+        await removeUploadedEvidence(cleanupEvidenceIds);
+        try { await refreshDurablePassport(); } catch { /* Preserve the original approval error. */ }
+      }
+      setError(customerSafeError(cause));
+      throw cause;
+    } finally {
+      setImportBusy(null);
+    }
+  }
+
+  async function rollbackExistingBusinessImport() {
+    if (!durableReady || !passportIdRef.current || passportVersionRef.current === null) {
+      throw new Error("The durable Company Passport is not ready for rollback.");
+    }
+    setImportBusy("rollback");
+    setError("");
+    try {
+      await saveQueueRef.current;
+      const response = await fetch(
+        `${apiBase}/api/company/passports/${encodeURIComponent(passportIdRef.current)}/import-review`,
+        {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ version: passportVersionRef.current }),
+        },
+      );
+      const body = await readJsonResponse<{ version?: number; error?: string; message?: string }>(response);
+      if (!response.ok || body.version === undefined) {
+        throw new Error(body.message ?? body.error ?? `The import rollback failed (${response.status}).`);
+      }
+      passportVersionRef.current = body.version;
+      setPassportVersion(body.version);
+      await refreshDurablePassport();
+      setSavedAt("rollback receipt issued");
+    } catch (cause) {
+      setError(customerSafeError(cause));
+      throw cause;
+    } finally {
+      setImportBusy(null);
+    }
   }
 
   async function removeEvidence(evidenceId: string) {
@@ -1440,17 +2079,39 @@ export function CompanyPassportOnboarding() {
     updateSession({ currentStage: nextStage(session.currentStage) });
   }
 
+  async function verifyExistingCompanyBinding(companyId: string) {
+    const governanceSessionRequest = {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ companyId }),
+    };
+    const response = await fetch("/api/governance-session", governanceSessionRequest);
+    const body = await readJsonResponse<{ active?: boolean; company_id?: string; error?: string; detail?: string }>(response);
+    if (!response.ok || body.active !== true || body.company_id !== companyId) {
+      throw new Error(body.detail ?? body.error ?? `Could not verify this company binding (${response.status}).`);
+    }
+    setCompanyId(companyId);
+    await refreshWorkspace();
+  }
+
   function renderStage() {
     if (session.currentStage === "identity") {
       return (
         <IdentityStage
           session={session}
+          companies={companies}
           onMode={(mode) => updateSession({ mode })}
           onIdentity={(identity) => updateSession({
             identity,
             industryPackId: industryPackId(identity.industry),
             industryPackVersion: 1,
           })}
+          onExistingBusiness={(existingBusiness) => updateSession({ existingBusiness })}
+          onVerifyCompany={verifyExistingCompanyBinding}
+          durableReady={durableReady}
+          importBusy={importBusy}
+          onApproveImport={approveExistingBusinessImport}
+          onRollbackImport={rollbackExistingBusinessImport}
         />
       );
     }

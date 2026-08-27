@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { NextResponse } from "next/server";
 import { isJsonValue, isNumberValue, isRecordValue, isStringValue, type JsonObject } from "@/app/lib/json-value";
+import { unauthorizedResponse, verifyOperatorToken } from "@/app/lib/auth";
 
 const execFileAsync = promisify(execFile);
 const MAX_LOG_BYTES = 12_000;
@@ -62,7 +63,8 @@ async function logsFor(id: string) {
   }
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  if (!verifyOperatorToken(request)) return unauthorizedResponse("json");
   const provider = process.env.HSM_SANDBOX_PROVIDER ?? "unset";
   try {
     const { stdout } = await execFileAsync("container", ["list", "--format", "json"], {

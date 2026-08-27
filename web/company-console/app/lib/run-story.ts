@@ -115,6 +115,46 @@ export type RunStoryEvent = RunTimelineEventInput & {
   workflow_definition_version_id?: string | null;
 };
 
+export type EffectiveRunLimits = {
+  available: boolean;
+  work_mode: string | null;
+  worker_lane: string | null;
+  max_context_chars: number | null;
+  max_tool_calls: number | null;
+  max_evidence_items: number | null;
+  require_evidence_artifact: boolean | null;
+  max_ralph_iterations: number | null;
+  monthly_spend_cents: number | null;
+  sources: string[];
+};
+
+export type EffectiveRunConsumption = {
+  tool_calls: number;
+  retries: number;
+  subagent_spawns: number;
+  prompt_tokens: number | null;
+  completion_tokens: number | null;
+  total_tokens: number | null;
+  cost_usd: number | null;
+  sources: string[];
+};
+
+export type EffectiveRunContract = {
+  schema: "hsm.company_os.effective_run_contract.v1";
+  authority: "server_projection_of_durable_run_evidence";
+  limits: EffectiveRunLimits;
+  consumption: EffectiveRunConsumption;
+  terminal: {
+    code: string;
+    label: string;
+    status: string;
+    terminal: boolean;
+    detail_code: string | null;
+    source: string;
+    evidence_refs: RunStoryEvidenceRef[];
+  };
+};
+
 export type RunStory = {
   schema: "hsm.company_os.run_story.v1";
   scope: { company_id: string; run_id: string; snapshot: "single_statement" };
@@ -152,6 +192,7 @@ export type RunStory = {
   node_tree: RunStoryNode[];
   frames: RunStoryFrame[];
   events: RunStoryEvent[];
+  effective_run_contract: EffectiveRunContract;
   economics: {
     usage: JsonObject;
     spend_events: Array<JsonObject>;

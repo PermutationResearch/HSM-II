@@ -1,0 +1,425 @@
+"use client";
+
+import { useCallback } from "react";
+
+import type {
+  AgentChatClientStreamEffect,
+  AgentChatReplyState,
+} from "@/app/lib/agent-chat-client-stream";
+import {
+  createCompanyTask,
+  getAgentRun,
+  postTaskStigmergicNote,
+} from "@/app/lib/company-runtime-client";
+import { companyOsUrl } from "@/app/lib/company-api-url";
+import { getAgentChatReplyStreamUrl } from "@/app/lib/console-api-base";
+import { companyAdoptedFallback } from "@/app/lib/host-model-binding";
+import { detectAgentInviteSignal } from "@/app/lib/agent-chat-detectors";
+import { isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
+import { parseRefinementTrigger } from "@/app/lib/agent-chat-refinement.mjs";
+import {
+  isTerminalAgentChatStatus,
+  isWorkerDispatchRoutingStubText,
+  shouldSkipAgentChatNotePoll,
+  shouldSuppressAgentChatToolEvent,
+} from "@/app/lib/agent-chat-stream-policy.mjs";
+import {
+  parseExecutionMode,
+  parseRunStatus,
+  type AgentRunRecord,
+} from "@/app/lib/runtime-contract";
+import type {
+  WorkspaceRuntimeToolEvent as RuntimeToolEvent,
+  WorkspaceStigNote as StigNote,
+} from "@/app/components/console/WorkspaceAgentTranscript";
+import { useAgentChatStreamController } from "@/app/lib/use-agent-chat-stream-controller";
+
+export type AgentChatSessionRunStart = {
+  runId: string;
+  skill: string;
+  status: ReturnType<typeof parseRunStatus>;
+  executionVerified: boolean;
+  executionMode?: ReturnType<typeof parseExecutionMode>;
+};
+
+export type AgentChatSessionSelection = {
+  apiBase: string;
+  companyId: string | null;
+  persona: string;
+  draft: string;
+  taskId: string | null;
+  title?: string | null;
+  role?: string | null;
+  registryId?: string | null;
+  invalidateOperatorThread: boolean;
+};
+
+export type AgentChatSessionControllerPorts = {
+  requestRefinement: (text: string) => Promise<void>;
+  evictTask: (persona: string) => void;
+  persistNotes: (
+    persona: string,
+    taskId: string,
+    notes: StigNote[],
+    toolEvents?: RuntimeToolEvent[] | null,
+  ) => void;
+  startPollingForReply: (
+    taskId: string,
+    registryId: string | null,
+    knownKeys: Set<string>,
+    persona: string,
+    companionFingerprint: string | null,
+  ) => void;
+  consumeStreamEffect: (effect: AgentChatClientStreamEffect) => void;
+  getStreamedText: () => string;
+  getLiveToolEvents: () => RuntimeToolEvent[];
+  resetStreamText: () => void;
+  flushStreamText: () => void;
+  beginTurn: () => void;
+  beginStream: () => void;
+  taskReady: () => void;
+  resetTurnArtifacts: () => void;
+  clearLiveToolEvents: () => void;
+  setSending: (sending: boolean) => void;
+  setThinking: (thinking: boolean) => void;
+  setError: (message: string | null) => void;
+  setTypeoutNote: (note: StigNote | null) => void;
+  setInvite: (invite: { persona: string; reason: string } | null) => void;
+  setRun: (run: AgentChatSessionRunStart) => void;
+  mergeFetchedRun: (runId: string, run: AgentRunRecord | null | undefined) => void;
+  refreshWorkspace: () => Promise<void>;
+  invalidateThread: () => void;
+};
+
+export type AgentChatSessionController = {
+  sendHandoff: () => Promise<void>;
+};
+
+export type AgentChatSessionStreamReader = ReturnType<typeof useAgentChatStreamController>;
+
+function parseNotes(value: JsonValue | undefined): StigNote[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!isRecordValue(item)) return [];
+    const text = isStringValue(item.text) ? item.text : "";
+    if (!text) return [];
+    const actor = isStringValue(item.actor) ? item.actor : "operator";
+    if (actor !== "operator" && isWorkerDispatchRoutingStubText(text)) return [];
+    return [{
+      at: isStringValue(item.at) ? item.at : "",
+      actor,
+      text,
+    }];
+  });
+}
+
+function isLikelyCompanionNarration(text: string): boolean {
+  const normalized = text.trim().toLowerCase();
+  return normalized.includes("i’ll begin by inspecting the repository layout")
+    || normalized.includes("i'll begin by inspecting the repository layout")
+    || normalized.includes("let me kick things off with a quick ls")
+    || normalized.includes("i’ll stream the tool events")
+    || normalized.includes("i'll stream the tool events");
+}
+
+function networkAwareError(message: string): string {
+  const normalized = message.toLowerCase();
+  if (!normalized.includes("failed to fetch") && !normalized.includes("load failed")) return message;
+  return `${message} — Network/CORS/offline: task APIs use NEXT_PUBLIC_API_BASE (Rust) when set; the chat stream is Next-only at /api/agent-chat-reply/stream on this page’s origin. Run the company-console app (e.g. next dev or the desktop UI port), or set NEXT_PUBLIC_AGENT_CHAT_STREAM_URL to the full stream URL if the UI is opened from elsewhere.`;
+}
+
+async function adoptedHostModelBinding(apiBase: string, companyId: string) {
+  const response = await fetch(
+    companyOsUrl(apiBase, `/api/company/companies/${companyId}/models/active`),
+    { cache: "no-store", credentials: "include" },
+  );
+  const body: JsonValue = await response.json().catch(() => ({}));
+  const record = isRecordValue(body) ? body : null;
+  const activeModel = isStringValue(record?.active_model) ? record.active_model.trim() : "";
+  if (!response.ok || !activeModel) {
+    throw new Error("No Company-adopted model is available; console work is fail-closed");
+  }
+  return companyAdoptedFallback(activeModel);
+}
+
+async function persistOperatorTurn(
+  selection: AgentChatSessionSelection & { companyId: string },
+  ports: AgentChatSessionControllerPorts,
+): Promise<{ taskId: string; notes: StigNote[] }> {
+  let taskId = selection.taskId;
+  let notes: StigNote[] = [];
+  if (taskId) {
+    try {
+      const response = await postTaskStigmergicNote(selection.apiBase, taskId, {
+        text: selection.draft.trim(),
+        actor: "operator",
+      });
+      notes = parseNotes(response.context_notes);
+      ports.persistNotes(selection.persona, taskId, notes, null);
+    } catch (error) {
+      const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
+      if (!/not found|404|no rows|task/i.test(message)) throw error;
+      taskId = null;
+      ports.evictTask(selection.persona);
+    }
+  }
+  if (!taskId) {
+    const response = await createCompanyTask(selection.apiBase, selection.companyId, {
+      title: `Operator · ${selection.persona}`,
+      specification: selection.draft.trim(),
+      owner_persona: selection.persona,
+    });
+    if (!response.taskId) throw new Error("Created task missing id");
+    taskId = response.taskId;
+    notes = [{ at: new Date().toISOString(), actor: "operator", text: selection.draft.trim() }];
+    ports.persistNotes(selection.persona, taskId, notes, null);
+  }
+  return { taskId, notes };
+}
+
+async function openTurnStream(
+  selection: AgentChatSessionSelection & { companyId: string },
+  taskId: string,
+  notes: StigNote[],
+  hostModelBinding: ReturnType<typeof companyAdoptedFallback>,
+): Promise<Response> {
+  return fetch(getAgentChatReplyStreamUrl(), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      taskId,
+      persona: selection.persona,
+      companyId: selection.companyId,
+      title: selection.title,
+      role: selection.role,
+      notes,
+      host_model_binding: hostModelBinding,
+    }),
+  });
+}
+
+async function persistCompanionStream(params: {
+  selection: AgentChatSessionSelection & { companyId: string };
+  ports: AgentChatSessionControllerPorts;
+  taskId: string;
+  notes: StigNote[];
+  reply: AgentChatReplyState;
+  streamedText: string;
+}): Promise<{
+  baselineNotes: StigNote[];
+  merged: boolean;
+  fingerprint: string | null;
+  suppressNarration: boolean;
+}> {
+  const { selection, ports, taskId, notes, reply, streamedText } = params;
+  const suppressNarration = isLikelyCompanionNarration(streamedText);
+  if (streamedText) {
+    const invite = detectAgentInviteSignal(streamedText);
+    if (invite?.persona && invite.persona !== selection.persona) ports.setInvite(invite);
+  }
+  const mayPersist = reply.worker_evidence === true || reply.execution_verified === true;
+  if (
+    !streamedText
+    || !reply.run_id
+    || reply.reply
+    || reply.ok !== true
+    || reply.error
+    || !mayPersist
+    || suppressNarration
+  ) {
+    return { baselineNotes: notes, merged: false, fingerprint: null, suppressNarration };
+  }
+  const agentNote: StigNote = {
+    at: reply.at ?? new Date().toISOString(),
+    actor: selection.persona,
+    text: streamedText,
+  };
+  const baselineNotes = [...notes, agentNote];
+  const tools = ports.getLiveToolEvents().filter((event) => !shouldSuppressAgentChatToolEvent(event));
+  ports.persistNotes(selection.persona, taskId, baselineNotes, tools.length > 0 ? tools : null);
+  void postTaskStigmergicNote(selection.apiBase, taskId, {
+    text: streamedText,
+    actor: selection.persona,
+  }).catch(() => {});
+  ports.setTypeoutNote(null);
+  ports.resetStreamText();
+  return { baselineNotes, merged: true, fingerprint: streamedText, suppressNarration };
+}
+
+async function projectRun(params: {
+  selection: AgentChatSessionSelection & { companyId: string };
+  ports: AgentChatSessionControllerPorts;
+  taskId: string;
+  baselineNotes: StigNote[];
+  companionFingerprint: string | null;
+  reply: AgentChatReplyState;
+}): Promise<void> {
+  const { selection, ports, taskId, baselineNotes, companionFingerprint, reply } = params;
+  if (!reply.run_id) {
+    ports.setThinking(false);
+    return;
+  }
+  const runId = reply.run_id;
+  const streamStatus = isStringValue(reply.status) && reply.status
+    ? parseRunStatus(reply.status)
+    : parseRunStatus("running");
+  ports.setRun({
+    runId,
+    skill: reply.skill ?? "worker-dispatch",
+    status: isTerminalAgentChatStatus(reply.status) ? streamStatus : "running",
+    executionVerified: reply.execution_verified === true,
+    executionMode: reply.execution_mode ? parseExecutionMode(reply.execution_mode) : undefined,
+  });
+  void getAgentRun(selection.apiBase, selection.companyId, runId)
+    .then((response) => ports.mergeFetchedRun(runId, response.run))
+    .catch(() => {});
+  if (!shouldSkipAgentChatNotePoll(reply)) {
+    const knownKeys = new Set(baselineNotes.map((note) => `${note.at}::${note.text.slice(0, 40)}`));
+    ports.startPollingForReply(
+      taskId,
+      selection.registryId ?? null,
+      knownKeys,
+      selection.persona,
+      companionFingerprint,
+    );
+  }
+}
+
+async function settleReply(params: {
+  selection: AgentChatSessionSelection & { companyId: string };
+  ports: AgentChatSessionControllerPorts;
+  taskId: string;
+  notes: StigNote[];
+  reply: AgentChatReplyState;
+  hadStreamedText: boolean;
+}): Promise<void> {
+  const { selection, ports, taskId, notes, reply, hadStreamedText } = params;
+  const effectiveReply = isStringValue(reply.reply) && isWorkerDispatchRoutingStubText(reply.reply)
+    ? ""
+    : reply.reply;
+  if (!reply.ok || reply.error) {
+    ports.setThinking(false);
+    ports.setError(reply.error ?? "Agent did not reply");
+    return;
+  }
+  if (!effectiveReply) {
+    ports.setThinking(false);
+    return;
+  }
+  const agentNote: StigNote = {
+    at: reply.at ?? new Date().toISOString(),
+    actor: selection.persona,
+    text: effectiveReply,
+  };
+  const fullNotes = parseNotes(reply.context_notes);
+  const notesToPersist = fullNotes.length > 0 ? fullNotes : [...notes, agentNote];
+  const rawTools = ports.getLiveToolEvents();
+  const tools = rawTools.length > 0
+    ? rawTools.filter((event) => !shouldSuppressAgentChatToolEvent(event))
+    : undefined;
+  ports.persistNotes(selection.persona, taskId, notesToPersist, tools);
+  ports.setTypeoutNote(hadStreamedText ? null : agentNote);
+  ports.setThinking(false);
+}
+
+async function executeHandoff(
+  selection: AgentChatSessionSelection,
+  ports: AgentChatSessionControllerPorts,
+  readStream: AgentChatSessionStreamReader,
+): Promise<void> {
+  const companyId = selection.companyId;
+  const text = selection.draft.trim();
+  if (!companyId || !selection.persona) return;
+  if (!text) {
+    ports.setError("Message required.");
+    return;
+  }
+  if (parseRefinementTrigger(text)) {
+    await ports.requestRefinement(text);
+    return;
+  }
+  ports.beginTurn();
+  try {
+    const selected = { ...selection, companyId, draft: text };
+    const hostModelBinding = await adoptedHostModelBinding(selection.apiBase, companyId);
+    const { taskId, notes } = await persistOperatorTurn(selected, ports);
+    ports.taskReady();
+    ports.beginStream();
+    const response = await openTurnStream(selected, taskId, notes, hostModelBinding);
+    if (!response.ok || !response.body) {
+      const message = await response.text().catch(() => response.statusText);
+      ports.setThinking(false);
+      ports.setError(message || `Chat stream failed (${response.status})`);
+      ports.resetTurnArtifacts();
+      ports.clearLiveToolEvents();
+      await ports.refreshWorkspace();
+      return;
+    }
+    const stream = await readStream(response.body, ports.consumeStreamEffect);
+    ports.flushStreamText();
+    const streamedText = ports.getStreamedText().trim();
+    const companion = await persistCompanionStream({
+      selection: selected,
+      ports,
+      taskId,
+      notes,
+      reply: stream.reply,
+      streamedText,
+    });
+    await projectRun({
+      selection: selected,
+      ports,
+      taskId,
+      baselineNotes: companion.baselineNotes,
+      companionFingerprint: companion.fingerprint,
+      reply: stream.reply,
+    });
+    const keepStreamBubble = stream.hadStreamedText
+      && streamedText.length > 0
+      && Boolean(stream.reply.run_id)
+      && !companion.merged
+      && !companion.suppressNarration;
+    if (!keepStreamBubble) ports.resetStreamText();
+    await settleReply({
+      selection: selected,
+      ports,
+      taskId,
+      notes,
+      reply: stream.reply,
+      hadStreamedText: stream.hadStreamedText,
+    });
+    await ports.refreshWorkspace();
+    ports.resetTurnArtifacts();
+    ports.clearLiveToolEvents();
+    if (selection.invalidateOperatorThread) ports.invalidateThread();
+  } catch (error) {
+    ports.setThinking(false);
+    ports.resetTurnArtifacts();
+    ports.clearLiveToolEvents();
+    ports.setError(networkAwareError(error instanceof Error ? error.message : String(error)));
+  } finally {
+    ports.setSending(false);
+  }
+}
+
+/** Create the deep session module with either the browser reader or a deterministic test adapter. */
+export function createAgentChatSessionController(
+  selection: AgentChatSessionSelection,
+  ports: AgentChatSessionControllerPorts,
+  readStream: AgentChatSessionStreamReader,
+): AgentChatSessionController {
+  return { sendHandoff: () => executeHandoff(selection, ports, readStream) };
+}
+
+/** Deep AgentChat session module: one send action owns the complete browser turn lifecycle. */
+export function useAgentChatSessionController(
+  selection: AgentChatSessionSelection,
+  ports: AgentChatSessionControllerPorts,
+): AgentChatSessionController {
+  const readStream = useAgentChatStreamController();
+  const sendHandoff = useCallback(
+    () => createAgentChatSessionController(selection, ports, readStream).sendHandoff(),
+    [ports, readStream, selection],
+  );
+  return { sendHandoff };
+}

@@ -23,6 +23,34 @@ export type HsmCompanyHealth = {
   };
 };
 
+export type HsmSetupReadinessStatus =
+  | "ready"
+  | "failed"
+  | "stale"
+  | "not_observed"
+  | "not_configured";
+
+export type HsmSetupReadinessCheck = {
+  id: "api" | "model" | "worker" | "mcp" | "desktop";
+  required: boolean;
+  status: HsmSetupReadinessStatus;
+  observed_at: string | null;
+  fresh_until: string | null;
+  evidence: JsonObject;
+};
+
+export type HsmSetupReadiness = {
+  schema: "company_os.setup_readiness.v1";
+  company_id: string;
+  observed_at: string;
+  overall: {
+    status: "ready" | "blocked";
+    ready: boolean;
+  };
+  checks: HsmSetupReadinessCheck[];
+  next_actions: string[];
+};
+
 /** Raw `/api/health` envelope used by the compatibility dashboard adapter. */
 export type HsmHealthResponse = {
   status: string;
@@ -80,6 +108,82 @@ export type HsmTaskRow = {
   workspace_attachment_paths?: unknown;
   /** JSON array of `{ kind, ref }` (skill | sop | tool | pack | agent | mode | label | …) */
   capability_refs?: unknown;
+};
+
+export type HsmPapercutCategory =
+  | "dead-end"
+  | "broken-tool"
+  | "flaky-command"
+  | "friction"
+  | "other";
+
+export type HsmPapercutSeverity = "info" | "low" | "medium" | "high" | "critical";
+export type HsmPapercutStatus = "open" | "promoted" | "resolved";
+
+/** Company-scoped aggregate; immutable evidence is retained in occurrence rows server-side. */
+export type HsmPapercutRow = {
+  id: string;
+  company_id: string;
+  fingerprint: string;
+  summary: string;
+  latest_context?: string | null;
+  category: HsmPapercutCategory;
+  severity: HsmPapercutSeverity;
+  status: HsmPapercutStatus;
+  occurrence_count: number;
+  latest_run_id?: string | null;
+  latest_task_id?: string | null;
+  latest_step_index?: number | null;
+  latest_step_external_id?: string | null;
+  latest_tool_call_id?: string | null;
+  latest_tool_name?: string | null;
+  opened_by: string;
+  last_observed_by: string;
+  promoted_task_id?: string | null;
+  promoted_at?: string | null;
+  promoted_by?: string | null;
+  resolved_at?: string | null;
+  resolved_by?: string | null;
+  resolution_note?: string | null;
+  first_seen_at: string;
+  last_seen_at: string;
+};
+
+export type HsmPapercutStats = {
+  open: number;
+  recurring: number;
+  high_priority_open: number;
+  promoted: number;
+  occurrences: number;
+};
+
+export type HsmPapercutList = {
+  papercuts: HsmPapercutRow[];
+  stats: HsmPapercutStats;
+};
+
+/** One immutable observation retained behind a deduplicated papercut aggregate. */
+export type HsmPapercutOccurrence = {
+  id: string;
+  company_id: string;
+  papercut_id: string;
+  run_id?: string | null;
+  task_id?: string | null;
+  step_index?: number | null;
+  step_external_id?: string | null;
+  tool_call_id?: string | null;
+  tool_name?: string | null;
+  authenticated_actor: string;
+  summary: string;
+  context?: string | null;
+  category: HsmPapercutCategory;
+  severity: HsmPapercutSeverity;
+  occurred_at: string;
+};
+
+export type HsmPapercutOccurrenceList = {
+  occurrences: HsmPapercutOccurrence[];
+  total: number;
 };
 
 export type HsmProjectRow = {

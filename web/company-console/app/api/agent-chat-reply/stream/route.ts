@@ -8,24 +8,20 @@
  */
 import { NextRequest } from "next/server";
 
-import { runAgentChatNdjsonStream, type AgentChatRequestBody } from "@/app/lib/agent-chat-stream-server";
-import { serverForceWorkerDispatch } from "@/app/lib/agent-chat-server";
+import { runAgentChatTurn, type AgentChatTurnEventWriter } from "@/app/lib/agent-chat-turn-engine";
+import {
+  AGENT_CHAT_MAX_REQUEST_BYTES,
+  parseAgentChatTurnRequest,
+} from "@/app/lib/agent-chat-turn-request";
 import { asObject } from "@/app/lib/runtime-contract";
-import { isStringValue } from "@/app/lib/json-value";
-import type { JsonObject } from "@/app/lib/json-value";
 import { rateLimitFromRequest, strictSecurityEnabled } from "@/app/lib/strict-security";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
 import { withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
-import { parseHostModelBinding } from "@/app/lib/host-model-binding";
 
 /** Allow worker turns (telemetry wait up to 300s + model stream). */
 export const maxDuration = 360;
 
-/** Maximum notes per request — prevents memory exhaustion via oversized payloads. */
-const MAX_NOTES = 500;
-const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
-const MAX_NOTE_TEXT_CHARS = 20_000;
 const PRINCIPAL_COOKIE = "hsm_principal_token";
 const PRINCIPAL_COMPANY_COOKIE = "hsm_principal_company_id";
 
@@ -33,48 +29,7 @@ function requestBodyTooLarge(req: NextRequest): boolean {
   const raw = req.headers.get("content-length");
   if (!raw) return false;
   const n = Number.parseInt(raw, 10);
-  return Number.isFinite(n) && n > MAX_REQUEST_BYTES;
-}
-
-function notesWithinBounds(notes: AgentChatRequestBody["notes"]): boolean {
-  return notes.every((note) => note.text.length <= MAX_NOTE_TEXT_CHARS);
-}
-
-function parseNotes(value: JsonObject["notes"]): AgentChatRequestBody["notes"] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item) => {
-    const note = asObject(item);
-    const text = isStringValue(note?.text) ? note.text : "";
-    if (!text) return [];
-    return [{
-      at: isStringValue(note?.at) ? note.at : "",
-      actor: isStringValue(note?.actor) ? note.actor : "operator",
-      text,
-    }];
-  });
-}
-
-function parseBody(bodyObj: JsonObject): AgentChatRequestBody | null {
-  const taskId = isStringValue(bodyObj.taskId) ? bodyObj.taskId : "";
-  const persona = isStringValue(bodyObj.persona) ? bodyObj.persona : "";
-  const companyId = isStringValue(bodyObj.companyId) ? bodyObj.companyId.trim() : "";
-  if (!taskId || !persona || !companyId) return null;
-  const notes = parseNotes(bodyObj.notes);
-  if (notes.length > MAX_NOTES) return null;
-  if (!notesWithinBounds(notes)) return null;
-  const rawBinding = bodyObj.host_model_binding ?? bodyObj.hostModelBinding;
-  const hostModelBinding = rawBinding === undefined ? undefined : parseHostModelBinding(rawBinding);
-  if (rawBinding !== undefined && !hostModelBinding) return null;
-  return {
-    taskId,
-    persona,
-    companyId,
-    title: isStringValue(bodyObj.title) ? bodyObj.title : undefined,
-    role: isStringValue(bodyObj.role) ? bodyObj.role : undefined,
-    notes,
-    hostModelBinding: hostModelBinding ?? undefined,
-    forceWorkerDispatch: serverForceWorkerDispatch(bodyObj.forceWorkerDispatch === true),
-  };
+  return Number.isFinite(n) && n > AGENT_CHAT_MAX_REQUEST_BYTES;
 }
 
 export async function POST(req: NextRequest) {
@@ -95,7 +50,7 @@ export async function POST(req: NextRequest) {
   }
   if (requestBodyTooLarge(req)) {
     return new Response(
-      JSON.stringify({ type: "error", message: `request body exceeds maximum size (${MAX_REQUEST_BYTES} bytes)` }) + "\n",
+      JSON.stringify({ type: "error", message: `request body exceeds maximum size (${AGENT_CHAT_MAX_REQUEST_BYTES} bytes)` }) + "\n",
       {
         status: 413,
         headers: { "Content-Type": "application/x-ndjson; charset=utf-8" },
@@ -104,13 +59,15 @@ export async function POST(req: NextRequest) {
   }
   const bodyRaw = await req.json().catch(() => null);
   const bodyObject = asObject(bodyRaw);
-  const body = bodyObject ? parseBody(bodyObject) : null;
-  if (!body) {
-    return new Response(JSON.stringify({ type: "error", message: "companyId, taskId, and persona required" }) + "\n", {
+  const parsed = bodyObject ? parseAgentChatTurnRequest(bodyObject) : null;
+  if (!parsed || !parsed.ok) {
+    const message = parsed?.message ?? "companyId, taskId, and persona required";
+    return new Response(JSON.stringify({ type: "error", message }) + "\n", {
       status: 400,
       headers: { "Content-Type": "application/x-ndjson; charset=utf-8" },
     });
   }
+  const body = parsed.request;
 
   const encoder = new TextEncoder();
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
@@ -118,9 +75,9 @@ export async function POST(req: NextRequest) {
   let streamClosed = false;
   let terminalEmitted = false;
 
-  const writeLine: Parameters<typeof runAgentChatNdjsonStream>[1] = async (obj) => {
+  const writeLine: AgentChatTurnEventWriter = async (obj) => {
     if (streamClosed) return;
-    if (obj.type === "done") terminalEmitted = true;
+    if (obj.type === "done" || obj.type === "error") terminalEmitted = true;
     await streamWriter.write(encoder.encode(`${JSON.stringify(obj)}\n`));
   };
 
@@ -147,7 +104,7 @@ export async function POST(req: NextRequest) {
       await withCompanyOsPrincipal(
         req.cookies.get(PRINCIPAL_COOKIE)?.value,
         () =>
-          runAgentChatNdjsonStream(
+          runAgentChatTurn(
             {
               ...body,
               cookieHeader: req.headers.get("cookie"),

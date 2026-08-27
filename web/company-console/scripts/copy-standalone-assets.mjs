@@ -28,6 +28,8 @@ const staticSrc = path.join(root, ".next", "static");
 const staticDst = path.join(standalone, ".next", "static");
 const publicSrc = path.join(root, "public");
 const publicDst = path.join(standalone, "public");
+const qualityPackSrc = path.resolve(root, "..", "..", "config", "company-os-quality-pack.v1.json");
+const qualityPackDst = path.join(standalone, "config", "company-os-quality-pack.v1.json");
 
 if (fs.existsSync(staticSrc)) {
   fs.rmSync(staticDst, { recursive: true, force: true });
@@ -41,4 +43,12 @@ if (fs.existsSync(publicSrc)) {
   fs.rmSync(publicDst, { recursive: true, force: true });
   cpDir(publicSrc, publicDst);
   console.log("copy-standalone-assets: public → .next/standalone/public");
+}
+
+if (fs.existsSync(qualityPackSrc)) {
+  fs.mkdirSync(path.dirname(qualityPackDst), { recursive: true });
+  fs.copyFileSync(qualityPackSrc, qualityPackDst);
+  console.log("copy-standalone-assets: Company OS quality pack → .next/standalone/config");
+} else {
+  console.warn("copy-standalone-assets: Company OS quality pack is missing");
 }

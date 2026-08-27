@@ -20,6 +20,7 @@ test("viewer targets the company-scoped dialogue endpoints", () => {
   assert.match(viewer, /\/thread\?limit=/, "reads the bounded thread window");
   assert.match(viewer, /"rewind"/, "drives the rewind endpoint");
   assert.match(viewer, /"fork"/, "drives the fork endpoint");
+  assert.match(viewer, /\/compact-continue/, "drives the durable Compact & Continue endpoint");
   // Mutations are POSTed and surface the receipt id the Rust side returns.
   assert.match(viewer, /method:\s*"POST"/);
   assert.match(viewer, /receipt_id/);
@@ -29,6 +30,11 @@ test("viewer keeps the canonical-ledger-safe and receipt-backed framing", () => 
   const viewer = read("app/components/workspace/DialogueThreadViewer.tsx");
   assert.match(viewer, /nothing is deleted/i, "rewind is described as non-destructive");
   assert.match(viewer, /source is untouched/i, "fork is described as leaving the source intact");
+  assert.match(viewer, /Preserve this source/i, "compaction is described as preserving the source");
+  assert.match(viewer, /idempotency_key:\s*idempotencyKey/, "ambiguous retries reuse a durable idempotency key");
+  assert.match(viewer, /loss_report:\s*compactLossReport/, "the operator can record compaction loss");
+  assert.match(viewer, /target_session_id/, "the operator may select a continuation session");
+  assert.match(viewer, /latest_receipt_id/, "the committed continuation receipt is rendered");
 });
 
 test("dialogue surface is registered in the directory, not the primary nav", () => {

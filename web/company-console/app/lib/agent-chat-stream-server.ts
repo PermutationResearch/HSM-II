@@ -55,9 +55,13 @@ import {
   looksLikeOperatorMetaQuestion,
   operatorChatQuickToolPromptMode,
   executeTaskAction,
+  executeScenarioCommand,
+  executeScenarioToolCall,
   executeWorkflowEconomicsConversation,
   operatorChatTurnPlan,
   parseOptimizeCommand,
+  parseScenarioCommand,
+  planScenarioToolCall,
   planWorkflowEconomicsFromNotes,
   parseSentinelReputationCommand,
   parseTaskManagementAction,
@@ -83,6 +87,7 @@ import {
 import { resolveProfileDispatchFromRequest } from "@/app/lib/execution-profiles-server";
 import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
 import { shouldPromoteChatToWorker } from "@/app/lib/chat-worker-promotion";
+import { receiptOnlyNoToolGenerationOptions } from "@/app/lib/receipt-only-routing.mjs";
 import { turnUpgradedPayload } from "@/app/lib/operator-stream-events";
 import { operatorFacingPhase } from "@/app/lib/turn-plan";
 import {
@@ -149,31 +154,14 @@ import {
 } from "@/app/lib/agent-chat-temporal";
 import { renderAgentChatCapabilityContract } from "@/app/lib/agent-chat-prompt-policy.mjs";
 import { emitReferenceAtlasContextForTurn } from "@/app/lib/agent-chat-stream-context";
+import type { NdjsonLineWriter } from "@/app/lib/agent-chat-stream-runtime";
+import type { AgentChatTurnRequest as AgentChatRequestBody } from "@/app/lib/agent-chat-turn-contract";
 
 const fetch = companyOsServerFetch;
-
-export type AgentChatRequestBody = {
-  taskId: string;
-  persona: string;
-  companyId: string;
-  title?: string;
-  role?: string;
-  notes: Array<{ at: string; actor: string; text: string }>;
-  /** When true, skip conversational fallback and dispatch operator-chat to the worker (tool telemetry). */
-  forceWorkerDispatch?: boolean;
-  /** Host-authoritative model snapshot; absent only for UI calls that resolve the adopted fallback below. */
-  hostModelBinding?: HostModelBinding;
-  cookieHeader?: string | null;
-  powerMode?: import("@/app/lib/power-mode").PowerModeState | null;
-};
 
 // The Company OS runtime remains the canonical backend factory
 // `readCompanyRuntimeChatBackend(companyId)`; the optional binding argument
 // only replaces the model identity and never introduces a local provider lane.
-
-export type NdjsonLineValue = JsonValue | undefined;
-export type NdjsonLine = { [key: string]: NdjsonLineValue };
-export type NdjsonLineWriter = (obj: NdjsonLine) => Promise<void>;
 
 async function emitNotebookContextForTurn(
   write: NdjsonLineWriter,
@@ -271,6 +259,22 @@ type ChatUsage = {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+};
+
+type StreamUsageEvent = {
+  type: "usage";
+  model: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cost_usd: number | null;
+  context_window_usage?: ReturnType<typeof buildContextWindowUsage>;
+  host_model_binding?: HostModelBinding;
+  provider?: string;
+  requested_model?: string | null;
+  effective_model?: string;
+  model_source?: string;
+  fallback_reason?: string | null;
 };
 
 export function bindingRunReceipt(
@@ -981,20 +985,21 @@ async function streamAgentChatFromResponse(
   // `provider_prompt_tokens` is the exact count when the provider reported one,
   // `sections[]` is always the chars/4 estimate.
   if (backend.hostModelBinding || usage || contextSections?.length) {
-    await write({
+    const usageEvent: StreamUsageEvent = {
       type: "usage",
       model: backend.model,
-      ...(backend.hostModelBinding ? bindingEventFields(backend.hostModelBinding) : {}),
       prompt_tokens: usage?.prompt_tokens ?? 0,
       completion_tokens: usage?.completion_tokens ?? 0,
       total_tokens: usage?.total_tokens ?? 0,
       // Provider billing is not returned by the streaming transport. Keep the
       // receipt field explicit and null rather than inferring a price locally.
       cost_usd: null,
-      ...(contextSections?.length
-        ? { context_window_usage: buildContextWindowUsage(contextSections, usage?.prompt_tokens ?? null) }
-        : {}),
-    });
+    };
+    if (backend.hostModelBinding) Object.assign(usageEvent, bindingEventFields(backend.hostModelBinding));
+    if (contextSections?.length) {
+      usageEvent.context_window_usage = buildContextWindowUsage(contextSections, usage?.prompt_tokens ?? null);
+    }
+    await write(usageEvent);
   }
   if (usage) onUsage?.(usage);
   await write(wrapSdkStreamEvent(anthropicMessageDelta()));
@@ -1027,8 +1032,10 @@ async function streamBoundRuntimeCompletion(
 ): Promise<string> {
   const payload = await readJsonCapped<JsonObject>(res).catch(() => null);
   if (!payload) throw new Error("Company Runtime returned an invalid completion payload");
+  const binding = backend.hostModelBinding;
+  if (!binding) throw new Error("Company Runtime completion is missing its admitted host model binding");
   validateObservedHostModel(
-    backend.hostModelBinding!,
+    binding,
     isStringValue(payload.model) ? payload.model : null,
   );
   const usageValue = isRecordValue(payload.usage) ? payload.usage : null;
@@ -1040,27 +1047,31 @@ async function streamBoundRuntimeCompletion(
       }
     : null;
   const text = extractChatCompletionText(payload);
+  const hsm = asObject(payload._hsm);
+  const hsmCost = hsm?.cost_usd;
+  const costUsd = isNumberValue(payload.cost_usd)
+    ? payload.cost_usd
+    : isNumberValue(hsmCost)
+      ? hsmCost
+      : null;
   await write(wrapSdkStreamEvent(anthropicMessageStart(backend.model)));
   await write(wrapSdkStreamEvent(anthropicContentBlockStartText()));
   if (text) await write(wrapSdkStreamEvent(anthropicTextDelta(text)));
   await write(wrapSdkStreamEvent(anthropicContentBlockStop()));
   if (usage || contextSections?.length) {
-    await write({
+    const usageEvent: StreamUsageEvent = {
       type: "usage",
       model: backend.model,
-      ...bindingEventFields(backend.hostModelBinding!),
+      ...bindingEventFields(binding),
       prompt_tokens: usage?.prompt_tokens ?? 0,
       completion_tokens: usage?.completion_tokens ?? 0,
       total_tokens: usage?.total_tokens ?? 0,
-      cost_usd: isNumberValue(payload.cost_usd)
-        ? payload.cost_usd
-        : isNumberValue(asObject(payload._hsm)?.cost_usd)
-          ? (asObject(payload._hsm)?.cost_usd as number)
-          : null,
-      ...(contextSections?.length
-        ? { context_window_usage: buildContextWindowUsage(contextSections, usage?.prompt_tokens ?? null) }
-        : {}),
-    });
+      cost_usd: costUsd,
+    };
+    if (contextSections?.length) {
+      usageEvent.context_window_usage = buildContextWindowUsage(contextSections, usage?.prompt_tokens ?? null);
+    }
+    await write(usageEvent);
   }
   if (usage) onUsage?.(usage);
   await write(wrapSdkStreamEvent(anthropicMessageDelta()));
@@ -1246,10 +1257,37 @@ async function withRuntimeMirror(
   });
 }
 
-/**
- * Full operator-chat pipeline writing NDJSON lines (same branching as POST /api/agent-chat-reply).
- */
-export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write: NdjsonLineWriter): Promise<void> {
+/** Full operator-chat pipeline behind the shared typed turn-engine interface. */
+type ResolvedAgentChatTurnContext = {
+  write: NdjsonLineWriter;
+  taskId: string;
+  persona: string;
+  companyId: string;
+  notes: AgentChatRequestBody["notes"];
+  forceWorkerDispatch?: boolean;
+  hostModelBinding: HostModelBinding;
+  contextSections: ContextSectionUsage[];
+  recordUsage: (usage: ChatUsage) => void;
+  recordRuntimeUsage: (payload: JsonObject) => void;
+  currentUsage: () => ChatUsage | null;
+  currentCostUsd: () => number | null;
+  powerMode: ReturnType<typeof parsePowerModeCookieHeader>;
+  cookieHeader: string | null;
+  lastOperatorText: string;
+  agentRegistryId?: string;
+  agentAdapterConfig: JsonObject | null;
+  detectedSkill: string | null;
+  strictFlow: Awaited<ReturnType<typeof buildStrictToolFlowTrace>>;
+};
+
+type RoutedAgentChatTurnContext = ResolvedAgentChatTurnContext & {
+  pureAnswerRequest: boolean;
+};
+
+export async function executeAgentChatTurnImplementation(
+  body: AgentChatRequestBody,
+  write: NdjsonLineWriter,
+): Promise<void> {
   const { taskId, persona, companyId, notes, forceWorkerDispatch, cookieHeader: bodyCookie } = body;
   let hostModelBinding: HostModelBinding;
   try {
@@ -1260,6 +1298,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       type: "error",
       code: "host_model_authority_invalid",
       message,
+      http_status: message.includes("required") ? 400 : 409,
     });
     return;
   }
@@ -1298,7 +1337,11 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
   let lastOperatorText = rawLastOperatorText;
   const policyCheck = evaluateStrictActionPolicy(rawLastOperatorText);
   if (policyCheck.blocked) {
-    await write({ type: "error", message: policyCheck.reason ?? "Blocked by strict security policy" });
+    await write({
+      type: "error",
+      message: policyCheck.reason ?? "Blocked by strict security policy",
+      http_status: 403,
+    });
     return;
   }
 
@@ -1310,6 +1353,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       await write({
         type: "error",
         message: sentinel.error ?? "Sentinel reputation query failed",
+        http_status: sentinel.status >= 400 ? sentinel.status : 502,
         sentinel,
       });
       return;
@@ -1379,6 +1423,51 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
   }
 
   const strictFlow = companyId ? await buildStrictToolFlowTrace(companyId, lastOperatorText) : null;
+
+  return executeDetectedSkillTurn({
+    write,
+    taskId,
+    persona,
+    companyId,
+    notes,
+    forceWorkerDispatch,
+    hostModelBinding,
+    contextSections,
+    recordUsage,
+    recordRuntimeUsage,
+    currentUsage: () => turnUsage,
+    currentCostUsd: () => turnCostUsd,
+    powerMode,
+    cookieHeader,
+    lastOperatorText,
+    agentRegistryId,
+    agentAdapterConfig,
+    detectedSkill,
+    strictFlow,
+  });
+}
+
+async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): Promise<void> {
+  const {
+    write,
+    taskId,
+    persona,
+    companyId,
+    forceWorkerDispatch,
+    hostModelBinding,
+    contextSections,
+    recordUsage,
+    recordRuntimeUsage,
+    currentUsage,
+    currentCostUsd,
+    powerMode,
+    cookieHeader,
+    lastOperatorText,
+    agentRegistryId,
+    agentAdapterConfig,
+    detectedSkill,
+    strictFlow,
+  } = context;
 
   if (detectedSkill && companyId) {
     await write({ type: "phase", phase: "skill_dispatch", skill: detectedSkill });
@@ -1575,7 +1664,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       execution_verified: result.executionVerified,
       finalized: result.finalized,
       ...bindingEventFields(hostModelBinding),
-      run_receipt: bindingRunReceipt(hostModelBinding, turnUsage, turnCostUsd),
+      run_receipt: bindingRunReceipt(hostModelBinding, currentUsage(), currentCostUsd()),
     });
     if (result.finalized && result.status !== "waiting") {
       await write({
@@ -1589,6 +1678,27 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
   }
 
   const pureAnswerRequest = looksLikePureAnswerRequest(lastOperatorText);
+
+  return executeDeterministicTurn({ ...context, pureAnswerRequest });
+}
+
+async function executeDeterministicTurn(context: RoutedAgentChatTurnContext): Promise<void> {
+  const {
+    write,
+    taskId,
+    persona,
+    companyId,
+    notes,
+    hostModelBinding,
+    contextSections,
+    currentUsage,
+    currentCostUsd,
+    lastOperatorText,
+    agentRegistryId,
+    agentAdapterConfig,
+    detectedSkill,
+    strictFlow,
+  } = context;
 
   if (!detectedSkill && companyId) {
     // ── Task Management Action Lane ──────────────────────────────────────────
@@ -1681,11 +1791,85 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         scenario_report_id: economicsResult.reportId,
         task_id: economicsResult.taskId,
         proof: isJsonValue(economicsResult.data) ? economicsResult.data : null,
+        http_status: economicsResult.ok ? 200 : Math.max(400, economicsResult.status),
         authority: {
           can_approve: false,
           can_dispatch: false,
           can_mutate_operational_inputs: false,
         },
+      });
+      return;
+    }
+
+    const scenarioToolCall = planScenarioToolCall(lastOperatorText);
+    if (scenarioToolCall) {
+      const policy = deriveToolExecutionPolicy(agentAdapterConfig);
+      const scenarioResult = await executeScenarioToolCall({
+        toolCall: scenarioToolCall,
+        companyId,
+        taskId,
+        persona,
+      });
+      await write({
+        type: "done",
+        ok: scenarioResult.ok,
+        outcome: scenarioResult.ok ? "final_answer" : "tool_error",
+        reply: scenarioResult.message,
+        at: new Date().toISOString(),
+        http_status: scenarioResult.ok ? 200 : Math.max(400, scenarioResult.status),
+        execution_mode: "server_tool",
+        tool_name: "company_scenario_run",
+        tool_call_route: scenarioToolCall.route,
+        tool_choice: scenarioToolCall.toolChoice,
+        tool_call_confidence: scenarioToolCall.confidence,
+        tool_schema: "company_os.tool.company_scenario_run.v1",
+        retrieved_tools: scenarioToolCall.retrievedTools,
+        tool_parameters: scenarioToolCall.parameters,
+        strict_tool_flow: strictFlow,
+        tool_execution_policy: policy,
+        reputation_gate: {
+          mode: "advisory",
+          query: `agent:${persona} tool:company_scenario_run company:${companyId}`,
+          low_reputation_action: "require_approval_or_sandbox_via_tool_registry",
+        },
+        tool_evidence: true,
+        execution_verified: scenarioResult.ok,
+        scenario_id: scenarioResult.scenarioId,
+        scenario_run_id: scenarioResult.runId,
+        scenario_report_id: scenarioResult.reportId,
+        task_id: scenarioResult.taskId,
+        proof: isJsonValue(scenarioResult.data) ? scenarioResult.data : null,
+      });
+      return;
+    }
+
+    const scenarioCommand = parseScenarioCommand(lastOperatorText);
+    if (scenarioCommand) {
+      const scenarioResult = await executeScenarioCommand({
+        command: scenarioCommand,
+        companyId,
+        taskId,
+        persona,
+      });
+      await write({
+        type: "done",
+        ok: scenarioResult.ok,
+        outcome: scenarioResult.ok ? "final_answer" : "tool_error",
+        reply: scenarioResult.message,
+        at: new Date().toISOString(),
+        http_status: scenarioResult.ok ? 200 : Math.max(400, scenarioResult.status),
+        execution_mode: "server_tool",
+        tool_name: "company_scenario_run",
+        tool_call_route: "deterministic_command_lane",
+        tool_schema: "company_os.tool.company_scenario_run.v1",
+        tool_evidence: true,
+        execution_verified: scenarioResult.ok,
+        scenario_command: scenarioCommand.kind,
+        scenario_id: scenarioResult.scenarioId,
+        scenario_run_id: scenarioResult.runId,
+        scenario_report_id: scenarioResult.reportId,
+        task_id: scenarioResult.taskId,
+        proof: isJsonValue(scenarioResult.data) ? scenarioResult.data : null,
       });
       return;
     }
@@ -1708,7 +1892,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         hostModelBinding,
       });
       if (!optimizeRunId) {
-        await write({ type: "error", message: "Failed to create optimize run" });
+        await write({ type: "error", message: "Failed to create optimize run", http_status: 502 });
         return;
       }
 
@@ -1743,7 +1927,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       };
       if (!optRes.ok) {
         await finalizeAgentRun(companyId, optimizeRunId, `Optimize failed: ${optJson.error ?? optRes.statusText}`, "error");
-        await write({ type: "error", message: optJson.error ?? "optimize failed" });
+        await write({ type: "error", message: optJson.error ?? "optimize failed", http_status: 502 });
         return;
       }
 
@@ -1805,11 +1989,37 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         skill: `optimize:${optimize.kind}`,
         context_notes: noteObj?.context_notes,
         ...bindingEventFields(hostModelBinding),
-        run_receipt: bindingRunReceipt(hostModelBinding, turnUsage, turnCostUsd),
+        run_receipt: bindingRunReceipt(hostModelBinding, currentUsage(), currentCostUsd()),
       });
       return;
     }
   }
+
+  return executeRoutedWorkerTurn(context);
+}
+
+async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Promise<void> {
+  const {
+    write,
+    taskId,
+    persona,
+    companyId,
+    notes,
+    forceWorkerDispatch,
+    hostModelBinding,
+    contextSections,
+    recordUsage,
+    recordRuntimeUsage,
+    currentUsage,
+    currentCostUsd,
+    powerMode,
+    cookieHeader,
+    lastOperatorText,
+    agentRegistryId,
+    agentAdapterConfig,
+    detectedSkill,
+    strictFlow,
+  } = context;
 
   if (!detectedSkill && companyId) {
     const chatBackend = readCompanyRuntimeChatBackend(companyId, hostModelBinding);
@@ -2113,7 +2323,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         finalized: result.finalized,
         streaming: true,
         ...bindingEventFields(hostModelBinding),
-        run_receipt: bindingRunReceipt(hostModelBinding, turnUsage, turnCostUsd),
+        run_receipt: bindingRunReceipt(hostModelBinding, currentUsage(), currentCostUsd()),
       });
       return;
     }
@@ -2124,6 +2334,27 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       chat_backend: chatBackend.label,
     });
   }
+
+  return executeConversationalTurn(context);
+}
+
+async function executeConversationalTurn(context: RoutedAgentChatTurnContext): Promise<void> {
+  const {
+    write,
+    taskId,
+    persona,
+    companyId,
+    notes,
+    hostModelBinding,
+    contextSections,
+    recordUsage,
+    currentUsage,
+    currentCostUsd,
+    lastOperatorText,
+    agentRegistryId,
+    detectedSkill,
+    pureAnswerRequest,
+  } = context;
 
   const chatBackend = readCompanyRuntimeChatBackend(companyId, hostModelBinding);
 
@@ -2249,7 +2480,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
   let messages = compaction.messageHistory;
 
   if (messages.length === 0 || messages[messages.length - 1].role !== "user") {
-    await write({ type: "error", message: "No operator message to respond to" });
+    await write({ type: "error", message: "No operator message to respond to", http_status: 400 });
     return;
   }
   if (pureAnswerRequest) {
@@ -2266,6 +2497,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
 
   let temporalTwoPassUsed = false;
   let reply: string;
+  const receiptOnlyGeneration = receiptOnlyNoToolGenerationOptions(lastOperatorText);
   try {
     const corpus = buildTimelineCorpus(notes, compaction.compactionSummary);
     const tryTemporal =
@@ -2304,8 +2536,8 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
             { role: "system", content: pass2System },
             { role: "user", content: pass2User },
           ],
-          maxTokens: detectedSkill ? 1024 : 768,
-          temperature: detectedSkill ? 0.35 : 0.55,
+          maxTokens: receiptOnlyGeneration?.maxTokens ?? (detectedSkill ? 1024 : 768),
+          temperature: receiptOnlyGeneration?.temperature ?? (detectedSkill ? 0.35 : 0.55),
           write,
           contextSections,
           onUsage: recordUsage,
@@ -2330,8 +2562,8 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         reply = await streamAgentChat({
           backend: chatBackend,
           messages: [{ role: "system", content: enrichedSystem }, ...messages],
-          maxTokens: detectedSkill ? 1024 : 768,
-          temperature: detectedSkill ? 0.4 : 0.7,
+          maxTokens: receiptOnlyGeneration?.maxTokens ?? (detectedSkill ? 1024 : 768),
+          temperature: receiptOnlyGeneration?.temperature ?? (detectedSkill ? 0.4 : 0.7),
           write,
           contextSections,
           onUsage: recordUsage,
@@ -2341,8 +2573,8 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       reply = await streamAgentChat({
         backend: chatBackend,
         messages: [{ role: "system", content: enrichedSystem }, ...messages],
-        maxTokens: detectedSkill ? 1024 : 768,
-        temperature: detectedSkill ? 0.4 : 0.7,
+        maxTokens: receiptOnlyGeneration?.maxTokens ?? (detectedSkill ? 1024 : 768),
+        temperature: receiptOnlyGeneration?.temperature ?? (detectedSkill ? 0.4 : 0.7),
         write,
         contextSections,
         onUsage: recordUsage,
@@ -2350,7 +2582,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    await write({ type: "error", message: msg });
+    await write({ type: "error", message: msg, http_status: 502 });
     return;
   }
 
@@ -2359,7 +2591,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     reply = repairPureAnswerFormatting(lastOperatorText, reply);
   }
   if (!reply) {
-    await write({ type: "error", message: "Empty response from LLM" });
+    await write({ type: "error", message: "Empty response from LLM", http_status: 502 });
     return;
   }
 
@@ -2385,6 +2617,6 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     execution_mode: temporalTwoPassUsed ? "conversational_llm_temporal_two_pass" : "conversational_llm",
     temporal_two_pass: temporalTwoPassUsed,
     ...bindingEventFields(hostModelBinding),
-    run_receipt: bindingRunReceipt(hostModelBinding, turnUsage, turnCostUsd),
+    run_receipt: bindingRunReceipt(hostModelBinding, currentUsage(), currentCostUsd()),
   });
 }

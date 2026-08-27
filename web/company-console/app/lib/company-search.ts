@@ -41,6 +41,7 @@ export const COMPANY_SEARCH_ROUTES: CompanySearchResult[] = [
   { id: "route-connectors", kind: "route", title: "Connectors", subtitle: "Credentials and plugin config", href: "/workspace/credentials", score: 3, source: "routes" },
   { id: "route-activity", kind: "route", title: "Activity", subtitle: "Intelligence and recent events", href: "/workspace/intelligence", score: 3, source: "routes" },
   { id: "route-trust", kind: "route", title: "Trust trail", subtitle: "Evidence, traces, and run history", href: "/workspace/trace", score: 3, source: "routes" },
+  { id: "route-papercuts", kind: "route", title: "Papercuts", subtitle: "Recurring operational friction", href: "/workspace/papercuts", score: 3, source: "routes" },
   { id: "route-governance", kind: "route", title: "Governance", subtitle: "Principal tokens, scoped delegations, and enforcement policy", href: "/workspace/governance", score: 3, source: "routes" },
 ];
 

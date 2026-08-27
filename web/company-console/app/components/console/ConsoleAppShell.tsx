@@ -103,6 +103,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
     blurb: "Who may act, with what authority, on whose behalf.",
     entries: [
       { href: "/workspace/governance", label: "Governance", title: "Principal authentication, scoped delegation, enforcement policy" },
+      { href: "/workspace/prompts", label: "System prompts", title: "Versioned prompt layers, review, and activation gates" },
       { href: "/workspace/permissions", label: "Grants", title: "Protected assignment permissions" },
       { href: "/workspace/credentials", label: "Connectors", title: "API keys and integrations" },
       { href: "/workspace/models", label: "Models", title: "Provider keys and connection tests" },
@@ -171,6 +172,7 @@ const PROOF_FAMILY_TABS: FamilyTab[] = [
   { href: "/workspace/quality", label: "Quality" },
   { href: "/workspace/runs", label: "Run receipts" },
   { href: "/workspace/trace", label: "Trust trail" },
+  { href: "/workspace/papercuts", label: "Papercuts" },
 ];
 
 function familyTabsForPath(pathname: string | null): { name: string; tabs: FamilyTab[] } | null {
@@ -288,9 +290,11 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/voice")) return [root, { label: "Voice", href: null }];
   if (pathname.startsWith("/workspace/review")) return [root, { label: "Review", href: null }];
   if (pathname.startsWith("/workspace/runs")) return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Run receipts", href: null }];
+  if (pathname.startsWith("/workspace/papercuts")) return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Papercuts", href: null }];
   if (pathname.startsWith("/workspace/routines")) return [root, { label: "Daemon runs", href: null }];
   if (pathname.startsWith("/workspace/permissions")) return [root, { label: "Grants", href: null }];
   if (pathname.startsWith("/workspace/governance")) return [root, { label: "Governance", href: null }];
+  if (pathname.startsWith("/workspace/prompts")) return [root, { label: "System prompts", href: null }];
   if (pathname.startsWith("/workspace/sync")) return [root, { label: "Sync", href: null }];
   if (pathname.startsWith("/workspace/notifications")) return [root, { label: "Notifications", href: null }];
   if (pathname.startsWith("/workspace/automations")) return [root, { label: "One-click tasks", href: null }];
@@ -386,6 +390,9 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
   const {
     companyId,
     setCompanyId,
+    companySession,
+    companySelectionPending,
+    companySelectionError,
     companies,
     companiesLoading,
     healthLabel,
@@ -752,7 +759,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
 
           <RuntimeControl />
 
-          <div className="flex min-w-0 max-w-[11rem] flex-1 items-center gap-2 sm:w-[min(100%,200px)] sm:flex-none">
+          <div className="flex min-w-0 max-w-[18rem] flex-1 items-center gap-2 sm:flex-none">
             <label htmlFor="workspace-company-select" className="sr-only">
               Company
             </label>
@@ -764,7 +771,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                 const v = e.target.value;
                 setCompanyId(v === NO_COMPANY_SELECT_VALUE ? null : v);
               }}
-              disabled={companiesLoading || companies.length === 0}
+              disabled={companiesLoading || companySelectionPending || companies.length === 0}
               className="h-8 w-full rounded-lg border border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-3)] px-3 font-sans text-[13px] text-[color:var(--apple-label)] outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <option value={NO_COMPANY_SELECT_VALUE}>
@@ -776,6 +783,23 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                 </option>
               ))}
             </select>
+            {companySession ? (
+              <span
+                className="hidden shrink-0 items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-1 text-[10px] font-medium text-emerald-700 xl:inline-flex dark:text-emerald-300"
+                title={`Verified Company OS session · ${companySession.principal}${companySession.role ? ` · ${companySession.role}` : ""}`}
+              >
+                <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden />
+                Verified
+              </span>
+            ) : null}
+            {companySelectionError ? (
+              <span
+                className="hidden shrink-0 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] font-medium text-amber-700 xl:inline-flex dark:text-amber-300"
+                title={companySelectionError}
+              >
+                Not authorized
+              </span>
+            ) : null}
           </div>
 
             {canToggleRightRail ? (

@@ -54,7 +54,6 @@ export function buildChatCompletionRequest(params) {
         max_tokens: maxTokens,
         temperature,
         stream,
-        ...(backend.hostModelBinding ? { host_model_binding: backend.hostModelBinding } : {}),
       }
     : {
         model: backend.model,
@@ -64,8 +63,8 @@ export function buildChatCompletionRequest(params) {
           temperature,
           num_predict: maxTokens,
         },
-        ...(backend.hostModelBinding ? { host_model_binding: backend.hostModelBinding } : {}),
       };
+  if (backend.hostModelBinding) body.host_model_binding = backend.hostModelBinding;
   return {
     url: chatCompletionsUrl(backend),
     headers,

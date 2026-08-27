@@ -53,15 +53,21 @@ test("verified run projection maps durable waiting to blocked", () => {
 
 test("agent chat treats waiting snapshot as a handoff and never patches it to error", () => {
   const server = readFileSync(resolve(ROOT, "app/lib/agent-chat-server.ts"), "utf8");
-  const waitingBranch = server.indexOf('if (taskRunStatus === "waiting")');
-  const legacyTerminalBranch = server.indexOf(
-    'if (taskRunStatus === "success" || taskRunStatus === "error")',
+  const monitorStart = server.indexOf("async function monitorDirectWorker");
+  const waitingBranch = server.indexOf('if (observation.status === "waiting")', monitorStart);
+  const terminalBranch = server.indexOf(
+    'if (observation.status === "success" || observation.status === "error")',
+    monitorStart,
   );
   assert(waitingBranch >= 0, "missing waiting handoff branch");
-  assert(waitingBranch < legacyTerminalBranch, "waiting must settle before success/error logic");
-  const branch = server.slice(waitingBranch, legacyTerminalBranch);
-  assert.match(branch, /status:\s*"waiting"/);
-  assert.doesNotMatch(branch, /method:\s*"PATCH"/);
+  assert(waitingBranch < terminalBranch, "waiting must settle before success/error logic");
+  assert.match(server.slice(waitingBranch, terminalBranch), /return waitingWorkerResult/);
+
+  const resultStart = server.indexOf("function waitingWorkerResult");
+  const resultEnd = server.indexOf("type WorkerCompletionRejection", resultStart);
+  const resultBuilder = server.slice(resultStart, resultEnd);
+  assert.match(resultBuilder, /status:\s*"waiting"/);
+  assert.doesNotMatch(resultBuilder, /method:\s*"PATCH"/);
 });
 
 test("agent chat error projections use compare-and-set guards so waiting wins races", () => {
@@ -72,16 +78,24 @@ test("agent chat error projections use compare-and-set guards so waiting wins ra
     "Console must not overwrite the worker-owned task-wide snapshot",
   );
 
-  const workerPollStart = server.indexOf("const endAt = Date.now()");
-  const workerPollEnd = server.indexOf("return {\n    ok: true,\n    runId", workerPollStart);
-  const workerPoll = server.slice(workerPollStart, workerPollEnd);
-  const errorPatches = workerPoll.split(/status:\s*"error"/).slice(1);
-  assert(errorPatches.length >= 4, "expected worker error projection branches");
-  for (const [index, suffix] of errorPatches.entries()) {
+  const patchStart = server.indexOf("async function patchRejectedWorkerRun");
+  const patchEnd = server.indexOf("async function rejectNoEvidenceTimeout", patchStart);
+  const rejectionPatch = server.slice(patchStart, patchEnd);
+  assert.match(rejectionPatch, /status:\s*"error"/);
+  assert.match(rejectionPatch, /expected_status:\s*"running"/);
+
+  for (const helper of [
+    "rejectNoEvidenceTimeout",
+    "handleTerminalWorker",
+    "finishTerminalTelemetryTimeout",
+  ]) {
+    const helperStart = server.indexOf(`function ${helper}`);
+    const nextHelper = server.indexOf("\nasync function ", helperStart + 1);
+    const helperSource = server.slice(helperStart, nextHelper < 0 ? undefined : nextHelper);
     assert.match(
-      suffix.slice(0, 700),
-      /expected_status:\s*"running"/,
-      `worker error patch ${index + 1} must be compare-and-set guarded`,
+      helperSource,
+      /patchRejectedWorkerRun/,
+      `${helper} must use the compare-and-set rejection patch`,
     );
   }
 });
@@ -104,11 +118,18 @@ test("waiting dispatch results remain pending and map to an elicitation loop", (
 
 test("all AgentChat worker consumers preserve waiting loop state", () => {
   const server = readFileSync(resolve(ROOT, "app/lib/agent-chat-server.ts"), "utf8");
+  const turnImplementation = readFileSync(
+    resolve(ROOT, "app/lib/agent-chat-stream-server.ts"),
+    "utf8",
+  );
   assert.match(server, /status:\s*"running"\s*\|\s*"waiting"\s*\|\s*"success"\s*\|\s*"error"/);
+  assert.match(
+    turnImplementation,
+    /workerLoopStateForStatus\(result\.status\)/,
+    "the shared AgentChat implementation must map waiting explicitly",
+  );
 
   for (const relativePath of [
-    "app/lib/agent-chat-stream-server.ts",
-    "app/api/agent-chat-reply/route.ts",
     "app/api/skill-run/route.ts",
     "app/api/agent-runs/resume/route.ts",
   ]) {
@@ -122,6 +143,18 @@ test("all AgentChat worker consumers preserve waiting loop state", () => {
       source,
       /result\.status === "running" \? "running" : "completed"/,
       `${relativePath} must not collapse waiting into completed`,
+    );
+  }
+
+  for (const relativePath of [
+    "app/api/agent-chat-reply/route.ts",
+    "app/api/agent-chat-reply/stream/route.ts",
+  ]) {
+    const source = readFileSync(resolve(ROOT, relativePath), "utf8");
+    assert.match(
+      source,
+      /runAgentChatTurn/,
+      `${relativePath} must delegate waiting semantics to the shared turn engine`,
     );
   }
 });

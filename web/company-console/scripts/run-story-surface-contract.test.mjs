@@ -49,6 +49,19 @@ test("server conclusions, degradation, and legal actions are rendered without cl
   assert.doesNotMatch(actions, /statusFromRun|verified_run_status|mutation_proposals/);
 });
 
+test("the server-authored effective run contract explains limits, consumption, and stop reason", () => {
+  const client = read("app/lib/run-story.ts");
+  const inspector = read("app/components/console/RunStoryInspector.tsx");
+
+  assert.match(client, /effective_run_contract/);
+  assert.match(client, /hsm\.company_os\.effective_run_contract\.v1/);
+  assert.match(inspector, /story\.effective_run_contract\.terminal\.label/);
+  assert.match(inspector, /story\.effective_run_contract\.limits/);
+  assert.match(inspector, /story\.effective_run_contract\.consumption/);
+  assert.match(inspector, /Effective run contract/);
+  assert.doesNotMatch(inspector, /status\s*===|statusFromRun|verified_run_status/);
+});
+
 test("the three-pane story stays keyboard-native and bounds raw evidence work", () => {
   const nodes = read("app/components/console/RunStoryNodeTree.tsx");
   const raw = read("app/components/console/RunStoryRawEvidence.tsx");
