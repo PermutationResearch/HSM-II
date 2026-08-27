@@ -53,6 +53,10 @@ pub const WAIT_DEADLINE_EXPIRED_CODE: &str = "wait_deadline_expired";
 /// `error_code` recorded when a condition is abandoned because its run moved on.
 pub const WAIT_GENERATION_SUPERSEDED_CODE: &str = "wait_generation_superseded";
 
+/// Info code recorded when an operator hold reaches its deadline and the run
+/// auto-resumes instead of failing. A hold is a pause, not a delayed kill.
+pub const WAIT_OPERATOR_HOLD_EXPIRED_CODE: &str = "operator_hold_expired";
+
 /// Upper bound on serialized predicate arguments. Bounded input is a
 /// precondition for bounded evaluation.
 pub const MAX_PREDICATE_ARGS_BYTES: usize = 4 * 1024;
@@ -76,6 +80,11 @@ pub enum WaitPredicateKind {
     WorkspaceArtifact,
     /// A human approval record exists.
     HumanApproval,
+    /// An operator has released a hold they placed on the run. The release is
+    /// recorded on the condition's own `args` (never as a run event — an event
+    /// would advance the run generation and abandon the very condition it
+    /// tries to release).
+    OperatorRelease,
 }
 
 impl WaitPredicateKind {
@@ -85,6 +94,7 @@ impl WaitPredicateKind {
             WaitPredicateKind::HttpProbe => "http_probe",
             WaitPredicateKind::WorkspaceArtifact => "workspace_artifact",
             WaitPredicateKind::HumanApproval => "human_approval",
+            WaitPredicateKind::OperatorRelease => "operator_release",
         }
     }
 
@@ -96,6 +106,7 @@ impl WaitPredicateKind {
             "http_probe" => Some(WaitPredicateKind::HttpProbe),
             "workspace_artifact" => Some(WaitPredicateKind::WorkspaceArtifact),
             "human_approval" => Some(WaitPredicateKind::HumanApproval),
+            "operator_release" => Some(WaitPredicateKind::OperatorRelease),
             _ => None,
         }
     }
@@ -271,6 +282,10 @@ pub enum WaitDecision {
     /// Past the deadline: settle the run as a terminal error with
     /// [`WAIT_DEADLINE_EXPIRED_CODE`]. Never a silent hang.
     ExpireDeadline { error_code: &'static str },
+    /// Past the deadline on an operator hold: re-admit the run instead of
+    /// failing it. Distinct from [`WaitDecision::Resume`] so the ledger
+    /// records that the hold expired rather than being released.
+    ResumeExpiredHold { info_code: &'static str },
     /// The run moved on without us. Drop the condition; do not resume.
     Abandon { error_code: &'static str },
 }
@@ -305,6 +320,14 @@ pub fn decide(
     }
 
     if now_ms >= condition.deadline_ms {
+        // An operator hold expires into liveness: the deadline bounds how long
+        // work may silently sit, so the run resumes rather than dying. Every
+        // sensor predicate keeps the fail-closed terminal expiry.
+        if condition.predicate == WaitPredicateKind::OperatorRelease {
+            return WaitDecision::ResumeExpiredHold {
+                info_code: WAIT_OPERATOR_HOLD_EXPIRED_CODE,
+            };
+        }
         return WaitDecision::ExpireDeadline {
             error_code: WAIT_DEADLINE_EXPIRED_CODE,
         };
@@ -402,6 +425,23 @@ pub struct HumanApprovalArgs {
     pub decision_kind: String,
 }
 
+/// Wait for the operator who placed a hold to release it.
+///
+/// The release lives inside the condition's `args` blob (`released` key),
+/// written by the governed resume surface as a JSONB update on the condition
+/// row. It must never be a run event: appending one would advance the run
+/// generation and the decision core would abandon the condition instead of
+/// resuming it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperatorReleaseArgs {
+    /// Why the hold was placed. Bounded; evidence only.
+    pub reason: Option<String>,
+    /// Who released it, when a release has been recorded.
+    pub released_by: Option<String>,
+    /// Release time in epoch ms; `Some` iff the hold has been released.
+    pub released_at_ms: Option<i64>,
+}
+
 impl HttpProbeArgs {
     /// Host of the probe URL, lowercased and without a trailing dot.
     ///
@@ -434,6 +474,7 @@ pub enum PredicateArgs {
     HttpProbe(HttpProbeArgs),
     WorkspaceArtifact(WorkspaceArtifactArgs),
     HumanApproval(HumanApprovalArgs),
+    OperatorRelease(OperatorReleaseArgs),
 }
 
 /// Reject any path that could resolve outside the workspace.
@@ -555,6 +596,43 @@ impl PredicateArgs {
                     decision_kind,
                 }))
             }
+            WaitPredicateKind::OperatorRelease => {
+                let reason = match args.get("reason") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(value) => {
+                        let reason = value
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|reason| !reason.is_empty())
+                            .ok_or_else(|| invalid("reason", "must be a non-empty string"))?;
+                        if reason.len() > MAX_PREDICATE_REASON_BYTES {
+                            return Err(invalid("reason", "exceeds the bounded reason length"));
+                        }
+                        Some(reason.to_string())
+                    }
+                };
+                let released = match args.get("released") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(value) => {
+                        let released_by = required_str(value, "by")?.to_string();
+                        let released_at_ms = value
+                            .get("at_ms")
+                            .and_then(serde_json::Value::as_i64)
+                            .filter(|at| *at > 0)
+                            .ok_or_else(|| invalid("released", "at_ms must be a positive epoch"))?;
+                        Some((released_by, released_at_ms))
+                    }
+                };
+                let (released_by, released_at_ms) = match released {
+                    Some((by, at)) => (Some(by), Some(at)),
+                    None => (None, None),
+                };
+                Ok(PredicateArgs::OperatorRelease(OperatorReleaseArgs {
+                    reason,
+                    released_by,
+                    released_at_ms,
+                }))
+            }
         }
     }
 
@@ -600,12 +678,23 @@ impl PredicateArgs {
         }
     }
 
+    /// Verdict for an operator hold: satisfied iff a release is recorded on
+    /// the condition itself. Pure — the caller reads the row, this decides.
+    pub fn operator_release_verdict(args: &OperatorReleaseArgs) -> PredicateVerdict {
+        if args.released_at_ms.is_some() {
+            PredicateVerdict::Satisfied
+        } else {
+            PredicateVerdict::Pending
+        }
+    }
+
     pub fn kind(&self) -> WaitPredicateKind {
         match self {
             PredicateArgs::TaskReachesState(_) => WaitPredicateKind::TaskReachesState,
             PredicateArgs::HttpProbe(_) => WaitPredicateKind::HttpProbe,
             PredicateArgs::WorkspaceArtifact(_) => WaitPredicateKind::WorkspaceArtifact,
             PredicateArgs::HumanApproval(_) => WaitPredicateKind::HumanApproval,
+            PredicateArgs::OperatorRelease(_) => WaitPredicateKind::OperatorRelease,
         }
     }
 }
@@ -667,6 +756,7 @@ impl PredicateRegistry {
             WaitPredicateKind::HttpProbe,
             WaitPredicateKind::WorkspaceArtifact,
             WaitPredicateKind::HumanApproval,
+            WaitPredicateKind::OperatorRelease,
         ]
         .into_iter()
         .filter(|kind| !self.is_registered(*kind))
@@ -753,6 +843,7 @@ mod tests {
             WaitPredicateKind::HttpProbe,
             WaitPredicateKind::WorkspaceArtifact,
             WaitPredicateKind::HumanApproval,
+            WaitPredicateKind::OperatorRelease,
         ] {
             assert_eq!(WaitPredicateKind::parse(kind.as_str()), Some(kind));
         }
@@ -1250,7 +1341,7 @@ mod tests {
         let registry = PredicateRegistry::new();
         assert_eq!(
             registry.missing_kinds().len(),
-            4,
+            5,
             "an empty registry covers nothing"
         );
         let verdict = registry.evaluate(&condition_for(
@@ -1417,10 +1508,108 @@ mod tests {
             WaitPredicateKind::HttpProbe,
             WaitPredicateKind::WorkspaceArtifact,
             WaitPredicateKind::HumanApproval,
+            WaitPredicateKind::OperatorRelease,
         ] {
             registry.register(kind, Arc::new(Fixed(PredicateVerdict::Pending)));
         }
         assert!(registry.missing_kinds().is_empty());
+    }
+
+    #[test]
+    fn operator_release_parses_and_round_trips() {
+        assert_eq!(
+            WaitPredicateKind::parse("operator_release"),
+            Some(WaitPredicateKind::OperatorRelease)
+        );
+        assert_eq!(
+            WaitPredicateKind::OperatorRelease.as_str(),
+            "operator_release"
+        );
+    }
+
+    #[test]
+    fn operator_release_args_accept_a_hold_and_a_release() {
+        let held = PredicateArgs::parse(
+            WaitPredicateKind::OperatorRelease,
+            &serde_json::json!({"reason": "hold for review"}),
+        )
+        .expect("a bare hold parses");
+        let PredicateArgs::OperatorRelease(held) = held else {
+            panic!("wrong args variant");
+        };
+        assert_eq!(held.reason.as_deref(), Some("hold for review"));
+        assert_eq!(held.released_at_ms, None);
+        assert_eq!(
+            PredicateArgs::operator_release_verdict(&held),
+            PredicateVerdict::Pending
+        );
+
+        let released = PredicateArgs::parse(
+            WaitPredicateKind::OperatorRelease,
+            &serde_json::json!({"reason": "hold", "released": {"by": "operator@acme", "at_ms": 1000}}),
+        )
+        .expect("a released hold parses");
+        let PredicateArgs::OperatorRelease(released) = released else {
+            panic!("wrong args variant");
+        };
+        assert_eq!(released.released_by.as_deref(), Some("operator@acme"));
+        assert_eq!(
+            PredicateArgs::operator_release_verdict(&released),
+            PredicateVerdict::Satisfied
+        );
+
+        // A malformed release must refuse, never read as an unreleased hold:
+        // parsing away the release record would resume-block forever silently.
+        assert!(PredicateArgs::parse(
+            WaitPredicateKind::OperatorRelease,
+            &serde_json::json!({"released": {"by": "operator@acme"}}),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn expired_operator_hold_resumes_instead_of_failing() {
+        let condition = WaitCondition::new(
+            "operator_release",
+            serde_json::json!({"reason": "hold"}),
+            WaitSchedule::default(),
+            Some(NOW + 1_000),
+            NOW,
+            7,
+        )
+        .expect("condition builds");
+        let decision = decide(&condition, &PredicateVerdict::Pending, NOW + 2_000, 7);
+        assert_eq!(
+            decision,
+            WaitDecision::ResumeExpiredHold {
+                info_code: WAIT_OPERATOR_HOLD_EXPIRED_CODE
+            }
+        );
+        // The generation guard still outranks the hold policy: a superseded
+        // hold must abandon, never resume into a run a newer owner holds.
+        let superseded = decide(&condition, &PredicateVerdict::Pending, NOW + 2_000, 8);
+        assert_eq!(
+            superseded,
+            WaitDecision::Abandon {
+                error_code: WAIT_GENERATION_SUPERSEDED_CODE
+            }
+        );
+        // Sensor predicates keep the terminal expiry.
+        let sensor = WaitCondition::new(
+            "task_reaches_state",
+            serde_json::json!({"task_id": "t", "states": ["done"]}),
+            WaitSchedule::default(),
+            Some(NOW + 1_000),
+            NOW,
+            7,
+        )
+        .expect("condition builds");
+        assert_eq!(
+            decide(&sensor, &PredicateVerdict::Pending, NOW + 2_000, 7),
+            WaitDecision::ExpireDeadline {
+                error_code: WAIT_DEADLINE_EXPIRED_CODE
+            }
+        );
     }
 }
 

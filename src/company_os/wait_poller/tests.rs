@@ -979,3 +979,153 @@ async fn the_owner_park_to_poller_resume_seam_holds_end_to_end(pool: sqlx::PgPoo
     .unwrap();
     assert_eq!(phases, vec![PHASE_PARKED, PHASE_RESUMED]);
 }
+
+async fn park_operator_hold(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    task_id: Uuid,
+    deadline: DateTime<Utc>,
+) -> WaitCondition {
+    let mut tx = pool.begin().await.unwrap();
+    let parked = park_run_tx(
+        &mut tx,
+        company_id,
+        run_id,
+        Some(task_id),
+        WaitPredicateKind::OperatorRelease,
+        json!({"reason": "hold for review"}),
+        WaitSchedule::default(),
+        deadline,
+    )
+    .await
+    .expect("park operator hold");
+    tx.commit().await.unwrap();
+    parked
+}
+
+/// Poll with the REAL evaluator, unlike [`poll_once`]'s injected verdict:
+/// the operator-release verdict must come from the condition's own args.
+async fn poll_evaluated(pool: &sqlx::PgPool, now: DateTime<Utc>) -> Vec<WaitDecision> {
+    let mut tx = pool.begin().await.unwrap();
+    let due = due_conditions_tx(&mut tx, now, 16).await.unwrap();
+    let mut decisions = Vec::new();
+    for condition in &due {
+        let verdict = evaluate_condition_tx(&mut tx, condition).await.unwrap();
+        decisions.push(
+            apply_verdict_tx(&mut tx, condition, &verdict, now)
+                .await
+                .unwrap(),
+        );
+    }
+    tx.commit().await.unwrap();
+    decisions
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_operator_hold_parks_until_released_then_resumes_through_the_poller(pool: sqlx::PgPool) {
+    let (company_id, task_id) = seed(&pool, "poller-hold").await;
+    let run_id = start_run(&pool, company_id, task_id).await;
+    park_operator_hold(
+        &pool,
+        company_id,
+        run_id,
+        task_id,
+        Utc::now() + chrono::Duration::hours(1),
+    )
+    .await;
+
+    // Unreleased: the hold stays parked under backoff.
+    let pending = poll_evaluated(&pool, Utc::now()).await;
+    assert!(
+        matches!(pending.as_slice(), [WaitDecision::Reschedule { .. }]),
+        "an unreleased hold must reschedule, got {pending:?}"
+    );
+    assert_eq!(run_status(&pool, run_id).await, "deferred");
+
+    // Release records on the condition row, appends NO run event, and is
+    // single-shot: a second release finds no live hold.
+    let mut tx = pool.begin().await.unwrap();
+    release_operator_hold_tx(
+        &mut tx,
+        company_id,
+        run_id,
+        "operator@acme",
+        Some("reviewed"),
+        Utc::now(),
+    )
+    .await
+    .expect("release the hold");
+    let second = release_operator_hold_tx(
+        &mut tx,
+        company_id,
+        run_id,
+        "operator@acme",
+        None,
+        Utc::now(),
+    )
+    .await;
+    assert!(matches!(second, Err(ReleaseError::NoOperatorHold)));
+    tx.commit().await.unwrap();
+
+    let resumed = poll_evaluated(&pool, Utc::now()).await;
+    assert_eq!(resumed, vec![WaitDecision::Resume]);
+    assert_eq!(run_status(&pool, run_id).await, "running");
+
+    // The resume event carries the release evidence.
+    let payload: serde_json::Value = sqlx::query_scalar(
+        "SELECT payload FROM run_execution_events WHERE run_id=$1 AND phase=$2",
+    )
+    .bind(run_id)
+    .bind(PHASE_RESUMED)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(payload["hold"]["released_by"], json!("operator@acme"));
+    assert_eq!(payload["hold"]["reason"], json!("hold for review"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_expired_operator_hold_resumes_instead_of_failing(pool: sqlx::PgPool) {
+    let (company_id, task_id) = seed(&pool, "poller-hold-expiry").await;
+    let run_id = start_run(&pool, company_id, task_id).await;
+    park_operator_hold(
+        &pool,
+        company_id,
+        run_id,
+        task_id,
+        Utc::now() + chrono::Duration::hours(1),
+    )
+    .await;
+
+    // Two hours later the deadline has passed and no release was recorded.
+    let decisions = poll_evaluated(&pool, Utc::now() + chrono::Duration::hours(2)).await;
+    assert!(
+        matches!(
+            decisions.as_slice(),
+            [WaitDecision::ResumeExpiredHold { .. }]
+        ),
+        "an expired hold must resume, got {decisions:?}"
+    );
+    assert_eq!(
+        run_status(&pool, run_id).await,
+        "running",
+        "a hold is a pause, not a delayed kill"
+    );
+    let finished: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT finished_at FROM agent_runs WHERE id=$1")
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(finished, None, "an expired hold must not settle the run");
+    let expired_events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM run_execution_events WHERE run_id=$1 AND phase=$2",
+    )
+    .bind(run_id)
+    .bind(PHASE_HOLD_EXPIRED)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(expired_events, 1);
+}

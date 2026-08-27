@@ -796,6 +796,12 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::method_template("POST", "/api/company/tasks/*/execution-events"),
     MutationRoutePattern::method_template("POST", "/api/company/tasks/*/fork"),
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/agent-runs/*/park"),
+    // Operator hold verbs own one SCOPE_TASKS transaction apiece: pause
+    // validates through the decision core and (until the cooperative yield
+    // lands) refuses a live worker; resume records the release on the wait
+    // condition's own row so the poller re-admits through the one resume door.
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/agent-runs/*/pause"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/agent-runs/*/resume"),
     // Governed Analytics executes source SQL in a separate database-enforced read-only
     // transaction, then owns one canonical SCOPE_TOOLS transaction that revalidates the
     // principal and appends the immutable result receipt before anything is returned.

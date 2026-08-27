@@ -1,7 +1,10 @@
 # Run pause/resume: operator hold as a wait condition, not a new state
 
-Bead: `hsm-run-pause-resume-design-wh2w`. Status: **design for operator
-review — no implementation until this is approved.**
+Bead: `hsm-run-pause-resume-design-wh2w`. Status: **approved 2026-08-27
+("go with the ideal suggestions"): auto-resume expiry, 4h default /
+7d cap, run-level only. Steps 1–3 and 5 are implemented; step 4 (the
+cooperative worker yield) remains open and the pause route refuses a
+live worker honestly until it lands.**
 
 ## Summary
 
@@ -54,9 +57,15 @@ Add `WaitPredicateKind::OperatorRelease` to
 `company-os-core/src/wait_condition.rs`. Verdict: `Satisfied` iff a
 durable release record exists for the condition (see §3). Everything
 else — scheduling, backoff, generation guard, single-live-condition,
-deadline — is inherited unchanged. `run_wait_conditions` has no CHECK
-constraint on `predicate`, so **no schema migration is required**;
-the new variant is Rust-only plus its poller arm.
+deadline — is inherited unchanged.
+
+*Correction found during implementation*: `run_wait_conditions` DOES
+carry `run_wait_conditions_predicate_chk` (a closed predicate set,
+further down migration `20260731110000` than the original survey
+read). One additive migration
+(`20260827030000__operator_release_predicate.sql`) extends the CHECK
+to admit `operator_release`, in the house verify-drop-add-verify
+pattern. No columns change and no backfill is needed.
 
 The alternative of reusing `human_approval` (resume = approval
 record) was considered and rejected: an operator hold is not a

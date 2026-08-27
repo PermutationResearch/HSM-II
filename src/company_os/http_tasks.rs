@@ -268,7 +268,7 @@ async fn task_mutation_receipt_tx(
     Ok(receipt_id)
 }
 
-async fn register_task_idempotency_tx(
+pub(crate) async fn register_task_idempotency_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     headers: &HeaderMap,

@@ -27,8 +27,8 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 use company_os_core::wait_condition::{
-    decide, evaluation_failed, PredicateArgs, PredicateVerdict, WaitCondition, WaitDecision,
-    WaitPredicateKind, WaitSchedule, DEFERRED_RUN_STATUS,
+    decide, evaluation_failed, OperatorReleaseArgs, PredicateArgs, PredicateVerdict,
+    WaitCondition, WaitDecision, WaitPredicateKind, WaitSchedule, DEFERRED_RUN_STATUS,
 };
 use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
@@ -44,6 +44,9 @@ const SENSOR_EVENT_TYPE: &str = "sensor";
 pub const PHASE_PARKED: &str = "sensor_parked";
 pub const PHASE_RESUMED: &str = "sensor_resumed";
 pub const PHASE_EXPIRED: &str = "sensor_deadline_expired";
+/// An operator hold reached its deadline and the run auto-resumed. Info, not
+/// an error: the deadline bounds how long work may silently sit.
+pub const PHASE_HOLD_EXPIRED: &str = "operator_hold_expired";
 pub const PHASE_ABANDONED: &str = "sensor_abandoned";
 
 // This lookup deliberately stays SELECT-only. The governed SECURITY DEFINER
@@ -310,6 +313,87 @@ pub async fn park_own_run_tx(
     .await
 }
 
+/// Evidence snapshot of an operator hold for resume/expiry events.
+///
+/// `Null` for every other predicate, so the payload shape stays stable.
+fn operator_hold_evidence(args: &Value) -> Value {
+    match PredicateArgs::parse(WaitPredicateKind::OperatorRelease, args) {
+        Ok(PredicateArgs::OperatorRelease(OperatorReleaseArgs {
+            reason,
+            released_by,
+            released_at_ms,
+        })) => json!({
+            "reason": reason,
+            "released_by": released_by,
+            "released_at_ms": released_at_ms,
+        }),
+        _ => Value::Null,
+    }
+}
+
+#[derive(Debug)]
+pub enum ReleaseError {
+    /// The run has no live operator hold to release.
+    NoOperatorHold,
+    Db(sqlx::Error),
+}
+
+impl From<sqlx::Error> for ReleaseError {
+    fn from(error: sqlx::Error) -> Self {
+        ReleaseError::Db(error)
+    }
+}
+
+/// Record the operator's release on the run's live `operator_release`
+/// condition and make it due immediately.
+///
+/// This deliberately appends NO run event: any event would advance the run
+/// generation and the decision core would abandon the condition instead of
+/// resuming it. The release lives inside the condition's own `args`; the
+/// poller writes the `sensor_resumed` event when it re-admits the run through
+/// the one existing resume door.
+pub async fn release_operator_hold_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    released_by: &str,
+    reason: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<Uuid, ReleaseError> {
+    let released: Option<Uuid> = sqlx::query_scalar(
+        r#"UPDATE run_wait_conditions
+           SET args = args || jsonb_build_object(
+                 'released',
+                 jsonb_build_object('by', $3::text, 'at_ms', $4::bigint)
+                 || CASE WHEN $5::text IS NULL THEN '{}'::jsonb
+                    ELSE jsonb_build_object('reason', $5::text) END),
+               next_evaluation_at = now(),
+               updated_at = now()
+           WHERE company_id = $1 AND run_id = $2 AND predicate = $6
+             AND args->'released' IS NULL
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .bind(released_by)
+    .bind(to_ms(now))
+    .bind(reason)
+    .bind(WaitPredicateKind::OperatorRelease.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(condition_id) = released else {
+        return Err(ReleaseError::NoOperatorHold);
+    };
+    if let Err(error) = super::work_wake::wake_in_tx(tx, super::work_wake::WAIT_POLLER).await {
+        tracing::warn!(
+            target: "hsm_wait_poller",
+            %run_id,
+            "could not publish a poller wake for a released hold: {error}"
+        );
+    }
+    Ok(condition_id)
+}
+
 /// Conditions whose next evaluation is due, oldest first.
 ///
 /// Only due rows: a condition sleeping under backoff is not re-evaluated, which
@@ -417,7 +501,32 @@ pub async fn apply_verdict_tx(
                 due.task_id,
                 PHASE_RESUMED,
                 None,
-                json!({"predicate": due.condition.predicate.as_str()}),
+                json!({
+                    "predicate": due.condition.predicate.as_str(),
+                    "hold": operator_hold_evidence(&due.condition.args),
+                }),
+            )
+            .await?;
+        }
+        WaitDecision::ResumeExpiredHold { info_code } => {
+            delete_condition_tx(tx, due.id).await?;
+            sqlx::query("UPDATE agent_runs SET status='running' WHERE company_id=$1 AND id=$2")
+                .bind(due.company_id)
+                .bind(due.run_id)
+                .execute(&mut **tx)
+                .await?;
+            append_sensor_event_tx(
+                tx,
+                due.company_id,
+                due.run_id,
+                due.task_id,
+                PHASE_HOLD_EXPIRED,
+                None,
+                json!({
+                    "predicate": due.condition.predicate.as_str(),
+                    "info_code": info_code,
+                    "hold": operator_hold_evidence(&due.condition.args),
+                }),
             )
             .await?;
         }
@@ -576,6 +685,13 @@ pub async fn evaluate_condition_tx(
             .fetch_one(&mut **tx)
             .await?;
             Ok(PredicateArgs::human_approval_verdict(approvals))
+        }
+        PredicateArgs::OperatorRelease(hold) => {
+            // Pure over the condition's own args: the governed resume surface
+            // records the release as a JSONB update on the row (never a run
+            // event, which would advance the generation and abandon this very
+            // condition), and due_conditions_tx re-reads args on every pickup.
+            Ok(PredicateArgs::operator_release_verdict(hold))
         }
         PredicateArgs::HttpProbe(probe) => {
             // Authorization first, and it reuses the company's EXISTING web-run
@@ -943,8 +1059,259 @@ async fn post_park_run(
 }
 
 pub fn router() -> axum::Router<crate::console::ConsoleState> {
-    axum::Router::new().route(
-        "/api/company/companies/{company_id}/agent-runs/{run_id}/park",
-        axum::routing::post(post_park_run),
+    axum::Router::new()
+        .route(
+            "/api/company/companies/{company_id}/agent-runs/{run_id}/park",
+            axum::routing::post(post_park_run),
+        )
+        .route(
+            "/api/company/companies/{company_id}/agent-runs/{run_id}/pause",
+            axum::routing::post(post_pause_run),
+        )
+        .route(
+            "/api/company/companies/{company_id}/agent-runs/{run_id}/resume",
+            axum::routing::post(post_resume_run),
+        )
+}
+
+/// Default operator hold when the caller names no deadline: four hours.
+const DEFAULT_HOLD_MS: i64 = 4 * 60 * 60 * 1_000;
+
+#[derive(serde::Deserialize)]
+struct PauseRunBody {
+    #[serde(default)]
+    reason: Option<String>,
+    /// Absolute epoch-ms deadline for the hold; defaults to now + 4h and is
+    /// capped by the decision core's MAX_WAIT_DEADLINE_MS (7 days).
+    #[serde(default)]
+    deadline_ms: Option<i64>,
+}
+
+#[derive(serde::Deserialize)]
+struct ResumeRunBody {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// Shared governance for the operator hold verbs: verified mutation admission,
+/// the tasks mutation-authority lock, principal-token revalidation, and the
+/// Idempotency-Key registration. Mirrors the steer route, which is the
+/// existing operator-verb-on-a-live-run surface.
+async fn require_operator_hold_authority_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &axum::http::HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
+    scope: &str,
+    idempotency_payload: &Value,
+) -> Result<(String, Value), (axum::http::StatusCode, axum::Json<Value>)> {
+    use axum::http::StatusCode;
+    super::http_api::lock_mutation_authority_tx(
+        tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
     )
+    .await?;
+    let (actor, auth) = super::http_api::revalidate_mutation_admission_tx(
+        tx,
+        headers,
+        admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    if auth.get("auth_mode").and_then(Value::as_str) != Some("principal_token") {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            axum::Json(
+                json!({"error": "pausing or resuming a run requires an authenticated principal token"}),
+            ),
+        ));
+    }
+    super::http_tasks::register_task_idempotency_tx(
+        tx,
+        company_id,
+        headers,
+        scope,
+        idempotency_payload,
+    )
+    .await?;
+    Ok((actor, auth))
+}
+
+/// Operator pause. The cooperative yield for a live worker is the next slice
+/// of the design (docs/plans/2026-08-27-run-pause-resume.md §2); until it
+/// lands this endpoint refuses a running worker honestly instead of recording
+/// a pause request nothing will honor. An agent can already hold itself by
+/// parking on `operator_release` at its own yield point, and `resume` below
+/// releases such a hold.
+async fn post_pause_run(
+    axum::extract::State(st): axum::extract::State<crate::console::ConsoleState>,
+    axum::extract::Path((company_id, run_id)): axum::extract::Path<(Uuid, Uuid)>,
+    headers: axum::http::HeaderMap,
+    axum::Extension(admission): axum::Extension<super::http_api::VerifiedMutationAdmission>,
+    axum::Json(body): axum::Json<PauseRunBody>,
+) -> Result<axum::Json<Value>, (axum::http::StatusCode, axum::Json<Value>)> {
+    use axum::http::StatusCode;
+    let Some(ref pool) = st.company_db else {
+        return Err(super::no_db());
+    };
+    super::verify_company(pool, company_id).await?;
+    admission.require_company(company_id)?;
+
+    // Validate the hold shape through the decision core before touching
+    // anything, exactly like park: a malformed hold must not get as far as a
+    // status transition.
+    let now_ms = Utc::now().timestamp_millis();
+    let deadline_ms = body.deadline_ms.unwrap_or(now_ms.saturating_add(DEFAULT_HOLD_MS));
+    let args = match &body.reason {
+        Some(reason) => json!({"reason": reason}),
+        None => json!({}),
+    };
+    WaitCondition::new(
+        WaitPredicateKind::OperatorRelease.as_str(),
+        args,
+        WaitSchedule::default(),
+        Some(deadline_ms),
+        now_ms,
+        0,
+    )
+    .map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": error.to_string()})),
+        )
+    })?;
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| super::db_err("pause run", e))?;
+    let _ = require_operator_hold_authority_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        &admission,
+        "agent_run_pause",
+        &json!({"run_id": run_id, "deadline_ms": deadline_ms}),
+    )
+    .await?;
+
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM agent_runs WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(run_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| super::db_err("pause run", e))?;
+    let Some(status) = status else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({"error": "run not found"})),
+        ));
+    };
+    if status == DEFERRED_RUN_STATUS {
+        return Err((
+            StatusCode::CONFLICT,
+            axum::Json(json!({"error": "run is already parked"})),
+        ));
+    }
+    if status != "running" {
+        return Err((
+            StatusCode::CONFLICT,
+            axum::Json(json!({"error": "run is not running", "status": status})),
+        ));
+    }
+    // The cooperative yield is not implemented yet. Refuse rather than record
+    // a request nothing consumes: a pause_requested row that never parks would
+    // be a receipt for an action that did not happen.
+    Err((
+        StatusCode::CONFLICT,
+        axum::Json(json!({
+            "error": "pause_pending_worker_yield",
+            "detail": "this run's worker cannot yield mid-flight yet; the cooperative \
+yield is the next slice of docs/plans/2026-08-27-run-pause-resume.md. Use steer to \
+redirect the run, task cancel to stop it, or have the agent park itself on the \
+operator_release predicate at its own yield point.",
+            "worker_live": super::run_steer::is_live(run_id),
+        })),
+    ))
+}
+
+/// Operator resume: release the run's live `operator_release` hold. The
+/// release is recorded on the condition row (never as a run event — see
+/// [`release_operator_hold_tx`]) and the poller re-admits the run through the
+/// one existing resume door moments later.
+async fn post_resume_run(
+    axum::extract::State(st): axum::extract::State<crate::console::ConsoleState>,
+    axum::extract::Path((company_id, run_id)): axum::extract::Path<(Uuid, Uuid)>,
+    headers: axum::http::HeaderMap,
+    axum::Extension(admission): axum::Extension<super::http_api::VerifiedMutationAdmission>,
+    axum::Json(body): axum::Json<ResumeRunBody>,
+) -> Result<axum::Json<Value>, (axum::http::StatusCode, axum::Json<Value>)> {
+    use axum::http::StatusCode;
+    let Some(ref pool) = st.company_db else {
+        return Err(super::no_db());
+    };
+    super::verify_company(pool, company_id).await?;
+    admission.require_company(company_id)?;
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| super::db_err("resume run", e))?;
+    let (actor, auth) = require_operator_hold_authority_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        &admission,
+        "agent_run_resume",
+        &json!({"run_id": run_id}),
+    )
+    .await?;
+
+    match release_operator_hold_tx(
+        &mut tx,
+        company_id,
+        run_id,
+        &actor,
+        body.reason.as_deref(),
+        Utc::now(),
+    )
+    .await
+    {
+        Ok(condition_id) => {
+            // The governance receipt commits atomically with the release, so
+            // an operator resume can never happen unreceipted. The run-ledger
+            // evidence (sensor_resumed with the hold payload) follows when the
+            // poller re-admits the run.
+            super::tool_catalog::record_governed_receipt_tx(
+                &mut tx,
+                company_id,
+                &actor,
+                "agent_run.resume",
+                "agent_run",
+                &run_id.to_string(),
+                json!({
+                    "condition_id": condition_id,
+                    "reason": body.reason,
+                }),
+                &auth,
+            )
+            .await?;
+            tx.commit()
+                .await
+                .map_err(|e| super::db_err("resume run", e))?;
+            Ok(axum::Json(json!({
+                "status": "release_recorded",
+                "run_id": run_id,
+                "condition_id": condition_id,
+                "detail": "the wait poller re-admits the run on its next evaluation",
+            })))
+        }
+        Err(ReleaseError::NoOperatorHold) => Err((
+            StatusCode::CONFLICT,
+            axum::Json(json!({"error": "run has no operator hold to release"})),
+        )),
+        Err(ReleaseError::Db(error)) => Err(super::db_err("resume run", error)),
+    }
 }
