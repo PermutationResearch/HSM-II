@@ -606,3 +606,23 @@ a held drag beyond the visible window edge against a long rendered response.
   verified desktop and `hsm_console` binaries, and require its atomic runtime publication plus
   byte-for-byte comparison before reopening. A GUI window or IPC listener alone does not prove the
   managed backend started.
+
+## 2026-08-27 — A harness plugin's defaults can silently override governed tools
+
+- Evidence: `pi-fff@0.1.12` sat enabled in the omp plugin lock, undocumented in
+  `tools/omp-extensions/README.md`. With no feature-state file present, ALL its features default
+  on, and two of them register tools literally named `grep` and `read` — replacing the built-ins
+  the governance extension and session policy were written against. Its read override fuzzy-resolves
+  paths AFTER the `tool_call` admission event, so the admitted intent and the executed path could
+  diverge; its peer-deps pulled a second, upstream `@mariozechner/pi-coding-agent@0.73.1` into the
+  same process and even its fallback paths executed upstream's tools, not the fork's. Live frecency
+  DBs proved the runtime had been indexing for weeks.
+- Guardrail: a plugin lock lists what is installed, not what is running — audit registered TOOL
+  NAMES against built-ins for every harness plugin, and treat "features default on when the config
+  file is absent" as an override hazard (an absent file is not a neutral state). Overrides are
+  disabled via `~/.omp/agent/extensions/pi-fff.json` (additive features only); deleting that file
+  re-enables them silently.
+- Verification rule: attribute observed tool-output shapes by grepping the actual installed bundles
+  for the emitted strings before crediting a harness's built-in ("Use skip=" existed in NO installed
+  package — the observation came from a different harness entirely). Behavior claims about "the
+  built-in tool" must name which of the in-process copies serves the call.

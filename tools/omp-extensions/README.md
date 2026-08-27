@@ -45,3 +45,37 @@ omp plugin install npm:pi-subagents@0.51.0
 It peer-depends on the `@earendil-works/pi-*` packages omp bundles
 (`pi-ai >= 0.80.0`; omp 17.3.5 ships 0.84.2) and passes `omp plugin doctor`
 validation. The governed Company OS equivalent is tracked separately in beads.
+
+## pi-fff (fuzzy file finding), adjudicated 2026-08-27
+
+`pi-fff@0.1.12` (ShpetimA/pi-fff, community extension over `@ff-labs/fff-node`;
+NOT the same package as `@ff-labs/pi-fff` by the fff.nvim author) is installed
+and enabled in the harness lock. Three facts about it matter for governance:
+
+1. **It overrides built-in tool names.** With default features it registers
+   tools named `grep` and `read`, replacing the built-ins, and its read
+   override fuzzy-resolves the model's approximate path AFTER the `tool_call`
+   admission event — so the admitted intent and the executed path can diverge.
+2. **It drags upstream pi into the process.** Its peer-deps pull a full
+   `@mariozechner/pi-coding-agent@0.73.1` into the plugins tree, and it imports
+   runtime values from it (`createGrepTool`, `createReadTool`, `getAgentDir`,
+   `CustomEditor`) — so even its fallback grep/read execute upstream's tools,
+   not omp's fork's.
+3. **It runs native code in-process** (`@ff-labs/fff-node` via ffi-rs, prebuilt
+   `fff-bin-darwin-arm64`) with a background repo indexer. Read-only by design.
+
+Standing decision: run it **additive only**. The built-in overrides are
+disabled via the feature-state file `~/.omp/agent/extensions/pi-fff.json`:
+
+```json
+{ "enabledFeatures": ["autocomplete", "agentTools", "statusUI"] }
+```
+
+Governed built-in grep/read stay canonical; the additive `find_files` /
+`fff_multi_grep` tools and `@`-autocomplete keep the frecency/fuzzy value and
+pass the same admission gate as every other tool (pinned by the
+"gates pi-fff extension tools" case in `tests/company-os-governance.test.ts`).
+Deleting that feature-state file silently re-enables the overrides on the next
+`/reload` — do not remove it without revisiting this section. Any upgrade
+(including a move to `@ff-labs/pi-fff`) must be pinned, re-audited for the
+three facts above, and must keep the overrides off.

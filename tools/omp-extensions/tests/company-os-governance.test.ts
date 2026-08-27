@@ -174,6 +174,71 @@ describe("Company OS OMP/Pi governance extension", () => {
     expect(captured.at(-1).payload.active_parent_tool_use_ids).toEqual([]);
   });
 
+  test("gates pi-fff extension tools identically, with no name-based bypass", async () => {
+    // pi-fff registers additive tools (find_files, fff_multi_grep) AND overrides
+    // the built-in names grep/read. Admission fires on the tool name before any
+    // implementation executes, so every one of these must pass the same gate.
+    const fffCalls: Array<[string, Record<string, unknown>]> = [
+      ["find_files", { query: "agent hooks admission" }],
+      ["fff_multi_grep", { queries: ["insert_agent_hook_event"] }],
+      ["grep", { pattern: "refusal_receipt_id", mode: "fuzzy" }],
+    ];
+    for (const [toolName, input] of fffCalls) {
+      process.env.MOCK_GUARD_DECISION = "deny";
+      writeFileSync(capture, "");
+      const blocked = await handlers.get("tool_call")!({
+        type: "tool_call",
+        toolCallId: `fff-${toolName}-deny`,
+        toolName,
+        input,
+      });
+      expect(blocked?.block).toBe(true);
+      expect(blocked?.reason).toStartWith("exact action denied\nCompany-OS-Denial-Ref: ");
+      const terminal = await handlers.get("tool_result")!({
+        type: "tool_result",
+        toolCallId: `fff-${toolName}-deny`,
+        toolName,
+        input,
+        content: [{ type: "text", text: String(blocked?.reason) }],
+        details: undefined,
+        isError: true,
+      });
+      expect(terminal).toBeUndefined();
+      let captured = readFileSync(capture, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(captured.map((entry) => entry.phase)).toEqual(["pre"]);
+      expect(captured[0].payload.tool_name).toBe(toolName);
+      expect(captured[0].payload.tool_input).toEqual(input);
+
+      delete process.env.MOCK_GUARD_DECISION;
+      writeFileSync(capture, "");
+      const allowed = await handlers.get("tool_call")!({
+        type: "tool_call",
+        toolCallId: `fff-${toolName}-allow`,
+        toolName,
+        input,
+      });
+      expect(allowed).toBeUndefined();
+      const settled = await handlers.get("tool_result")!({
+        type: "tool_result",
+        toolCallId: `fff-${toolName}-allow`,
+        toolName,
+        input,
+        content: [{ type: "text", text: "results" }],
+        details: undefined,
+        isError: false,
+      });
+      expect(settled).toBeUndefined();
+      captured = readFileSync(capture, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(captured.map((entry) => entry.phase)).toEqual(["pre", "post"]);
+    }
+  });
+
   test("tracks only the exact generated guarded Company OS wrapper", async () => {
     delete process.env.MOCK_GUARD_DECISION;
     writeFileSync(capture, "");
