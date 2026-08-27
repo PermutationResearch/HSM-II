@@ -183,7 +183,7 @@ fn validate_provider_report(
             return Err(provider_error(
                 StatusCode::BAD_REQUEST,
                 "provider readiness status is unsupported",
-            ))
+            ));
         }
     };
     let grant_id = grant

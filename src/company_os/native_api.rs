@@ -1,7 +1,7 @@
 //! Company OS native API — single source of truth for HTTP handlers and NIF adapters.
 //!
 //! Public contract (future Rustler surface):
-//! - `run_skill/2`           → `execute_worker_inner`     — `#[rustler::nif(schedule = "DirtyCpu")]`
+//! - `run_skill/2`           → sealed native `RunAuthority` — `#[rustler::nif(schedule = "DirtyCpu")]`
 //! - `grade_artifact/2`      → `grade_artifact_inner`     — `#[rustler::nif(schedule = "DirtyCpu")]`
 //! - `snapshot_create/2`     → `snapshot_create_inner`
 //! - `dynamic_workflow_plan/2` → `dynamic_workflow_plan_inner`
@@ -87,13 +87,31 @@ pub async fn execute_worker_inner(
     task_id: Uuid,
     body: ExecuteTaskWorkerBody,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    super::http_worker::execute_worker_inner_for_surface(
-        st,
-        task_id,
-        body,
-        hsm_agent_runtime::RuntimeSurface::NativeWorker,
-    )
-    .await
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "Company OS database not configured" })),
+        ));
+    };
+    let company_id: Option<Uuid> = sqlx::query_scalar("SELECT company_id FROM tasks WHERE id=$1")
+        .bind(task_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": error.to_string() })),
+            )
+        })?;
+    let Some(company_id) = company_id else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "task not found" })),
+        ));
+    };
+    let authority =
+        super::http_worker::run_authority::RunAuthority::native(company_id, task_id, body);
+    super::http_worker::execute_worker_with_authority(st, authority).await
 }
 
 /// Dispatch an execute-worker run (async background execution, immediate ack JSON).

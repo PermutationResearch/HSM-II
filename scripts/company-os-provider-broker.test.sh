@@ -357,6 +357,26 @@ assert reports["claude-fable-5"]["retryAt"] == "2026-08-25T04:00:00+00:00"
 assert reports["claude-opus-5"]["status"] == "ready"
 assert reports["claude-opus-5"]["retryAt"] is None
 PY
+claude_bridge_batch_output="$TEST_TMP/readiness-claude-bridge-batch.json"
+env -i \
+  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HOME=$TEST_TMP/home" \
+  "CLAUDE_CONFIG_DIR=$TEST_TMP/missing-claude" \
+  "COMPANY_OS_BROKER_READINESS_CACHE_DIR=$TEST_TMP/readiness-bridge-cache" \
+  "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
+  "COMPANY_OS_BROKER_OMP_EXECUTABLE=$TEST_TMP/bin/omp" \
+  "$BROKER" --readiness-batch claude-code \
+  --models claude-fable-5,claude-opus-5 >"$claude_bridge_batch_output"
+/usr/bin/python3 - "$claude_bridge_batch_output" <<'PY'
+import json
+import sys
+
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+reports = {report["model"]: report for report in document["reports"]}
+assert reports["claude-fable-5"]["status"] == "ready"
+assert reports["claude-opus-5"]["status"] == "ready"
+assert all("secure OMP credential bridge" in report["message"] for report in reports.values())
+PY
 env -i \
   "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
   "HOME=$TEST_TMP/home" \

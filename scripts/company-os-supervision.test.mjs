@@ -332,3 +332,28 @@ test("one launcher atomically owns the entire supervisor tree", async () => {
   );
   assert.equal(successor.status, 0, successor.stderr || successor.stdout);
 });
+
+test("launcher reclaims a stale lock when its dead owner PID is reused by itself", () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-company-os-launcher-pid-reuse-"));
+  const lockDir = resolve(fixture, "launcher.lock");
+  const functions = launcherLockFunctions();
+  const result = spawnSync(
+    "bash",
+    [
+      "-c",
+      `set -euo pipefail\n${functions}\nROOT="$PWD"\nCOMPANY_OS_LAUNCHER_LOCK_DIR=""\nmkdir -m 700 "$HSM_COMPANY_OS_LAUNCHER_LOCK_DIR_OVERRIDE"\nprintf '%s\\n' "$$" > "$HSM_COMPANY_OS_LAUNCHER_LOCK_DIR_OVERRIDE/owner.pid"\nacquire_company_os_launcher_lock\nrelease_company_os_launcher_lock`,
+    ],
+    {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HSM_CONSOLE_PORT: "43848",
+        HSM_COMPANY_OS_AUTH_HOME: fixture,
+        HSM_COMPANY_OS_LAUNCHER_LOCK_DIR_OVERRIDE: lockDir,
+      },
+    },
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(existsSync(lockDir), false);
+});

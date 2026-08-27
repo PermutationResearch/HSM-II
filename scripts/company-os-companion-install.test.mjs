@@ -124,6 +124,7 @@ test("companion Compose resolves without choosing a model", (t) => {
 
 test("image release makes the package public and proves an anonymous install", () => {
   const workflow = readFileSync(imageWorkflow, "utf8");
+  const actionRefs = [...workflow.matchAll(/uses:\s*([^\s#]+)/g)].map((match) => match[1]);
   const visibilityStep = workflow.indexOf("Make package anonymously pullable");
   const publicPatch = workflow.indexOf("-f visibility=public", visibilityStep);
   const logoutStep = workflow.indexOf("Remove registry credentials before install");
@@ -143,6 +144,12 @@ test("image release makes the package public and proves an anonymous install", (
   assert.match(workflow, /if: startsWith\(github\.ref, 'refs\/tags\/v'\)/);
   assert.match(workflow, /expected_version="\$\{GITHUB_REF_NAME#v\}"/);
   assert.match(workflow, /npm publish --provenance/);
+  assert.ok(actionRefs.length > 0);
+  for (const actionRef of actionRefs) {
+    assert.match(actionRef, /@[0-9a-f]{40}$/, `release action must be pinned: ${actionRef}`);
+  }
+  assert.match(workflow, /publish-mcp:[\s\S]*?permissions:[\s\S]*?id-token:\s*write/);
+  assert.doesNotMatch(workflow.slice(0, workflow.indexOf("jobs:")), /id-token:\s*write/);
 });
 
 test("companion runtime is host-managed rather than provider-shaped", () => {

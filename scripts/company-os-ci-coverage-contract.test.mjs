@@ -18,7 +18,19 @@ test("Company OS path filters cover the workspace and desktop boundaries", () =>
   const push = topLevelWorkflowSection(workflow, "  push", "  pull_request");
   const pullRequest = topLevelWorkflowSection(workflow, "  pull_request", "  workflow_dispatch");
   for (const [name, section] of [["push", push], ["pull_request", pullRequest]]) {
-    for (const path of ["Cargo.toml", "Cargo.lock", "crates/**", "native/**", "web/company-console-desktop/**"]) {
+    for (const path of [
+      "Cargo.toml",
+      "Cargo.lock",
+      "crates/**",
+      "native/**",
+      ".claude/skills/hermes-main/**",
+      ".claude/skills/hermes-optional/**",
+      "config/company-os-imported-skill-functional-fixtures.v1.json",
+      "config/company-os-runtime-grant-classifications.json",
+      "scripts/company-skill-functional-fixture-runner.mjs",
+      "scripts/imported-hermes-skill-proof.mjs",
+      "web/company-console-desktop/**",
+    ]) {
       assert.ok(section.includes(`- "${path}"`), `${name} paths must include ${path}`);
     }
   }
@@ -46,5 +58,12 @@ test("committed-tree proof checks every workspace target", () => {
   assert.match(
     read("scripts/check-committed-tree-compiles.sh"),
     /cargo check --workspace --all-targets --locked --quiet/,
+  );
+});
+
+test("Company OS CI rejects stale imported Hermes skill proof", () => {
+  assert.match(
+    read(".github/workflows/company-os.yml"),
+    /node scripts\/imported-hermes-skill-proof\.mjs --check/,
   );
 });

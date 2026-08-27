@@ -17,6 +17,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
@@ -915,9 +916,23 @@ async fn apply_onboarding_draft(
 
     {
         let expected_version = expected_session_version;
-        let row = sqlx::query_as::<_, (i64, String, bool, bool, Value, Option<Value>)>(
-            r#"SELECT version, status, authority_confirmed, change_set_confirmed,
-                      source_freshness, draft
+        let row = sqlx::query_as::<
+            _,
+            (
+                i64,
+                String,
+                String,
+                bool,
+                bool,
+                Value,
+                Option<Value>,
+                Option<Value>,
+                Option<Value>,
+            ),
+        >(
+            r#"SELECT version, status, mode, authority_confirmed, change_set_confirmed,
+                      source_freshness, draft, existing_business_draft,
+                      existing_business_import
                FROM company_passport_sessions WHERE id=$1 FOR UPDATE"#,
         )
         .bind(session_id)
@@ -932,10 +947,13 @@ async fn apply_onboarding_draft(
         let Some((
             version,
             status,
+            mode,
             authority_confirmed,
             change_set_confirmed,
             sources,
             stored_draft,
+            existing_business_draft,
+            existing_business_import,
         )) = row
         else {
             return Err((
@@ -957,6 +975,45 @@ async fn apply_onboarding_draft(
         }
         if !change_set_confirmed {
             blockers.push("Change-set review confirmation is missing".to_string());
+        }
+        if mode == "import" {
+            let choice = existing_business_draft
+                .as_ref()
+                .and_then(|value| value.get("choice"))
+                .and_then(Value::as_str);
+            if choice != Some("create_new") {
+                blockers.push(
+                    "Import mode can commission only the explicitly selected create-new branch"
+                        .to_string(),
+                );
+            }
+            let import_approved = existing_business_import
+                .as_ref()
+                .and_then(|value| value.get("status"))
+                .and_then(Value::as_str)
+                == Some("approved");
+            if !import_approved {
+                blockers.push(
+                    "Import review approval is missing or the selective import was rolled back"
+                        .to_string(),
+                );
+            } else {
+                let current_review_digest = existing_business_draft
+                    .as_ref()
+                    .and_then(|value| value.get("review"))
+                    .and_then(|review| serde_json::to_string(review).ok())
+                    .map(|canonical| format!("{:x}", Sha256::digest(canonical.as_bytes())));
+                let approved_review_digest = existing_business_import
+                    .as_ref()
+                    .and_then(|value| value.get("reviewDigest"))
+                    .and_then(Value::as_str);
+                if current_review_digest.as_deref() != approved_review_digest {
+                    blockers.push(
+                        "Import review changed after approval; approve the selective import again"
+                            .to_string(),
+                    );
+                }
+            }
         }
         blockers.extend(
             connector_freshness_blockers_tx(&mut tx, session_id, &sources, chrono::Utc::now())

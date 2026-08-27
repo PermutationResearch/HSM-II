@@ -305,6 +305,7 @@ fn rlm_tool_allowed(name: &str, worker_lane: super::worker_lane::WorkerLane) -> 
             | "company_create_task"
             | "company_update_task"
             | "company_task_requires_human"
+            | "company_papercut"
             | "agent_channel"
     );
     generally_allowed

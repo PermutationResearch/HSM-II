@@ -668,7 +668,7 @@ mod tests {
         assert!(!worker_source.contains("agent.handle_message(msg)"));
 
         let native_source = include_str!("native_api.rs");
-        assert!(native_source.contains("RuntimeSurface::NativeWorker"));
-        assert!(native_source.contains("execute_worker_inner_for_surface("));
+        assert!(native_source.contains("RunAuthority::native("));
+        assert!(native_source.contains("execute_worker_with_authority("));
     }
 }

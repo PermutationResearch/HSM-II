@@ -1,6 +1,5 @@
 //! Company OS HTTP helpers for agent runtimes (human inbox / escalation, memory pool).
 
-use futures_util::StreamExt;
 use reqwest::Client;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -31,6 +30,17 @@ use crate::tools::company_web_extract::CompanyWebExtractTool;
 use crate::tools::security::validate_outbound_url;
 use crate::tools::web_search::WebSearchTool;
 
+use super::company_papercut::CompanyPapercutTool;
+pub use super::company_tool_http::with_company_tool_scope;
+use super::company_tool_http::{
+    apply_company_api_auth_values, company_client, company_memory_http_client, nonempty_env_value,
+    resolve_company_bearer, resolve_company_principal, resolve_from_llm_context, resolve_task_id,
+    response_text_limited, scope_company_id, scope_task_id,
+};
+pub(crate) use super::company_tool_http::{
+    apply_company_bearer, company_api_base, resolve_company_id_param,
+};
+
 mod control_v2;
 pub use control_v2::CompanyOperatingContextTool;
 
@@ -47,27 +57,11 @@ pub(crate) fn validate_company_tool_params_before_checkpoint(
 const MAX_COMPANY_PROVIDER_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 tokio::task_local! {
-    static COMPANY_TOOL_SCOPE: (String, String);
     /// Boundary-verified principal for the current async tool turn.  Unlike
     /// the legacy environment fallback this cannot bleed between concurrent
     /// workers in one process.
     static COMPANY_TOOL_PRINCIPAL: Option<crate::harness::PrincipalRef>;
     static COMPANY_RESEARCH_CANCELLATION: ResearchCancellationToken;
-}
-
-/// Bind default Company OS IDs to one async worker turn without mutating
-/// process-global state or leaking across concurrent tasks.
-pub async fn with_company_tool_scope<F>(
-    company_id: impl Into<String>,
-    task_id: impl Into<String>,
-    future: F,
-) -> F::Output
-where
-    F: std::future::Future,
-{
-    COMPANY_TOOL_SCOPE
-        .scope((company_id.into(), task_id.into()), future)
-        .await
 }
 
 /// Bind a verified principal to one async tool turn.  The principal reference
@@ -105,14 +99,6 @@ fn research_cancellation_for_call() -> Option<ResearchCancellationToken> {
 #[cfg(test)]
 pub(crate) fn research_cancellation_for_test() -> Option<ResearchCancellationToken> {
     research_cancellation_for_call()
-}
-
-fn scope_company_id() -> Option<String> {
-    COMPANY_TOOL_SCOPE.try_with(|(cid, _)| cid.clone()).ok()
-}
-
-fn scope_task_id() -> Option<String> {
-    COMPANY_TOOL_SCOPE.try_with(|(_, tid)| tid.clone()).ok()
 }
 
 pub(crate) fn scope_principal() -> Option<crate::harness::PrincipalRef> {
@@ -190,15 +176,6 @@ const TOOL_BROWSER_SNAPSHOT_CAPTURE: &str = "company_browser_snapshot_capture";
 
 const MAX_EXTERNAL_ADAPTER_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
-pub(crate) fn company_api_base() -> String {
-    std::env::var("HSM_COMPANY_API_BASE")
-        .or_else(|_| std::env::var("HSM_API_URL"))
-        .or_else(|_| std::env::var("HSM_HYPERGRAPH_URL"))
-        .unwrap_or_else(|_| "http://127.0.0.1:3847".to_string())
-        .trim_end_matches('/')
-        .to_string()
-}
-
 fn company_console_base() -> String {
     std::env::var("HSM_COMPANY_CONSOLE_URL")
         .or_else(|_| std::env::var("HSM_CONSOLE_WEB_URL"))
@@ -206,12 +183,6 @@ fn company_console_base() -> String {
         .unwrap_or_else(|_| "http://127.0.0.1:3050".to_string())
         .trim_end_matches('/')
         .to_string()
-}
-
-fn nonempty_env_value(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
 }
 
 fn resolve_company_console_auth(
@@ -222,12 +193,6 @@ fn resolve_company_console_auth(
         .find_map(|key| nonempty_env_value(env(key)));
     let principal = resolve_company_principal(&env);
     (operator, principal)
-}
-
-fn resolve_company_principal(env: impl Fn(&str) -> Option<String>) -> Option<String> {
-    ["HSM_COMPANY_PRINCIPAL_TOKEN", "HSM_PRINCIPAL_TOKEN"]
-        .into_iter()
-        .find_map(|key| nonempty_env_value(env(key)))
 }
 
 fn apply_company_console_auth_values(
@@ -267,29 +232,6 @@ fn resolve_actor(params: &Value) -> String {
         .unwrap_or_else(|| "agent".to_string())
 }
 
-fn resolve_task_id(params: &Value) -> Option<String> {
-    let from_param = params
-        .get("task_id")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    from_param
-        .or_else(|| std::env::var("HSM_COMPANY_TASK_ID").ok())
-        .or_else(scope_task_id)
-}
-
-pub(crate) fn resolve_company_id_param(params: &Value) -> Option<String> {
-    params
-        .get("company_id")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| std::env::var("HSM_COMPANY_ID").ok())
-        .or_else(scope_company_id)
-}
-
 fn resolve_company_agent_id_param(params: &Value) -> Option<String> {
     params
         .get("company_agent_id")
@@ -298,62 +240,6 @@ fn resolve_company_agent_id_param(params: &Value) -> Option<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .or_else(|| std::env::var("HSM_COMPANY_AGENT_ID").ok())
-}
-
-fn resolve_company_bearer(env: impl Fn(&str) -> Option<String>) -> Option<String> {
-    [
-        "HSM_COMPANY_API_BEARER_TOKEN",
-        "HSM_COMPANY_API_TOKEN",
-        "HSM_COMPANY_API_BEARER",
-    ]
-    .into_iter()
-    .find_map(|key| nonempty_env_value(env(key)))
-}
-
-fn apply_company_api_auth_values(
-    mut req: reqwest::RequestBuilder,
-    bearer: Option<&str>,
-    principal: Option<&str>,
-) -> reqwest::RequestBuilder {
-    if let Some(token) = bearer {
-        req = req.bearer_auth(token);
-    }
-    if let Some(token) = principal {
-        req = req.header("x-hsm-principal-token", token);
-    }
-    req
-}
-
-pub(crate) fn apply_company_bearer(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-    let bearer = resolve_company_bearer(|key| std::env::var(key).ok());
-    let principal = resolve_company_principal(|key| std::env::var(key).ok());
-    apply_company_api_auth_values(req, bearer.as_deref(), principal.as_deref())
-}
-
-fn company_client() -> Client {
-    Client::builder()
-        .timeout(std::time::Duration::from_secs(45))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("reqwest client")
-}
-
-async fn response_text_limited(resp: reqwest::Response, max: usize) -> Result<String, String> {
-    if let Some(len) = resp.content_length() {
-        if len > max as u64 {
-            return Err(format!("response body exceeds {} bytes", max));
-        }
-    }
-    let mut stream = resp.bytes_stream();
-    let mut buf = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| e.to_string())?;
-        if buf.len().saturating_add(chunk.len()) > max {
-            return Err(format!("response body exceeds {} bytes", max));
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    String::from_utf8(buf).map_err(|e| e.to_string())
 }
 
 fn resolve_repo_root() -> PathBuf {
@@ -1634,44 +1520,6 @@ impl Tool for CompanyToolCallTool {
     }
 }
 
-/// Resolve `company_id` and optional workforce `agent_id` via `GET …/llm-context`.
-async fn resolve_from_llm_context(
-    client: &Client,
-    base: &str,
-    task_id: &str,
-) -> Result<(String, Option<String>), String> {
-    let url = format!("{base}/api/company/tasks/{task_id}/llm-context");
-    let mut req = client.get(&url);
-    req = apply_company_bearer(req);
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("llm-context request failed: {e}"))?;
-    let status = resp.status();
-    let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
-        .await
-        .unwrap_or_default();
-    if !status.is_success() {
-        return Err(format!(
-            "llm-context HTTP {}: {}",
-            status.as_u16(),
-            text.chars().take(400).collect::<String>()
-        ));
-    }
-    let v: Value = serde_json::from_str(&text).map_err(|e| format!("llm-context JSON: {e}"))?;
-    let company_id = v
-        .get("company_id")
-        .and_then(|x| x.as_str())
-        .map(str::to_string)
-        .ok_or_else(|| "llm-context missing company_id".to_string())?;
-    let agent_id = v
-        .get("agent_run_profile")
-        .and_then(|p| p.get("agent_id"))
-        .and_then(|x| x.as_str())
-        .map(str::to_string);
-    Ok((company_id, agent_id))
-}
-
 async fn resolve_company_id_for_tool(client: &Client, params: &Value) -> Result<String, String> {
     if let Some(cid) = resolve_company_id_param(params) {
         return Ok(cid);
@@ -2259,10 +2107,6 @@ impl Tool for CompanyWebRunTool {
             Err(e) => ToolOutput::error(format!("company_web_run request failed: {e}")),
         }
     }
-}
-
-fn company_memory_http_client() -> Client {
-    company_client()
 }
 
 /// Query company shared and/or per-agent memory via the Company OS REST API (server enforces scopes).
@@ -3019,6 +2863,11 @@ impl Tool for CompanyDelegateSubagentTool {
          means the tree budget or depth cap is exhausted — do not retry with a new wording. \
          `parent_run_id` defaults to the current task's running run. Set `dispatch: false` to \
          prepare the child without executing it. Retrying the same role+directive is idempotent. \
+         Dispatched children receive a deterministic, digest-verified copy-on-write workspace \
+         and a signed grant narrowed to that one isolated root; missing managed parent workspace \
+         evidence fails closed before provider or tool execution. \
+         When RuntimePolicy requires approval, `confirm=true` is not evidence by itself: pass an \
+         immutable `approval_event_id` for an exact confirmed `agent_spawn` HITL override. \
          Calls POST /api/company/companies/{company_id}/runs/{parent_run_id}/subagents."
     }
 
@@ -3047,9 +2896,17 @@ impl Tool for CompanyDelegateSubagentTool {
                     "type": "string",
                     "description": "Optional sha256:<64 lowercase hex> idempotency key for response-loss-safe retries."
                 },
+                "approval_event_id": {
+                    "type": "string",
+                    "description": "Immutable HITL override event UUID authorizing this exact parent run, role, directive digest, and spawn key. Required when RuntimePolicy approval=required."
+                },
                 "dispatch": {
                     "type": "boolean",
                     "description": "Execute the child immediately (default true). false prepares the spawn only."
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "description": "Set true only after explicit operator approval when the active RuntimePolicy requires it."
                 }
             },
             "required": ["role", "directive"]
@@ -3154,7 +3011,11 @@ impl Tool for CompanyDelegateSubagentTool {
             }
         };
 
-        let mut spawn_body = json!({ "role": role, "directive": directive });
+        let mut spawn_body = json!({
+            "role": role,
+            "directive": directive,
+            "confirm": params.get("confirm").and_then(|value| value.as_bool()).unwrap_or(false),
+        });
         if let Some(key) = params
             .get("spawn_key")
             .and_then(|v| v.as_str())
@@ -3162,6 +3023,14 @@ impl Tool for CompanyDelegateSubagentTool {
             .filter(|s| !s.is_empty())
         {
             spawn_body["spawn_key"] = json!(key);
+        }
+        if let Some(event_id) = params
+            .get("approval_event_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            spawn_body["approval_event_id"] = json!(event_id);
         }
         let spawn_url =
             format!("{base}/api/company/companies/{company_id}/runs/{parent_run_id}/subagents");
@@ -7173,6 +7042,7 @@ impl CompanyToolsBatchTool {
         ins(Arc::new(CompanyCreateTaskTool::new()));
         ins(Arc::new(CompanyUpdateTaskTool::new()));
         ins(Arc::new(CompanyTaskRequiresHumanTool::new()));
+        ins(Arc::new(CompanyPapercutTool::new()));
         ins(Arc::new(CompanyAgentRunFeedbackTool::new()));
         ins(Arc::new(CompanyPromoteFeedbackToTaskTool::new()));
         Self { tools }
@@ -7199,7 +7069,7 @@ impl super::Tool for CompanyToolsBatchTool {
          Supported tools: company_tool_discover, company_integration_discover, company_integration_import, company_beads_insight, company_tool_describe, company_tool_call, \
          company_web_search, company_wideband_search, company_web_extract, company_ocr_extract, company_memory_search, company_memory_append, company_memory_ingest_file, company_memory_ingest_web, \
          company_memory_list_artifacts, workspace_colgrep, company_retrieval_program_run, company_snapshot_session_run, company_workspace_session_run, company_dynamic_workflow_run, company_browser_snapshot_capture, company_list_tasks, company_agent_mail_inbox, company_agent_mail_read, company_agent_mail_send, company_agent_mail_ack, company_agent_mail_overdue, company_create_task, \
-         company_update_task, company_task_requires_human, company_run_feedback_append, \
+         company_update_task, company_task_requires_human, company_papercut, company_run_feedback_append, \
          company_promote_feedback_to_task. Returns a JSON array of {id, tool, ok, result} objects."
     }
 

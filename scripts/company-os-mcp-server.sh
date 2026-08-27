@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-binding_file="${HSM_COMPANY_OS_BINDING_FILE:-$ROOT/.env.br-bv.local}"
+binding_file="$("$ROOT/scripts/company-os-resolve-binding.sh")"
 auth_root="${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}"
 bearer_file="${HSM_COMPANY_API_BEARER_FILE:-$auth_root/company-os-api.bearer}"
 server_entry="${1:-$ROOT/services/company-os-mcp-server/dist/mcp-server.js}"

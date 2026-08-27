@@ -262,6 +262,7 @@ fn required_principal_scope_for_tool(tool_name: &str, params: &Value) -> Option<
             | "company_delegate_subagent"
             | "company_update_task"
             | "company_task_requires_human"
+            | "company_papercut"
             | "company_run_feedback_append"
             | "company_promote_feedback_to_task"
             | "company_agent_mail_send"
@@ -4443,6 +4444,10 @@ mod tests {
         assert_eq!(
             required_principal_scope("company_memory_append", &json!({})),
             Some("company_os:memory")
+        );
+        assert_eq!(
+            required_principal_scope("company_papercut", &json!({})),
+            Some("company_os:tasks")
         );
         assert_eq!(
             required_principal_scope("company_scenario_run", &json!({})),
@@ -8946,6 +8951,7 @@ mod tests {
         for name in [
             "company_create_task",
             "company_memory_append",
+            "company_papercut",
             "company_run_feedback_append",
             "company_task_requires_human",
         ] {

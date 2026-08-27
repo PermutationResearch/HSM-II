@@ -18,6 +18,35 @@ pub const ACTION_SCHEMA: &str = "hsm.company_os.run_capability_action.v1";
 const DOMAIN: &[u8] = b"hsm.company_os.run_capability_grant.v1\0";
 pub const MAX_LIFETIME_SECONDS: i64 = 3600;
 
+const READ_ONLY_SUBAGENT_MCP_TOOLS: &[&str] = &[
+    "company_os_health",
+    "company_os_get_company",
+    "company_os_dashboard",
+    "company_os_list_tasks",
+    "company_os_list_task_events",
+    "company_os_ps",
+    "company_os_inspect",
+    "company_os_timeline",
+    "company_os_discover_tools",
+    "company_os_describe_tool",
+    "company_os_quality_context",
+];
+
+const READ_ONLY_SUBAGENT_NATIVE_TOOLS: &[&str] = &[
+    "read",
+    "read_file",
+    "file_view",
+    "file_info",
+    "list_directory",
+    "ls",
+    "grep",
+    "find",
+    "search_files",
+    "skills_list",
+    "skill_md_read",
+    "finalize_response",
+];
+
 pub fn decode_base64_key_material(value: &str, label: &str) -> Result<Vec<u8>, String> {
     let encoded = value
         .trim()
@@ -110,6 +139,9 @@ pub struct ChildGrantRequest {
     pub subagent_role: String,
     pub provider: String,
     pub model: String,
+    /// Canonical broker-verified root of the child's isolated workspace.
+    /// Child grants always carry exactly this root, never the parent's roots.
+    pub workspace_root: String,
     pub budget_monthly_cents: i32,
     pub issued_at_unix: i64,
     pub expires_at_unix: i64,
@@ -256,14 +288,44 @@ fn exact_domain_allowed(domain: &str, allowed: &[String]) -> bool {
         })
 }
 
+fn is_read_only_subagent_role(role: Option<&str>) -> bool {
+    matches!(role, Some("scout" | "researcher" | "reviewer" | "oracle"))
+}
+
+fn retain_allowlisted(values: &[String], allowlist: &[&str]) -> Vec<String> {
+    values
+        .iter()
+        .filter(|value| allowlist.contains(&value.as_str()))
+        .cloned()
+        .collect()
+}
+
 pub fn eligible_native_action(
     claims: &Claims,
     action: &NativeActionIntent,
 ) -> Result<EligibleNativeAction, String> {
     let kind = bounded_label("action kind", &action.kind, 64)?.to_ascii_lowercase();
-    let _tool_name = bounded_label("tool name", &action.tool_name, 256)?;
+    let tool_name = bounded_label("tool name", &action.tool_name, 256)?;
     if !action.risk_score.is_finite() || !(0.0..=1.0).contains(&action.risk_score) {
         return Err("risk_score must be between 0 and 1".into());
+    }
+    if is_read_only_subagent_role(claims.subagent_role.as_deref()) {
+        match kind.as_str() {
+            "file_read" if READ_ONLY_SUBAGENT_NATIVE_TOOLS.contains(&tool_name.as_str()) => {}
+            "mcp" if READ_ONLY_SUBAGENT_MCP_TOOLS.contains(&tool_name.as_str()) => {}
+            _ => {
+                return Err(format!(
+                    "{kind} is outside the read-only subagent role ceiling"
+                ));
+            }
+        }
+    }
+    if matches!(
+        kind.as_str(),
+        "file_read" | "file_write" | "shell" | "browser"
+    ) && !claims.native_tools.iter().any(|tool| tool == &tool_name)
+    {
+        return Err("native tool is outside the signed native-tool ceiling".into());
     }
     let (minimum_risk, action_kind, baseline) = match kind.as_str() {
         "file_read" => {
@@ -517,6 +579,13 @@ pub fn issue_child(
     if !parent.allow_subagents || parent.delegable {
         return Err("parent run does not permit governed child creation".into());
     }
+    if parent
+        .guardrail_contract_digest
+        .as_deref()
+        .is_some_and(|digest| !valid_sha256_digest(digest))
+    {
+        return Err("parent run capability guardrail contract digest is invalid".into());
+    }
     bounded_identity("provider", &request.provider)?;
     bounded_identity("model", &request.model)?;
     if request.provider != parent.provider || request.model != parent.model {
@@ -528,6 +597,19 @@ pub fn issue_child(
             .is_none_or(|ceiling| request.budget_monthly_cents > ceiling)
     {
         return Err("child budget is outside the signed parent ceiling".into());
+    }
+    let workspace_root = std::path::Path::new(&request.workspace_root);
+    if request.workspace_root.len() > 4096
+        || !workspace_root.is_absolute()
+        || workspace_root.parent().is_none()
+        || workspace_root.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::CurDir | std::path::Component::ParentDir
+            )
+        })
+    {
+        return Err("child workspace root must be one normalized absolute non-root path".into());
     }
     let subagent_role = bounded_label("subagent role", &request.subagent_role, 64)?;
     if !matches!(
@@ -548,12 +630,19 @@ pub fn issue_child(
     {
         return Err("child run identity or lifetime is outside the parent ceiling".into());
     }
-    let mcp_tools = parent
+    let mut mcp_tools: Vec<String> = parent
         .mcp_tools
         .iter()
         .filter(|tool| tool.as_str() != "company_os_delegate_subagent")
         .cloned()
         .collect();
+    let mut command_prefixes = parent.command_prefixes.clone();
+    let mut native_tools = parent.native_tools.clone();
+    if is_read_only_subagent_role(Some(&subagent_role)) {
+        mcp_tools = retain_allowlisted(&mcp_tools, READ_ONLY_SUBAGENT_MCP_TOOLS);
+        command_prefixes.clear();
+        native_tools = retain_allowlisted(&native_tools, READ_ONLY_SUBAGENT_NATIVE_TOOLS);
+    }
     sign_claims(
         &signing_key,
         Claims {
@@ -572,10 +661,10 @@ pub fn issue_child(
             model: request.model,
             scopes: parent.scopes.clone(),
             mcp_tools,
-            workspace_roots: parent.workspace_roots.clone(),
-            command_prefixes: parent.command_prefixes.clone(),
+            workspace_roots: vec![request.workspace_root],
+            command_prefixes,
             egress_domains: parent.egress_domains.clone(),
-            native_tools: parent.native_tools.clone(),
+            native_tools,
             allow_subagents: false,
             budget_monthly_cents: Some(request.budget_monthly_cents),
             risk_ceiling: parent.risk_ceiling,
@@ -596,6 +685,14 @@ pub fn verify_signed(
     let verifying_key = verifying_key(verifying_material)?;
     if signed.algorithm != "ed25519" || signed.claims.schema != SCHEMA {
         return Err("run capability grant algorithm or schema is unsupported".into());
+    }
+    if signed
+        .claims
+        .guardrail_contract_digest
+        .as_deref()
+        .is_some_and(|digest| !valid_sha256_digest(digest))
+    {
+        return Err("run capability guardrail contract digest is invalid".into());
     }
     let lineage_complete = match signed.claims.parent_run_id {
         Some(parent_run_id) => {
@@ -753,6 +850,8 @@ mod tests {
     fn child_grant_is_separately_signed_linked_and_narrower_than_its_parent() {
         let mut selected = request();
         selected.allow_subagents = true;
+        selected.guardrail_contract_digest =
+            Some("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into());
         let parent = issue(&TEST_SIGNING_KEY, selected).unwrap();
         let child = issue_child(
             &TEST_SIGNING_KEY,
@@ -765,6 +864,7 @@ mod tests {
                 subagent_role: "reviewer".into(),
                 provider: "omp".into(),
                 model: "openrouter/stealth/ox-alpha".into(),
+                workspace_root: "/var/lib/hsm/workspace-child".into(),
                 budget_monthly_cents: 1200,
                 issued_at_unix: parent.claims.issued_at_unix + 10,
                 expires_at_unix: parent.claims.expires_at_unix,
@@ -779,6 +879,15 @@ mod tests {
         assert!(!child.claims.allow_subagents);
         assert!(!child.claims.delegable);
         assert_eq!(child.claims.budget_monthly_cents, Some(1200));
+        assert_eq!(
+            child.claims.guardrail_contract_digest,
+            parent.claims.guardrail_contract_digest
+        );
+        assert_eq!(
+            child.claims.workspace_roots,
+            vec!["/var/lib/hsm/workspace-child"]
+        );
+        assert_ne!(child.claims.workspace_roots, parent.claims.workspace_roots);
         assert!(!child
             .claims
             .mcp_tools
@@ -811,6 +920,7 @@ mod tests {
                     subagent_role: "reviewer".into(),
                     provider: provider.into(),
                     model: model.into(),
+                    workspace_root: "/var/lib/hsm/workspace-child".into(),
                     budget_monthly_cents: budget,
                     issued_at_unix: parent.claims.issued_at_unix + 10,
                     expires_at_unix: parent.claims.expires_at_unix,
@@ -818,6 +928,138 @@ mod tests {
             );
             assert!(refused.is_err());
         }
+
+        for workspace_root in ["", ".", "/", "relative/workspace", "/tmp/../shared"] {
+            let refused = issue_child(
+                &TEST_SIGNING_KEY,
+                &parent.claims,
+                ChildGrantRequest {
+                    run_id: Uuid::new_v4(),
+                    task_id: Uuid::new_v4(),
+                    spawn_id: Uuid::new_v4(),
+                    root_run_id: parent.claims.run_id,
+                    subagent_role: "worker".into(),
+                    provider: "omp".into(),
+                    model: "openrouter/stealth/ox-alpha".into(),
+                    workspace_root: workspace_root.into(),
+                    budget_monthly_cents: 1200,
+                    issued_at_unix: parent.claims.issued_at_unix + 10,
+                    expires_at_unix: parent.claims.expires_at_unix,
+                },
+            );
+            assert!(
+                refused.is_err(),
+                "unsafe child root was accepted: {workspace_root}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_only_subagent_grants_remove_mutation_authority_but_worker_grants_preserve_it() {
+        let mut selected = request();
+        selected.allow_subagents = true;
+        let mut parent = issue(&TEST_SIGNING_KEY, selected).unwrap().claims;
+        parent.mcp_tools.push("company_os_update_task".into());
+        parent.native_tools.extend(["write".into(), "bash".into()]);
+        parent.command_prefixes.push("cargo test".into());
+
+        let child = |role: &str| {
+            issue_child(
+                &TEST_SIGNING_KEY,
+                &parent,
+                ChildGrantRequest {
+                    run_id: Uuid::new_v4(),
+                    task_id: Uuid::new_v4(),
+                    spawn_id: Uuid::new_v4(),
+                    root_run_id: parent.run_id,
+                    subagent_role: role.into(),
+                    provider: parent.provider.clone(),
+                    model: parent.model.clone(),
+                    workspace_root: "/var/lib/hsm/workspace-child".into(),
+                    budget_monthly_cents: 1200,
+                    issued_at_unix: parent.issued_at_unix + 10,
+                    expires_at_unix: parent.expires_at_unix,
+                },
+            )
+            .unwrap()
+            .claims
+        };
+
+        for role in ["scout", "researcher", "reviewer", "oracle"] {
+            let claims = child(role);
+            assert!(!claims.mcp_tools.contains(&"company_os_update_task".into()));
+            assert!(!claims.native_tools.contains(&"write".into()));
+            assert!(!claims.native_tools.contains(&"bash".into()));
+            assert!(claims.command_prefixes.is_empty());
+
+            let mut write = action("file_write");
+            write.tool_name = "write".into();
+            write.targets = vec!["/var/lib/hsm/workspace-child/src/lib.rs".into()];
+            assert!(eligible_native_action(&claims, &write)
+                .expect_err("read-only role must refuse file writes")
+                .contains("read-only"));
+
+            let mut read = action("file_read");
+            read.tool_name = "read_file".into();
+            read.targets = vec!["/var/lib/hsm/workspace-child/src/lib.rs".into()];
+            assert!(eligible_native_action(&claims, &read).is_ok());
+            read.tool_name = "write".into();
+            assert!(eligible_native_action(&claims, &read)
+                .expect_err("read-only role must refuse a mutating tool disguised as a read")
+                .contains("read-only"));
+
+            for kind in ["shell", "browser", "subagent"] {
+                assert!(eligible_native_action(&claims, &action(kind))
+                    .expect_err("read-only role must refuse non-read actions")
+                    .contains("read-only"));
+            }
+
+            let mut stale_claims = claims.clone();
+            stale_claims.mcp_tools.push("company_os_update_task".into());
+            let mut mutating_mcp = action("mcp");
+            mutating_mcp.tool_name = "company_os_update_task".into();
+            assert!(eligible_native_action(&stale_claims, &mutating_mcp)
+                .expect_err("role gate must override stale mutating MCP authority")
+                .contains("read-only"));
+        }
+
+        let worker = child("worker");
+        assert!(worker.mcp_tools.contains(&"company_os_update_task".into()));
+        assert!(worker.native_tools.contains(&"write".into()));
+        assert!(worker.native_tools.contains(&"bash".into()));
+        assert!(worker.command_prefixes.contains(&"cargo test".into()));
+        let mut write = action("file_write");
+        write.tool_name = "write".into();
+        write.targets = vec!["/var/lib/hsm/workspace-child/src/lib.rs".into()];
+        assert!(eligible_native_action(&worker, &write).is_ok());
+    }
+
+    #[test]
+    fn child_derivation_refuses_a_malformed_parent_guardrail_digest() {
+        let mut selected = request();
+        selected.allow_subagents = true;
+        let mut parent = issue(&TEST_SIGNING_KEY, selected).unwrap().claims;
+        parent.guardrail_contract_digest = Some("sha256:not-valid".into());
+
+        let error = issue_child(
+            &TEST_SIGNING_KEY,
+            &parent,
+            ChildGrantRequest {
+                run_id: Uuid::new_v4(),
+                task_id: Uuid::new_v4(),
+                spawn_id: Uuid::new_v4(),
+                root_run_id: parent.run_id,
+                subagent_role: "worker".into(),
+                provider: parent.provider.clone(),
+                model: parent.model.clone(),
+                workspace_root: "/var/lib/hsm/workspace-child".into(),
+                budget_monthly_cents: 1200,
+                issued_at_unix: parent.issued_at_unix + 10,
+                expires_at_unix: parent.expires_at_unix,
+            },
+        )
+        .expect_err("malformed sealed guardrail identity must fail closed");
+        assert!(error.contains("guardrail contract digest"), "{error}");
     }
 
     #[test]
@@ -891,6 +1133,7 @@ mod tests {
         let claims = signed.claims;
 
         let mut read = action("file_read");
+        read.tool_name = "read_file".into();
         read.targets = vec!["/workspace/project/src/lib.rs".into()];
         assert_eq!(
             eligible_native_action(&claims, &read).unwrap().baseline,
@@ -911,10 +1154,45 @@ mod tests {
     }
 
     #[test]
+    fn native_action_eligibility_enforces_the_signed_native_tool_ceiling() {
+        let signed = issue(&TEST_SIGNING_KEY, request()).unwrap();
+        let mut claims = signed.claims;
+
+        let mut write = action("file_write");
+        write.tool_name = "write".into();
+        write.targets = vec!["/workspace/project/src/lib.rs".into()];
+        assert!(eligible_native_action(&claims, &write)
+            .expect_err("an ungranted write tool must be refused")
+            .contains("native-tool ceiling"));
+
+        let mut shell = action("shell");
+        shell.tool_name = "bash".into();
+        shell.command = Some("git status".into());
+        assert!(eligible_native_action(&claims, &shell)
+            .expect_err("an ungranted shell tool must be refused")
+            .contains("native-tool ceiling"));
+
+        let mut browser = action("browser");
+        browser.tool_name = "browser".into();
+        browser.egress_domain = Some("localhost".into());
+        assert!(eligible_native_action(&claims, &browser)
+            .expect_err("an ungranted browser tool must be refused")
+            .contains("native-tool ceiling"));
+
+        claims
+            .native_tools
+            .extend(["write".into(), "bash".into(), "browser".into()]);
+        assert!(eligible_native_action(&claims, &write).is_ok());
+        assert!(eligible_native_action(&claims, &shell).is_ok());
+        assert!(eligible_native_action(&claims, &browser).is_ok());
+    }
+
+    #[test]
     fn action_binding_digest_changes_for_every_security_dimension() {
         let signed = issue(&TEST_SIGNING_KEY, request()).unwrap();
         let claims = signed.claims;
         let mut read = action("file_read");
+        read.tool_name = "read_file".into();
         read.targets = vec!["/workspace/project/src/lib.rs".into()];
         let eligible = eligible_native_action(&claims, &read).unwrap();
         let original = native_action_binding_digest(

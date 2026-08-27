@@ -189,7 +189,7 @@
   "anti_bloat_guardrails": [
     {
       "pattern": "multi_lane_harness_complexity",
-      "rule": "Native ReAct is default; RLM, Claude/Ax, Harbor, OpenRouter, SGLang, and OpenCode remain opt-in lanes with explicit badges and reasons."
+      "rule": "Native ReAct is the default execution backend and OpenRouter is the default provider. RLM, Claude/Ax, Harbor, Ollama/local providers, SGLang, and OpenCode remain explicit alternatives with visible badges and reasons."
     },
     {
       "pattern": "big_context_injection",

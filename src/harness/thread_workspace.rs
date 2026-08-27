@@ -83,6 +83,9 @@ pub async fn ensure_thread_workspace_on_disk(
 
 /// Set the process-global active workspace root (used by tools). No-op if disabled by env.
 pub fn activate_thread_workspace(thread_id: &str) -> std::io::Result<()> {
+    if TASK_LOCAL_ROOT.try_with(|_| ()).is_ok() {
+        return Ok(());
+    }
     if !thread_workspace_enabled() {
         return Ok(());
     }
@@ -111,11 +114,27 @@ pub fn activate_thread_workspace_at(root: impl AsRef<Path>) -> std::io::Result<P
         ));
     }
     let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    if let Ok(scoped_root) = TASK_LOCAL_ROOT.try_with(Clone::clone) {
+        if scoped_root != canonical {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "cannot replace scoped tool workspace {} with {}",
+                    scoped_root.display(),
+                    canonical.display()
+                ),
+            ));
+        }
+        return Ok(canonical);
+    }
     *active_slot().write().expect("workspace lock poisoned") = Some(canonical.clone());
     Ok(canonical)
 }
 
 pub fn deactivate_thread_workspace() {
+    if TASK_LOCAL_ROOT.try_with(|_| ()).is_ok() {
+        return;
+    }
     if let Ok(mut g) = active_slot().write() {
         *g = None;
     }
@@ -262,6 +281,7 @@ impl Drop for HarnessTurnCleanup {
 #[cfg(test)]
 mod task_local_workspace_tests {
     use super::*;
+    use std::sync::Arc;
 
     #[tokio::test]
     async fn concurrent_tool_workspace_roots_do_not_cross_contaminate() {
@@ -288,6 +308,50 @@ mod task_local_workspace_tests {
 
         let _ = std::fs::remove_dir_all(first_root);
         let _ = std::fs::remove_dir_all(second_root);
+    }
+
+    #[tokio::test]
+    async fn scoped_turn_activation_and_cleanup_do_not_mutate_legacy_global_root() {
+        let legacy_root =
+            std::env::temp_dir().join(format!("hsm-workspace-legacy-{}", uuid::Uuid::new_v4()));
+        let first_root =
+            std::env::temp_dir().join(format!("hsm-workspace-scoped-a-{}", uuid::Uuid::new_v4()));
+        let second_root =
+            std::env::temp_dir().join(format!("hsm-workspace-scoped-b-{}", uuid::Uuid::new_v4()));
+        for root in [&legacy_root, &first_root, &second_root] {
+            std::fs::create_dir_all(root).expect("create workspace root");
+        }
+        let legacy_expected = legacy_root.canonicalize().expect("canonical legacy root");
+        let first_expected = first_root.canonicalize().expect("canonical first root");
+        let second_expected = second_root.canonicalize().expect("canonical second root");
+        let previous_global = active_slot()
+            .write()
+            .expect("workspace lock poisoned")
+            .replace(legacy_expected.clone());
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+
+        let run_scoped_turn = |root: PathBuf, barrier: Arc<tokio::sync::Barrier>| async move {
+            with_tool_workspace_root(root.clone(), async move {
+                activate_thread_workspace_at(&root).expect("activate scoped workspace");
+                barrier.wait().await;
+                deactivate_thread_workspace();
+                current_root().expect("scoped workspace remains active")
+            })
+            .await
+        };
+        let first = tokio::spawn(run_scoped_turn(first_root.clone(), barrier.clone()));
+        let second = tokio::spawn(run_scoped_turn(second_root.clone(), barrier));
+        let (first, second) = tokio::join!(first, second);
+        let global_after = current_root();
+        *active_slot().write().expect("workspace lock poisoned") = previous_global;
+
+        assert_eq!(first.expect("first joins"), first_expected);
+        assert_eq!(second.expect("second joins"), second_expected);
+        assert_eq!(global_after, Some(legacy_expected));
+
+        for root in [legacy_root, first_root, second_root] {
+            let _ = std::fs::remove_dir_all(root);
+        }
     }
 
     #[tokio::test]

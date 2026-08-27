@@ -1,5 +1,6 @@
 use super::*;
 
+use axum::extract::Query;
 use sqlx::PgPool;
 
 mod composition;
@@ -27,6 +28,7 @@ fn workflow_decision_envelope_binds_revision_channel_choice_and_all_digests() {
     let digests = envelope["digests"].clone();
     let body = ApprovalDecisionBody {
         decision: "approved".into(),
+        reason: None,
         request_digest: digests["request"].as_str().map(str::to_owned),
         presentation_digest: digests["presentation"].as_str().map(str::to_owned),
         subject_digest: digests["subject"].as_str().map(str::to_owned),
@@ -417,6 +419,7 @@ async fn sequential_service_survives_restarts_and_hands_terminality_back_to_the_
         Extension(fixture.operator_admission.clone()),
         Json(ApprovalDecisionBody {
             decision: "approved".into(),
+            reason: None,
             ..Default::default()
         }),
     )
@@ -436,6 +439,7 @@ async fn sequential_service_survives_restarts_and_hands_terminality_back_to_the_
         Extension(fixture.approver_admission.clone()),
         Json(ApprovalDecisionBody {
             decision: "approved".into(),
+            reason: None,
             ..Default::default()
         }),
     )
@@ -494,4 +498,164 @@ async fn sequential_service_survives_restarts_and_hands_terminality_back_to_the_
     .await
     .unwrap();
     assert_eq!(root, ("running".into(), "in_progress".into()));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn approval_inbox_is_company_scoped_bounded_and_never_exposes_raw_request_payload(
+    pool: PgPool,
+) {
+    let company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name) VALUES('approval-inbox-a','Approval inbox A') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let other_company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name) VALUES('approval-inbox-b','Approval inbox B') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let bootstrap =
+        super::super::work_package_api::bootstrap_owner_principal(&pool, company_id, true)
+            .await
+            .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+        bootstrap["principal_token"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap(),
+    );
+
+    let task_id = Uuid::new_v4();
+    let frame_id = Uuid::new_v4();
+    let envelope = build_workflow_decision_envelope(
+        task_id,
+        frame_id,
+        "release",
+        "dri",
+        "before release",
+        None,
+    );
+    let pending_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_approval_requests(
+               company_id,risk_domain,risk_level,action_type,subject_type,subject_id,
+               request_payload,policy_reason,status,requested_by
+           ) VALUES(
+               $1,'workflow','high','workflow_node_decision','workflow_node','release',
+               jsonb_build_object('authority','dri','when','before release',
+                                  'decision_envelope',$2::jsonb,'private_secret','DO_NOT_LEAK'),
+               'release requires DRI approval','pending','requester-a'
+           ) RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(SqlxJson(envelope.clone()))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let decided_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_approval_requests(
+               company_id,risk_domain,risk_level,action_type,subject_type,subject_id,
+               request_payload,status,requested_by,decided_by,decided_at
+           ) VALUES(
+               $1,'workflow','medium','workflow_node_decision','workflow_node','deploy',
+               jsonb_build_object('decision_receipt',jsonb_build_object(
+                   'schema','hsm.company_os.workflow_decision_receipt.v1',
+                   'decision','approved','decided_by','owner')),
+               'approved','requester-b','owner',clock_timestamp()
+           ) RETURNING id"#,
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let legacy_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_approval_requests(
+               company_id,risk_domain,risk_level,action_type,subject_type,subject_id,
+               request_payload,status
+           ) VALUES($1,'connector','low','send','connector','legacy','{}','pending')
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO company_approval_requests(
+               company_id,risk_domain,risk_level,action_type,subject_type,subject_id,
+               request_payload,status
+           ) VALUES($1,'workflow','critical','workflow_node_decision','workflow_node',
+                    'foreign','{}','pending')"#,
+    )
+    .bind(other_company_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let state = ConsoleState::new("/tmp/hsm-approval-inbox".into(), Some(pool));
+    let response = list_approvals(
+        State(state.clone()),
+        Path(company_id),
+        headers.clone(),
+        Query(ApprovalListQuery {
+            status: None,
+            limit: Some(5000),
+            offset: Some(0),
+        }),
+    )
+    .await
+    .expect("list approval inbox")
+    .0;
+    assert_eq!(response["schema"], "hsm.company_os.workflow_approvals.v1");
+    assert_eq!(response["page"]["limit"], 200);
+    let approvals = response["approvals"].as_array().unwrap();
+    assert_eq!(
+        approvals.len(),
+        3,
+        "foreign-company approval must be excluded"
+    );
+    let pending = approvals
+        .iter()
+        .find(|item| item["id"] == pending_id.to_string())
+        .unwrap();
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["authority"], "dri");
+    assert_eq!(pending["workflow"]["task_id"], task_id.to_string());
+    assert_eq!(pending["workflow"]["frame_id"], frame_id.to_string());
+    assert_eq!(pending["decision_contract"]["classification"], "verifiable");
+    assert_eq!(pending["decision_contract"]["envelope"], envelope);
+    assert!(!pending.to_string().contains("DO_NOT_LEAK"));
+
+    let decided = approvals
+        .iter()
+        .find(|item| item["id"] == decided_id.to_string())
+        .unwrap();
+    assert_eq!(decided["decision_receipt"]["decision"], "approved");
+    let legacy = approvals
+        .iter()
+        .find(|item| item["id"] == legacy_id.to_string())
+        .unwrap();
+    assert_eq!(
+        legacy["decision_contract"]["classification"],
+        "legacy_unverifiable"
+    );
+
+    let filtered = list_approvals(
+        State(state),
+        Path(company_id),
+        headers,
+        Query(ApprovalListQuery {
+            status: Some("pending".into()),
+            limit: Some(1),
+            offset: Some(0),
+        }),
+    )
+    .await
+    .expect("filter approval inbox")
+    .0;
+    assert_eq!(filtered["approvals"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["page"]["limit"], 1);
 }

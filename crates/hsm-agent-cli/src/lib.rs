@@ -656,6 +656,11 @@ enum AcpWorkerEvent {
         request_id: serde_json::Value,
         stop_reason: acp::AcpStopReason,
     },
+    Failed {
+        session_id: String,
+        request_id: serde_json::Value,
+        message: String,
+    },
 }
 
 fn sanitize_acp_text(text: &str) -> String {
@@ -952,19 +957,37 @@ async fn acp_worker_loop(
                         }
                     }
                 };
-                let stop_reason = if cancelled {
-                    acp::AcpStopReason::Cancelled
+                if cancelled {
+                    let _ = events.send(AcpWorkerEvent::Finished {
+                        session_id: session_id.clone(),
+                        request_id,
+                        stop_reason: acp::AcpStopReason::Cancelled,
+                    });
                 } else {
                     match result {
-                        Ok(RuntimeTerminal::Completed(_)) => acp::AcpStopReason::EndTurn,
-                        Ok(RuntimeTerminal::Failed(_)) | Err(_) => acp::AcpStopReason::Refusal,
+                        Ok(RuntimeTerminal::Completed(_)) => {
+                            let _ = events.send(AcpWorkerEvent::Finished {
+                                session_id: session_id.clone(),
+                                request_id,
+                                stop_reason: acp::AcpStopReason::EndTurn,
+                            });
+                        }
+                        Ok(RuntimeTerminal::Failed(error)) => {
+                            let _ = events.send(AcpWorkerEvent::Failed {
+                                session_id: session_id.clone(),
+                                request_id,
+                                message: sanitize_acp_text(&error.to_string()),
+                            });
+                        }
+                        Err(error) => {
+                            let _ = events.send(AcpWorkerEvent::Failed {
+                                session_id: session_id.clone(),
+                                request_id,
+                                message: sanitize_acp_text(&error.to_string()),
+                            });
+                        }
                     }
-                };
-                let _ = events.send(AcpWorkerEvent::Finished {
-                    session_id: session_id.clone(),
-                    request_id,
-                    stop_reason,
-                });
+                }
                 if !commands_open {
                     break;
                 }
@@ -1039,6 +1062,9 @@ where
                     }
                     AcpWorkerEvent::Finished { session_id, request_id, stop_reason } => {
                         write_acp_json_line(&mut writer, &agent.prompt_response(request_id, &session_id, stop_reason)).await?;
+                    }
+                    AcpWorkerEvent::Failed { session_id, request_id, message } => {
+                        write_acp_json_line(&mut writer, &agent.prompt_error(request_id, &session_id, &message)).await?;
                     }
                 }
             }

@@ -95,6 +95,33 @@ test("local bootstrap persists a private credential-encryption key and reuses it
   assert.equal(readFileSync(keyFile, "utf8").trim(), firstKey);
 });
 
+test("local bootstrap creates a separate asymmetric run-capability keypair", () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-run-capability-keys-"));
+  const privateFile = resolve(fixture, "run-capability.key");
+  const publicFile = resolve(fixture, "run-capability.pub");
+  const first = runBootstrap(fixture, {
+    HSM_RUN_CAPABILITY_SIGNING_KEY_FILE: privateFile,
+    HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE: publicFile,
+  });
+  assert.equal(first.status, 0, first.stderr || first.stdout);
+  const privateValue = readFileSync(privateFile, "utf8").trim();
+  const publicValue = readFileSync(publicFile, "utf8").trim();
+  assert.match(privateValue, /^base64:[A-Za-z0-9+/]{43}=$/);
+  assert.match(publicValue, /^base64:[A-Za-z0-9+/]{43}=$/);
+  assert.notEqual(privateValue, publicValue);
+  assert.equal(statSync(privateFile).mode & 0o777, 0o600);
+  assert.equal(statSync(publicFile).mode & 0o777, 0o600);
+  assert.doesNotMatch(`${first.stdout}${first.stderr}`, new RegExp(privateValue));
+
+  const second = runBootstrap(fixture, {
+    HSM_RUN_CAPABILITY_SIGNING_KEY_FILE: privateFile,
+    HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE: publicFile,
+  });
+  assert.equal(second.status, 0, second.stderr || second.stdout);
+  assert.equal(readFileSync(privateFile, "utf8").trim(), privateValue);
+  assert.equal(readFileSync(publicFile, "utf8").trim(), publicValue);
+});
+
 test("explicit credential-encryption key is not copied into the local key file", () => {
   const fixture = mkdtempSync(resolve(tmpdir(), "hsm-explicit-credentials-"));
   const explicitKey = generatedCredentialsKey;

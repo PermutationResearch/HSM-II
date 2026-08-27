@@ -1,11 +1,87 @@
 //! Apply active RuntimePolicy JSON into worker/agent-chat prompt context.
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
+use std::fmt;
 use uuid::Uuid;
 
 use super::runtime_policy_activation;
+
+pub const LIVE_RUNTIME_POLICY_PROMPT_MAX_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AppliedRuntimePolicyPrompt {
+    pub rendered: String,
+    pub receipt: super::prompt_receipts::EffectivePromptReceipt,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RuntimePolicyPromptApplyError {
+    Compile(super::governed_prompt::RuntimePolicyPromptCompileError),
+    Receipt(super::prompt_receipts::PromptReceiptError),
+}
+
+impl fmt::Display for RuntimePolicyPromptApplyError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Compile(error) => {
+                write!(formatter, "governed prompt compilation failed: {error:?}")
+            }
+            Self::Receipt(error) => write!(formatter, "effective prompt receipt failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for RuntimePolicyPromptApplyError {}
+
+/// Apply the typed prompt program from one already-selected RuntimePolicy to a
+/// live caller-owned Constitution. The caller supplies the final pre-policy
+/// bytes (after any surface-specific context controller), and receives the
+/// exact rendered bytes and compiler-authored receipt.
+pub fn apply_runtime_policy_prompt_to_constitution(
+    policy: Option<&Value>,
+    surface: &str,
+    protected_constitution: &str,
+    max_bytes: usize,
+) -> Result<AppliedRuntimePolicyPrompt, RuntimePolicyPromptApplyError> {
+    if let Some(policy) = policy {
+        let constitution_version = format!(
+            "protected-{:x}",
+            Sha256::digest(protected_constitution.as_bytes())
+        );
+        let constitution = super::governed_prompt::PromptLayer {
+            kind: super::governed_prompt::PromptLayerKind::Constitution,
+            version: constitution_version,
+            content: protected_constitution.to_owned(),
+        };
+        if let Some(compiled) = super::governed_prompt::compile_runtime_policy_prompt_program(
+            surface,
+            max_bytes,
+            constitution,
+            policy,
+        )
+        .map_err(RuntimePolicyPromptApplyError::Compile)?
+        {
+            return Ok(AppliedRuntimePolicyPrompt {
+                rendered: compiled.rendered,
+                receipt: compiled.receipt,
+            });
+        }
+    }
+
+    let receipt = super::prompt_receipts::EffectivePromptReceipt::new(
+        surface,
+        protected_constitution.as_bytes(),
+        &[],
+    )
+    .map_err(RuntimePolicyPromptApplyError::Receipt)?;
+    Ok(AppliedRuntimePolicyPrompt {
+        rendered: protected_constitution.to_owned(),
+        receipt,
+    })
+}
 
 const SUBAGENT_ROLES: [&str; 5] = ["scout", "researcher", "reviewer", "oracle", "worker"];
 
@@ -56,7 +132,9 @@ pub(crate) fn subagent_capability_from_policy(
         "required" => true,
         "policy" => false,
         _ => {
-            return Err("subagent RuntimePolicy approval must be `required` or `policy`".to_owned())
+            return Err(
+                "subagent RuntimePolicy approval must be `required` or `policy`".to_owned(),
+            );
         }
     };
     let max_depth = object.get("max_depth").and_then(Value::as_i64).unwrap_or(1);
@@ -143,14 +221,33 @@ pub(crate) async fn active_memory_injection_enabled(
 pub fn format_policy_for_worker_context(policy: &Value) -> String {
     let mut out = String::new();
 
-    if let Some(addendum) = policy
-        .get("prompt_addendum")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-    {
-        out.push_str("### Policy instructions\n\n");
-        out.push_str(addendum.trim());
-        out.push_str("\n\n");
+    match super::governed_prompt::prompt_layers_from_runtime_policy(policy) {
+        Ok(layers) if !layers.is_empty() => {
+            // The live prompt compiler applies these layers after the caller's
+            // protected Constitution. Repeating their bodies in this context
+            // prefix would bypass precedence, budgeting, and receipt binding.
+            out.push_str("### Governed prompt program\n\n- applied by the canonical live prompt compiler\n\n");
+        }
+        Ok(_) => {
+            // Read-only compatibility for active policy rows created before
+            // the typed prompt-program contract. New prompt changes should use
+            // prompt_program so scope, version, and precedence are explicit.
+            if let Some(addendum) = policy
+                .get("prompt_addendum")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                out.push_str("### Policy instructions (legacy)\n\n");
+                out.push_str(addendum.trim());
+                out.push_str("\n\n");
+            }
+        }
+        Err(_) => {
+            // Active malformed prompt data is withheld rather than falling
+            // back to another instruction source and silently changing
+            // behavior. The safe marker is observable without echoing content.
+            out.push_str("### Governed prompt program\n\n- invalid prompt program withheld\n\n");
+        }
     }
 
     if let Some(changes) = policy.get("changes").and_then(|v| v.as_array()) {
@@ -229,6 +326,55 @@ mod tests {
         let policy = json!({ "prompt_addendum": "Always cite sources." });
         let out = format_policy_for_worker_context(&policy);
         assert!(out.contains("Always cite sources."));
+    }
+
+    #[test]
+    fn formats_typed_prompt_program_in_governed_precedence_order() {
+        let policy = json!({
+            "prompt_program": {
+                "schema": super::super::governed_prompt::PROMPT_PROGRAM_SCHEMA,
+                "layers": [
+                    {"kind":"task", "version":"task-v1", "content":"Return a bounded artifact."},
+                    {"kind":"company", "version":"company-v2", "content":"Cite company evidence."}
+                ]
+            }
+        });
+        let out = format_policy_for_worker_context(&policy);
+        assert!(!out.contains("Cite company evidence."));
+        assert!(!out.contains("Return a bounded artifact."));
+
+        let applied = apply_runtime_policy_prompt_to_constitution(
+            Some(&policy),
+            "native_worker",
+            "CORE",
+            4096,
+        )
+        .expect("live canonical compiler should apply the typed program");
+        assert_eq!(
+            applied.rendered,
+            "CORE\n\nCite company evidence.\n\nReturn a bounded artifact."
+        );
+        assert_eq!(applied.receipt.file_component_count, 3);
+        applied
+            .receipt
+            .validate_bound_prompt("native_worker", applied.rendered.as_bytes())
+            .expect("receipt must bind the exact rendered bytes");
+    }
+
+    #[test]
+    fn malformed_typed_program_never_falls_back_to_legacy_prompt_text() {
+        let policy = json!({
+            "prompt_addendum": "LEGACY MUST NOT RUN",
+            "prompt_program": {"schema": "wrong", "layers": []}
+        });
+
+        assert!(apply_runtime_policy_prompt_to_constitution(
+            Some(&policy),
+            "agent_chat",
+            "CORE",
+            4096,
+        )
+        .is_err());
     }
 
     #[test]

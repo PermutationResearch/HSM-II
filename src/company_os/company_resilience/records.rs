@@ -572,7 +572,7 @@ async fn threshold_crossing_history(
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({"error":"threshold history cursor does not exist in this company"})),
-            ))
+            ));
         }
         Err(error) => return Err(db_err("load threshold history page", error)),
     };

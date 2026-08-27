@@ -52,19 +52,21 @@ function legacyGrantBaseline(rows) {
   }
 }
 
-function tableIntroductionsFromEntries(entries, throughMigration) {
-  const introduced = new Set()
+function tableIntroductionMapFromEntries(entries, throughMigration = '99999999999999') {
+  const introduced = new Map()
   const createTable = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?([a-zA-Z_][a-zA-Z0-9_]*)/gi
   for (const [file, sql] of entries.sort(([left], [right]) => left.localeCompare(right))) {
     const migration = file.slice(0, 14)
     if (!/^\d{14}$/.test(migration) || migration > throughMigration) continue
-    for (const match of sql.matchAll(createTable)) introduced.add(match[1])
+    for (const match of sql.matchAll(createTable)) {
+      if (!introduced.has(match[1])) introduced.set(match[1], migration)
+    }
   }
   return introduced
 }
 
-function migrationTableIntroductions(migrationsDir, throughMigration) {
-  return tableIntroductionsFromEntries(
+function migrationTableIntroductionMap(migrationsDir, throughMigration) {
+  return tableIntroductionMapFromEntries(
     readdirSync(migrationsDir)
       .filter((name) => name.endsWith('.sql'))
       .map((file) => [file, readFileSync(join(migrationsDir, file), 'utf8')]),
@@ -109,7 +111,7 @@ if (process.argv.includes('--self-test')) {
   )
   assert.deepEqual(
     [
-      ...tableIntroductionsFromEntries(
+      ...tableIntroductionMapFromEntries(
         [
           ['20260101000000__alpha.sql', 'CREATE TABLE alpha(id integer);'],
           ['20260102000000__beta.sql', 'CREATE TABLE IF NOT EXISTS public.beta(id integer);'],
@@ -117,8 +119,8 @@ if (process.argv.includes('--self-test')) {
         ],
         '20260102000000'
       ),
-    ].sort(),
-    ['alpha', 'beta'],
+    ].sort(([left], [right]) => left.localeCompare(right)),
+    [['alpha', '20260101000000'], ['beta', '20260102000000']],
     'baseline snapshot discovery must stop at the configured migration'
   )
   console.log('runtime grant baseline self-test: ok')
@@ -169,10 +171,10 @@ const configuredLegacyBaseline = config.legacy_grant_baseline
 if (!configuredLegacyBaseline?.snapshot_through_migration) {
   die(2, 'FAIL(setup): legacy_grant_baseline.snapshot_through_migration is required.')
 }
-const snapshotTables = migrationTableIntroductions(
-  join(REPO, 'migrations'),
-  configuredLegacyBaseline.snapshot_through_migration
-)
+const migrationIntroductions = migrationTableIntroductionMap(join(REPO, 'migrations'))
+const snapshotTables = new Set([...migrationIntroductions]
+  .filter(([, migration]) => migration <= configuredLegacyBaseline.snapshot_through_migration)
+  .map(([table]) => table))
 for (const table of configuredLegacyBaseline.external_legacy_tables || []) {
   snapshotTables.add(table)
 }
@@ -199,14 +201,25 @@ select table_name || '|' || privilege_type || '|' ||
  group by table_name, privilege_type
  order by table_name, privilege_type;`
 
+const MIGRATION_SQL = `
+select version::text
+  from _sqlx_migrations
+ where success
+ order by version;`
+
 let raw
 let rawColumns
+let rawMigrations
 try {
   raw = execFileSync(psql, [DB, '-At', '-v', 'ON_ERROR_STOP=1', '-c', SQL], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   rawColumns = execFileSync(psql, [DB, '-At', '-v', 'ON_ERROR_STOP=1', '-c', COLUMN_SQL], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  rawMigrations = execFileSync(psql, [DB, '-At', '-v', 'ON_ERROR_STOP=1', '-c', MIGRATION_SQL], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -231,6 +244,10 @@ for (const line of rawColumns.split('\n').map((l) => l.trim()).filter(Boolean)) 
   liveColumns.get(table)[privilege] = names ? names.split(',').filter(Boolean) : []
 }
 
+const appliedMigrations = new Set(
+  rawMigrations.split('\n').map((line) => line.trim()).filter(Boolean)
+)
+
 if (live.size === 0) die(2, 'FAIL(setup): no public tables returned — is this the Company OS database?')
 
 const unclassified = []
@@ -240,6 +257,7 @@ const missingPrivs = []
 const missingColumnPrivs = []
 const escalated = []
 const staleEntries = []
+const unappliedClassifications = []
 
 for (const [table, privs] of live) {
   const entry = classified[table]
@@ -297,9 +315,16 @@ for (const [table, privs] of live) {
   }
 }
 
-// A classification for a table that no longer exists is a maintenance hazard.
-for (const table of Object.keys(classified)) {
-  if (!live.has(table)) staleEntries.push(table)
+// A classification for an unapplied migration is deployment drift, not stale
+// configuration. Keep it non-green, but name the operator action accurately.
+for (const [table, entry] of Object.entries(classified)) {
+  if (live.has(table)) continue
+  const migration = entry.granted_by || migrationIntroductions.get(table)
+  if (migration && !appliedMigrations.has(String(migration))) {
+    unappliedClassifications.push(`${table} (migration ${migration})`)
+  } else {
+    staleEntries.push(table)
+  }
 }
 
 const observedLegacyBaseline = legacyGrantBaseline(
@@ -350,6 +375,13 @@ if (staleEntries.length) {
       staleEntries.map((t) => `    - ${t}`).join('\n')
   )
 }
+if (unappliedClassifications.length) {
+  problems.push(
+    `${unappliedClassifications.length} classified table(s) belong to unapplied migrations:\n` +
+      `  Apply migrations through the governed deployment path; do not delete their classifications.\n` +
+      unappliedClassifications.map((entry) => `    - ${entry}`).join('\n')
+  )
+}
 if (
   !configuredLegacyBaseline ||
   configuredLegacyBaseline.table_count !== observedLegacyBaseline.table_count ||
@@ -361,7 +393,10 @@ if (
       `${configuredLegacyBaseline?.sha256 ?? 'missing digest'}, observed ` +
       `${observedLegacyBaseline.table_count} / ${observedLegacyBaseline.sha256}.\n` +
       `  A partial privilege change or removed table in the reviewed snapshot changes this\n` +
-      `  digest; later unclassified tables are rejected separately. Add an explicit table classification or\n` +
+      `  digest. This v2 digest also includes effective information_schema column grants, so a later\n` +
+      `  ADD COLUMN under a table-level grant changes it even when pg_attribute.attacl is empty.\n` +
+      `  Compare post-review schema additions and explicit column ACLs before updating the baseline.\n` +
+      `  Later unclassified tables are rejected separately. Add an explicit table classification or\n` +
       `  deliberately review and update legacy_grant_baseline.`
   )
 }

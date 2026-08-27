@@ -884,6 +884,7 @@ fn lane_capabilities(lane: WorkerLane) -> Vec<String> {
         "company_operating_context",
         "company_list_tasks",
         "company_update_task",
+        "company_papercut",
         "agent_channel",
     ];
     all.iter()

@@ -387,7 +387,14 @@ acquire_company_os_launcher_lock() {
     echo "  Inspect the lock before removing it; refusing to race a starting launcher." >&2
     return 1
   fi
-  if [[ "$owner_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$owner_pid" 2>/dev/null; then
+  # A crashed launcher's PID can be reused by the new launcher itself. In that
+  # case `kill -0 "$owner_pid"` probes this process and falsely reports a live
+  # competing owner even though this invocation did not create the lock.
+  if [[ "$owner_pid" == "$$" && "$COMPANY_OS_LAUNCHER_LOCK_DIR" == "$lock_dir" ]]; then
+    return 0
+  fi
+  if [[ "$owner_pid" != "$$" && "$owner_pid" =~ ^[1-9][0-9]*$ ]] \
+    && kill -0 "$owner_pid" 2>/dev/null; then
     echo "error: Company OS launcher already owns port ${HSM_CONSOLE_PORT} (pid ${owner_pid})." >&2
     echo "  Stop that launcher before starting another supervisor tree." >&2
     return 1

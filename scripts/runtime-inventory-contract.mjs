@@ -437,6 +437,9 @@ const expectedCliWorkspaceDependencies = [
   "hsm-agent-core",
   "hsm-agent-provider-http",
   "hsm-agent-runtime",
+  // The headless adapter owns the typed tool ABI and its explicitly enabled
+  // lazy MCP bridge. This is a downward dependency, not a Company OS edge.
+  "hsm-agent-tools",
   "hsm-agent-transport",
 ];
 const cliWorkspaceDependencies = (cliPackage?.dependencies ?? [])
@@ -504,7 +507,16 @@ const apiContractDependencies = (apiContractPackage?.dependencies ?? [])
   .filter((dependency) => dependency.kind === null)
   .map((dependency) => dependency.name)
   .sort();
-const expectedApiContractDependencies = ["chrono", "hsm-core", "serde", "serde_json", "uuid"];
+// Shared extension envelopes compute their own canonical content digests so
+// every caller signs identical bytes without depending on a product layer.
+const expectedApiContractDependencies = [
+  "chrono",
+  "hsm-core",
+  "serde",
+  "serde_json",
+  "sha2",
+  "uuid",
+];
 if (JSON.stringify(apiContractDependencies) !== JSON.stringify(expectedApiContractDependencies)) {
   failures.push(
     `hsm-api-contract direct dependencies changed: expected ${expectedApiContractDependencies.join(", ")}; got ${apiContractDependencies.join(", ")}`,
@@ -672,6 +684,10 @@ const legacyPersonalEdgeBudgets = new Map([
   ["src/company_os/http_worker.rs", 4],
   ["src/company_os/mod.rs", 4],
   ["src/company_os/native_runtime_adapter.rs", 6],
+  // Diagnostic-only projector: these reads expose legacy providers, tools,
+  // and home-scoped catalogs in the redacted composition manifest. They do
+  // not dispatch the historical loop and remain under the shrink-only ratchet.
+  ["src/company_os/runtime_composition.rs", 5],
   ["src/company_os/trace_router.rs", 2],
 ]);
 const canonicalCompositionFiles = [

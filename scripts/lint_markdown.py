@@ -15,6 +15,7 @@ UNLABELED_FENCE_ALLOWLIST = (
     REPO_ROOT / "scripts" / "markdown_unlabeled_fence_allowlist.txt"
 )
 LINK_PATTERN = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
+FENCE_PATTERN = re.compile(r"^(`{3,}|~{3,})(.*)$")
 
 
 @dataclass(frozen=True)
@@ -49,9 +50,19 @@ def load_allowlist() -> set[str]:
 
 
 def first_nonempty_line(lines: list[str]) -> tuple[int, str] | None:
+    in_html_comment = False
     for idx, line in enumerate(lines, start=1):
-        if line.strip():
-            return idx, line.strip()
+        content = line.strip()
+        if in_html_comment:
+            if "-->" in content:
+                in_html_comment = False
+            continue
+        if content.startswith("<!--"):
+            if "-->" not in content[4:]:
+                in_html_comment = True
+            continue
+        if content:
+            return idx, content
     return None
 
 
@@ -60,8 +71,42 @@ def lint_titles(path: Path, lines: list[str]) -> list[LintIssue]:
     if first is None:
         return [LintIssue(path, 1, "file is empty; expected a '# Title' heading")]
     line_no, content = first
+    if content == "---":
+        closing_index = next(
+            (
+                index
+                for index in range(line_no, len(lines))
+                if lines[index].strip() == "---"
+            ),
+            None,
+        )
+        if closing_index is None:
+            return [
+                LintIssue(
+                    path,
+                    line_no,
+                    "unterminated YAML frontmatter; expected a closing '---'",
+                )
+            ]
+        content_first = first_nonempty_line(lines[closing_index + 1 :])
+        if content_first is None:
+            return [
+                LintIssue(
+                    path,
+                    closing_index + 2,
+                    "expected a '# Title' heading after YAML frontmatter",
+                )
+            ]
+        relative_line_no, content = content_first
+        line_no = closing_index + 1 + relative_line_no
     if not content.startswith("# "):
-        return [LintIssue(path, line_no, "first non-empty line must be a '# Title' heading")]
+        return [
+            LintIssue(
+                path,
+                line_no,
+                "first content line must be a '# Title' heading",
+            )
+        ]
     return []
 
 
@@ -70,15 +115,17 @@ def lint_unlabeled_fences(
 ) -> tuple[list[LintIssue], bool]:
     issues: list[LintIssue] = []
     rel = path.relative_to(REPO_ROOT).as_posix()
-    in_fence = False
+    opening_marker: str | None = None
     saw_unlabeled_opening = False
     for line_no, line in enumerate(lines, start=1):
         stripped = line.strip()
-        if not stripped.startswith("```"):
+        match = FENCE_PATTERN.match(stripped)
+        if match is None:
             continue
-        if not in_fence:
-            in_fence = True
-            if stripped == "```":
+        marker, info = match.groups()
+        if opening_marker is None:
+            opening_marker = marker
+            if not info.strip():
                 saw_unlabeled_opening = True
                 if rel not in allowlist:
                     issues.append(
@@ -88,8 +135,12 @@ def lint_unlabeled_fences(
                             "unlabeled code fence; specify a language like ```rust or ```text",
                         )
                     )
-        else:
-            in_fence = False
+        elif (
+            marker[0] == opening_marker[0]
+            and len(marker) >= len(opening_marker)
+            and not info.strip()
+        ):
+            opening_marker = None
     return issues, saw_unlabeled_opening
 
 

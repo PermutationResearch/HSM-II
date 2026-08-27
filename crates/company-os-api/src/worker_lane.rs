@@ -150,6 +150,7 @@ pub fn lite_lane_tool_allowed(tool_name: &str) -> bool {
         "company_delegate_subagent",
         "company_update_task",
         "company_task_requires_human",
+        "company_papercut",
         "company_checkout_task",
         "company_spawn",
         "company_promote",

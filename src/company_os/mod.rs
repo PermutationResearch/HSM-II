@@ -33,6 +33,7 @@ pub mod board;
 mod bundle;
 mod business_data;
 pub mod canonical_promotion;
+pub mod capability_home;
 mod cli_auth;
 mod capability_integrity;
 pub(crate) mod claim_preparation;
@@ -55,12 +56,14 @@ pub mod mcp_discovery;
 mod mcp_lifecycle;
 pub mod mcp_transport;
 mod operator_utilities;
+mod papercuts;
 pub(crate) mod research_workflow;
 pub mod run_advisor;
 pub mod run_fork;
 pub mod run_fork_execution;
 mod run_story;
 mod session_projection;
+pub(crate) mod setup_readiness;
 // The single authority for run-status terminality. Every Rust and SQL site that
 // decides whether a status stamps `finished_at` derives from `RunStatus::is_finished`
 // (bead `hsm-run-lifecycle-terminality-authority-u2q.1`).
@@ -88,7 +91,9 @@ pub mod daemon_auth;
 pub mod daemon_scheduler;
 mod db_intelligence;
 pub mod dead_star;
+pub mod desktop_control;
 pub mod dialogue_api;
+pub mod dialogue_continuation;
 pub mod dialogue_migration;
 pub mod dialogue_store;
 pub mod document_parse;
@@ -131,6 +136,7 @@ pub mod goal_graph;
 mod governed_analytics;
 pub mod governed_diff_review;
 pub(crate) mod governed_effect;
+pub mod governed_prompt;
 mod grounded_answer;
 mod hitl_scheduler;
 pub mod host_model_binding;
@@ -241,6 +247,8 @@ mod trace_skill_promotion;
 pub mod trace_store;
 mod traces;
 mod trigger_delivery;
+pub mod ttsr;
+mod ttsr_runtime;
 mod typed_combinator_controller;
 pub mod validation_broker;
 pub mod vcs_backend;
@@ -271,6 +279,7 @@ mod workflow_state;
 mod workspace_catalog;
 mod workspace_files;
 pub mod workspace_hashline;
+pub(crate) mod workspace_lease;
 
 use axum::{
     extract::{Path, Query, Request, State},
@@ -335,3 +344,4 @@ pub(super) use http_tasks::{
 pub(super) use http_worker::{
     post_task_run_telemetry, ExecuteTaskWorkerBody, PostRunTelemetryBody,
 };
+pub use ttsr_runtime::start_worker as start_ttsr_worker;

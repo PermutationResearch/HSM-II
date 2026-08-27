@@ -54,6 +54,19 @@ if [[ -z "$HSM_COMPANY_API_BEARER_TOKEN" ]]; then
 fi
 export HSM_COMPANY_API_BEARER_TOKEN
 
+# Run capabilities use a distinct asymmetric authority. The API process reads
+# the private seed; Zeron/Codex/Claude receive only the public verification key.
+# Never derive this key from or export it alongside the transport bearer.
+export HSM_RUN_CAPABILITY_SIGNING_KEY_FILE="${HSM_RUN_CAPABILITY_SIGNING_KEY_FILE:-$_company_auth_home/company-os-run-capability-signing.key}"
+export HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE="${HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE:-$_company_auth_home/company-os-run-capability-signing.pub}"
+if ! command -v node >/dev/null 2>&1; then
+  echo "error: node is required to initialize Company OS run-capability signing authority." >&2
+  return 1 2>/dev/null || exit 1
+fi
+node "$ROOT/scripts/company-os-run-capability-keygen.mjs" \
+  "$HSM_RUN_CAPABILITY_SIGNING_KEY_FILE" \
+  "$HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE"
+
 # Local development still uses the same AES-256-GCM credential envelopes as
 # production. Production injects this key from KMS/Vault; the local launcher
 # keeps one stable, private key outside the repository so provider dispatch

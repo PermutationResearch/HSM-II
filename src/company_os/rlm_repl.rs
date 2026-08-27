@@ -1587,6 +1587,7 @@ fn rlm_task_evidence_tool(name: &str) -> bool {
             | "company_create_task"
             | "company_update_task"
             | "company_task_requires_human"
+            | "company_papercut"
     )
 }
 

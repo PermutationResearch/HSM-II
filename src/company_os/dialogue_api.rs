@@ -82,7 +82,7 @@ fn dialogue_session_lock(company_id: Uuid, session_id: &str) -> Arc<DialogueSess
 /// target; sorting and de-duplicating keys prevents inverted two-session lock
 /// order. If multi-process consoles become supported, replace this registry
 /// with a shared lease before enabling them against the same session root.
-async fn lock_dialogue_sessions(
+pub(crate) async fn lock_dialogue_sessions(
     company_id: Uuid,
     session_ids: &[&str],
 ) -> Vec<OwnedMutexGuard<()>> {
@@ -463,7 +463,7 @@ fn ingest_timestamp_ms() -> u64 {
         .unwrap_or(0)
 }
 
-type ApiError = (StatusCode, Json<Value>);
+pub(crate) type ApiError = (StatusCode, Json<Value>);
 
 fn bad_request(message: impl Into<String>) -> ApiError {
     (
@@ -504,7 +504,10 @@ pub(crate) fn safe_session_id(raw: &str) -> Option<&str> {
     ok.then_some(trimmed)
 }
 
-async fn company_sessions_root(pool: &PgPool, company_id: Uuid) -> Result<PathBuf, ApiError> {
+pub(crate) async fn company_sessions_root(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<PathBuf, ApiError> {
     let home: Option<String> =
         sqlx::query_scalar(r#"SELECT hsmii_home FROM companies WHERE id = $1"#)
             .bind(company_id)
@@ -515,14 +518,14 @@ async fn company_sessions_root(pool: &PgPool, company_id: Uuid) -> Result<PathBu
     Ok(FsPath::new(&home).join("coder_sessions"))
 }
 
-fn store_dir(root: &FsPath, session_id: &str) -> PathBuf {
+pub(crate) fn store_dir(root: &FsPath, session_id: &str) -> PathBuf {
     root.join(format!("{session_id}.dialogue"))
 }
 
 /// Open a session's dialogue store and enforce the company scope recorded on
 /// its events. An empty or missing store is Not Found; a store recorded under
 /// a different company is a conflict, never silently served.
-fn open_scoped_store(
+pub(crate) fn open_scoped_store(
     root: &FsPath,
     session_id: &str,
     company_id: Uuid,

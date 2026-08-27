@@ -256,6 +256,10 @@ async fn main() -> anyhow::Result<()> {
             state.clone(),
         ));
         tracing::info!("Company OS native worker reclaimer started");
+        unattended_workers.retain(hyper_stigmergy::company_os::start_ttsr_worker(
+            state.clone(),
+        ));
+        tracing::info!("Company OS governed TTSR worker evaluated");
         unattended_workers.retain(hyper_stigmergy::company_os::start_oauth_refresh_worker(
             pool.clone(),
         ));

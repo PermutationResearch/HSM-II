@@ -61,6 +61,10 @@ struct CreateDeltaBody {
     evidence: Value,
     #[serde(default)]
     proposed_by: Option<String>,
+    /// Optional optimistic baseline fence used by editors that clone the
+    /// active full policy document before replacing one governed section.
+    #[serde(default)]
+    expected_active_policy_digest: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -136,6 +140,45 @@ async fn create_runtime_policy_delta(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    super::governed_prompt::prompt_layers_from_runtime_policy(&body.delta).map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error":"runtime_policy_prompt_program_invalid",
+                "message":format!("typed prompt program was refused: {error:?}"),
+            })),
+        )
+    })?;
+    if body.delta.get("prompt_program").is_some() {
+        let expected = body
+            .expected_active_policy_digest
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error":"runtime_policy_prompt_baseline_required",
+                        "message":"Typed prompt proposals must bind the active full-policy digest.",
+                    })),
+                )
+            })?;
+        if body
+            .evidence
+            .get("base_policy_digest")
+            .and_then(Value::as_str)
+            != Some(expected)
+        {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error":"runtime_policy_prompt_baseline_evidence_mismatch",
+                    "message":"Prompt proposal evidence must carry the expected active policy digest.",
+                })),
+            ));
+        }
+    }
 
     let mut tx = pool
         .begin()
@@ -157,6 +200,37 @@ async fn create_runtime_policy_delta(
         body.proposed_by.as_deref(),
         "runtime_policy_delta_propose",
     )?;
+    if let Some(expected_digest) = body
+        .expected_active_policy_digest
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let active_policy: Option<SqlxJson<Value>> = sqlx::query_scalar(
+            r#"SELECT policy FROM runtime_policy_versions
+                WHERE company_id=$1 AND is_active=true
+                ORDER BY activated_at DESC,id DESC LIMIT 1"#,
+        )
+        .bind(company_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| db_err("runtime_policy_active_baseline", error))?;
+        let actual_digest = active_policy
+            .as_ref()
+            .map(|policy| super::runtime_policy_activation::runtime_policy_digest(&policy.0))
+            .unwrap_or_else(|| super::runtime_policy_activation::no_active_policy_digest());
+        if expected_digest != actual_digest {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"runtime_policy_active_baseline_changed",
+                    "expected_active_policy_digest":expected_digest,
+                    "actual_active_policy_digest":actual_digest,
+                    "message":"Reload the active policy before proposing this prompt revision.",
+                })),
+            ));
+        }
+    }
     let candidate_digest = super::runtime_policy_activation::runtime_policy_digest(&body.delta);
     let delta_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO runtime_policy_deltas
@@ -599,6 +673,7 @@ mod tests {
                 delta: json!({}),
                 evidence: json!({"proof": true}),
                 proposed_by: Some("operator".to_string()),
+                expected_active_policy_digest: None,
             }),
         )
         .await
@@ -617,6 +692,7 @@ mod tests {
                 delta: json!({}),
                 evidence: json!({"proof": true}),
                 proposed_by: None,
+                expected_active_policy_digest: None,
             }),
         )
         .await

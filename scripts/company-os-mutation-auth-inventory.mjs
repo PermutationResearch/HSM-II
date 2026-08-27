@@ -241,15 +241,28 @@ for (const missing of missingCentralAdmissionEvidence) {
   classificationErrors.push(`central mutation admission evidence is missing in ${missing}`)
 }
 const transportIndex = admissionMiddleware?.body.indexOf('require_company_api_transport') ?? -1
+const runCapabilityIndex = admissionMiddleware?.body.indexOf(
+  'run_capability_transport_authorized',
+) ?? -1
+const runCapabilityHandlerIndex = admissionMiddleware?.body.indexOf(
+  'return Ok(next.run(request).await)',
+  runCapabilityIndex,
+) ?? -1
 const guardIndex = admissionMiddleware?.body.indexOf('admit_company_mutation_guard') ?? -1
-const handlerIndex = admissionMiddleware?.body.indexOf('next.run(request).await') ?? -1
+const handlerIndex = admissionMiddleware?.body.lastIndexOf('next.run(request).await') ?? -1
 const guardCommitIndex = admissionMiddleware?.body.lastIndexOf('.commit()') ?? -1
 if (!admissionMiddleware
     || transportIndex < 0
+    || runCapabilityIndex < 0
+    || runCapabilityHandlerIndex < 0
     || guardIndex < 0
     || handlerIndex < 0
     || guardCommitIndex < 0
-    || !(transportIndex < guardIndex && guardIndex < handlerIndex && handlerIndex < guardCommitIndex)) {
+    || !(transportIndex < runCapabilityIndex
+      && runCapabilityIndex < runCapabilityHandlerIndex
+      && runCapabilityHandlerIndex < guardIndex
+      && guardIndex < handlerIndex
+      && handlerIndex < guardCommitIndex)) {
   classificationErrors.push('transport bearer authentication does not structurally precede principal admission')
 }
 if (!admissionPreflight || admissionPreflight.body.includes('mutation_admission_granted')) {
@@ -677,6 +690,18 @@ const eitherProperty = (...patterns) => ({
 
 const REVALIDATION_CLASSES = [
   {
+    name: 'run-capability-online',
+    helpers: ['validate_live_grant_tx'],
+    requires: [
+      /verify_encoded_run_capability_grant_(?:from_environment|signature_from_environment)\s*\(/,
+      /FROM agent_runs WHERE company_id=\$1 AND id=\$2 FOR UPDATE/,
+      /action='run_capability_grant_issued'/,
+      /issuance_matches_claims\s*\(/,
+      /FROM company_agents[\s\S]*status='active'[\s\S]*lower\(role\)=lower\(\$3\)/,
+    ],
+    describe: 'signed grant plus immutable issuance, active bound run, and active principal role',
+  },
+  {
     name: 'executor-credential',
     // A registered daemon presenting a server-only executor credential bound to
     // exactly one tenant. Strictly STRONGER than agent-principal, which it
@@ -951,6 +976,14 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   ['decide_experiment', ['src/company_os/promotion_registry.rs']],
   ['dispatch_external_wake_with_admission', ['src/company_os/external_adapter.rs']],
   ['post_task_run_telemetry_inner', ['src/company_os/http_worker.rs']],
+  // Compact & Continue prepares its durable intent in a pool-owned tenant
+  // transaction, then reuses a transaction-taking transition helper for every
+  // later claim/commit state change. Both helpers take the canonical lock; pin
+  // their complete location set so a move or same-named implementation forces
+  // a fresh authority review.
+  ['prepare_operation', ['src/company_os/dialogue_continuation.rs']],
+  ['authorize_transition_tx', ['src/company_os/dialogue_continuation.rs']],
+  ['prepare_catalog_effect', ['src/company_os/governed_effect.rs']],
   ['record_execution_receipt', ['src/company_os/governed_analytics.rs']],
   ['record_override_inner', ['src/company_os/hitl_scheduler.rs']],
   ['runner_event', ['src/company_os/external_adapter.rs']],
@@ -967,6 +1000,39 @@ for (const [name, expectedSites] of REVIEWED_LOCKING_HELPER_SITES) {
   }
   if (actualSites.length > 0) lockingHelpers.add(name)
 }
+
+// A small reviewed class owns a fresh tenant transaction from a PgPool rather
+// than receiving the handler's Transaction parameter. This is the correct
+// shape for Compact & Continue: the central guard releases its connection, the
+// prepare helper atomically locks + revalidates + writes the durable intent,
+// and filesystem recovery happens only after that commit. Qualify the helper
+// by its body, not by its name, so deleting any part of that sequence takes the
+// route back out of the handler-owned proof.
+const POOL_OWNED_REVALIDATION_HELPERS = new Map([
+  ['prepare_operation', 'src/company_os/dialogue_continuation.rs'],
+])
+for (const [name, expectedSite] of POOL_OWNED_REVALIDATION_HELPERS) {
+  // A test-only helper in another file may share the same name; bind the
+  // reviewed production helper to its complete source identity, not to global
+  // name uniqueness.
+  const entry = [...functionEntries.values()].find((candidate) =>
+    candidate.name === name && relative(root, candidate.file) === expectedSite)
+  const site = entry ? relative(root, entry.file) : null
+  const qualified = entry
+    && site === expectedSite
+    && /&PgPool/.test(entry.fn.params)
+    && /begin_tenant_transaction\s*\(/.test(entry.fn.body)
+    && /lock_mutation_authority_tx\s*\(/.test(entry.fn.body)
+    && /revalidate_mutation_admission_tx\s*\(/.test(entry.fn.body)
+  if (!qualified) {
+    classificationErrors.push(
+      `pool-owned revalidation helper no longer owns tenant transaction, lock and revalidation: ${name}`,
+    )
+  } else {
+    revalidationHelpers.add(name)
+    revalidationClassOf.set(name, 'pool-owned-generic')
+  }
+}
 // Route handlers are excluded: a handler-owned route takes the lock itself by
 // design, and the registry already binds it. What matters here is a SHARED
 // GUARD — a non-handler function several routes reach — because that is the
@@ -982,6 +1048,27 @@ const undiscoveredLockingHelpers = [...discoveredLockingHelpers]
 // lock" means.
 const callsLockingHelper = (body) =>
   [...lockingHelpers].some((helper) => new RegExp(`\\b${helper}\\s*\\(`).test(body))
+
+// The global safe-mode transition is the sole mutation allowed to acquire the
+// company authority lock without first applying the safe-mode overlay: it must
+// be possible to disable containment while containment is active. Keep this a
+// closed exception. A second production caller of the unchecked primitive is
+// an authority bypass and fails the inventory.
+const uncheckedAuthorityCallers = [...functionEntries.values()]
+  .filter((entry) => /\block_mutation_authority_unchecked_tx\s*\(/.test(entry.fn.body))
+  .map((entry) => `${relative(root, entry.file)}::${entry.name}`)
+  .sort()
+const expectedUncheckedAuthorityCallers = [
+  'src/company_os/capability_home.rs::set_safe_mode',
+  'src/company_os/http_ops.rs::lock_mutation_authority_tx',
+]
+if (JSON.stringify(uncheckedAuthorityCallers) !== JSON.stringify(expectedUncheckedAuthorityCallers)) {
+  classificationErrors.push(
+    'unchecked mutation-authority lock callers changed: expected '
+    + `${expectedUncheckedAuthorityCallers.join(', ')}, got `
+    + `${uncheckedAuthorityCallers.join(', ') || '<none>'}`,
+  )
+}
 
 for (const row of handlerOwnedRoutes) {
   const evidenceFile = row.handler_file ?? row.file
@@ -1005,9 +1092,13 @@ for (const row of handlerOwnedRoutes) {
   const provides = (evidence) =>
     Boolean(fn?.body.includes(evidence))
     || delegates.some(([, candidate]) => candidate.body.includes(evidence))
+  const isSafeModeTransition = row.method === 'POST'
+    && row.path === '/api/company/companies/:company_id/capability-home/safe-mode'
+    && row.handler === 'set_safe_mode'
   const takesLock = provides('lock_mutation_authority_tx')
     || callsLockingHelper(fn?.body ?? '')
     || delegates.some(([, candidate]) => callsLockingHelper(candidate.body))
+    || (isSafeModeTransition && provides('lock_mutation_authority_unchecked_tx'))
   if (!takesLock) {
     classificationErrors.push(
       'handler-owned admission route does not take the canonical authority lock: '

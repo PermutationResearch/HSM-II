@@ -177,6 +177,44 @@ impl EffectivePromptReceipt {
             Err(PromptReceiptError::ReceiptMismatch)
         }
     }
+
+    /// Validate the persisted receipt against the exact effective prompt bytes
+    /// when the original instruction files are intentionally not duplicated in
+    /// the execution envelope. The stored component digest and count remain
+    /// covered by the binding digest; the stronger [`Self::validate`] variant
+    /// remains available to callers that still own the source files.
+    pub fn validate_bound_prompt(
+        &self,
+        surface: &str,
+        prompt: &[u8],
+    ) -> Result<(), PromptReceiptError> {
+        let surface = surface.trim();
+        if surface.is_empty() {
+            return Err(PromptReceiptError::InvalidSurface);
+        }
+        let effective_prompt_digest = sha256_prefixed(prompt);
+        let mut binding = Sha256::new();
+        binding.update(RECEIPT_BINDING_DOMAIN);
+        write_field(&mut binding, surface.as_bytes());
+        write_field(&mut binding, effective_prompt_digest.as_bytes());
+        write_field(&mut binding, self.instruction_components_digest.as_bytes());
+        binding.update((self.file_component_count as u64).to_be_bytes());
+        let expected_binding_digest = format!("sha256:{:x}", binding.finalize());
+        let valid = self.schema == Self::SCHEMA
+            && self.surface == surface
+            && self.digest_algorithm == "sha256"
+            && self.effective_input_encoding == "exact-bytes/v1"
+            && self.instruction_component_encoding == "normalized-path-length-delimited/v1"
+            && self.effective_prompt_digest == effective_prompt_digest
+            && self.instruction_components_digest.starts_with("sha256:")
+            && self.instruction_components_digest.len() == 71
+            && self.binding_digest == expected_binding_digest;
+        if valid {
+            Ok(())
+        } else {
+            Err(PromptReceiptError::ReceiptMismatch)
+        }
+    }
 }
 
 pub fn agent_chat_receipt(
@@ -413,6 +451,29 @@ mod tests {
             .is_err());
         assert!(receipt
             .validate("native_worker", b"exact prompt", &files)
+            .is_err());
+    }
+
+    #[test]
+    fn bound_prompt_validation_rechecks_exact_bytes_without_reconstructing_components() {
+        let receipt = EffectivePromptReceipt::new(
+            "native_worker",
+            b"CORE\n\nCOMPANY",
+            &[
+                file("prompt/constitution/core-v1.md", b"CORE"),
+                file("prompt/company/company-v2.md", b"COMPANY"),
+            ],
+        )
+        .unwrap();
+
+        receipt
+            .validate_bound_prompt("native_worker", b"CORE\n\nCOMPANY")
+            .expect("persisted component binding remains self-authenticating");
+        assert!(receipt
+            .validate_bound_prompt("native_worker", b"CORE\n\nCHANGED")
+            .is_err());
+        assert!(receipt
+            .validate_bound_prompt("agent_chat", b"CORE\n\nCOMPANY")
             .is_err());
     }
 

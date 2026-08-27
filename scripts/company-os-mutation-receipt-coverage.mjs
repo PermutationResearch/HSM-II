@@ -98,7 +98,8 @@ function rustFiles(dir) {
 
 function functions(source) {
   const out = new Map()
-  const pattern = /(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\(/g
+  const pattern =
+    /(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*(?:<[^(]*>)?\s*\(/g
   for (const match of source.matchAll(pattern)) {
     // Match ends on the parameter list's own '(' — searching from match.index
     // would find the '(' in a `pub(crate)` qualifier instead.

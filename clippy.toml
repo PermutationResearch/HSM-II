@@ -13,3 +13,11 @@ allow-useless-vec-in-tests = true
 # costs more than the lint buys. Tighten when the fleet is quieter.
 too-many-arguments-threshold = 12
 type-complexity-threshold = 700
+
+# Advisory review signals only. Clippy explicitly cautions that
+# `cognitive_complexity` is a rough heuristic, not a measurement of how hard
+# code is to understand. The pre-commit wrapper enables these named lints at
+# warning level and asks reviewers to interpret them in domain context.
+cognitive-complexity-threshold = 15
+excessive-nesting-threshold = 4
+too-many-lines-threshold = 100

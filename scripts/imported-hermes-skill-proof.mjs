@@ -34,8 +34,6 @@ function stableProofValue(value, key = '') {
       if (childKey === 'environment') {
         stable.environment = {
           runner: childValue.runner,
-          platform: childValue.platform,
-          arch: childValue.arch,
         };
         continue;
       }

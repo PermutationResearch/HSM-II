@@ -1,7 +1,6 @@
 # Temporary baseline for legacy docs with unlabeled opening code fences.
 # New files should not be added here; shrink this list as docs are cleaned up.
 docs/bugs/BUGS-e2e-2026-04-25.md
-documentation/README.md
 documentation/references/EXPERIMENTS.md
 documentation/references/RUST_TOOLS.md
 documentation/references/INVESTIGATION_SYSTEM.md

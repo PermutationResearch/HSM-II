@@ -136,7 +136,9 @@ browser_harness_evidence_is_fresh() {
 
   [[ -s "$evidence" ]] || return 1
   rg -n '"passed"[[:space:]]*:[[:space:]]*true' "$evidence" >/dev/null 2>&1 || return 1
-  rg -n '"route"[[:space:]]*:[[:space:]]*"http://127\.0\.0\.1:3050/workspace/start"' "$evidence" >/dev/null 2>&1 || return 1
+  # 3050 is the canonical stack port; package.json's dev:3051 is the isolated
+  # smoke port used when that shared process must remain untouched.
+  rg -n '"route"[[:space:]]*:[[:space:]]*"http://127\.0\.0\.1:305(0|1)/workspace/start"' "$evidence" >/dev/null 2>&1 || return 1
   rg -n '"generatedAt"[[:space:]]*:' "$evidence" >/dev/null 2>&1 || return 1
 
   for test_id in "${required_test_ids[@]}"; do

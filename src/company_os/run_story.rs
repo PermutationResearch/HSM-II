@@ -5,6 +5,8 @@
 //! observed under one MVCC snapshot. Canonical run terminality comes only from
 //! [`RunStatus::is_finished`](super::run_status::RunStatus::is_finished).
 
+mod effective_run_contract;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -26,6 +28,7 @@ use hsm_agent_runtime::{fold_projection, runtime_invariants, RunSummaryProjectio
 use crate::console::ConsoleState;
 
 use super::{no_db, run_status::RunStatus};
+use effective_run_contract::{project_effective_run_contract, EffectiveRunEvidence};
 
 const STORY_SCHEMA: &str = "hsm.company_os.run_story.v1";
 const EVENT_LIMIT: i64 = 500;
@@ -52,6 +55,11 @@ struct StorySnapshotRow {
     finished_at: Option<DateTime<Utc>>,
     summary: Option<String>,
     next_event_seq: i64,
+    turn_plan: SqlxJson<Value>,
+    execution_policy: SqlxJson<Value>,
+    tool_call_total: i64,
+    retry_total: i64,
+    last_error: Option<SqlxJson<Value>>,
     task: SqlxJson<Value>,
     agent: SqlxJson<Value>,
     definition: Option<SqlxJson<Value>>,
@@ -179,6 +187,7 @@ struct RunStory {
     node_tree: Vec<Value>,
     frames: Vec<Value>,
     events: Vec<Value>,
+    effective_run_contract: effective_run_contract::EffectiveRunContract,
     economics: Value,
     receipts: Value,
     conclusions: Vec<StoryConclusion>,
@@ -218,7 +227,7 @@ async fn load_story_snapshot(
         r#"
 WITH target_run AS (
     SELECT id, company_id, task_id, company_agent_id, external_system, status,
-           started_at, finished_at, summary, next_event_seq
+           started_at, finished_at, summary, next_event_seq, meta
       FROM agent_runs
      WHERE company_id=$1 AND id=$2
 ),
@@ -323,6 +332,25 @@ event_page AS (
 )
 SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
        run.status, run.started_at, run.finished_at, run.summary, run.next_event_seq,
+       COALESCE(run.meta->'turn_plan','{}'::jsonb) AS turn_plan,
+       jsonb_strip_nulls(jsonb_build_object(
+           'worker_lane',run.meta->'execution_envelope'->'worker_lane',
+           'ralph_iterations',run.meta->'execution_envelope'->'ralph_iterations',
+           'budget_monthly_cents',run.meta->'execution_envelope'->'budget_monthly_cents',
+           'context_accounting',run.meta->'execution_envelope'->'context_accounting',
+           'execution_envelope_digest',run.meta->'execution_envelope_digest'
+       )) AS execution_policy,
+       (SELECT count(*) FROM run_execution_events event
+         WHERE event.company_id=$1 AND event.run_id=$2
+           AND event.event_type IN ('tool_start','tool_call')) AS tool_call_total,
+       (SELECT count(*) FROM run_execution_events event
+         WHERE event.company_id=$1 AND event.run_id=$2
+           AND event.event_type='model_attempt_retrying') AS retry_total,
+       (SELECT jsonb_build_object(
+                   'id',event.id,'event_seq',event.event_seq,'error_code',event.error_code
+               ) FROM run_execution_events event
+         WHERE event.company_id=$1 AND event.run_id=$2 AND event.error_code IS NOT NULL
+         ORDER BY event.event_seq DESC LIMIT 1) AS last_error,
        jsonb_build_object(
            'id',task.id,'title',task.title,'state',task.state,
            'owner_persona',task.owner_persona,'assignee_agent_id',task.assignee_agent_id,
@@ -698,6 +726,18 @@ fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiE
         &run_ref,
     );
     let next_action = choose_next_action(status, blocker.as_ref(), &legal_actions, &run_ref);
+    let effective_run_contract = project_effective_run_contract(EffectiveRunEvidence {
+        status,
+        turn_plan: &row.turn_plan.0,
+        execution_policy: &row.execution_policy.0,
+        usage: &row.usage.0,
+        tool_call_total: row.tool_call_total,
+        retry_total: row.retry_total,
+        subagent_total: row.subagent_total,
+        blocker: blocker.as_ref(),
+        last_error: row.last_error.as_ref().map(|error| &error.0),
+        run_ref: &run_ref,
+    });
     let outcome = match status {
         RunStatus::Success => "succeeded",
         RunStatus::Error => "failed",
@@ -799,6 +839,7 @@ fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiE
         node_tree: build_node_tree(&frames),
         frames,
         events,
+        effective_run_contract,
         economics: json!({"usage":row.usage.0,"spend_events":spend_events}),
         receipts: json!({
             "snapshots":snapshots,
@@ -1222,6 +1263,11 @@ mod tests {
             finished_at: Some(Utc::now()),
             summary: Some("untrusted terminal-looking summary".into()),
             next_event_seq: 7,
+            turn_plan: SqlxJson(json!({})),
+            execution_policy: SqlxJson(json!({})),
+            tool_call_total: 0,
+            retry_total: 0,
+            last_error: None,
             task: SqlxJson(
                 json!({"id":Uuid::new_v4(),"title":"Task","state":"in_progress","requires_human":false,"blocked_by_task_id":null}),
             ),
@@ -1269,6 +1315,12 @@ mod tests {
         assert_eq!(story.run.outcome, "active");
         assert_eq!(story.run.status, "running");
         assert_eq!(story.diagnostics["advisory"], true);
+        let contract = serde_json::to_value(&story.effective_run_contract).unwrap();
+        assert_eq!(
+            contract["schema"],
+            "hsm.company_os.effective_run_contract.v1"
+        );
+        assert_eq!(contract["terminal"]["code"], "in_progress");
     }
 
     #[test]

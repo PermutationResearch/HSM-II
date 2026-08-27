@@ -3,16 +3,13 @@ import {
   CompanyOsMcpApiError,
   CompanyOsMcpClient,
   createCompanyOsToolHandlers,
-  resolveConfig,
 } from "./client.js";
 import { bootstrapCompanion } from "./bootstrap.js";
 import { connectCompanyOsHost, type CompanyOsHost } from "./integration.js";
-import {
-  CompanyOsCliAuth,
-  LoopbackBrowserAuthorization,
-  SystemKeychainCredentialStore,
-  type CliLoginInput,
-} from "./cli-auth.js";
+import { defaultCliAuth, resolveCliClient, type CliAuthService } from "./cli-client.js";
+import { runCliDoctor } from "./cli-doctor.js";
+
+export type { CliAuthService } from "./cli-client.js";
 
 type StringFlags = Record<string, string | undefined>;
 type OperatorUtility = "doctor" | "status" | "usage" | "cost" | "mcp" | "context" | "stats";
@@ -655,27 +652,6 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
 
 type CompanyOsTools = ReturnType<typeof createCompanyOsToolHandlers>;
 
-export interface CliAuthService {
-  login(input?: CliLoginInput): Promise<Record<string, unknown>>;
-  loginDevice(input?: CliLoginInput): Promise<Record<string, unknown>>;
-  status(): Promise<Record<string, unknown>>;
-  logout(): Promise<Record<string, unknown>>;
-  access(): Promise<{ accessToken: string; apiBase: string; companyId: string; principal: string }>;
-}
-
-function defaultCliAuth(openBrowser = true): CliAuthService {
-  return new CompanyOsCliAuth({
-    credentialStore: new SystemKeychainCredentialStore(),
-    browserAuthorization: new LoopbackBrowserAuthorization({
-      openBrowser,
-      onAuthorizationUrl: (url) => process.stderr.write(`Open this URL to authorize Company OS CLI:\n${url}\n`),
-    }),
-    onDeviceCode: (verificationUrl, userCode) => {
-      process.stderr.write(`Open ${verificationUrl} and enter code ${userCode}\n`);
-    },
-  });
-}
-
 export async function executeCli(
   command: CompanyOsCliCommand,
   client?: CompanyOsMcpClient,
@@ -706,23 +682,7 @@ export async function executeCli(
       authHome: command.installDir ?? process.env.HSMII_HOME ?? process.env.COMPANY_OS_INSTALL_DIR,
     });
   }
-  let resolvedClient = client;
-  if (!resolvedClient) {
-    const configured = resolveConfig();
-    if (configured.bearerToken || configured.principalToken) {
-      resolvedClient = new CompanyOsMcpClient();
-    } else {
-      const access = await authService.access();
-      resolvedClient = new CompanyOsMcpClient({
-        apiBase: access.apiBase,
-        bearerToken: access.accessToken,
-        principalToken: access.accessToken,
-        principalCompanyId: access.companyId,
-        defaultCompanyId: access.companyId,
-        actor: access.principal,
-      });
-    }
-  }
+  const resolvedClient = client ?? (await resolveCliClient(authService));
   const tools = createCompanyOsToolHandlers(resolvedClient) as CompanyOsTools;
   switch (command.kind) {
     case "company_list":
@@ -1020,7 +980,8 @@ Usage:
   companyos connect codex|claude --no-start  # generate host config only
   company-os vocabulary
   company-os utilities
-  company-os doctor|operator-status|usage|cost|mcp|stats [--company-id ID] [--limit N]
+  company-os doctor [--company-id ID] [--limit N]  # client preflight + authoritative server checks; exits nonzero on failure
+  company-os operator-status|usage|cost|mcp|stats [--company-id ID] [--limit N]
   company-os context --run-id RUN_ID [--company-id ID]
   company-os task list [--company-id ID] [--state STATE] [--agent REF] [--limit N] [--offset N]
   company-os task show TASK_ID [--company-id ID]
@@ -1073,6 +1034,11 @@ export async function main(
   const stderr = io.stderr ?? ((text: string) => process.stderr.write(text));
   try {
     const command = parseCliArgs(argv);
+    if (command.kind === "utility" && command.utility === "doctor") {
+      const report = await runCliDoctor(command);
+      stdout(`${JSON.stringify(report, null, 2)}\n`);
+      return report.ok ? 0 : 1;
+    }
     if (command.kind === "task_run" && command.watch) {
       const value = await runTaskAndWatch(command, undefined, { stdout });
       stdout(`${JSON.stringify(value)}\n`);

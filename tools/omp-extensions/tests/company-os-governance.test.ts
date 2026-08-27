@@ -22,7 +22,7 @@ beforeAll(() => {
       "    stream.write(json.dumps({'phase': sys.argv[1], 'payload': payload}) + '\\n')",
       "phase = sys.argv[1]",
       "if phase == 'pre' and os.environ.get('MOCK_GUARD_DECISION') == 'deny':",
-      "    print(json.dumps({'allowed': False, 'reason': 'exact action denied'}))",
+      "    print(json.dumps({'allowed': False, 'reason': 'exact action denied', 'denial_ref': {'schema': 'hsm.company_os.native_action_denial_ref.v1', 'decision': 'deny', 'company_id': 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'run_id': 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'action_id': 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'binding_digest': 'sha256:' + ('d' * 64), 'receipt_event_id': 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'}}))",
       "elif phase == 'pre':",
       "    print(json.dumps({'allowed': True}))",
       "else:",
@@ -59,13 +59,40 @@ describe("Company OS OMP/Pi governance extension", () => {
 
   test("blocks before execution when the authority denies", async () => {
     process.env.MOCK_GUARD_DECISION = "deny";
+    writeFileSync(capture, "");
     const result = await handlers.get("tool_call")!({
       type: "tool_call",
       toolCallId: "read-2",
       toolName: "read",
       input: { path: "README.md" },
     });
-    expect(result).toEqual({ block: true, reason: "exact action denied" });
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toStartWith("exact action denied\nCompany-OS-Denial-Ref: ");
+    const encoded = String(result?.reason).split("Company-OS-Denial-Ref: ")[1];
+    expect(JSON.parse(encoded)).toEqual({
+      schema: "hsm.company_os.native_action_denial_ref.v1",
+      decision: "deny",
+      company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      run_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      action_id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      binding_digest: `sha256:${"d".repeat(64)}`,
+      receipt_event_id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+    });
+    const terminal = await handlers.get("tool_result")!({
+      type: "tool_result",
+      toolCallId: "read-2",
+      toolName: "read",
+      input: { path: "README.md" },
+      content: [{ type: "text", text: String(result?.reason) }],
+      details: undefined,
+      isError: true,
+    });
+    expect(terminal).toBeUndefined();
+    const captured = readFileSync(capture, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(captured.map((entry) => entry.phase)).toEqual(["pre"]);
   });
 
   test("requires an affirmative terminal settlement", async () => {
@@ -145,5 +172,83 @@ describe("Company OS OMP/Pi governance extension", () => {
       .split("\n")
       .map((line) => JSON.parse(line));
     expect(captured.at(-1).payload.active_parent_tool_use_ids).toEqual([]);
+  });
+
+  test("tracks only the exact generated guarded Company OS wrapper", async () => {
+    delete process.env.MOCK_GUARD_DECISION;
+    writeFileSync(capture, "");
+    const guarded = {
+      type: "tool_call",
+      toolCallId: "outer-health-guarded",
+      toolName: "eval",
+      input: {
+        language: "py",
+        code: [
+          "try:",
+          "    res = tool.mcp__company_os_health()",
+          "    display(res)",
+          "except Exception as e:",
+          '    print("mcp__company_os_health unavailable:", type(e).__name__, str(e)[:300])',
+        ].join("\n"),
+      },
+    };
+    await handlers.get("tool_call")!(guarded);
+    await handlers.get("tool_call")!({
+      type: "tool_call",
+      toolCallId: "inner-health-guarded",
+      toolName: "write",
+      input: { path: "xd://mcp__company_os_health", content: "{}" },
+    });
+
+    const captured = readFileSync(capture, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(captured[1].payload.active_parent_tool_use_ids).toEqual([
+      "outer-health-guarded",
+    ]);
+
+    await handlers.get("tool_result")!({
+      ...guarded,
+      type: "tool_result",
+      content: [{ type: "text", text: "result" }],
+      details: undefined,
+      isError: false,
+    });
+    for (const [index, code] of [
+      guarded.input.code.replace("    display(res)", "    print('extra')\n    display(res)"),
+      guarded.input.code.replace("health()", "health(dict())"),
+      guarded.input.code.replace("display(res)", "display(other)"),
+      guarded.input.code.replace(
+        'print("mcp__company_os_health unavailable:", type(e).__name__, str(e)[:300])',
+        'print("changed", type(e).__name__, str(e)[:300])',
+      ),
+    ].entries()) {
+      const malformedId = `outer-health-malformed-${index}`;
+      await handlers.get("tool_call")!({
+        ...guarded,
+        toolCallId: malformedId,
+        input: { language: "py", code },
+      });
+      await handlers.get("tool_call")!({
+        type: "tool_call",
+        toolCallId: `inner-health-malformed-${index}`,
+        toolName: "write",
+        input: { path: "xd://mcp__company_os_health", content: "{}" },
+      });
+      const latest = readFileSync(capture, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(latest.at(-1).payload.active_parent_tool_use_ids).toEqual([]);
+      await handlers.get("tool_result")!({
+        ...guarded,
+        toolCallId: malformedId,
+        type: "tool_result",
+        content: [{ type: "text", text: "result" }],
+        details: undefined,
+        isError: false,
+      });
+    }
   });
 });

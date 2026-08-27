@@ -185,8 +185,10 @@ pub use finalize_tool::FinalizeResponseTool;
 /// Goal-graph tools: plans become ledger state (ATG decomposition lane).
 pub mod company_goal_tools;
 pub use company_goal_tools::CompanyPlanMaterializeTool;
-/// Company OS human inbox + memory pool HTTP tools.
 pub mod company_os_tools;
+/// Company OS human inbox + memory pool HTTP tools.
+pub mod company_papercut;
+pub(crate) mod company_tool_http;
 pub use company_os_tools::{
     BaseLayerBrowserSessionTool, CompanyAgentMailAckTool, CompanyAgentMailInboxTool,
     CompanyAgentMailOverdueTool, CompanyAgentMailReadTool, CompanyAgentMailSendTool,
@@ -202,6 +204,7 @@ pub use company_os_tools::{
     CompanyWebRunTool, CompanyWebSearchTool, CompanyWidebandSearchTool,
     CompanyWorkspaceSessionRunTool, WorkspaceColgrepTool,
 };
+pub use company_papercut::CompanyPapercutTool;
 
 /// On-disk SKILL.md: `skills_list`, `skill_md_read` (shared catalog from personal agent).
 pub mod skill_md_tools;
@@ -455,6 +458,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_delegate_subagent"
         | "company_update_task"
         | "company_memory_append"
+        | "company_papercut"
         | "company_run_feedback_append"
         | "company_promote_feedback_to_task"
         | "company_task_requires_human"
@@ -987,6 +991,7 @@ mod descriptor_tests {
             "company_delegate_subagent",
             "company_update_task",
             "company_memory_append",
+            "company_papercut",
             "company_run_feedback_append",
             "company_promote_feedback_to_task",
             "company_task_requires_human",
@@ -1308,6 +1313,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyBrowserSnapshotCaptureTool::new()));
     registry.register(Arc::new(CompanyWebSearchTool::new()));
     registry.register(Arc::new(CompanyWebRunTool::new()));
+    registry.register(Arc::new(CompanyPapercutTool::new()));
     registry.register(Arc::new(CompanyAgentRunFeedbackTool::new()));
     registry.register(Arc::new(CompanyPromoteFeedbackToTaskTool::new()));
     registry.register(Arc::new(CompanyCreateTaskTool::new()));

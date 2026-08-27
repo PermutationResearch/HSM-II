@@ -1015,7 +1015,7 @@ PY
 }
 
 emit_claude_readiness_batch() {
-  local usage fallback_status="" python_bin cache_dir cache_file
+  local usage fallback_status="" fallback_retry_at="" python_bin cache_dir cache_file
   [[ "$provider" == "claude-code" ]] \
     || fail 'batch readiness is currently supported only for direct Claude Code'
   [[ -n "$model" && "${#model}" -le 2048 \
@@ -1023,7 +1023,18 @@ emit_claude_readiness_batch() {
     || fail 'batch readiness model list is missing or malformed'
 
   if ! local_provider_access_available anthropic host; then
-    fallback_status="login_required"
+    if omp_oauth_account_available anthropic \
+      && omp_oauth_access_available anthropic; then
+      usage="$(omp_usage_readiness anthropic)"
+      IFS=$'\t' read -r fallback_status fallback_retry_at <<<"$usage"
+      [[ "$fallback_status" == "ready" ]] && fallback_status="ready_bridge"
+      case "$fallback_status" in
+        ready_bridge|quota_exhausted|login_required|unknown) ;;
+        *) fallback_status="unknown" ;;
+      esac
+    else
+      fallback_status="login_required"
+    fi
     usage=""
   elif ! usage="$(exact_claude_usage_readiness "$model" 2>/dev/null)"; then
     fallback_status="unknown"
@@ -1039,7 +1050,7 @@ emit_claude_readiness_batch() {
   mkdir -p -- "$cache_dir"
   chmod 700 "$cache_dir"
   cache_file="$cache_dir/claude-code.json"
-  "$python_bin" - "$provider" "$model" "$usage" "$fallback_status" "$cache_file" <<'PY'
+  "$python_bin" - "$provider" "$model" "$usage" "$fallback_status" "$fallback_retry_at" "$cache_file" <<'PY'
 import json
 import os
 import pathlib
@@ -1048,7 +1059,7 @@ import sys
 import tempfile
 import time
 
-harness, model_csv, usage_text, fallback_status, cache_text = sys.argv[1:]
+harness, model_csv, usage_text, fallback_status, fallback_retry_at, cache_text = sys.argv[1:]
 models = [value.strip() for value in model_csv.split(",") if value.strip()]
 if not models or len(models) > 32 or len(set(models)) != len(models):
     raise SystemExit("invalid readiness batch models")
@@ -1092,18 +1103,20 @@ if fallback_status == "unknown":
 
 messages = {
     "ready": "Claude subscription is ready",
+    "ready_bridge": "Claude subscription is ready through the secure OMP credential bridge",
     "quota_exhausted": "Claude subscription usage is exhausted",
     "login_required": "Claude subscription login is required for this harness",
     "unknown": "Claude is logged in; exact quota will be validated when the governed run starts",
 }
 reports = []
 for model in models:
-    status, retry_at = results.get(model, (fallback_status, None))
+    status, retry_at = results.get(model, (fallback_status, fallback_retry_at or None))
     if status not in messages:
         status, retry_at = "unknown", None
+    output_status = "ready" if status == "ready_bridge" else status
     reports.append({
         "model": model,
-        "status": status,
+        "status": output_status,
         "message": messages[status],
         "retryAt": retry_at,
     })

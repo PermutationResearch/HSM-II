@@ -555,6 +555,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // admission receives the concrete UUID path. Match the stable route
     // suffix so tenant runtime chat cannot fall through to global authority.
     MutationScopeRule::contains("/runtime/v1/chat/completions", SCOPE_TOOLS),
+    MutationScopeRule::contains("/desktop-control/", SCOPE_TASKS),
     MutationScopeRule::contains("/customers", SCOPE_CUSTOMERS),
     MutationScopeRule::contains("/customer-requests", SCOPE_CUSTOMERS),
     MutationScopeRule::contains("/memory", SCOPE_MEMORY),
@@ -565,6 +566,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/connector-", SCOPE_CONNECTORS),
     MutationScopeRule::contains("/credentials", SCOPE_CONNECTORS),
     MutationScopeRule::contains("/trigger-subscriptions", SCOPE_CONNECTORS),
+    MutationScopeRule::contains("/setup-readiness", SCOPE_CONNECTORS),
     MutationScopeRule::contains("/agent-chat", SCOPE_TOOLS),
     MutationScopeRule::contains("/agent-hooks", SCOPE_TOOLS),
     MutationScopeRule::contains("/tools", SCOPE_TOOLS),
@@ -596,6 +598,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/workflow-definitions", SCOPE_POLICY),
     MutationScopeRule::contains("/profile", SCOPE_POLICY),
     MutationScopeRule::contains("/governance/", SCOPE_POLICY),
+    MutationScopeRule::contains("/capability-home", SCOPE_POLICY),
     MutationScopeRule::contains("/work-packages/delegations", SCOPE_POLICY),
     MutationScopeRule::contains(
         "/work-packages/delegation-expiry-warning-windows",
@@ -626,6 +629,8 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/flywheel", SCOPE_VALIDATION),
     MutationScopeRule::contains("/sentinel", SCOPE_VALIDATION),
     MutationScopeRule::contains("/review-artifacts/", SCOPE_TASKS),
+    MutationScopeRule::contains("/papercuts", SCOPE_TASKS),
+    MutationScopeRule::contains("/ttsr", SCOPE_POLICY),
     // Prepared run-fork branch execution reuses the task admission transaction
     // before claiming the branch intent, so it belongs to the task lane.
     MutationScopeRule::contains("/run-fork-branches", SCOPE_TASKS),
@@ -746,6 +751,15 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template(
         "/api/company/companies/*/agent-runs/*/capability-actions/*/settle",
     ),
+    // The separate high-risk desktop surface prepares and durably claims an
+    // exact frame/snapshot-bound effect, then re-takes the same task authority
+    // lock immediately before input and holds it through settlement.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/agent-runs/*/desktop-control/observe",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/agent-runs/*/desktop-control/computer",
+    ),
     // Runtime controls own one short transaction for principal revalidation,
     // idempotency, and the typed control receipt. Release the central
     // admission connection before the handler opens that transaction.
@@ -754,8 +768,23 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // authenticated principal in their short transaction.
     MutationRoutePattern::template("/api/company/companies/*/mcp/connectors/*/lifecycle"),
     MutationRoutePattern::template("/api/company/companies/*/mcp/connectors/*/elicitation"),
+    // Setup observations are immutable evidence from an already-authenticated
+    // MCP/desktop round trip; the handler revalidates connector scope before
+    // appending the receipt and never grants runtime authority.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/setup-readiness/observations",
+    ),
+    // Compact & Continue commits its intent/claim transitions in short
+    // Company OS transactions, then performs the dialogue-sidecar recovery
+    // decision under the canonical session locks.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/dialogue/sessions/*/compact-continue",
+    ),
     MutationRoutePattern::template("/api/company/companies/*/extensions/admissions"),
     MutationRoutePattern::template("/api/company/companies/*/extensions/runtime/safe-mode"),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/capability-home/safe-mode",
+    ),
     MutationRoutePattern::template("/api/company/companies/*/extensions/*/mcp-declarations"),
     MutationRoutePattern::template("/api/company/companies/*/extensions/*/contributions"),
     MutationRoutePattern::template("/api/company/companies/*/extensions/*/dev-links"),
@@ -1143,6 +1172,11 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/improvement-runs"),
     MutationRoutePattern::template("/api/company/companies/*/go-live-checklist/seed"),
     MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/feedback"),
+    MutationRoutePattern::template("/api/company/companies/*/papercuts"),
+    MutationRoutePattern::template("/api/company/companies/*/papercuts/*/resolve"),
+    MutationRoutePattern::template("/api/company/companies/*/papercuts/*/promote-task"),
+    MutationRoutePattern::template("/api/company/companies/*/ttsr/sessions"),
+    MutationRoutePattern::template("/api/company/companies/*/ttsr/sessions/*/cancel"),
     MutationRoutePattern::template("/api/company/companies/*/thread-sessions"),
     MutationRoutePattern::template("/api/company/companies/*/intelligence/business-data/sync-runs"),
     MutationRoutePattern::template("/api/company/companies/*/runtime-policy/versions/*/rollback"),
@@ -1553,6 +1587,18 @@ pub(crate) async fn lock_mutation_authority_tx(
     company_id: Uuid,
     scope: &str,
 ) -> Result<(), (StatusCode, Json<Value>)> {
+    lock_mutation_authority_unchecked_tx(tx, company_id, scope).await?;
+    reject_mutation_if_safe_mode_tx(tx, company_id).await
+}
+
+/// Acquire the canonical authority lock without applying the global safe-mode
+/// overlay. Only the safe-mode state transition itself may use this path; all
+/// ordinary mutation owners must call [`lock_mutation_authority_tx`].
+pub(crate) async fn lock_mutation_authority_unchecked_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    scope: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
     // Timed because lock wait is the leading indicator for the bounded-pool
     // starvation this codebase has hit before: the pool looks healthy and the
     // queries look fast right up until requests serialise behind this call.
@@ -1585,6 +1631,40 @@ pub(crate) async fn lock_mutation_authority_tx(
         });
     }
     Ok(())
+}
+
+async fn reject_mutation_if_safe_mode_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| db_err("global safe mode tenant context", error))?;
+    let control: Option<(i64, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT safe_mode_generation,last_receipt_id
+           FROM company_runtime_controls
+           WHERE company_id=$1 AND safe_mode=true"#,
+    )
+    .bind(company_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| db_err("global safe mode admission", error))?;
+    let Some((generation, receipt_id)) = control else {
+        return Ok(());
+    };
+    Err((
+        StatusCode::LOCKED,
+        Json(json!({
+            "error": "company_global_safe_mode",
+            "message": "Company safe mode is active; mutations are disabled",
+            "company_id": company_id,
+            "generation": generation,
+            "receipt_id": receipt_id,
+            "effect": "deny_mutations",
+        })),
+    ))
 }
 
 fn explicit_company_id(path: &str) -> Result<Option<Uuid>, (StatusCode, Json<Value>)> {
@@ -1719,6 +1799,9 @@ async fn admit_company_mutation_guard(
             .execute(&mut *tx)
             .await
             .map_err(|error| db_err("global mutation admission", error))?;
+    }
+    if !path.ends_with("/capability-home/safe-mode") {
+        reject_mutation_if_safe_mode_tx(&mut tx, company_id).await?;
     }
     if explicit_company_id(path)?.is_some_and(|path_company| path_company != company_id) {
         return Err((
@@ -2835,7 +2918,12 @@ async fn reclaim_expired_native_worker_runs(
             resume_if_stale: true,
             ..Default::default()
         };
-        match super::http_worker::execute_worker_inner(state, candidate.task_id, body).await {
+        let authority = super::http_worker::run_authority::RunAuthority::scheduler(
+            candidate.company_id,
+            candidate.task_id,
+            body,
+        );
+        match super::http_worker::execute_worker_with_authority(state, authority).await {
             Ok(Json(response)) if response["recovered"].as_bool() == Some(true) => {
                 recovered += 1;
             }
@@ -2958,7 +3046,12 @@ async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleSt
             resume_if_stale: false,
             ..Default::default()
         };
-        match super::http_worker::execute_worker_inner(state, candidate.task_id, body).await {
+        let authority = super::http_worker::run_authority::RunAuthority::scheduler(
+            candidate.company_id,
+            candidate.task_id,
+            body,
+        );
+        match super::http_worker::execute_worker_with_authority(state, authority).await {
             Ok(Json(response)) if response["started"].as_bool() == Some(true) => tracing::info!(
                 target: "hsm_company_automation",
                 task_id = %candidate.task_id,

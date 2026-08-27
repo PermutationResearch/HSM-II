@@ -678,6 +678,25 @@ async fn ops_overview_reports_unattributed_spend_without_null_decode_failure(poo
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn company_dashboard_identifies_its_authoritative_service(pool: PgPool) {
+    let company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name) VALUES('dashboard-service-contract','Dashboard Service Contract') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("seed company");
+
+    let Json(body) = get_company_dashboard(
+        Path(company_id),
+        State(ConsoleState::new(std::env::temp_dir(), Some(pool))),
+    )
+    .await
+    .expect("load company dashboard");
+
+    assert_eq!(body["service"], "company-os");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn ops_overview_database_failure_is_not_reported_as_zero(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('ops-db-failure','Ops DB Failure') RETURNING id",

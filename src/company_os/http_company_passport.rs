@@ -50,6 +50,10 @@ pub(super) fn router() -> Router<ConsoleState> {
             "/api/company/passports/:session_id/receipts",
             get(list_receipts),
         )
+        .route(
+            "/api/company/passports/:session_id/import-review",
+            post(approve_import_review).delete(rollback_import_review),
+        )
         .layer(DefaultBodyLimit::max(MAX_EVIDENCE_BYTES + 512 * 1024))
 }
 
@@ -68,6 +72,12 @@ struct UpdatePassportBody {
 #[derive(Debug, Deserialize)]
 struct VersionBody {
     version: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApproveImportReviewBody {
+    version: i64,
+    evidence_ids: Vec<Uuid>,
 }
 
 async fn list_industry_packs() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -92,8 +102,8 @@ async fn create_passport(
         r#"INSERT INTO company_passport_sessions(
                mode, current_stage, identity, operating_notes, decisions, draft,
                authority_confirmed, change_set_confirmed, source_freshness,
-               industry_pack_id, industry_pack_version
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+               industry_pack_id, industry_pack_version, existing_business_draft
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
            RETURNING id"#,
     )
     .bind(&fields.mode)
@@ -107,6 +117,7 @@ async fn create_passport(
     .bind(&fields.source_freshness)
     .bind(&fields.industry_pack_id)
     .bind(fields.industry_pack_version)
+    .bind(&fields.existing_business_draft)
     .fetch_one(&mut *tx)
     .await
     .map_err(internal_error)?;
@@ -149,7 +160,8 @@ async fn update_passport(
                operating_notes=$6, decisions=$7, draft=$8,
                authority_confirmed=$9, change_set_confirmed=$10,
                source_freshness=$11, industry_pack_id=$12,
-               industry_pack_version=$13, updated_at=now()
+               industry_pack_version=$13, existing_business_draft=$14,
+               updated_at=now()
            WHERE id=$1 AND version=$2 AND status IN ('draft','ready')
            RETURNING version"#,
     )
@@ -166,6 +178,7 @@ async fn update_passport(
     .bind(&fields.source_freshness)
     .bind(&fields.industry_pack_id)
     .bind(fields.industry_pack_version)
+    .bind(&fields.existing_business_draft)
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal_error)?;
@@ -245,6 +258,11 @@ async fn upload_evidence(
         return Err(bad_request("file must be between 1 byte and 5 MB"));
     }
     let file_name = safe_file_name(&raw_name)?;
+    if secret_shaped_file_name(&file_name) {
+        return Err(bad_request(
+            "secret-shaped files cannot be ingested into Company Passport evidence",
+        ));
+    }
     let extension = FilePath::new(&file_name)
         .extension()
         .and_then(|value| value.to_str())
@@ -297,6 +315,7 @@ async fn upload_evidence(
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal_error)?;
+    let evidence_created = inserted_evidence_id.is_some();
     let evidence_id = match inserted_evidence_id {
         Some(id) => id,
         None => sqlx::query_scalar::<_, Uuid>(
@@ -340,6 +359,7 @@ async fn upload_evidence(
             "file_name": file_name,
             "byte_size": bytes.len(),
             "sha256": sha256,
+            "created": evidence_created,
             "engine": engine,
             "failure_code": failure_code
         }),
@@ -361,6 +381,7 @@ async fn upload_evidence(
                 "failureCode": failure_code,
                 "extractedText": extracted_text
             },
+            "created": evidence_created,
             "version": new_version
         })),
     ))
@@ -424,6 +445,311 @@ async fn delete_evidence(
     Ok(Json(json!({ "deleted": true, "version": new_version })))
 }
 
+fn approved_import_review(draft: &Value) -> Result<&Value, (StatusCode, Json<Value>)> {
+    if draft.get("choice").and_then(Value::as_str) != Some("create_new") {
+        return Err(bad_request(
+            "select create_new before approving an existing-business import",
+        ));
+    }
+    let review = draft
+        .get("review")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| bad_request("existing-business import review is required"))?;
+    if review.get("schema").and_then(Value::as_str)
+        != Some("hsm.company_os.existing_business_import_review.v1")
+        || review.get("authoritative").and_then(Value::as_bool) != Some(false)
+        || review.get("commissioningApproved").and_then(Value::as_bool) != Some(true)
+    {
+        return Err(bad_request(
+            "existing-business import requires explicit non-authoritative review approval",
+        ));
+    }
+    if review
+        .get("approvalBlockers")
+        .and_then(Value::as_array)
+        .is_none_or(|blockers| !blockers.is_empty())
+    {
+        return Err(bad_request(
+            "existing-business import review still has approval blockers",
+        ));
+    }
+    Ok(review)
+}
+
+async fn approve_import_review(
+    State(st): State<ConsoleState>,
+    Path(session_id): Path<Uuid>,
+    Json(body): Json<ApproveImportReviewBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let mut evidence_ids = body.evidence_ids;
+    evidence_ids.sort_unstable();
+    evidence_ids.dedup();
+    if evidence_ids.is_empty() || evidence_ids.len() > 100 {
+        return Err(bad_request("select between 1 and 100 evidence files"));
+    }
+    let mut tx = pool.begin().await.map_err(internal_error)?;
+    let row = sqlx::query(
+        r#"SELECT version,status,mode,existing_business_draft,existing_business_import
+           FROM company_passport_sessions WHERE id=$1 FOR UPDATE"#,
+    )
+    .bind(session_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal_error)?
+    .ok_or_else(|| not_found("Passport session not found"))?;
+    let version = row.get::<i64, _>("version");
+    let status = row.get::<String, _>("status");
+    if version != body.version || !matches!(status.as_str(), "draft" | "ready") {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "passport_version_conflict", "currentVersion": version })),
+        ));
+    }
+    if row.get::<String, _>("mode") != "import" {
+        return Err(bad_request(
+            "existing-business import requires Passport import mode",
+        ));
+    }
+    if row
+        .get::<Option<Value>, _>("existing_business_import")
+        .and_then(|value| {
+            value
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .as_deref()
+        == Some("approved")
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "existing_business_import_already_approved" })),
+        ));
+    }
+    let draft = row
+        .get::<Option<Value>, _>("existing_business_draft")
+        .ok_or_else(|| bad_request("existing-business review draft is missing"))?;
+    let review = approved_import_review(&draft)?;
+    let selected_count = review
+        .get("files")
+        .and_then(Value::as_array)
+        .map(|files| {
+            files
+                .iter()
+                .filter(|file| {
+                    file.get("selected").and_then(Value::as_bool) == Some(true)
+                        && file.get("selectable").and_then(Value::as_bool) == Some(true)
+                        && file.get("risk").and_then(Value::as_str) != Some("secret")
+                })
+                .count()
+        })
+        .unwrap_or_default();
+    if selected_count != evidence_ids.len() {
+        return Err(bad_request(
+            "uploaded evidence does not match the explicitly selected import files",
+        ));
+    }
+    let evidence_rows = sqlx::query(
+        r#"SELECT evidence.id,evidence.file_name,evidence.sha256,evidence.byte_size,
+                  evidence.extraction_status,COALESCE(latest.created_for_import,false) AS created_for_import
+           FROM company_passport_evidence evidence
+           LEFT JOIN LATERAL (
+               SELECT COALESCE((receipt.payload->>'created')::boolean,false) AS created_for_import
+               FROM company_passport_receipts receipt
+               WHERE receipt.session_id=evidence.session_id
+                 AND receipt.kind IN ('evidence_extracted','evidence_failed')
+                 AND receipt.payload->>'evidence_id'=evidence.id::text
+               ORDER BY receipt.sequence DESC
+               LIMIT 1
+           ) latest ON true
+           WHERE evidence.session_id=$1 AND evidence.id = ANY($2::uuid[])
+           ORDER BY evidence.id"#,
+    )
+    .bind(session_id)
+    .bind(&evidence_ids)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal_error)?;
+    if evidence_rows.len() != evidence_ids.len() {
+        return Err(bad_request(
+            "one or more selected evidence files do not belong to this Passport",
+        ));
+    }
+    let evidence: Vec<Value> = evidence_rows
+        .iter()
+        .map(|item| {
+            json!({
+                "id": item.get::<Uuid, _>("id"),
+                "fileName": item.get::<String, _>("file_name"),
+                "sha256": item.get::<String, _>("sha256"),
+                "byteSize": item.get::<i32, _>("byte_size"),
+                "extractionStatus": item.get::<String, _>("extraction_status"),
+                "createdForImport": item.get::<bool, _>("created_for_import")
+            })
+        })
+        .collect();
+    let rollback_evidence_ids: Vec<Uuid> = evidence_rows
+        .iter()
+        .filter(|item| item.get::<bool, _>("created_for_import"))
+        .map(|item| item.get::<Uuid, _>("id"))
+        .collect();
+    let canonical_review = serde_json::to_string(review).map_err(internal_error)?;
+    let review_digest = format!("{:x}", Sha256::digest(canonical_review.as_bytes()));
+    let approved_at = chrono::Utc::now();
+    let receipt_hash = append_receipt(
+        &mut tx,
+        session_id,
+        "import_review_approved",
+        "ok",
+        json!({
+            "reviewSchema": review.get("schema"),
+            "reviewDigest": review_digest,
+            "identity": review.get("identity"),
+            "duplicateDisposition": review.get("duplicateDisposition"),
+            "categories": review.get("categories"),
+            "proposedWorkflows": review.get("proposedWorkflows"),
+            "proposedPolicies": review.get("proposedPolicies"),
+            "evidence": evidence,
+            "rollback": review.get("rollback")
+        }),
+    )
+    .await?;
+    let import_receipt = json!({
+        "schema": "hsm.company_os.existing_business_import_receipt.v1",
+        "status": "approved",
+        "receiptHash": receipt_hash,
+        "reviewDigest": review_digest,
+        "evidenceIds": evidence_ids,
+        "rollbackEvidenceIds": rollback_evidence_ids,
+        "approvedAt": approved_at,
+        "rollbackAvailable": true
+    });
+    let new_version: i64 = sqlx::query_scalar(
+        r#"UPDATE company_passport_sessions
+           SET existing_business_import=$3,version=version+1,updated_at=now()
+           WHERE id=$1 AND version=$2 RETURNING version"#,
+    )
+    .bind(session_id)
+    .bind(body.version)
+    .bind(&import_receipt)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal_error)?;
+    tx.commit().await.map_err(internal_error)?;
+    Ok(Json(json!({
+        "version": new_version,
+        "importReceipt": import_receipt,
+        "evidence": evidence
+    })))
+}
+
+async fn rollback_import_review(
+    State(st): State<ConsoleState>,
+    Path(session_id): Path<Uuid>,
+    Json(body): Json<VersionBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let mut tx = pool.begin().await.map_err(internal_error)?;
+    let row = sqlx::query(
+        r#"SELECT version,status,existing_business_import
+           FROM company_passport_sessions WHERE id=$1 FOR UPDATE"#,
+    )
+    .bind(session_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal_error)?
+    .ok_or_else(|| not_found("Passport session not found"))?;
+    let version = row.get::<i64, _>("version");
+    if version != body.version
+        || !matches!(row.get::<String, _>("status").as_str(), "draft" | "ready")
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "passport_version_conflict", "currentVersion": version })),
+        ));
+    }
+    let current = row
+        .get::<Option<Value>, _>("existing_business_import")
+        .filter(|value| value.get("status").and_then(Value::as_str) == Some("approved"))
+        .ok_or_else(|| {
+            bad_request("no approved existing-business import is available to roll back")
+        })?;
+    let evidence_ids: Vec<Uuid> = current
+        .get("rollbackEvidenceIds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|value| value.as_str().and_then(|id| Uuid::parse_str(id).ok()))
+        .collect();
+    let removed_rows = sqlx::query(
+        r#"DELETE FROM company_passport_evidence
+           WHERE session_id=$1 AND id = ANY($2::uuid[])
+           RETURNING id,file_name,sha256,byte_size"#,
+    )
+    .bind(session_id)
+    .bind(&evidence_ids)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal_error)?;
+    let removed: Vec<Value> = removed_rows
+        .iter()
+        .map(|item| {
+            json!({
+                "id": item.get::<Uuid, _>("id"),
+                "fileName": item.get::<String, _>("file_name"),
+                "sha256": item.get::<String, _>("sha256"),
+                "byteSize": item.get::<i32, _>("byte_size")
+            })
+        })
+        .collect();
+    let rolled_back_at = chrono::Utc::now();
+    let rollback_hash = append_receipt(
+        &mut tx,
+        session_id,
+        "import_rolled_back",
+        "ok",
+        json!({
+            "importReceiptHash": current.get("receiptHash"),
+            "removedEvidence": removed,
+            "sourceFolderChanged": false
+        }),
+    )
+    .await?;
+    let rollback_receipt = json!({
+        "schema": "hsm.company_os.existing_business_import_receipt.v1",
+        "status": "rolled_back",
+        "receiptHash": current.get("receiptHash"),
+        "rollbackReceiptHash": rollback_hash,
+        "reviewDigest": current.get("reviewDigest"),
+        "evidenceIds": [],
+        "approvedAt": current.get("approvedAt"),
+        "rolledBackAt": rolled_back_at,
+        "rollbackAvailable": false
+    });
+    let new_version: i64 = sqlx::query_scalar(
+        r#"UPDATE company_passport_sessions
+           SET existing_business_import=$3,version=version+1,updated_at=now()
+           WHERE id=$1 AND version=$2 RETURNING version"#,
+    )
+    .bind(session_id)
+    .bind(body.version)
+    .bind(&rollback_receipt)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal_error)?;
+    tx.commit().await.map_err(internal_error)?;
+    Ok(Json(json!({
+        "version": new_version,
+        "importReceipt": rollback_receipt,
+        "removedEvidenceCount": removed_rows.len()
+    })))
+}
+
 async fn list_receipts(
     State(st): State<ConsoleState>,
     Path(session_id): Path<Uuid>,
@@ -469,6 +795,7 @@ struct PassportFields {
     source_freshness: Value,
     industry_pack_id: Option<String>,
     industry_pack_version: Option<i32>,
+    existing_business_draft: Option<Value>,
 }
 
 impl PassportFields {
@@ -502,6 +829,12 @@ impl PassportFields {
             ));
         }
         let operating_notes = string_field(object.get("operatingNotes"), "", 200_000)?;
+        let existing_business_draft = object
+            .get("existingBusiness")
+            .filter(|value| !value.is_null())
+            .cloned()
+            .map(sanitize_existing_business_draft)
+            .transpose()?;
         Ok(Self {
             mode,
             current_stage,
@@ -526,8 +859,41 @@ impl PassportFields {
                 .get("industryPackVersion")
                 .and_then(Value::as_i64)
                 .and_then(|value| i32::try_from(value).ok()),
+            existing_business_draft,
         })
     }
+}
+
+fn sanitize_existing_business_draft(mut value: Value) -> Result<Value, (StatusCode, Json<Value>)> {
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| bad_request("existingBusiness must be a JSON object"))?;
+    // Receipt identity is owned exclusively by approve/rollback handlers.
+    object.remove("importReceipt");
+    if let Some(preview) = object.get("preview") {
+        if !preview.is_object()
+            || preview.get("authoritative").and_then(Value::as_bool) != Some(false)
+            || preview.get("uploaded").and_then(Value::as_bool) != Some(false)
+        {
+            return Err(bad_request(
+                "existingBusiness preview must remain non-authoritative and not uploaded",
+            ));
+        }
+    }
+    if let Some(review) = object.get("review") {
+        if !review.is_object()
+            || review.get("schema").and_then(Value::as_str)
+                != Some("hsm.company_os.existing_business_import_review.v1")
+            || review.get("authoritative").and_then(Value::as_bool) != Some(false)
+        {
+            return Err(bad_request("existingBusiness review is malformed"));
+        }
+    }
+    let encoded = serde_json::to_vec(&value).map_err(internal_error)?;
+    if encoded.len() > 512 * 1024 {
+        return Err(bad_request("existingBusiness review exceeds 512 KB"));
+    }
+    Ok(value)
 }
 
 async fn load_passport(
@@ -538,7 +904,8 @@ async fn load_passport(
         r#"SELECT id, version, status, mode, current_stage, identity,
                   operating_notes, decisions, draft, authority_confirmed,
                   change_set_confirmed, source_freshness, industry_pack_id,
-                  industry_pack_version, company_id, created_at, updated_at,
+                  industry_pack_version, existing_business_draft,
+                  existing_business_import, company_id, created_at, updated_at,
                   commissioned_at
            FROM company_passport_sessions WHERE id=$1"#,
     )
@@ -578,6 +945,14 @@ async fn load_passport(
             })
         })
         .collect();
+    let mut existing_business = row
+        .get::<Option<Value>, _>("existing_business_draft")
+        .unwrap_or_else(|| json!({}));
+    if let Some(import_receipt) = row.get::<Option<Value>, _>("existing_business_import") {
+        if let Some(object) = existing_business.as_object_mut() {
+            object.insert("importReceipt".to_string(), import_receipt);
+        }
+    }
     Ok(json!({
         "id": row.get::<Uuid, _>("id"),
         "version": row.get::<i64, _>("version"),
@@ -595,7 +970,8 @@ async fn load_passport(
             "changeSetConfirmed": row.get::<bool, _>("change_set_confirmed"),
             "sourceFreshness": row.get::<Value, _>("source_freshness"),
             "industryPackId": row.get::<Option<String>, _>("industry_pack_id"),
-            "industryPackVersion": row.get::<Option<i32>, _>("industry_pack_version")
+            "industryPackVersion": row.get::<Option<i32>, _>("industry_pack_version"),
+            "existingBusiness": if existing_business.as_object().is_some_and(|object| object.is_empty()) { Value::Null } else { existing_business }
         },
         "companyId": row.get::<Option<Uuid>, _>("company_id"),
         "createdAt": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
@@ -675,6 +1051,26 @@ fn safe_file_name(raw: &str) -> Result<String, (StatusCode, Json<Value>)> {
     Ok(name.to_string())
 }
 
+fn secret_shaped_file_name(name: &str) -> bool {
+    let normalized = name.to_ascii_lowercase().replace(['.', '_', '-'], " ");
+    if normalized.replace(' ', "").contains("privatekey") {
+        return true;
+    }
+    normalized.split_whitespace().any(|part| {
+        matches!(
+            part,
+            "env"
+                | "auth"
+                | "credential"
+                | "credentials"
+                | "password"
+                | "secret"
+                | "token"
+                | "privatekey"
+        )
+    })
+}
+
 fn validate_evidence(
     extension: &str,
     media_type: &str,
@@ -705,7 +1101,7 @@ fn validate_evidence(
         _ => {
             return Err(bad_request(
                 "supported evidence types are TXT, CSV, PDF, DOCX, and XLSX",
-            ))
+            ));
         }
     };
     if !allowed_media.contains(&media_type) {
@@ -845,5 +1241,49 @@ mod tests {
         assert!(PassportFields::from_value(&json!({ "mode": "root" })).is_err());
         assert!(PassportFields::from_value(&json!({ "identity": [] })).is_err());
         assert!(PassportFields::from_value(&json!({ "sourceFreshness": {} })).is_err());
+    }
+
+    #[test]
+    fn existing_business_draft_cannot_forge_server_receipt() {
+        let sanitized = sanitize_existing_business_draft(json!({
+            "choice": "create_new",
+            "importReceipt": { "status": "approved", "receiptHash": "forged" },
+            "preview": { "authoritative": false, "uploaded": false }
+        }))
+        .expect("valid non-authoritative draft");
+        assert!(sanitized.get("importReceipt").is_none());
+    }
+
+    #[test]
+    fn import_review_requires_no_blockers_and_explicit_approval() {
+        let blocked = json!({
+            "choice": "create_new",
+            "review": {
+                "schema": "hsm.company_os.existing_business_import_review.v1",
+                "authoritative": false,
+                "commissioningApproved": true,
+                "approvalBlockers": ["file_selection_required"]
+            }
+        });
+        assert!(approved_import_review(&blocked).is_err());
+
+        let approved = json!({
+            "choice": "create_new",
+            "review": {
+                "schema": "hsm.company_os.existing_business_import_review.v1",
+                "authoritative": false,
+                "commissioningApproved": true,
+                "approvalBlockers": []
+            }
+        });
+        assert!(approved_import_review(&approved).is_ok());
+    }
+
+    #[test]
+    fn secret_shaped_evidence_names_are_blocked() {
+        assert!(secret_shaped_file_name(".env.production"));
+        assert!(secret_shaped_file_name("customer_api-token.csv"));
+        assert!(secret_shaped_file_name("private-key.pem"));
+        assert!(!secret_shaped_file_name("customer-contacts.csv"));
     }
 }

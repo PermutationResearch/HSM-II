@@ -1,15 +1,11 @@
 //! Task worker execution — `execute-worker`, run telemetry, Ralph / native loop.
 //!
-//! NIF contract: `run_skill/2` → `native_api::run_skill` → `execute_worker_inner`
+//! NIF contract: `run_skill/2` → `native_api::run_skill` → sealed `RunAuthority`
 //! `#[rustler::nif(schedule = "DirtyCpu")]`
 
 use super::adapter_protocol::{canonical_execution_backend, HSM_NATIVE_WORKER_ID};
 use super::host_model_binding::HostModelBinding;
 use super::http_ops::{verified_turn_context_from_governance, VerifiedTurnContext};
-use super::run_capability_grant::{
-    issue_child_run_capability_grant_from_environment, ChildRunCapabilityGrantRequest,
-    RunCapabilityClaims, SignedRunCapabilityGrant,
-};
 use super::run_status::RunStatus;
 use super::*;
 use crate::console::ConsoleState;
@@ -20,6 +16,9 @@ use sqlx::PgPool;
 use std::future::Future;
 
 mod external_dispatch;
+mod prompt_program;
+pub(crate) mod run_authority;
+mod subagent_admission;
 mod telemetry_snapshot;
 
 const NATIVE_RECEIPT_DRAIN_MAX_EVENTS: usize = 1_024;
@@ -48,172 +47,6 @@ fn native_worker_admission_row_not_found(
         "native worker admission refused before execution_start"
     );
     sqlx::Error::RowNotFound
-}
-
-fn resolve_subagent_child_budget(
-    parent_budget_monthly_cents: Option<i32>,
-    agent_budget_monthly_cents: Option<i32>,
-) -> Result<i32, &'static str> {
-    let parent = parent_budget_monthly_cents
-        .filter(|value| *value > 0)
-        .ok_or("signed parent grant has no positive child budget ceiling")?;
-    Ok(agent_budget_monthly_cents
-        .filter(|value| *value > 0)
-        .map_or(parent, |agent| agent.min(parent)))
-}
-
-async fn issue_subagent_child_run_grant(
-    pool: &PgPool,
-    dispatch: &super::subagent_delegation::SubagentExecutionDispatch,
-    binding: &HostModelBinding,
-    agent_budget_monthly_cents: Option<i32>,
-) -> Result<SignedRunCapabilityGrant, (StatusCode, Json<Value>)> {
-    let mut tx = company_os_core::database::begin_tenant_transaction(pool, dispatch.company_id)
-        .await
-        .map_err(|error| db_err("subagent child grant transaction", error))?;
-    let parent_status: Option<String> =
-        sqlx::query_scalar("SELECT status FROM agent_runs WHERE company_id=$1 AND id=$2 FOR SHARE")
-            .bind(dispatch.company_id)
-            .bind(dispatch.parent_run_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|error| db_err("subagent parent grant run lookup", error))?;
-    if parent_status.as_deref() != Some("running") {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({"error":"subagent_parent_run_inactive"})),
-        ));
-    }
-    let receipt: Option<SqlxJson<Value>> = sqlx::query_scalar(
-        r#"SELECT payload FROM governance_events
-            WHERE company_id=$1 AND action='run_capability_grant_issued'
-              AND subject_type='agent_run' AND subject_id=$2
-            ORDER BY created_at DESC,id DESC LIMIT 1"#,
-    )
-    .bind(dispatch.company_id)
-    .bind(dispatch.parent_run_id.to_string())
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| db_err("subagent parent grant receipt lookup", error))?;
-    let Some(mut parent_claims) = receipt.map(|receipt| receipt.0) else {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({"error":"subagent_parent_grant_missing"})),
-        ));
-    };
-    parent_claims["schema"] = json!("hsm.company_os.run_capability_grant.v1");
-    let parent_claims: RunCapabilityClaims =
-        serde_json::from_value(parent_claims).map_err(|error| {
-            (
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error":"subagent_parent_grant_receipt_invalid",
-                    "message":error.to_string(),
-                })),
-            )
-        })?;
-    let issued_at_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":"run capability clock is unavailable"})),
-            )
-        })?
-        .as_secs() as i64;
-    let expires_at_unix = (issued_at_unix + 15 * 60).min(parent_claims.expires_at_unix);
-    let budget_monthly_cents = resolve_subagent_child_budget(
-        parent_claims.budget_monthly_cents,
-        agent_budget_monthly_cents,
-    )
-    .map_err(|message| {
-        (
-            StatusCode::CONFLICT,
-            Json(json!({"error":"subagent_child_budget_missing","message":message})),
-        )
-    })?;
-    let grant = issue_child_run_capability_grant_from_environment(
-        &parent_claims,
-        ChildRunCapabilityGrantRequest {
-            run_id: dispatch.run_id,
-            task_id: dispatch.child_task_id,
-            spawn_id: dispatch.spawn_id,
-            root_run_id: dispatch.root_run_id,
-            subagent_role: dispatch.role.as_str().to_owned(),
-            provider: binding.provider.clone(),
-            model: binding.effective_model.clone(),
-            budget_monthly_cents,
-            issued_at_unix,
-            expires_at_unix,
-        },
-    )
-    .map_err(|message| {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"subagent_child_grant_refused","message":message})),
-        )
-    })?;
-    let claims = &grant.claims;
-    let signature_sha256 = format!("sha256:{:x}", Sha256::digest(grant.signature.as_bytes()));
-    let issuance = json!({
-        "schema":"hsm.company_os.run_capability_grant_issued.v1",
-        "grant_id":claims.grant_id,
-        "company_id":claims.company_id,
-        "run_id":claims.run_id,
-        "task_id":claims.task_id,
-        "parent_run_id":claims.parent_run_id,
-        "root_run_id":claims.root_run_id,
-        "spawn_id":claims.spawn_id,
-        "subagent_role":claims.subagent_role,
-        "principal":claims.principal,
-        "role":claims.role,
-        "provider":claims.provider,
-        "model":claims.model,
-        "scopes":claims.scopes,
-        "policy_version":claims.policy_version,
-        "mcp_tools":claims.mcp_tools,
-        "workspace_roots":claims.workspace_roots,
-        "command_prefixes":claims.command_prefixes,
-        "egress_domains":claims.egress_domains,
-        "native_tools":claims.native_tools,
-        "allow_subagents":claims.allow_subagents,
-        "signed_budget_monthly_cents":claims.budget_monthly_cents,
-        "risk_ceiling":claims.risk_ceiling,
-        "issued_at_unix":claims.issued_at_unix,
-        "expires_at_unix":claims.expires_at_unix,
-        "delegable":claims.delegable,
-        "signature_sha256":signature_sha256,
-        "budget_monthly_cents":budget_monthly_cents,
-        "settlement":"pending",
-    });
-    sqlx::query(
-        r#"INSERT INTO governance_events
-           (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
-           VALUES($1,$2,'run_capability_grant_issued','agent_run',$3,$4,'info','system')"#,
-    )
-    .bind(dispatch.company_id)
-    .bind(&dispatch.actor)
-    .bind(dispatch.run_id.to_string())
-    .bind(SqlxJson(issuance.clone()))
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| db_err("subagent child grant receipt", error))?;
-    sqlx::query(
-        r#"INSERT INTO governance_events
-           (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
-           VALUES($1,$2,'subagent_child_grant_issued','subagent_spawn',$3,$4,'info','system')"#,
-    )
-    .bind(dispatch.company_id)
-    .bind(&dispatch.actor)
-    .bind(dispatch.spawn_id.to_string())
-    .bind(SqlxJson(issuance))
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| db_err("subagent child lineage receipt", error))?;
-    tx.commit()
-        .await
-        .map_err(|error| db_err("subagent child grant commit", error))?;
-    Ok(grant)
 }
 
 #[cfg(test)]
@@ -606,6 +439,11 @@ struct NativeWorkerExecutionEnvelope {
     prompt_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effective_prompt_receipt: Option<super::prompt_receipts::EffectivePromptReceipt>,
+    /// Exact active RuntimePolicy document selected at admission. Ralph
+    /// iterations compile against this frozen snapshot instead of polling a
+    /// newer policy midway through the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runtime_policy_prompt_snapshot: Option<Value>,
     capability_resolution: Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     workflow_definition_refs: Vec<super::workflow_definitions::WorkflowDefinitionExecutionRef>,
@@ -637,7 +475,7 @@ impl NativeWorkerExecutionEnvelope {
             self.schema == Self::SCHEMA || self.schema == Self::COMPATIBILITY_SCHEMA_V1;
         let prompt_receipt_valid = match self.effective_prompt_receipt.as_ref() {
             Some(receipt) => receipt
-                .validate("native_worker", self.prompt_raw.as_bytes(), &[])
+                .validate_bound_prompt("native_worker", self.prompt_raw.as_bytes())
                 .is_ok(),
             None => self.schema == Self::COMPATIBILITY_SCHEMA_V1,
         };
@@ -662,11 +500,17 @@ impl NativeWorkerExecutionEnvelope {
             // without this optional snapshot; fresh admissions always attach
             // it before persistence.
             .unwrap_or(true);
+        let policy_snapshot_valid = self
+            .effective_prompt_receipt
+            .as_ref()
+            .is_none_or(|receipt| receipt.file_component_count == 0)
+            || self.runtime_policy_prompt_snapshot.is_some();
         if !schema_valid
             || !backend_valid
             || !prompt_receipt_valid
             || !host_binding_valid
             || !context_accounting_valid
+            || !policy_snapshot_valid
             || self.context_digest
                 != format!(
                     "sha256:{:x}",
@@ -1040,6 +884,7 @@ fn test_native_worker_execution_envelope(
             )
             .expect("static test prompt receipt"),
         ),
+        runtime_policy_prompt_snapshot: None,
         capability_resolution: json!({"admission":"eligible","test_fixture":true}),
         workflow_definition_refs: Vec::new(),
         approval_snapshot: json!({"requires_human":false,"test_fixture":true}),
@@ -3378,161 +3223,19 @@ pub(crate) fn truncate_worker_log(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// Core execute-worker dispatch — HTTP and future NIF adapters call this.
-pub async fn execute_worker_inner(
-    st: &ConsoleState,
-    task_id: Uuid,
-    body: ExecuteTaskWorkerBody,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    execute_worker_inner_for_surface(st, task_id, body, RuntimeSurface::Console).await
-}
-
 /// Execute-phase boundary.
 ///
-/// Every worker run — Console, daemon, external adapter — reaches the runtime
-/// through here, which is what makes it the honest place to time the phase.
-/// A thin wrapper rather than timing inside the body so that early returns and
-/// the `?` paths are all covered; an internal timer would have reported only
-/// the runs that got far enough to reach it.
-pub(crate) async fn execute_worker_inner_for_surface(
+/// Every production worker origin must first mint a sealed
+/// [`run_authority::RunAuthority`].
+/// Keeping timing outside the implementation covers early returns and `?`
+/// paths without reopening the old fieldwise ambient boundary.
+pub(crate) async fn execute_worker_with_authority(
     st: &ConsoleState,
-    task_id: Uuid,
-    body: ExecuteTaskWorkerBody,
-    runtime_surface: RuntimeSurface,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    execute_worker_inner_for_surface_with_branch_context(
-        st,
-        task_id,
-        body,
-        runtime_surface,
-        None,
-        None,
-    )
-    .await
-}
-
-/// Canonical worker entry point for a prepared fork branch. The branch intent
-/// is already claimed by `run_fork_execution`; this function only reuses the
-/// existing admission/lease/settlement path with the exact task and generation
-/// identity. It never creates a second scheduler or worker loop.
-#[allow(dead_code)]
-pub(crate) async fn execute_prepared_branch_inner(
-    st: &ConsoleState,
-    dispatch: super::run_fork_execution::BranchExecutionDispatch,
-    body: ExecuteTaskWorkerBody,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    execute_worker_inner_for_surface_with_branch_context(
-        st,
-        dispatch.branch_task_id,
-        body,
-        RuntimeSurface::Console,
-        Some(dispatch),
-        None,
-    )
-    .await
-}
-
-pub(crate) async fn execute_prepared_branch_inner_with_context(
-    st: &ConsoleState,
-    dispatch: super::run_fork_execution::BranchExecutionDispatch,
-    body: ExecuteTaskWorkerBody,
-    turn_context: VerifiedTurnContext,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    execute_worker_inner_for_surface_with_branch_context(
-        st,
-        dispatch.branch_task_id,
-        body,
-        RuntimeSurface::Console,
-        Some(dispatch),
-        Some(turn_context),
-    )
-    .await
-}
-
-#[allow(dead_code)]
-pub(crate) async fn execute_worker_inner_for_surface_with_branch(
-    st: &ConsoleState,
-    task_id: Uuid,
-    body: ExecuteTaskWorkerBody,
-    runtime_surface: RuntimeSurface,
-    branch: Option<super::run_fork_execution::BranchExecutionDispatch>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    execute_worker_inner_for_surface_with_branch_context(
-        st,
-        task_id,
-        body,
-        runtime_surface,
-        branch,
-        None,
-    )
-    .await
-}
-
-pub(crate) async fn execute_worker_inner_for_surface_with_branch_context(
-    st: &ConsoleState,
-    task_id: Uuid,
-    body: ExecuteTaskWorkerBody,
-    runtime_surface: RuntimeSurface,
-    branch: Option<super::run_fork_execution::BranchExecutionDispatch>,
-    turn_context: Option<VerifiedTurnContext>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    execute_worker_inner_for_surface_with_contexts(
-        st,
-        task_id,
-        body,
-        runtime_surface,
-        branch,
-        None,
-        turn_context,
-    )
-    .await
-}
-
-/// Subagent-context variant of the branch-context entry: the same canonical
-/// admission path, with the claimed spawn's exact run/generation identity
-/// bound in the admission transaction (bead `hsm-subagent-dispatch-route-k00s`).
-pub(crate) async fn execute_worker_inner_for_surface_with_subagent_context(
-    st: &ConsoleState,
-    task_id: Uuid,
-    body: ExecuteTaskWorkerBody,
-    runtime_surface: RuntimeSurface,
-    subagent: super::subagent_delegation::SubagentExecutionDispatch,
-    turn_context: Option<VerifiedTurnContext>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    execute_worker_inner_for_surface_with_contexts(
-        st,
-        task_id,
-        body,
-        runtime_surface,
-        None,
-        Some(subagent),
-        turn_context,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn execute_worker_inner_for_surface_with_contexts(
-    st: &ConsoleState,
-    task_id: Uuid,
-    body: ExecuteTaskWorkerBody,
-    runtime_surface: RuntimeSurface,
-    branch: Option<super::run_fork_execution::BranchExecutionDispatch>,
-    subagent: Option<super::subagent_delegation::SubagentExecutionDispatch>,
-    turn_context: Option<VerifiedTurnContext>,
+    authority: run_authority::RunAuthority,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     use crate::control_loop_metrics::{Phase, PhaseOutcome, PhaseTimer};
     let timer = PhaseTimer::start(Phase::Execute);
-    let result = execute_worker_inner_for_surface_timed(
-        st,
-        task_id,
-        body,
-        runtime_surface,
-        branch,
-        subagent,
-        turn_context,
-    )
-    .await;
+    let result = execute_worker_inner_for_surface_timed(st, authority).await;
     timer.finish(if result.is_ok() {
         PhaseOutcome::Ok
     } else {
@@ -3541,16 +3244,19 @@ async fn execute_worker_inner_for_surface_with_contexts(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn execute_worker_inner_for_surface_timed(
     st: &ConsoleState,
-    task_id: Uuid,
-    body: ExecuteTaskWorkerBody,
-    runtime_surface: RuntimeSurface,
-    branch: Option<super::run_fork_execution::BranchExecutionDispatch>,
-    subagent: Option<super::subagent_delegation::SubagentExecutionDispatch>,
-    turn_context: Option<VerifiedTurnContext>,
+    authority: run_authority::RunAuthority,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let run_authority::RunAuthorityParts {
+        company_id: authority_company_id,
+        task_id,
+        body,
+        runtime_surface,
+        branch,
+        subagent,
+        turn_context,
+    } = authority.into_parts();
     if super::agent_runtime::companion_mode_enabled() {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
@@ -3567,9 +3273,10 @@ async fn execute_worker_inner_for_surface_timed(
         r#"SELECT title, specification, checked_out_by, owner_persona,
                   company_id, goal_ancestry, context_notes, capability_refs,
                   primary_goal_id, parent_task_id, requires_human
-           FROM tasks WHERE id = $1"#,
+           FROM tasks WHERE id = $1 AND company_id = $2"#,
     )
     .bind(task_id)
+    .bind(authority_company_id)
     .fetch_optional(pool)
     .await
     .map_err(|e| {
@@ -3953,16 +3660,42 @@ async fn execute_worker_inner_for_surface_timed(
         high_risk,
         Some(&context_digest),
     );
-    let prompt_raw = if let Some(envelope) = resumed_envelope.as_ref() {
-        envelope.prompt_raw.clone()
-    } else if context_prefix.is_empty() {
-        format!(
-            "/agent {lane_policy}{skill_instruction_block}{exec_identity}\n---\n\n## Your task\n\n{base_task}"
+    let runtime_policy_prompt_snapshot = if let Some(envelope) = resumed_envelope.as_ref() {
+        envelope.runtime_policy_prompt_snapshot.clone()
+    } else {
+        super::runtime_policy_activation::active_runtime_policy_document(pool, task.company_id)
+            .await
+            .map_err(|error| db_err("native worker active prompt policy lookup", error))?
+            .map(|(_, policy)| policy)
+            .filter(|policy| policy.get("prompt_program").is_some())
+    };
+    let (prompt_raw, effective_prompt_receipt) = if let Some(envelope) = resumed_envelope.as_ref() {
+        (
+            envelope.prompt_raw.clone(),
+            envelope.effective_prompt_receipt.clone(),
         )
     } else {
-        format!(
-            "/agent {context_prefix}{lane_policy}{skill_instruction_block}{exec_identity}\n---\n\n## Your task\n\n{base_task}"
+        let protected_prompt = prompt_program::protected_worker_prompt(
+            &context_prefix,
+            &lane_policy,
+            &skill_instruction_block,
+            &exec_identity,
+            &base_task,
+        );
+        let applied = prompt_program::apply_runtime_policy(
+            runtime_policy_prompt_snapshot.as_ref(),
+            &protected_prompt,
         )
+        .map_err(|error| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"runtime_policy_prompt_application_failed",
+                    "message":error.to_string(),
+                })),
+            )
+        })?;
+        (applied.rendered, Some(applied.receipt))
     };
     let active_company_model: Option<String> = sqlx::query_scalar(
         "SELECT model_id FROM company_active_model WHERE company_id=$1",
@@ -4029,14 +3762,8 @@ async fn execute_worker_inner_for_surface_timed(
                 skill_instruction_block: skill_instruction_block.clone(),
                 prompt_digest: format!("sha256:{:x}", Sha256::digest(prompt_raw.as_bytes())),
                 prompt_raw: prompt_raw.clone(),
-                effective_prompt_receipt: Some(
-                    super::prompt_receipts::EffectivePromptReceipt::new(
-                        "native_worker",
-                        prompt_raw.as_bytes(),
-                        &[],
-                    )
-                    .expect("native worker prompt receipt uses a static valid surface"),
-                ),
+                effective_prompt_receipt: effective_prompt_receipt.clone(),
+                runtime_policy_prompt_snapshot: runtime_policy_prompt_snapshot.clone(),
                 capability_resolution: capability_resolution.clone(),
                 workflow_definition_refs: workflow_definition_refs.clone(),
                 approval_snapshot: json!({
@@ -4290,59 +4017,26 @@ async fn execute_worker_inner_for_surface_timed(
             ));
         }
     };
-    let child_run_capability_grant = if let Some(subagent_dispatch) = subagent.as_ref() {
-        match issue_subagent_child_run_grant(
-            pool,
-            subagent_dispatch,
-            &host_model_binding_typed,
-            budget_identity.budget_monthly_cents,
-        )
-        .await
-        {
-            Ok(grant) => Some(grant),
-            Err(error) => {
-                if let Err(settlement_error) = settle_native_worker_run(
+    let (subagent_workspace_lease, child_run_capability_grant) =
+        if let Some(subagent_dispatch) = subagent.as_ref() {
+            let admitted = subagent_admission::admit(
+                subagent_admission::WorkerAdmissionContext {
                     pool,
                     task_id,
-                    task.company_id,
+                    company_id: task.company_id,
                     dispatch_identity,
-                    &actor,
-                    NativeWorkerTerminal::error(
-                        execution_backend_label,
-                        Some("separate signed child grant issuance failed"),
-                    ),
-                )
-                .await
-                {
-                    tracing::error!(
-                        target: "hsm_worker_receipts",
-                        %task_id,
-                        %run_id,
-                        %settlement_error,
-                        "child grant failure settlement failed"
-                    );
-                } else if let Err(settlement_error) =
-                    super::subagent_delegation::settle_subagent_spawn(
-                        pool,
-                        task.company_id,
-                        subagent_dispatch.spawn_id,
-                        &actor,
-                    )
-                    .await
-                {
-                    tracing::error!(
-                        target: "hsm_worker_receipts",
-                        spawn_id = %subagent_dispatch.spawn_id,
-                        %settlement_error,
-                        "child grant failure spawn settlement failed"
-                    );
-                }
-                return Err(error);
-            }
-        }
-    } else {
-        None
-    };
+                    actor: &actor,
+                    execution_backend: execution_backend_label,
+                    binding: &host_model_binding_typed,
+                    budget_monthly_cents: budget_identity.budget_monthly_cents,
+                },
+                subagent_dispatch,
+            )
+            .await?;
+            (Some(admitted.workspace_lease), Some(admitted.grant))
+        } else {
+            (None, None)
+        };
     // Admission committed the authoritative task/run state. Mint channel
     // identity only now, from the persisted assignment—not `body.actor`.
     let channel_principal = if let Some(context) = turn_context.as_ref() {
@@ -4409,6 +4103,9 @@ async fn execute_worker_inner_for_surface_timed(
     let vendor_provider_bg = vendor_provider.clone();
     let worker_lane_bg = worker_lane;
     let prompt_raw_bg = prompt_raw.clone();
+    let effective_prompt_receipt_bg = execution_envelope.effective_prompt_receipt.clone();
+    let runtime_policy_prompt_snapshot_bg =
+        execution_envelope.runtime_policy_prompt_snapshot.clone();
     let trace_route_bg = trace_route.clone();
     let learned_evidence_arm_bg = learned_evidence_arm.clone();
     let channel_principal_bg = channel_principal.clone();
@@ -4419,6 +4116,17 @@ async fn execute_worker_inner_for_surface_timed(
     let host_model_binding_bg = execution_envelope.host_model_binding.clone();
     let host_model_binding_typed_bg = host_model_binding_typed.clone();
     let branch_context_bg = branch.clone();
+    let subagent_workspace_lease_bg = subagent_workspace_lease.clone();
+    let subagent_workspace_finalize_bg = subagent.as_ref().and_then(|dispatch| {
+        subagent_workspace_lease.as_ref().map(|lease| {
+            (
+                dispatch.spawn_id,
+                dispatch.actor.clone(),
+                dispatch.role,
+                lease.clone(),
+            )
+        })
+    });
     let subagent_settlement_bg = subagent
         .as_ref()
         .map(|dispatch| (dispatch.spawn_id, dispatch.actor.clone()));
@@ -4527,274 +4235,279 @@ async fn execute_worker_inner_for_surface_timed(
             let company_scoped_work: std::pin::Pin<
                 Box<dyn std::future::Future<Output = ()> + Send>,
             > = Box::pin(async move {
-
-            let branch_workspace_root = if let Some(branch) = branch_context_bg.as_ref() {
-                match super::coding_worker_runtime::resolve_branch_workspace(
-                    &pool_bg,
-                    task_company_id,
-                    task_id,
-                    dispatch_identity.run_id,
-                    &actor,
-                    &branch.workspace_slug,
-                )
-                .await
-                {
-                    Ok(root) => Some(root.to_string_lossy().into_owned()),
-                    Err(error) => {
-                        tracing::error!(
-                            target: "hsm_worker_receipts",
-                            %task_id,
-                            %run_id,
-                            %error,
-                            "prepared branch workspace admission failed"
-                        );
-                        if let Err(settlement_error) = settle_native_worker_run(
-                            &pool_bg,
-                            task_id,
-                            task_company_id,
-                            dispatch_identity,
-                            &actor,
-                            NativeWorkerTerminal::error(
-                                &worker_backend_bg,
-                                Some("prepared branch workspace admission failed"),
-                            ),
-                        )
-                        .await
-                        {
+                let isolated_workspace_root = if let Some(branch) = branch_context_bg.as_ref() {
+                    match super::coding_worker_runtime::resolve_branch_workspace(
+                        &pool_bg,
+                        task_company_id,
+                        task_id,
+                        dispatch_identity.run_id,
+                        &actor,
+                        &branch.workspace_slug,
+                    )
+                    .await
+                    {
+                        Ok(root) => Some(root.to_string_lossy().into_owned()),
+                        Err(error) => {
                             tracing::error!(
                                 target: "hsm_worker_receipts",
-                                %settlement_error,
                                 %task_id,
                                 %run_id,
-                                "branch workspace admission failure settlement failed"
+                                %error,
+                                "prepared branch workspace admission failed"
                             );
+                            if let Err(settlement_error) = settle_native_worker_run(
+                                &pool_bg,
+                                task_id,
+                                task_company_id,
+                                dispatch_identity,
+                                &actor,
+                                NativeWorkerTerminal::error(
+                                    &worker_backend_bg,
+                                    Some("prepared branch workspace admission failed"),
+                                ),
+                            )
+                            .await
+                            {
+                                tracing::error!(
+                                    target: "hsm_worker_receipts",
+                                    %settlement_error,
+                                    %task_id,
+                                    %run_id,
+                                    "branch workspace admission failure settlement failed"
+                                );
+                            }
+                            return;
                         }
-                        return;
                     }
-                }
-            } else {
-                None
-            };
-
-            if operator_planning_bg {
-                let snapshot = fetch_open_tasks_for_planning(&pool_bg, task_company_id).await;
-                let local_reply =
-                    crate::worker_intent::operator_collaborative_planning_reply(&snapshot);
-                let reply = match super::native_runtime_adapter::run_local_reply(
-                    runtime_surface,
-                    &native_session_id_bg,
-                    &base_task,
-                    local_reply,
-                )
-                .await
-                {
-                    Ok(reply) => reply,
-                    Err(error) => {
-                        tracing::error!(target: "hsm_worker_receipts", %error, %task_id, %run_id, "planning runtime contract failed");
-                        if let Err(settlement_error) = settle_native_worker_run(
-                            &pool_bg,
-                            task_id,
-                            task_company_id,
-                            dispatch_identity,
-                            &actor,
-                            NativeWorkerTerminal::error(
-                                &worker_backend_bg,
-                                Some("planning runtime contract failed"),
-                            ),
-                        )
-                        .await
-                        {
-                            tracing::error!(target: "hsm_worker_receipts", %settlement_error, %task_id, %run_id, "planning runtime failure settlement failed");
-                        }
-                        return;
-                    }
-                };
-                if let Err(error) = settle_native_worker_run(
-                    &pool_bg,
-                    task_id,
-                    task_company_id,
-                    dispatch_identity,
-                    &actor,
-                    NativeWorkerTerminal::success(
-                        &worker_backend_bg,
-                        Some(&reply),
-                        None,
-                        branch_context_bg.is_some(),
-                    ),
-                )
-                .await
-                {
-                    tracing::error!(target: "hsm_worker_receipts", %error, %task_id, %run_id, "planning worker terminal receipt failed");
-                    return;
-                }
-                if let Err(error) = post_task_run_telemetry(
-                    State(st_bg.clone()),
-                    Path(task_id),
-                    Json(PostRunTelemetryBody {
-                        run_status: Some("success".to_string()),
-                        expected_run_status: None,
-                        expected_run_id: Some(run_id),
-                        expected_dispatch_generation: Some(dispatch_identity.dispatch_generation),
-                        tool_calls: Some(1),
-                        log_append: Some(format!("worker reply: {reply}\n")),
-                        clear_log: Some(true),
-                    }),
-                )
-                .await
-                {
-                    tracing::error!(target: "hsm_worker_receipts", error = ?error, %task_id, %run_id, "planning worker telemetry failed after terminal receipt");
-                }
-                return;
-            }
-
-            if operator_meta_bg {
-                let local_reply = crate::worker_intent::operator_capability_reply();
-                let reply = match super::native_runtime_adapter::run_local_reply(
-                    runtime_surface,
-                    &native_session_id_bg,
-                    &base_task,
-                    local_reply,
-                )
-                .await
-                {
-                    Ok(reply) => reply,
-                    Err(error) => {
-                        tracing::error!(target: "hsm_worker_receipts", %error, %task_id, %run_id, "meta runtime contract failed");
-                        if let Err(settlement_error) = settle_native_worker_run(
-                            &pool_bg,
-                            task_id,
-                            task_company_id,
-                            dispatch_identity,
-                            &actor,
-                            NativeWorkerTerminal::error(
-                                &worker_backend_bg,
-                                Some("meta runtime contract failed"),
-                            ),
-                        )
-                        .await
-                        {
-                            tracing::error!(target: "hsm_worker_receipts", %settlement_error, %task_id, %run_id, "meta runtime failure settlement failed");
-                        }
-                        return;
-                    }
-                };
-                if let Err(error) = settle_native_worker_run(
-                    &pool_bg,
-                    task_id,
-                    task_company_id,
-                    dispatch_identity,
-                    &actor,
-                    NativeWorkerTerminal::success(
-                        &worker_backend_bg,
-                        Some(&reply),
-                        None,
-                        branch_context_bg.is_some(),
-                    ),
-                )
-                .await
-                {
-                    tracing::error!(target: "hsm_worker_receipts", %error, %task_id, %run_id, "meta worker terminal receipt failed");
-                    return;
-                }
-                if let Err(error) = post_task_run_telemetry(
-                    State(st_bg.clone()),
-                    Path(task_id),
-                    Json(PostRunTelemetryBody {
-                        run_status: Some("success".to_string()),
-                        expected_run_status: None,
-                        expected_run_id: Some(run_id),
-                        expected_dispatch_generation: Some(dispatch_identity.dispatch_generation),
-                        tool_calls: Some(1),
-                        log_append: Some(format!("worker reply: {reply}\n")),
-                        clear_log: Some(true),
-                    }),
-                )
-                .await
-                {
-                    tracing::error!(target: "hsm_worker_receipts", error = ?error, %task_id, %run_id, "meta worker telemetry failed after terminal receipt");
-                }
-                return;
-            }
-
-            // ── External coding-worker path (typed NDJSON protocol, bead 5dq) ─────
-            // Assembles the composable pieces built by earlier arcs: admit_run
-            // (kill switches → one-time run authority), the sandboxed allowlisted
-            // worker process, the governed rlm-bridge tool re-entry, the
-            // reconnect-idempotent AdapterSession, redacted tool-traffic receipts,
-            // and terminal reconciliation through the shared settlement path.
-            // Misconfiguration settles deterministically as an error — there is no
-            // silent fallback to another backend.
-            if worker_backend_bg == "coding_worker" {
-                let outcome = if let Some(workspace_root) = branch_workspace_root.clone() {
-                    super::coding_worker_runtime::run_execute_worker_coding_in_branch_workspace(
-                        &pool_bg,
-                        task_id,
-                        task_company_id,
-                        run_id,
-                        dispatch_identity.dispatch_generation,
-                        &actor,
-                        channel_principal_bg.as_ref(),
-                        &prompt_raw_bg,
-                        worker_lane_bg,
-                        host_model_binding_bg.clone(),
-                        std::path::PathBuf::from(workspace_root),
-                    )
-                    .await
                 } else {
-                    super::coding_worker_runtime::run_execute_worker_coding(
+                    subagent_workspace_lease_bg
+                        .as_ref()
+                        .map(|lease| lease.canonical_root.to_string_lossy().into_owned())
+                };
+
+                if operator_planning_bg {
+                    let snapshot = fetch_open_tasks_for_planning(&pool_bg, task_company_id).await;
+                    let local_reply =
+                        crate::worker_intent::operator_collaborative_planning_reply(&snapshot);
+                    let reply = match super::native_runtime_adapter::run_local_reply(
+                        runtime_surface,
+                        &native_session_id_bg,
+                        &base_task,
+                        local_reply,
+                    )
+                    .await
+                    {
+                        Ok(reply) => reply,
+                        Err(error) => {
+                            tracing::error!(target: "hsm_worker_receipts", %error, %task_id, %run_id, "planning runtime contract failed");
+                            if let Err(settlement_error) = settle_native_worker_run(
+                                &pool_bg,
+                                task_id,
+                                task_company_id,
+                                dispatch_identity,
+                                &actor,
+                                NativeWorkerTerminal::error(
+                                    &worker_backend_bg,
+                                    Some("planning runtime contract failed"),
+                                ),
+                            )
+                            .await
+                            {
+                                tracing::error!(target: "hsm_worker_receipts", %settlement_error, %task_id, %run_id, "planning runtime failure settlement failed");
+                            }
+                            return;
+                        }
+                    };
+                    if let Err(error) = settle_native_worker_run(
                         &pool_bg,
+                        task_id,
+                        task_company_id,
+                        dispatch_identity,
+                        &actor,
+                        NativeWorkerTerminal::success(
+                            &worker_backend_bg,
+                            Some(&reply),
+                            None,
+                            branch_context_bg.is_some(),
+                        ),
+                    )
+                    .await
+                    {
+                        tracing::error!(target: "hsm_worker_receipts", %error, %task_id, %run_id, "planning worker terminal receipt failed");
+                        return;
+                    }
+                    if let Err(error) = post_task_run_telemetry(
+                        State(st_bg.clone()),
+                        Path(task_id),
+                        Json(PostRunTelemetryBody {
+                            run_status: Some("success".to_string()),
+                            expected_run_status: None,
+                            expected_run_id: Some(run_id),
+                            expected_dispatch_generation: Some(
+                                dispatch_identity.dispatch_generation,
+                            ),
+                            tool_calls: Some(1),
+                            log_append: Some(format!("worker reply: {reply}\n")),
+                            clear_log: Some(true),
+                        }),
+                    )
+                    .await
+                    {
+                        tracing::error!(target: "hsm_worker_receipts", error = ?error, %task_id, %run_id, "planning worker telemetry failed after terminal receipt");
+                    }
+                    return;
+                }
+
+                if operator_meta_bg {
+                    let local_reply = crate::worker_intent::operator_capability_reply();
+                    let reply = match super::native_runtime_adapter::run_local_reply(
+                        runtime_surface,
+                        &native_session_id_bg,
+                        &base_task,
+                        local_reply,
+                    )
+                    .await
+                    {
+                        Ok(reply) => reply,
+                        Err(error) => {
+                            tracing::error!(target: "hsm_worker_receipts", %error, %task_id, %run_id, "meta runtime contract failed");
+                            if let Err(settlement_error) = settle_native_worker_run(
+                                &pool_bg,
+                                task_id,
+                                task_company_id,
+                                dispatch_identity,
+                                &actor,
+                                NativeWorkerTerminal::error(
+                                    &worker_backend_bg,
+                                    Some("meta runtime contract failed"),
+                                ),
+                            )
+                            .await
+                            {
+                                tracing::error!(target: "hsm_worker_receipts", %settlement_error, %task_id, %run_id, "meta runtime failure settlement failed");
+                            }
+                            return;
+                        }
+                    };
+                    if let Err(error) = settle_native_worker_run(
+                        &pool_bg,
+                        task_id,
+                        task_company_id,
+                        dispatch_identity,
+                        &actor,
+                        NativeWorkerTerminal::success(
+                            &worker_backend_bg,
+                            Some(&reply),
+                            None,
+                            branch_context_bg.is_some(),
+                        ),
+                    )
+                    .await
+                    {
+                        tracing::error!(target: "hsm_worker_receipts", %error, %task_id, %run_id, "meta worker terminal receipt failed");
+                        return;
+                    }
+                    if let Err(error) = post_task_run_telemetry(
+                        State(st_bg.clone()),
+                        Path(task_id),
+                        Json(PostRunTelemetryBody {
+                            run_status: Some("success".to_string()),
+                            expected_run_status: None,
+                            expected_run_id: Some(run_id),
+                            expected_dispatch_generation: Some(
+                                dispatch_identity.dispatch_generation,
+                            ),
+                            tool_calls: Some(1),
+                            log_append: Some(format!("worker reply: {reply}\n")),
+                            clear_log: Some(true),
+                        }),
+                    )
+                    .await
+                    {
+                        tracing::error!(target: "hsm_worker_receipts", error = ?error, %task_id, %run_id, "meta worker telemetry failed after terminal receipt");
+                    }
+                    return;
+                }
+
+                // ── External coding-worker path (typed NDJSON protocol, bead 5dq) ─────
+                // Assembles the composable pieces built by earlier arcs: admit_run
+                // (kill switches → one-time run authority), the sandboxed allowlisted
+                // worker process, the governed rlm-bridge tool re-entry, the
+                // reconnect-idempotent AdapterSession, redacted tool-traffic receipts,
+                // and terminal reconciliation through the shared settlement path.
+                // Misconfiguration settles deterministically as an error — there is no
+                // silent fallback to another backend.
+                if worker_backend_bg == "coding_worker" {
+                    let outcome = if let Some(workspace_root) = isolated_workspace_root.clone() {
+                        super::coding_worker_runtime::run_execute_worker_coding_in_branch_workspace(
+                            &pool_bg,
+                            task_id,
+                            task_company_id,
+                            run_id,
+                            dispatch_identity.dispatch_generation,
+                            &actor,
+                            channel_principal_bg.as_ref(),
+                            &prompt_raw_bg,
+                            worker_lane_bg,
+                            host_model_binding_bg.clone(),
+                            std::path::PathBuf::from(workspace_root),
+                        )
+                        .await
+                    } else {
+                        super::coding_worker_runtime::run_execute_worker_coding(
+                            &pool_bg,
+                            task_id,
+                            task_company_id,
+                            run_id,
+                            dispatch_identity.dispatch_generation,
+                            &actor,
+                            channel_principal_bg.as_ref(),
+                            &prompt_raw_bg,
+                            worker_lane_bg,
+                            host_model_binding_bg.clone(),
+                        )
+                        .await
+                    };
+                    if let Err(error) = rlm_repl::finalize_rlm_worker_run(
+                        st_bg.clone(),
+                        pool_bg.clone(),
                         task_id,
                         task_company_id,
                         run_id,
                         dispatch_identity.dispatch_generation,
                         &actor,
-                        channel_principal_bg.as_ref(),
-                        &prompt_raw_bg,
-                        worker_lane_bg,
-                        host_model_binding_bg.clone(),
+                        "coding_worker",
+                        outcome,
                     )
                     .await
-                };
-                if let Err(error) = rlm_repl::finalize_rlm_worker_run(
-                    st_bg.clone(),
-                    pool_bg.clone(),
-                    task_id,
-                    task_company_id,
-                    run_id,
-                    dispatch_identity.dispatch_generation,
-                    &actor,
-                    "coding_worker",
-                    outcome,
-                )
-                .await
-                {
-                    tracing::error!(
-                        target: "hsm_worker_receipts",
-                        task_id = %task_id,
-                        company_id = %task_company_id,
-                        run_id = %run_id,
-                        dispatch_generation = %dispatch_identity.dispatch_generation,
-                        error = %error,
-                        "coding worker finalization failed"
-                    );
+                    {
+                        tracing::error!(
+                            target: "hsm_worker_receipts",
+                            task_id = %task_id,
+                            company_id = %task_company_id,
+                            run_id = %run_id,
+                            dispatch_generation = %dispatch_identity.dispatch_generation,
+                            error = %error,
+                            "coding worker finalization failed"
+                        );
+                    }
+                    return;
                 }
-                return;
-            }
 
-            // ── Vendor coding-CLI path (Claude Code / Codex / Gemini / inline) ────
-            // Shares the whole governed spine with the coding_worker branch
-            // above — admission, one-time run authority, typed frames, governed
-            // ToolRegistry re-entry, redacted receipts, shared settlement. It
-            // differs only in containment tier: a weaker Seatbelt profile plus a
-            // copy-on-write clone, because a vendor CLI must reach its provider
-            // API and launch itself. A missing or unknown provider settles
-            // deterministically as an error; there is no fallback backend and no
-            // default provider.
-            if worker_backend_bg == "vendor_cli" {
-                let outcome = match vendor_provider_bg.as_deref() {
-                    Some(provider) => {
-                        if let Some(workspace_root) = branch_workspace_root.clone() {
-                            super::coding_worker_runtime::run_execute_worker_vendor_cli_in_branch_workspace(
+                // ── Vendor coding-CLI path (Claude Code / Codex / Gemini / inline) ────
+                // Shares the whole governed spine with the coding_worker branch
+                // above — admission, one-time run authority, typed frames, governed
+                // ToolRegistry re-entry, redacted receipts, shared settlement. It
+                // differs only in containment tier: a weaker Seatbelt profile plus a
+                // copy-on-write clone, because a vendor CLI must reach its provider
+                // API and launch itself. A missing or unknown provider settles
+                // deterministically as an error; there is no fallback backend and no
+                // default provider.
+                if worker_backend_bg == "vendor_cli" {
+                    let outcome = match vendor_provider_bg.as_deref() {
+                        Some(provider) => {
+                            if let Some(workspace_root) = isolated_workspace_root.clone() {
+                                super::coding_worker_runtime::run_execute_worker_vendor_cli_in_branch_workspace(
                                 &pool_bg,
                                 task_id,
                                 task_company_id,
@@ -4809,81 +4522,28 @@ async fn execute_worker_inner_for_surface_timed(
                                 std::path::PathBuf::from(workspace_root),
                             )
                             .await
-                        } else {
-                            super::coding_worker_runtime::run_execute_worker_vendor_cli(
-                                &pool_bg,
-                                task_id,
-                                task_company_id,
-                                run_id,
-                                dispatch_identity.dispatch_generation,
-                                &actor,
-                                channel_principal_bg.as_ref(),
-                                &prompt_raw_bg,
-                                worker_lane_bg,
-                                provider,
-                                host_model_binding_bg.clone(),
-                            )
-                            .await
+                            } else {
+                                super::coding_worker_runtime::run_execute_worker_vendor_cli(
+                                    &pool_bg,
+                                    task_id,
+                                    task_company_id,
+                                    run_id,
+                                    dispatch_identity.dispatch_generation,
+                                    &actor,
+                                    channel_principal_bg.as_ref(),
+                                    &prompt_raw_bg,
+                                    worker_lane_bg,
+                                    provider,
+                                    host_model_binding_bg.clone(),
+                                )
+                                .await
+                            }
                         }
-                    }
-                    None => super::coding_worker_runtime::error_run(
-                        "vendor_cli: no provider selected; use vendor_cli:<provider>\n",
-                        "Vendor CLI backend requires an explicit provider.",
-                    ),
-                };
-                if let Err(error) = rlm_repl::finalize_rlm_worker_run(
-                    st_bg.clone(),
-                    pool_bg.clone(),
-                    task_id,
-                    task_company_id,
-                    run_id,
-                    dispatch_identity.dispatch_generation,
-                    &actor,
-                    "vendor_cli",
-                    outcome,
-                )
-                .await
-                {
-                    tracing::error!(
-                        target: "hsm_worker_receipts",
-                        task_id = %task_id,
-                        company_id = %task_company_id,
-                        run_id = %run_id,
-                        dispatch_generation = %dispatch_identity.dispatch_generation,
-                        error = %error,
-                        "vendor CLI finalization failed"
-                    );
-                }
-                return;
-            }
-
-            // ── RLM REPL path (executor + host-injected Company OS tools) ─────────
-            if worker_backend_bg == "rlm_repl" {
-                if rlm_repl::executor_reachable().await {
-                    let workspace_root = branch_workspace_root.clone().or_else(|| {
-                        std::env::current_dir()
-                            .ok()
-                            .map(|p| p.to_string_lossy().to_string())
-                    });
-                    let outcome = rlm_repl::run_execute_worker_rlm(
-                        &st_bg,
-                        &pool_bg,
-                        task_id,
-                        task_company_id,
-                        run_id,
-                        dispatch_identity.dispatch_generation,
-                        &actor,
-                        budget_identity_bg.id,
-                        &budget_identity_bg.name,
-                        channel_principal_bg.as_ref(),
-                        host_model_binding_bg.clone(),
-                        &prompt_raw_bg,
-                        workspace_root,
-                        worker_lane_bg,
-                        branch_context_bg.as_ref().map(|branch| branch.branch_id),
-                        branch_context_bg.as_ref().map(|branch| branch.budget_scope.as_str()),
-                    )
-                    .await;
+                        None => super::coding_worker_runtime::error_run(
+                            "vendor_cli: no provider selected; use vendor_cli:<provider>\n",
+                            "Vendor CLI backend requires an explicit provider.",
+                        ),
+                    };
                     if let Err(error) = rlm_repl::finalize_rlm_worker_run(
                         st_bg.clone(),
                         pool_bg.clone(),
@@ -4892,7 +4552,7 @@ async fn execute_worker_inner_for_surface_timed(
                         run_id,
                         dispatch_identity.dispatch_generation,
                         &actor,
-                        "rlm_repl",
+                        "vendor_cli",
                         outcome,
                     )
                     .await
@@ -4904,12 +4564,71 @@ async fn execute_worker_inner_for_surface_timed(
                             run_id = %run_id,
                             dispatch_generation = %dispatch_identity.dispatch_generation,
                             error = %error,
-                            "RLM worker finalization failed"
+                            "vendor CLI finalization failed"
                         );
                     }
                     return;
                 }
-                let _ = post_task_run_telemetry(
+
+                // ── RLM REPL path (executor + host-injected Company OS tools) ─────────
+                if worker_backend_bg == "rlm_repl" {
+                    if rlm_repl::executor_reachable().await {
+                        let workspace_root = isolated_workspace_root.clone().or_else(|| {
+                            if subagent_runtime_bg.is_some() {
+                                None
+                            } else {
+                                std::env::current_dir()
+                                    .ok()
+                                    .map(|p| p.to_string_lossy().to_string())
+                            }
+                        });
+                        let outcome = rlm_repl::run_execute_worker_rlm(
+                            &st_bg,
+                            &pool_bg,
+                            task_id,
+                            task_company_id,
+                            run_id,
+                            dispatch_identity.dispatch_generation,
+                            &actor,
+                            budget_identity_bg.id,
+                            &budget_identity_bg.name,
+                            channel_principal_bg.as_ref(),
+                            host_model_binding_bg.clone(),
+                            &prompt_raw_bg,
+                            workspace_root,
+                            worker_lane_bg,
+                            branch_context_bg.as_ref().map(|branch| branch.branch_id),
+                            branch_context_bg
+                                .as_ref()
+                                .map(|branch| branch.budget_scope.as_str()),
+                        )
+                        .await;
+                        if let Err(error) = rlm_repl::finalize_rlm_worker_run(
+                            st_bg.clone(),
+                            pool_bg.clone(),
+                            task_id,
+                            task_company_id,
+                            run_id,
+                            dispatch_identity.dispatch_generation,
+                            &actor,
+                            "rlm_repl",
+                            outcome,
+                        )
+                        .await
+                        {
+                            tracing::error!(
+                                target: "hsm_worker_receipts",
+                                task_id = %task_id,
+                                company_id = %task_company_id,
+                                run_id = %run_id,
+                                dispatch_generation = %dispatch_identity.dispatch_generation,
+                                error = %error,
+                                "RLM worker finalization failed"
+                            );
+                        }
+                        return;
+                    }
+                    let _ = post_task_run_telemetry(
                 State(st_bg.clone()),
                 Path(task_id),
                 Json(PostRunTelemetryBody {
@@ -4926,139 +4645,138 @@ async fn execute_worker_inner_for_surface_timed(
                 }),
             )
             .await;
-            }
-
-            let ralph_note = if ralph_max > 0 {
-                format!(" ralph_max={}", ralph_max)
-            } else {
-                String::new()
-            };
-            let _ = post_task_run_telemetry(
-                State(st_bg.clone()),
-                Path(task_id),
-                Json(PostRunTelemetryBody {
-                    run_status: Some("running".to_string()),
-                    expected_run_status: None,
-                    expected_run_id: Some(run_id),
-                    expected_dispatch_generation: Some(dispatch_identity.dispatch_generation),
-                    tool_calls: Some(0),
-                    log_append: Some(format!(
-                        "worker start actor={} skill={} at={}{}\ncontroller {}\n",
-                        actor,
-                        skill_slug,
-                        Utc::now().to_rfc3339(),
-                        ralph_note,
-                        controller_summary
-                    )),
-                    clear_log: Some(true),
-                }),
-            )
-            .await;
-
-            // ── SFT capture setup (manual execute path) ───────────────────────────
-            let sft_cap_manual = if crate::sft::capture_enabled() {
-                let cap = crate::sft::SftCapture::new(&actor);
-                cap.0.lock().await.task_id = Some(task_id.to_string());
-                cap.0.lock().await.run_id = Some(run_id.to_string());
-                cap.0.lock().await.company_id = Some(task_company_id.to_string());
-                Some(cap)
-            } else {
-                None
-            };
-
-            let start_ms = Utc::now().timestamp_millis();
-
-            // ── Trace writer setup ─────────────────────────────────────────────────
-            let skill_snapshot =
-                trace_store::load_skill_snapshot(&pool_bg, task_company_id, &skill_slug).await;
-            let context_snapshot = {
-                let mut snap = trace_store::build_context_snapshot(
-                    !context_prefix.is_empty(),
-                    !skill_instruction_block.is_empty(),
-                    false,
-                    false,
-                    &[&skill_slug],
-                );
-                if let Some(obj) = snap.as_object_mut() {
-                    obj.insert(
-                        "trace_router".into(),
-                        super::trace_router::router_context_json(&trace_route_bg),
-                    );
-                    // Arm assignment for the self-improvement A/B. Absent on
-                    // resumed runs, which the collector then skips.
-                    if let Some(ref injection) = learned_evidence_arm_bg {
-                        obj.insert("learned_evidence".into(), injection.to_snapshot_json());
-                    }
-                    if let Some(ref skill) = skill_snapshot {
-                        obj.insert(
-                            "canonical_skill".into(),
-                            json!({
-                                "skill_id": skill.skill_id,
-                                "slug": skill.slug,
-                                "version": skill.version,
-                                "content_sha256": skill.content_sha256,
-                            }),
-                        );
-                    }
                 }
-                snap
-            };
-            let trace_skill_snapshot = skill_snapshot.clone();
-            let mut trace_writer = st_bg.company_db.as_ref().map(|p| {
-                trace_store::TraceWriter::new(
-                    p.clone(),
-                    task_company_id,
-                    Some(run_id),
-                    Some(task_id),
-                    actor.clone(),
-                    &prompt_raw,
-                    context_snapshot,
-                    skill_snapshot,
+
+                let ralph_note = if ralph_max > 0 {
+                    format!(" ralph_max={}", ralph_max)
+                } else {
+                    String::new()
+                };
+                let _ = post_task_run_telemetry(
+                    State(st_bg.clone()),
+                    Path(task_id),
+                    Json(PostRunTelemetryBody {
+                        run_status: Some("running".to_string()),
+                        expected_run_status: None,
+                        expected_run_id: Some(run_id),
+                        expected_dispatch_generation: Some(dispatch_identity.dispatch_generation),
+                        tool_calls: Some(0),
+                        log_append: Some(format!(
+                            "worker start actor={} skill={} at={}{}\ncontroller {}\n",
+                            actor,
+                            skill_slug,
+                            Utc::now().to_rfc3339(),
+                            ralph_note,
+                            controller_summary
+                        )),
+                        clear_log: Some(true),
+                    }),
                 )
-            });
-            if let Some(ref mut tw) = trace_writer {
-                tw.record_step(trace_store::TraceStep {
-                    turn: 0,
-                    step_kind: "decision".into(),
-                    tool_name: Some("trace_router".into()),
-                    input: Some(super::trace_router::router_context_json(&trace_route_bg)),
-                    output: None,
-                    latency_ms: None,
+                .await;
+
+                // ── SFT capture setup (manual execute path) ───────────────────────────
+                let sft_cap_manual = if crate::sft::capture_enabled() {
+                    let cap = crate::sft::SftCapture::new(&actor);
+                    cap.0.lock().await.task_id = Some(task_id.to_string());
+                    cap.0.lock().await.run_id = Some(run_id.to_string());
+                    cap.0.lock().await.company_id = Some(task_company_id.to_string());
+                    Some(cap)
+                } else {
+                    None
+                };
+
+                let start_ms = Utc::now().timestamp_millis();
+
+                // ── Trace writer setup ─────────────────────────────────────────────────
+                let skill_snapshot =
+                    trace_store::load_skill_snapshot(&pool_bg, task_company_id, &skill_slug).await;
+                let context_snapshot = {
+                    let mut snap = trace_store::build_context_snapshot(
+                        !context_prefix.is_empty(),
+                        !skill_instruction_block.is_empty(),
+                        false,
+                        false,
+                        &[&skill_slug],
+                    );
+                    if let Some(obj) = snap.as_object_mut() {
+                        obj.insert(
+                            "trace_router".into(),
+                            super::trace_router::router_context_json(&trace_route_bg),
+                        );
+                        // Arm assignment for the self-improvement A/B. Absent on
+                        // resumed runs, which the collector then skips.
+                        if let Some(ref injection) = learned_evidence_arm_bg {
+                            obj.insert("learned_evidence".into(), injection.to_snapshot_json());
+                        }
+                        if let Some(ref skill) = skill_snapshot {
+                            obj.insert(
+                                "canonical_skill".into(),
+                                json!({
+                                    "skill_id": skill.skill_id,
+                                    "slug": skill.slug,
+                                    "version": skill.version,
+                                    "content_sha256": skill.content_sha256,
+                                }),
+                            );
+                        }
+                    }
+                    snap
+                };
+                let trace_skill_snapshot = skill_snapshot.clone();
+                let mut trace_writer = st_bg.company_db.as_ref().map(|p| {
+                    trace_store::TraceWriter::new(
+                        p.clone(),
+                        task_company_id,
+                        Some(run_id),
+                        Some(task_id),
+                        actor.clone(),
+                        &prompt_raw,
+                        context_snapshot,
+                        skill_snapshot,
+                    )
                 });
-            }
+                if let Some(ref mut tw) = trace_writer {
+                    tw.record_step(trace_store::TraceStep {
+                        turn: 0,
+                        step_kind: "decision".into(),
+                        tool_name: Some("trace_router".into()),
+                        input: Some(super::trace_router::router_context_json(&trace_route_bg)),
+                        output: None,
+                        latency_ms: None,
+                    });
+                }
 
-            // ── Ralph Loop or single-shot execution ───────────────────────────────
-            // ralph_max == 0  → single-shot (one worker turn, no reviewer)
-            // ralph_max >= 1  → worker → reviewer → SHIP/REVISE/BLOCKED, up to ralph_max cycles
-            let iterations = if ralph_max == 0 {
-                1usize
-            } else {
-                ralph_max as usize
-            };
-            let mut current_base_task = base_task.clone();
-            let mut run_status = "success".to_string();
-            let mut tool_calls: i32 = 0;
-            let mut log_append = String::new();
-            let mut agent_reply: Option<String> = None;
-            let mut trace_turn: i16 = 0;
+                // ── Ralph Loop or single-shot execution ───────────────────────────────
+                // ralph_max == 0  → single-shot (one worker turn, no reviewer)
+                // ralph_max >= 1  → worker → reviewer → SHIP/REVISE/BLOCKED, up to ralph_max cycles
+                let iterations = if ralph_max == 0 {
+                    1usize
+                } else {
+                    ralph_max as usize
+                };
+                let mut current_base_task = base_task.clone();
+                let mut run_status = "success".to_string();
+                let mut tool_calls: i32 = 0;
+                let mut log_append = String::new();
+                let mut agent_reply: Option<String> = None;
+                let mut trace_turn: i16 = 0;
 
-            // Spawn a background task to update telemetry in real-time as tools execute.
-            // This allows the Next.js telemetry poller to see tool_calls > 0 during execution.
-            // IMPORTANT: Subscribe BEFORE spawning so no events are missed.
-            let live_rx = crate::runtime_control::subscribe_completions();
-            let live_tool_counter = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
-            let live_counter_clone = live_tool_counter.clone();
-            let live_finalizer_succeeded =
-                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let live_finalizer_clone = live_finalizer_succeeded.clone();
-            let pool_live = pool_bg.clone();
-            let task_id_live = task_id;
-            let company_id_live = task_company_id;
-            let identity_live = dispatch_identity;
-            let st_live = st_bg.clone();
-            let (live_receipt_stop, live_receipt_stop_rx) = tokio::sync::oneshot::channel();
-            let live_telemetry_handle =
-                spawn_native_receipt_monitor_with(
+                // Spawn a background task to update telemetry in real-time as tools execute.
+                // This allows the Next.js telemetry poller to see tool_calls > 0 during execution.
+                // IMPORTANT: Subscribe BEFORE spawning so no events are missed.
+                let live_rx = crate::runtime_control::subscribe_completions();
+                let live_tool_counter = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+                let live_counter_clone = live_tool_counter.clone();
+                let live_finalizer_succeeded =
+                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let live_finalizer_clone = live_finalizer_succeeded.clone();
+                let pool_live = pool_bg.clone();
+                let task_id_live = task_id;
+                let company_id_live = task_company_id;
+                let identity_live = dispatch_identity;
+                let st_live = st_bg.clone();
+                let (live_receipt_stop, live_receipt_stop_rx) = tokio::sync::oneshot::channel();
+                let live_telemetry_handle = spawn_native_receipt_monitor_with(
                     live_rx,
                     live_receipt_stop_rx,
                     dispatch_identity.correlation_key(),
@@ -5116,146 +4834,179 @@ async fn execute_worker_inner_for_surface_timed(
                     },
                 );
 
-            'ralph: for ralph_iter in 0..iterations {
-                // Re-subscribe each iteration so we only count this iteration's tool calls.
-                let mut rx = crate::runtime_control::subscribe_completions();
+                'ralph: for ralph_iter in 0..iterations {
+                    // Re-subscribe each iteration so we only count this iteration's tool calls.
+                    let mut rx = crate::runtime_control::subscribe_completions();
 
-                // Build the prompt for this iteration (first iter = original, subsequent = feedback-prefixed)
-                let iter_prompt_raw = if context_prefix.is_empty() {
-                    format!(
-                        "/agent {skill_instruction_block}{exec_identity}\n---\n\n## Your task\n\n{current_base_task}"
-                    )
-                } else {
-                    format!(
-                        "/agent {context_prefix}{skill_instruction_block}{exec_identity}\n---\n\n## Your task\n\n{current_base_task}"
-                    )
-                };
-                let (iter_prompt, _) = apply_typed_combinator_controller(&iter_prompt_raw);
+                    // The first iteration replays the exact admitted bytes.
+                    // Later Ralph revisions compile against the same frozen
+                    // RuntimePolicy snapshot and emit a fresh exact receipt.
+                    let (iter_prompt, iter_prompt_receipt) = if ralph_iter == 0 {
+                        (prompt_raw_bg.clone(), effective_prompt_receipt_bg.clone())
+                    } else {
+                        let protected_prompt = prompt_program::protected_worker_prompt(
+                            &context_prefix,
+                            &lane_policy,
+                            &skill_instruction_block,
+                            &exec_identity,
+                            &current_base_task,
+                        );
+                        match prompt_program::apply_runtime_policy(
+                            runtime_policy_prompt_snapshot_bg.as_ref(),
+                            &protected_prompt,
+                        ) {
+                            Ok(applied) => (applied.rendered, Some(applied.receipt)),
+                            Err(error) => {
+                                run_status = "error".into();
+                                log_append.push_str(&format!(
+                                    "RuntimePolicy prompt compilation failed: {error}\n"
+                                ));
+                                break 'ralph;
+                            }
+                        }
+                    };
+                    if let (Some(ref mut writer), Some(receipt)) =
+                        (trace_writer.as_mut(), iter_prompt_receipt.as_ref())
+                    {
+                        writer.record_step(trace_store::TraceStep {
+                            turn: trace_turn,
+                            step_kind: "effective_prompt_receipt".into(),
+                            tool_name: None,
+                            input: serde_json::to_value(receipt).ok(),
+                            output: None,
+                            latency_ms: None,
+                        });
+                    }
 
-                // Serialize concurrent cold inits: acquire the permit, initialize, then drop it
-                // so the next worker can start initializing while this one executes its task.
-                let _init_permit = st_bg.worker_init_sem.acquire().await.ok();
-                let init_result = EnhancedPersonalAgent::initialize(&st_bg.home).await;
-                drop(_init_permit);
+                    // Serialize concurrent cold inits: acquire the permit, initialize, then drop it
+                    // so the next worker can start initializing while this one executes its task.
+                    let _init_permit = st_bg.worker_init_sem.acquire().await.ok();
+                    let init_result = EnhancedPersonalAgent::initialize(&st_bg.home).await;
+                    drop(_init_permit);
 
-                let (iter_status, iter_tool_calls, iter_log, iter_reply) = match init_result {
-                    Ok(mut agent) => {
-                        agent.sft_capture = sft_cap_manual.clone();
-                        if let Some(allowed_tools) = child_native_tools_bg.as_ref() {
-                            agent.tool_registry.set_permissions(
+                    let (iter_status, iter_tool_calls, iter_log, iter_reply) = match init_result {
+                        Ok(mut agent) => {
+                            agent.sft_capture = sft_cap_manual.clone();
+                            if let Some(allowed_tools) = child_native_tools_bg.as_ref() {
+                                agent.tool_registry.set_permissions(
                                 crate::tools::tool_permissions::ToolPermissionContext::allow_only(
                                     allowed_tools,
                                 ),
                             );
-                        }
-                        let mut parent_harness =
-                            crate::harness::HarnessRunEnvelope::lead_thread(format!(
-                                "task-{task_id}-{}",
-                                dispatch_identity.correlation_key()
-                            ));
-                        if let Some(context) = turn_context_bg.as_ref() {
-                            parent_harness.principal = Some(context.principal.clone());
-                        }
-                        let harness_context = match subagent_runtime_bg {
-                            Some((parent_run_id, spawn_id)) => {
-                                parent_harness.run.thread_id = format!("run-{parent_run_id}");
-                                crate::harness::HarnessRunEnvelope::subagent_delegate(
-                                    &parent_harness,
-                                    format!("spawn-{spawn_id}"),
-                                )
                             }
-                            None => parent_harness,
-                        };
-                        agent
-                            .tool_registry
-                            .set_harness_context(Some(harness_context));
-                        if let Some(context) = turn_context_bg.as_ref() {
+                            let mut parent_harness =
+                                crate::harness::HarnessRunEnvelope::lead_thread(format!(
+                                    "task-{task_id}-{}",
+                                    dispatch_identity.correlation_key()
+                                ));
+                            if let Some(context) = turn_context_bg.as_ref() {
+                                parent_harness.principal = Some(context.principal.clone());
+                            }
+                            let harness_context = match subagent_runtime_bg {
+                                Some((parent_run_id, spawn_id)) => {
+                                    parent_harness.run.thread_id = format!("run-{parent_run_id}");
+                                    crate::harness::HarnessRunEnvelope::subagent_delegate(
+                                        &parent_harness,
+                                        format!("spawn-{spawn_id}"),
+                                    )
+                                }
+                                None => parent_harness,
+                            };
                             agent
                                 .tool_registry
-                                .set_principal_scope_enforcement(context.enforce_scopes);
-                        }
-                        super::trace_router::apply_frontier_model_to_agent(
-                            &mut agent,
-                            &trace_route_bg,
-                        );
-                        if let Err(error) = agent.bind_host_model(host_model_binding_typed_bg.clone())
-                        {
-                            tracing::error!(
-                                target: "hsm_worker_receipts",
-                                %task_id,
-                                %run_id,
-                                %error,
-                                "native worker host model binding could not be applied to the agent"
+                                .set_harness_context(Some(harness_context));
+                            if let Some(context) = turn_context_bg.as_ref() {
+                                agent
+                                    .tool_registry
+                                    .set_principal_scope_enforcement(context.enforce_scopes);
+                            }
+                            super::trace_router::apply_frontier_model_to_agent(
+                                &mut agent,
+                                &trace_route_bg,
                             );
-                            if let Err(settlement_error) = settle_native_worker_run(
-                                &pool_bg,
-                                task_id,
-                                task_company_id,
-                                dispatch_identity,
-                                &actor,
-                                NativeWorkerTerminal::error(
-                                    &worker_backend_bg,
-                                    Some("native worker host model binding could not be applied"),
-                                ),
-                            )
-                            .await
+                            if let Err(error) =
+                                agent.bind_host_model(host_model_binding_typed_bg.clone())
                             {
                                 tracing::error!(
                                     target: "hsm_worker_receipts",
                                     %task_id,
                                     %run_id,
-                                    %settlement_error,
-                                    "agent host model binding failure settlement failed"
+                                    %error,
+                                    "native worker host model binding could not be applied to the agent"
                                 );
+                                if let Err(settlement_error) = settle_native_worker_run(
+                                    &pool_bg,
+                                    task_id,
+                                    task_company_id,
+                                    dispatch_identity,
+                                    &actor,
+                                    NativeWorkerTerminal::error(
+                                        &worker_backend_bg,
+                                        Some(
+                                            "native worker host model binding could not be applied",
+                                        ),
+                                    ),
+                                )
+                                .await
+                                {
+                                    tracing::error!(
+                                        target: "hsm_worker_receipts",
+                                        %task_id,
+                                        %run_id,
+                                        %settlement_error,
+                                        "agent host model binding failure settlement failed"
+                                    );
+                                }
+                                return;
                             }
-                            return;
-                        }
 
-                        // This is the authenticated run/session admitted by the
-                        // lease transaction. A reclaimed worker receives the same
-                        // immutable session, so ToolRegistry plans the existing
-                        // private journal instead of manufacturing a new cycle.
-                        agent.tool_registry.set_private_tool_cycle_journal_scope(
-                            native_worker_private_tool_cycle_scope(
-                                pool_bg.clone(),
-                                task_company_id,
-                                task_id,
-                                dispatch_identity,
-                                native_session_id_bg.clone(),
-                            )
-                            .expect("worker-generated private tool-cycle scope is valid"),
-                        );
+                            // This is the authenticated run/session admitted by the
+                            // lease transaction. A reclaimed worker receives the same
+                            // immutable session, so ToolRegistry plans the existing
+                            // private journal instead of manufacturing a new cycle.
+                            agent.tool_registry.set_private_tool_cycle_journal_scope(
+                                native_worker_private_tool_cycle_scope(
+                                    pool_bg.clone(),
+                                    task_company_id,
+                                    task_id,
+                                    dispatch_identity,
+                                    native_session_id_bg.clone(),
+                                )
+                                .expect("worker-generated private tool-cycle scope is valid"),
+                            );
 
-                        // Install the governed oversized-result sink only
-                        // after this run has been admitted and assigned its
-                        // immutable company/run/session identity. The store
-                        // owns no authority beyond the tenant transaction and
-                        // receipt path supplied here; ToolRegistry merely
-                        // applies its bounded preview contract.
-                        let spill_governance = turn_context_bg
-                            .as_ref()
-                            .map(|context| context.governance.clone())
-                            .unwrap_or_else(|| {
-                                json!({
-                                    "schema": "company_os.native_worker_spill_governance.v1",
-                                    "identity": {"kind": "internal_worker", "actor": actor},
-                                    "auth_mode": "admitted_native_worker",
-                                    "company_id": task_company_id,
-                                    "task_id": task_id,
-                                    "run_id": run_id,
-                                })
-                            });
-                        if let Err(error) = super::agent_transport_adapter::install_governed_spill_store(
-                            &mut agent.tool_registry,
-                            pool_bg.clone(),
-                            task_company_id,
-                            run_id,
-                            Some(task_id),
-                            None,
-                            actor.clone(),
-                            spill_governance,
-                            native_session_id_bg.clone(),
-                        ) {
+                            // Install the governed oversized-result sink only
+                            // after this run has been admitted and assigned its
+                            // immutable company/run/session identity. The store
+                            // owns no authority beyond the tenant transaction and
+                            // receipt path supplied here; ToolRegistry merely
+                            // applies its bounded preview contract.
+                            let spill_governance = turn_context_bg
+                                .as_ref()
+                                .map(|context| context.governance.clone())
+                                .unwrap_or_else(|| {
+                                    json!({
+                                        "schema": "company_os.native_worker_spill_governance.v1",
+                                        "identity": {"kind": "internal_worker", "actor": actor},
+                                        "auth_mode": "admitted_native_worker",
+                                        "company_id": task_company_id,
+                                        "task_id": task_id,
+                                        "run_id": run_id,
+                                    })
+                                });
+                            if let Err(error) =
+                                super::agent_transport_adapter::install_governed_spill_store(
+                                    &mut agent.tool_registry,
+                                    pool_bg.clone(),
+                                    task_company_id,
+                                    run_id,
+                                    Some(task_id),
+                                    None,
+                                    actor.clone(),
+                                    spill_governance,
+                                    native_session_id_bg.clone(),
+                                )
+                            {
                                 tracing::error!(
                                     target: "hsm_worker_receipts",
                                     %task_id,
@@ -5285,27 +5036,37 @@ async fn execute_worker_inner_for_surface_timed(
                                     );
                                 }
                                 return;
-                        }
+                            }
 
-                        let msg = Message {
-                            id: format!("task-{task_id}-r{ralph_iter}"),
-                            platform: Platform::Web,
-                            channel_id: "company-os".to_string(),
-                            channel_name: Some("company-os".to_string()),
-                            user_id: actor.clone(),
-                            user_name: actor.clone(),
-                            content: iter_prompt,
-                            timestamp: Utc::now(),
-                            attachments: Vec::new(),
-                            reply_to: None,
-                            thread_workspace_root: branch_workspace_root.clone().or_else(|| {
-                                std::env::current_dir()
-                                    .ok()
-                                    .map(|p| p.to_string_lossy().to_string())
-                            }),
-                        };
-                        let worker_timeout_secs = operator_worker_timeout_secs();
-                        let native_turn = super::model_gateway::with_host_model_binding(
+                            let msg = Message {
+                                id: format!("task-{task_id}-r{ralph_iter}"),
+                                platform: Platform::Web,
+                                channel_id: "company-os".to_string(),
+                                channel_name: Some("company-os".to_string()),
+                                user_id: actor.clone(),
+                                user_name: actor.clone(),
+                                content: iter_prompt,
+                                timestamp: Utc::now(),
+                                attachments: Vec::new(),
+                                reply_to: None,
+                                thread_workspace_root: isolated_workspace_root.clone().or_else(
+                                    || {
+                                        if subagent_runtime_bg.is_some() {
+                                            None
+                                        } else {
+                                            std::env::current_dir()
+                                                .ok()
+                                                .map(|p| p.to_string_lossy().to_string())
+                                        }
+                                    },
+                                ),
+                            };
+                            let scoped_workspace_root = msg
+                                .thread_workspace_root
+                                .as_deref()
+                                .map(std::path::PathBuf::from);
+                            let worker_timeout_secs = operator_worker_timeout_secs();
+                            let native_turn = super::model_gateway::with_host_model_binding(
                             host_model_binding_typed_bg.clone(),
                             async {
                                 let native_turn =
@@ -5321,6 +5082,14 @@ async fn execute_worker_inner_for_surface_timed(
                                         ),
                                         msg,
                                     );
+                                let native_turn = async {
+                                    if let Some(root) = scoped_workspace_root {
+                                        crate::harness::with_tool_workspace_root(root, native_turn)
+                                            .await
+                                    } else {
+                                        native_turn.await
+                                    }
+                                };
                                 if let Some(principal) = channel_principal_bg
                                     .as_ref()
                                     .map(|principal| principal.principal_ref())
@@ -5336,299 +5105,303 @@ async fn execute_worker_inner_for_surface_timed(
                             },
                         )
                         .await;
-                        match native_turn {
-                            Ok(reply) => {
-                                let mut log = if ralph_max > 0 {
-                                    format!(
-                                        "[ralph {}/{}] worker reply: {}\n",
-                                        ralph_iter + 1,
-                                        iterations,
-                                        truncate_worker_log(&reply, WORKER_LOG_REPLY_MAX_CHARS)
-                                    )
-                                } else {
-                                    format!(
-                                        "worker reply: {}\n",
-                                        truncate_worker_log(&reply, WORKER_LOG_REPLY_MAX_CHARS)
-                                    )
-                                };
-                                let mut status = "success".to_string();
-                                if worker_reply_is_llm_unavailable(&reply) {
-                                    status = "error".to_string();
-                                    log.push_str(
+                            match native_turn {
+                                Ok(reply) => {
+                                    let mut log = if ralph_max > 0 {
+                                        format!(
+                                            "[ralph {}/{}] worker reply: {}\n",
+                                            ralph_iter + 1,
+                                            iterations,
+                                            truncate_worker_log(&reply, WORKER_LOG_REPLY_MAX_CHARS)
+                                        )
+                                    } else {
+                                        format!(
+                                            "worker reply: {}\n",
+                                            truncate_worker_log(&reply, WORKER_LOG_REPLY_MAX_CHARS)
+                                        )
+                                    };
+                                    let mut status = "success".to_string();
+                                    if worker_reply_is_llm_unavailable(&reply) {
+                                        status = "error".to_string();
+                                        log.push_str(
                                     "[gate] worker LLM unavailable; run marked error before task completion.\n",
                                 );
-                                }
-                                if skill_slug.trim().eq_ignore_ascii_case("validate-delivery")
-                                    && !shipping_verdict_present(&reply)
-                                {
-                                    status = "error".to_string();
-                                    log.push_str(
+                                    }
+                                    if skill_slug.trim().eq_ignore_ascii_case("validate-delivery")
+                                        && !shipping_verdict_present(&reply)
+                                    {
+                                        status = "error".to_string();
+                                        log.push_str(
                                     "[gate] validate-delivery: missing PASS/FAIL/BLOCKED verdict; \
                                      run marked error (re-run with bash/git evidence + explicit verdict).\n",
                                 );
+                                    }
+                                    (status, 0i32, log, Some(reply))
                                 }
-                                (status, 0i32, log, Some(reply))
-                            }
-                            Err(
-                                super::native_runtime_adapter::NativeRuntimeTurnError::TimedOut(_),
-                            ) => (
-                                "error".to_string(),
-                                0i32,
-                                format!("worker timed out after {worker_timeout_secs}s\n"),
-                                None,
-                            ),
-                            Err(e) => {
-                                tracing::error!(
-                                    target: "hsm_worker_receipts",
-                                    error = %e,
-                                    %task_id,
-                                    %run_id,
-                                    "native worker execution failed"
-                                );
-                                (
+                                Err(
+                                    super::native_runtime_adapter::NativeRuntimeTurnError::TimedOut(
+                                        _,
+                                    ),
+                                ) => (
                                     "error".to_string(),
                                     0i32,
-                                    "native_worker_execution_failed\n".to_string(),
+                                    format!("worker timed out after {worker_timeout_secs}s\n"),
                                     None,
-                                )
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        tracing::error!(
-                            target: "hsm_worker_receipts",
-                            error = %e,
-                            %task_id,
-                            %run_id,
-                            "native worker initialization failed"
-                        );
-                        (
-                            "error".to_string(),
-                            0i32,
-                            "native_worker_initialization_failed\n".to_string(),
-                            None,
-                        )
-                    }
-                };
-
-                // Drain the broadcast channel for this iteration's tool call events
-                loop {
-                    match rx.try_recv() {
-                        Ok(evt) => {
-                            if evt.task_key.as_deref()
-                                == Some(dispatch_identity.correlation_key().as_str())
-                                && evt.ts_ms >= start_ms
-                            {
-                                if evt.event_type == "tool_start" {
-                                    tool_calls += 1;
-                                    if let Some(ref mut tw) = trace_writer {
-                                        tw.record_step(trace_store::TraceStep::tool_start(
-                                            trace_turn,
-                                            evt.tool_name.as_deref().unwrap_or("unknown"),
-                                            evt.input.clone(),
-                                        ));
-                                    }
-                                } else if evt.event_type == "tool_complete" {
-                                    if let Some(ref mut tw) = trace_writer {
-                                        let msg: String = evt.message.chars().take(2000).collect();
-                                        let mut out = serde_json::json!({
-                                            "success": evt.success,
-                                            "message": msg,
-                                        });
-                                        if let Some(code) =
-                                            trace_store::parse_exit_code_from_tool_message(
-                                                &evt.message,
-                                            )
-                                        {
-                                            out["exit_code"] = serde_json::json!(code);
-                                        }
-                                        if let Some(n) = evt.output_len {
-                                            out["output_len"] = serde_json::json!(n);
-                                        }
-                                        tw.record_step(trace_store::TraceStep::tool_end(
-                                            trace_turn,
-                                            evt.tool_name.as_deref().unwrap_or("unknown"),
-                                            Some(out),
-                                            None,
-                                        ));
-                                    }
-                                    trace_turn = trace_turn.saturating_add(1);
+                                ),
+                                Err(e) => {
+                                    tracing::error!(
+                                        target: "hsm_worker_receipts",
+                                        error = %e,
+                                        %task_id,
+                                        %run_id,
+                                        "native worker execution failed"
+                                    );
+                                    (
+                                        "error".to_string(),
+                                        0i32,
+                                        "native_worker_execution_failed\n".to_string(),
+                                        None,
+                                    )
                                 }
                             }
                         }
-                        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-                        | Err(tokio::sync::broadcast::error::TryRecvError::Closed) => break,
-                        Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                        Err(e) => {
+                            tracing::error!(
+                                target: "hsm_worker_receipts",
+                                error = %e,
+                                %task_id,
+                                %run_id,
+                                "native worker initialization failed"
+                            );
+                            (
+                                "error".to_string(),
+                                0i32,
+                                "native_worker_initialization_failed\n".to_string(),
+                                None,
+                            )
+                        }
+                    };
+
+                    // Drain the broadcast channel for this iteration's tool call events
+                    loop {
+                        match rx.try_recv() {
+                            Ok(evt) => {
+                                if evt.task_key.as_deref()
+                                    == Some(dispatch_identity.correlation_key().as_str())
+                                    && evt.ts_ms >= start_ms
+                                {
+                                    if evt.event_type == "tool_start" {
+                                        tool_calls += 1;
+                                        if let Some(ref mut tw) = trace_writer {
+                                            tw.record_step(trace_store::TraceStep::tool_start(
+                                                trace_turn,
+                                                evt.tool_name.as_deref().unwrap_or("unknown"),
+                                                evt.input.clone(),
+                                            ));
+                                        }
+                                    } else if evt.event_type == "tool_complete" {
+                                        if let Some(ref mut tw) = trace_writer {
+                                            let msg: String =
+                                                evt.message.chars().take(2000).collect();
+                                            let mut out = serde_json::json!({
+                                                "success": evt.success,
+                                                "message": msg,
+                                            });
+                                            if let Some(code) =
+                                                trace_store::parse_exit_code_from_tool_message(
+                                                    &evt.message,
+                                                )
+                                            {
+                                                out["exit_code"] = serde_json::json!(code);
+                                            }
+                                            if let Some(n) = evt.output_len {
+                                                out["output_len"] = serde_json::json!(n);
+                                            }
+                                            tw.record_step(trace_store::TraceStep::tool_end(
+                                                trace_turn,
+                                                evt.tool_name.as_deref().unwrap_or("unknown"),
+                                                Some(out),
+                                                None,
+                                            ));
+                                        }
+                                        trace_turn = trace_turn.saturating_add(1);
+                                    }
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+                            | Err(tokio::sync::broadcast::error::TryRecvError::Closed) => break,
+                            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                        }
                     }
-                }
 
-                tool_calls += iter_tool_calls;
-                log_append.push_str(&iter_log);
-                agent_reply = iter_reply.clone();
+                    tool_calls += iter_tool_calls;
+                    log_append.push_str(&iter_log);
+                    agent_reply = iter_reply.clone();
 
-                if iter_status != "success" {
-                    run_status = iter_status;
-                    break 'ralph;
-                }
+                    if iter_status != "success" {
+                        run_status = iter_status;
+                        break 'ralph;
+                    }
 
-                // ── Ralph reviewer phase ─────────────────────────────────────────
-                // Skip if single-shot mode OR this is the last allowed iteration.
-                if ralph_max == 0 || ralph_iter + 1 >= iterations {
-                    run_status = "success".to_string();
-                    break 'ralph;
-                }
-
-                let reply_text = iter_reply.as_deref().unwrap_or("");
-                let verdict = company_ralph::review_worker_output(company_ralph::ReviewContext {
-                    task_id,
-                    company_id: task_company_id,
-                    run_id,
-                    task_spec: &task_spec_for_ralph,
-                    worker_reply: reply_text,
-                    home: &st_bg.home,
-                    worker_init_sem: &st_bg.worker_init_sem,
-                })
-                .await;
-
-                match verdict {
-                    company_ralph::CompanyRalphVerdict::Ship => {
-                        tracing::info!(
-                            target: "hsm_ralph",
-                            task_id = %task_id,
-                            iteration = ralph_iter + 1,
-                            "Ralph reviewer: SHIP"
-                        );
-                        log_append.push_str(&format!(
-                            "[ralph {}/{}] reviewer: SHIP\n",
-                            ralph_iter + 1,
-                            iterations
-                        ));
+                    // ── Ralph reviewer phase ─────────────────────────────────────────
+                    // Skip if single-shot mode OR this is the last allowed iteration.
+                    if ralph_max == 0 || ralph_iter + 1 >= iterations {
                         run_status = "success".to_string();
                         break 'ralph;
                     }
-                    company_ralph::CompanyRalphVerdict::Revise { ref feedback } => {
-                        tracing::info!(
-                            target: "hsm_ralph",
-                            task_id = %task_id,
-                            iteration = ralph_iter + 1,
-                            feedback = %&feedback[..feedback.len().min(120)],
-                            "Ralph reviewer: REVISE"
-                        );
-                        log_append.push_str(&format!(
-                            "[ralph {}/{}] reviewer: REVISE — {}\n",
-                            ralph_iter + 1,
-                            iterations,
-                            &feedback[..feedback.len().min(200)]
-                        ));
 
-                        // Persist feedback to context_notes so the next worker iteration
-                        // can read it via company_memory_search or the context prefix.
-                        let review_note = serde_json::json!({
-                            "text": format!("[ralph reviewer iter {}] {}", ralph_iter + 1, feedback),
-                            "actor": "ralph-reviewer",
-                            "at": Utc::now().to_rfc3339(),
-                        });
-                        let _ = sqlx::query(
-                            "UPDATE tasks SET context_notes = context_notes || $1::jsonb, \
-                         updated_at = now() WHERE id = $2",
-                        )
-                        .bind(serde_json::json!([review_note]))
-                        .bind(task_id)
-                        .execute(&pool_bg)
+                    let reply_text = iter_reply.as_deref().unwrap_or("");
+                    let verdict =
+                        company_ralph::review_worker_output(company_ralph::ReviewContext {
+                            task_id,
+                            company_id: task_company_id,
+                            run_id,
+                            task_spec: &task_spec_for_ralph,
+                            worker_reply: reply_text,
+                            home: &st_bg.home,
+                            worker_init_sem: &st_bg.worker_init_sem,
+                        })
                         .await;
 
-                        // Rebuild base_task with feedback so the next iteration addresses it
-                        current_base_task = format!(
-                            "## Review feedback from previous attempt\n\n\
+                    match verdict {
+                        company_ralph::CompanyRalphVerdict::Ship => {
+                            tracing::info!(
+                                target: "hsm_ralph",
+                                task_id = %task_id,
+                                iteration = ralph_iter + 1,
+                                "Ralph reviewer: SHIP"
+                            );
+                            log_append.push_str(&format!(
+                                "[ralph {}/{}] reviewer: SHIP\n",
+                                ralph_iter + 1,
+                                iterations
+                            ));
+                            run_status = "success".to_string();
+                            break 'ralph;
+                        }
+                        company_ralph::CompanyRalphVerdict::Revise { ref feedback } => {
+                            tracing::info!(
+                                target: "hsm_ralph",
+                                task_id = %task_id,
+                                iteration = ralph_iter + 1,
+                                feedback = %&feedback[..feedback.len().min(120)],
+                                "Ralph reviewer: REVISE"
+                            );
+                            log_append.push_str(&format!(
+                                "[ralph {}/{}] reviewer: REVISE — {}\n",
+                                ralph_iter + 1,
+                                iterations,
+                                &feedback[..feedback.len().min(200)]
+                            ));
+
+                            // Persist feedback to context_notes so the next worker iteration
+                            // can read it via company_memory_search or the context prefix.
+                            let review_note = serde_json::json!({
+                                "text": format!("[ralph reviewer iter {}] {}", ralph_iter + 1, feedback),
+                                "actor": "ralph-reviewer",
+                                "at": Utc::now().to_rfc3339(),
+                            });
+                            let _ = sqlx::query(
+                                "UPDATE tasks SET context_notes = context_notes || $1::jsonb, \
+                         updated_at = now() WHERE id = $2",
+                            )
+                            .bind(serde_json::json!([review_note]))
+                            .bind(task_id)
+                            .execute(&pool_bg)
+                            .await;
+
+                            // Rebuild base_task with feedback so the next iteration addresses it
+                            current_base_task = format!(
+                                "## Review feedback from previous attempt\n\n\
                          {feedback}\n\n\
                          Address every point above completely before declaring done.\n\n\
                          ---\n\n\
                          {original}",
-                            feedback = feedback,
-                            original = base_task
-                        );
-                    }
-                    company_ralph::CompanyRalphVerdict::Blocked { ref reason } => {
-                        tracing::warn!(
-                            target: "hsm_ralph",
-                            task_id = %task_id,
-                            iteration = ralph_iter + 1,
-                            reason = %reason,
-                            "Ralph reviewer: BLOCKED"
-                        );
-                        log_append.push_str(&format!(
-                            "[ralph {}/{}] reviewer: BLOCKED — {}\n",
-                            ralph_iter + 1,
-                            iterations,
-                            reason
-                        ));
-                        run_status = "error".to_string();
+                                feedback = feedback,
+                                original = base_task
+                            );
+                        }
+                        company_ralph::CompanyRalphVerdict::Blocked { ref reason } => {
+                            tracing::warn!(
+                                target: "hsm_ralph",
+                                task_id = %task_id,
+                                iteration = ralph_iter + 1,
+                                reason = %reason,
+                                "Ralph reviewer: BLOCKED"
+                            );
+                            log_append.push_str(&format!(
+                                "[ralph {}/{}] reviewer: BLOCKED — {}\n",
+                                ralph_iter + 1,
+                                iterations,
+                                reason
+                            ));
+                            run_status = "error".to_string();
 
-                        // Emit a governance event so operators can see what blocked the task
-                        let _ = sqlx::query(
-                            r#"INSERT INTO governance_events
+                            // Emit a governance event so operators can see what blocked the task
+                            let _ = sqlx::query(
+                                r#"INSERT INTO governance_events
                            (company_id, actor, action, subject_type, subject_id, payload, severity)
                            VALUES ($1, $2, 'task_blocked', 'task', $3, $4, 'warning')"#,
-                        )
-                        .bind(task_company_id)
-                        .bind("ralph-reviewer")
-                        .bind(task_id.to_string())
-                        .bind(serde_json::json!({
-                            "reason": reason,
-                            "ralph_iteration": ralph_iter + 1,
-                            "ralph_max": ralph_max,
-                        }))
-                        .execute(&pool_bg)
-                        .await;
+                            )
+                            .bind(task_company_id)
+                            .bind("ralph-reviewer")
+                            .bind(task_id.to_string())
+                            .bind(serde_json::json!({
+                                "reason": reason,
+                                "ralph_iteration": ralph_iter + 1,
+                                "ralph_max": ralph_max,
+                            }))
+                            .execute(&pool_bg)
+                            .await;
 
-                        break 'ralph;
+                            break 'ralph;
+                        }
                     }
-                }
-            } // end 'ralph
+                } // end 'ralph
 
-            if run_status == "success"
-                && skill_slug.trim().eq_ignore_ascii_case("validate-delivery")
-                && !shipping_verdict_present(agent_reply.as_deref().unwrap_or(""))
-            {
-                run_status = "error".to_string();
-                log_append.push_str(
+                if run_status == "success"
+                    && skill_slug.trim().eq_ignore_ascii_case("validate-delivery")
+                    && !shipping_verdict_present(agent_reply.as_deref().unwrap_or(""))
+                {
+                    run_status = "error".to_string();
+                    log_append.push_str(
                     "[gate] validate-delivery: worker finished without PASS/FAIL/BLOCKED verdict\n",
                 );
-            }
+                }
 
-            // Stop and join the owned receipt monitor. A lost/failed required tool
-            // receipt is a worker error and is resolved before terminal success is
-            // admitted.
-            if let Err(error) = stop_native_receipt_monitor_with_timeout(
-                live_receipt_stop,
-                live_telemetry_handle,
-                NATIVE_RECEIPT_JOIN_TIMEOUT,
-            )
-            .await
-            {
-                tracing::error!(
-                    target: "hsm_worker_receipts",
-                    %error,
-                    %task_id,
-                    %run_id,
-                    "native required receipt monitor failed during owner synchronization"
-                );
-                run_status = "error".to_string();
-                log_append.push_str(NATIVE_LIVE_RECEIPT_FAILED_CODE);
-                log_append.push('\n');
-            }
-            // Merge live counter into tool_calls (in case broadcast drain missed some)
-            let live_count = live_tool_counter.load(std::sync::atomic::Ordering::Relaxed);
-            if live_count > tool_calls {
-                tool_calls = live_count;
-            }
+                // Stop and join the owned receipt monitor. A lost/failed required tool
+                // receipt is a worker error and is resolved before terminal success is
+                // admitted.
+                if let Err(error) = stop_native_receipt_monitor_with_timeout(
+                    live_receipt_stop,
+                    live_telemetry_handle,
+                    NATIVE_RECEIPT_JOIN_TIMEOUT,
+                )
+                .await
+                {
+                    tracing::error!(
+                        target: "hsm_worker_receipts",
+                        %error,
+                        %task_id,
+                        %run_id,
+                        "native required receipt monitor failed during owner synchronization"
+                    );
+                    run_status = "error".to_string();
+                    log_append.push_str(NATIVE_LIVE_RECEIPT_FAILED_CODE);
+                    log_append.push('\n');
+                }
+                // Merge live counter into tool_calls (in case broadcast drain missed some)
+                let live_count = live_tool_counter.load(std::sync::atomic::Ordering::Relaxed);
+                if live_count > tool_calls {
+                    tool_calls = live_count;
+                }
 
-            if run_status == "success"
-                && !live_finalizer_succeeded.load(std::sync::atomic::Ordering::Acquire)
-            {
-                run_status = "error".to_string();
-                log_append.push_str("[gate] native worker finished without a successful finalize_response receipt\n");
-                let _ = sqlx::query(
+                if run_status == "success"
+                    && !live_finalizer_succeeded.load(std::sync::atomic::Ordering::Acquire)
+                {
+                    run_status = "error".to_string();
+                    log_append.push_str("[gate] native worker finished without a successful finalize_response receipt\n");
+                    let _ = sqlx::query(
                     r#"INSERT INTO governance_events
                        (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
                        VALUES($1,$2,'native_finalization_refused','agent_run',$3,$4,'warning','system')"#,
@@ -5644,22 +5417,22 @@ async fn execute_worker_inner_for_surface_timed(
                 })))
                 .execute(&pool_bg)
                 .await;
-            }
+                }
 
-            if run_status == "success" && high_risk_bg {
-                let answer = agent_reply.as_deref().unwrap_or("");
-                if let Err(failure) = super::grounded_answer::verify_high_risk_answer(
-                    answer,
-                    run_id,
-                    tool_calls.max(0) as usize,
-                    &context_digest_bg,
-                ) {
-                    run_status = "error".to_string();
-                    log_append.push_str(&format!(
-                        "[gate] grounded-answer: {} invalid_refs={:?}\n",
-                        failure.reason, failure.invalid_refs
-                    ));
-                    let _ = sqlx::query(
+                if run_status == "success" && high_risk_bg {
+                    let answer = agent_reply.as_deref().unwrap_or("");
+                    if let Err(failure) = super::grounded_answer::verify_high_risk_answer(
+                        answer,
+                        run_id,
+                        tool_calls.max(0) as usize,
+                        &context_digest_bg,
+                    ) {
+                        run_status = "error".to_string();
+                        log_append.push_str(&format!(
+                            "[gate] grounded-answer: {} invalid_refs={:?}\n",
+                            failure.reason, failure.invalid_refs
+                        ));
+                        let _ = sqlx::query(
                     r#"INSERT INTO governance_events
                        (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
                        VALUES($1,$2,'grounded_answer_refused','agent_run',$3,$4,'warning','system')"#,
@@ -5677,44 +5450,44 @@ async fn execute_worker_inner_for_surface_timed(
                 })))
                 .execute(&pool_bg)
                 .await;
+                    }
                 }
-            }
 
-            let terminal_summary = agent_reply
-                .as_deref()
-                .map(|reply| truncate_worker_log(reply, WORKER_STIGMERGIC_NOTE_MAX_CHARS));
-            let terminal = if run_status == "success" {
-                NativeWorkerTerminal::success(
-                    &worker_backend_bg,
-                    terminal_summary.as_deref(),
-                    terminal_summary.as_deref(),
-                    true,
+                let terminal_summary = agent_reply
+                    .as_deref()
+                    .map(|reply| truncate_worker_log(reply, WORKER_STIGMERGIC_NOTE_MAX_CHARS));
+                let terminal = if run_status == "success" {
+                    NativeWorkerTerminal::success(
+                        &worker_backend_bg,
+                        terminal_summary.as_deref(),
+                        terminal_summary.as_deref(),
+                        true,
+                    )
+                } else {
+                    NativeWorkerTerminal::error(&worker_backend_bg, terminal_summary.as_deref())
+                };
+                if let Err(error) = settle_native_worker_run(
+                    &pool_bg,
+                    task_id,
+                    task_company_id,
+                    dispatch_identity,
+                    &actor,
+                    terminal,
                 )
-            } else {
-                NativeWorkerTerminal::error(&worker_backend_bg, terminal_summary.as_deref())
-            };
-            if let Err(error) = settle_native_worker_run(
-                &pool_bg,
-                task_id,
-                task_company_id,
-                dispatch_identity,
-                &actor,
-                terminal,
-            )
-            .await
-            {
-                tracing::error!(
-                    target: "hsm_worker_receipts",
-                    task_id = %task_id,
-                    company_id = %task_company_id,
-                    run_id = %run_id,
-                    dispatch_generation = %dispatch_identity.dispatch_generation,
-                    error = %error,
-                    "native worker terminal receipt/status transaction failed; suppressing terminal projections"
-                );
-                return;
-            }
-            let projected_run: (String, Option<Uuid>, Option<String>, SqlxJson<Value>) =
+                .await
+                {
+                    tracing::error!(
+                        target: "hsm_worker_receipts",
+                        task_id = %task_id,
+                        company_id = %task_company_id,
+                        run_id = %run_id,
+                        dispatch_generation = %dispatch_identity.dispatch_generation,
+                        error = %error,
+                        "native worker terminal receipt/status transaction failed; suppressing terminal projections"
+                    );
+                    return;
+                }
+                let projected_run: (String, Option<Uuid>, Option<String>, SqlxJson<Value>) =
                 match sqlx::query_as(
                 "SELECT status, company_agent_id, summary, meta FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND id=$3",
             )
@@ -5736,81 +5509,86 @@ async fn execute_worker_inner_for_surface_timed(
                     return;
                 }
             };
-            let projected_run_status = projected_run.0;
-            let terminal_failure_class = if matches!(projected_run_status.as_str(), "error" | "cancelled") {
-                let recorded = super::self_improvement::record_failure_event(
-                    &pool_bg,
-                    task_company_id,
-                    super::self_improvement::FailureInput {
-                        run_id: Some(run_id),
-                        task_id: Some(task_id),
-                        company_agent_id: projected_run.1,
-                        status: &projected_run_status,
-                        summary: projected_run.2.as_deref(),
-                        meta: Some(&projected_run.3.0),
-                        source: "run_terminal",
-                    },
-                )
-                .await;
-                match recorded {
-                    Ok(failure_id) => sqlx::query_scalar::<_, String>(
-                        r#"SELECT failure_class FROM run_failure_events
-                           WHERE company_id=$1 AND run_id=$2
-                             AND ($3::uuid IS NULL OR id=$3)
-                           ORDER BY created_at,id LIMIT 1"#,
-                    )
-                    .bind(task_company_id)
-                    .bind(run_id)
-                    .bind(failure_id)
-                    .fetch_optional(&pool_bg)
-                    .await
-                    .ok()
-                    .flatten(),
-                    Err(error) => {
-                        tracing::error!(target: "hsm.self_improvement", %error, %task_id, %run_id, "terminal failure event could not be bound before trace publication");
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-
-            // ── Flush trace to DB ──────────────────────────────────────────────────
-            let elapsed_ms = (Utc::now().timestamp_millis() - start_ms) as i32;
-            if let Some(tw) = trace_writer {
-                let outcome = if projected_run_status == "settlement_pending" {
-                    "settlement_pending"
-                } else if projected_run_status == "success" {
-                    "success"
-                } else {
-                    "error"
-                };
-                // Pending trace rows are durable but invisible to public/learning
-                // queries. The task settlement trigger promotes the exact row;
-                // TraceWriter locks the run so a concurrent promotion cannot miss
-                // a post-terminal trace insert.
-                let trace_id = tw
-                    .finish(
-                        outcome,
-                        terminal_failure_class.as_deref(),
-                        trace_store::RunStats {
-                            total_turns: trace_turn,
-                            total_tool_calls: tool_calls as i16,
-                            total_tokens: None,
-                            latency_ms: Some(elapsed_ms),
+                let projected_run_status = projected_run.0;
+                let terminal_failure_class = if matches!(
+                    projected_run_status.as_str(),
+                    "error" | "cancelled"
+                ) {
+                    let recorded = super::self_improvement::record_failure_event(
+                        &pool_bg,
+                        task_company_id,
+                        super::self_improvement::FailureInput {
+                            run_id: Some(run_id),
+                            task_id: Some(task_id),
+                            company_agent_id: projected_run.1,
+                            status: &projected_run_status,
+                            summary: projected_run.2.as_deref(),
+                            meta: Some(&projected_run.3 .0),
+                            source: "run_terminal",
                         },
                     )
                     .await;
-                if trace_id.is_none() {
-                    tracing::error!(
-                        target: "hsm_worker_receipts",
-                        %task_id,
-                        %run_id,
-                        "native worker trace persistence failed after terminal receipt"
-                    );
-                } else if projected_run_status != "settlement_pending" {
-                    if let (Some(trace_id), Some(skill)) = (trace_id, trace_skill_snapshot.as_ref()) {
-                        let receipt = async {
+                    match recorded {
+                        Ok(failure_id) => sqlx::query_scalar::<_, String>(
+                            r#"SELECT failure_class FROM run_failure_events
+                           WHERE company_id=$1 AND run_id=$2
+                             AND ($3::uuid IS NULL OR id=$3)
+                           ORDER BY created_at,id LIMIT 1"#,
+                        )
+                        .bind(task_company_id)
+                        .bind(run_id)
+                        .bind(failure_id)
+                        .fetch_optional(&pool_bg)
+                        .await
+                        .ok()
+                        .flatten(),
+                        Err(error) => {
+                            tracing::error!(target: "hsm.self_improvement", %error, %task_id, %run_id, "terminal failure event could not be bound before trace publication");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                // ── Flush trace to DB ──────────────────────────────────────────────────
+                let elapsed_ms = (Utc::now().timestamp_millis() - start_ms) as i32;
+                if let Some(tw) = trace_writer {
+                    let outcome = if projected_run_status == "settlement_pending" {
+                        "settlement_pending"
+                    } else if projected_run_status == "success" {
+                        "success"
+                    } else {
+                        "error"
+                    };
+                    // Pending trace rows are durable but invisible to public/learning
+                    // queries. The task settlement trigger promotes the exact row;
+                    // TraceWriter locks the run so a concurrent promotion cannot miss
+                    // a post-terminal trace insert.
+                    let trace_id = tw
+                        .finish(
+                            outcome,
+                            terminal_failure_class.as_deref(),
+                            trace_store::RunStats {
+                                total_turns: trace_turn,
+                                total_tool_calls: tool_calls as i16,
+                                total_tokens: None,
+                                latency_ms: Some(elapsed_ms),
+                            },
+                        )
+                        .await;
+                    if trace_id.is_none() {
+                        tracing::error!(
+                            target: "hsm_worker_receipts",
+                            %task_id,
+                            %run_id,
+                            "native worker trace persistence failed after terminal receipt"
+                        );
+                    } else if projected_run_status != "settlement_pending" {
+                        if let (Some(trace_id), Some(skill)) =
+                            (trace_id, trace_skill_snapshot.as_ref())
+                        {
+                            let receipt = async {
                             let mut tx = company_os_core::database::begin_tenant_transaction(
                                 &pool_bg,
                                 task_company_id,
@@ -5853,92 +5631,96 @@ async fn execute_worker_inner_for_surface_timed(
                             tx.commit().await
                         }
                         .await;
-                        if let Err(error) = receipt {
-                            tracing::error!(target: "hsm_worker_receipts", %error, %task_id, %run_id, %trace_id, "canonical skill exposure receipt failed after trace publication");
+                            if let Err(error) = receipt {
+                                tracing::error!(target: "hsm_worker_receipts", %error, %task_id, %run_id, %trace_id, "canonical skill exposure receipt failed after trace publication");
+                            }
                         }
                     }
                 }
-            }
 
-            if projected_run_status != "settlement_pending" {
-                if let Err(error) = post_task_run_telemetry(
-                    State(st_bg.clone()),
-                    Path(task_id),
-                    Json(PostRunTelemetryBody {
-                        run_status: Some(projected_run_status.clone()),
-                        expected_run_status: None,
-                        expected_run_id: Some(run_id),
-                        expected_dispatch_generation: Some(dispatch_identity.dispatch_generation),
-                        tool_calls: Some(tool_calls),
-                        log_append: (projected_run_status != "settlement_pending")
-                            .then_some(log_append),
-                        clear_log: Some(false),
-                    }),
-                )
-                .await
-                {
-                    tracing::error!(
-                        target: "hsm_worker_receipts",
-                        error = ?error,
-                        %task_id,
-                        %run_id,
-                        "native worker terminal telemetry failed after terminal receipt"
-                    );
-                }
-            }
-
-            // ── SFT capture teardown (manual execute path) ────────────────────────
-            if projected_run_status != "settlement_pending" {
-                if let Some(cap) = sft_cap_manual {
-                    let trace = cap.finish(&projected_run_status).await;
-                    let trace_path = st_bg.home.join("memory/sft_traces.jsonl");
-                    if let Err(e) = crate::sft::write_trace(&trace_path, &trace).await {
-                        tracing::warn!(target: "hsm_sft", "manual path: failed to write sft trace: {e}");
+                if projected_run_status != "settlement_pending" {
+                    if let Err(error) = post_task_run_telemetry(
+                        State(st_bg.clone()),
+                        Path(task_id),
+                        Json(PostRunTelemetryBody {
+                            run_status: Some(projected_run_status.clone()),
+                            expected_run_status: None,
+                            expected_run_id: Some(run_id),
+                            expected_dispatch_generation: Some(
+                                dispatch_identity.dispatch_generation,
+                            ),
+                            tool_calls: Some(tool_calls),
+                            log_append: (projected_run_status != "settlement_pending")
+                                .then_some(log_append),
+                            clear_log: Some(false),
+                        }),
+                    )
+                    .await
+                    {
+                        tracing::error!(
+                            target: "hsm_worker_receipts",
+                            error = ?error,
+                            %task_id,
+                            %run_id,
+                            "native worker terminal telemetry failed after terminal receipt"
+                        );
                     }
                 }
-            }
 
-            // The terminal run/task/note state and execution_complete receipt have
-            // already committed atomically. Optional derived projections follow.
-            if projected_run_status == "success" {
-                if let Some(reply) = agent_reply {
-                    let summary = truncate_worker_log(&reply, WORKER_STIGMERGIC_NOTE_MAX_CHARS);
-                    if crate::company_os::memory_arbitrator::task_memory_auto_promote_enabled() {
-                        let mem_title = format!("Task completed: {}", task_title_for_memory);
-                        let req = crate::company_os::memory_arbitrator::MemoryWriteRequest::shared_task_completion(
+                // ── SFT capture teardown (manual execute path) ────────────────────────
+                if projected_run_status != "settlement_pending" {
+                    if let Some(cap) = sft_cap_manual {
+                        let trace = cap.finish(&projected_run_status).await;
+                        let trace_path = st_bg.home.join("memory/sft_traces.jsonl");
+                        if let Err(e) = crate::sft::write_trace(&trace_path, &trace).await {
+                            tracing::warn!(target: "hsm_sft", "manual path: failed to write sft trace: {e}");
+                        }
+                    }
+                }
+
+                // The terminal run/task/note state and execution_complete receipt have
+                // already committed atomically. Optional derived projections follow.
+                if projected_run_status == "success" {
+                    if let Some(reply) = agent_reply {
+                        let summary = truncate_worker_log(&reply, WORKER_STIGMERGIC_NOTE_MAX_CHARS);
+                        if crate::company_os::memory_arbitrator::task_memory_auto_promote_enabled()
+                        {
+                            let mem_title = format!("Task completed: {}", task_title_for_memory);
+                            let req = crate::company_os::memory_arbitrator::MemoryWriteRequest::shared_task_completion(
                         task_company_id,
                         task_id,
                         mem_title,
                         summary,
                         actor.clone(),
                     );
-                        if let Err(error) =
-                            crate::company_os::memory_arbitrator::write_memory(&pool_bg, req).await
-                        {
-                            tracing::error!(
-                                target: "hsm_worker_receipts",
-                                %error,
-                                %task_id,
-                                %run_id,
-                                "native worker completion memory projection failed after terminal receipt"
-                            );
+                            if let Err(error) =
+                                crate::company_os::memory_arbitrator::write_memory(&pool_bg, req)
+                                    .await
+                            {
+                                tracing::error!(
+                                    target: "hsm_worker_receipts",
+                                    %error,
+                                    %task_id,
+                                    %run_id,
+                                    "native worker completion memory projection failed after terminal receipt"
+                                );
+                            }
                         }
                     }
-                }
 
-                // Emit a governance event so the activity feed reflects the completed work
-                let _ = sqlx::query(
-                    r#"INSERT INTO governance_events
+                    // Emit a governance event so the activity feed reflects the completed work
+                    let _ = sqlx::query(
+                        r#"INSERT INTO governance_events
                    (company_id, actor, action, subject_type, subject_id, payload, severity)
                    VALUES ($1, $2, 'task_completed', 'task', $3, $4, 'info')"#,
-                )
-                .bind(task_company_id)
-                .bind(&actor)
-                .bind(task_id.to_string())
-                .bind(serde_json::json!({ "skill": skill_slug }))
-                .execute(&pool_bg)
-                .await;
-            }
+                    )
+                    .bind(task_company_id)
+                    .bind(&actor)
+                    .bind(task_id.to_string())
+                    .bind(serde_json::json!({ "skill": skill_slug }))
+                    .execute(&pool_bg)
+                    .await;
+                }
             });
             self::model_gateway::with_company_llm_scope(gateway, company_scoped_work).await;
         };
@@ -5974,6 +5756,26 @@ async fn execute_worker_inner_for_surface_timed(
                 }
             }
         }
+        if let Some((spawn_id, workspace_actor, role, lease)) = subagent_workspace_finalize_bg {
+            if let Err(error) = super::workspace_lease::finalize_subagent_workspace(
+                &pool_settlement,
+                task_company_id,
+                spawn_id,
+                &workspace_actor,
+                role,
+                &lease,
+            )
+            .await
+            {
+                tracing::error!(
+                    target: "hsm_worker_receipts",
+                    %spawn_id,
+                    %run_id,
+                    %error,
+                    "subagent workspace terminal reconciliation failed"
+                );
+            }
+        }
     });
 
     Ok(Json(json!({
@@ -5987,6 +5789,14 @@ async fn execute_worker_inner_for_surface_timed(
         "actor": actor_for_response,
         "skill_slug": skill_slug_for_response,
         "run_capability_grant": child_run_capability_grant,
+        "workspace_isolation": subagent_workspace_lease.as_ref().map(|lease| json!({
+            "workspace_slug": lease.workspace_slug,
+            "root": lease.canonical_root,
+            "base_content_digest": lease.base_content_digest,
+            "isolation_receipt_digest": lease.isolation_receipt_digest,
+            "generation": lease.generation,
+            "reused": lease.reused,
+        })),
     })))
 }
 
@@ -6313,76 +6123,79 @@ async fn post_execute_prepared_branch(
     let branch_id = dispatch.branch_id;
     let intent_id = dispatch.intent_id;
     let workspace_slug = dispatch.workspace_slug.clone();
-    let response =
-        match execute_prepared_branch_inner_with_context(&st, dispatch, body, turn_context).await {
-            Ok(response) => response,
-            Err(error) => {
-                // Claiming the intent is a durable admission boundary. If the
-                // canonical worker path rejects after that claim (identity,
-                // capability, budget, workspace, or backend admission), leave a
-                // terminal receipt instead of stranding the branch in
-                // `dispatching` forever. Workspace provisioning can fail after
-                // canonical admission, in which case settlement has already
-                // bound and terminalized the intent; do not try to apply the
-                // dispatching -> failed transition a second time.
-                let intent_state = async {
-                    let mut tx =
-                        company_os_core::database::begin_tenant_transaction(pool, company_id)
-                            .await
-                            .map_err(|error| db_err("prepared branch state lookup", error))?;
-                    let state = sqlx::query_scalar::<_, String>(
-                        "SELECT state
-                   FROM company_os_run_fork_branch_execution_intents
-                  WHERE company_id=$1 AND branch_id=$2",
-                    )
-                    .bind(company_id)
-                    .bind(branch_id)
-                    .fetch_optional(&mut *tx)
+    let response = match execute_worker_with_authority(
+        &st,
+        run_authority::RunAuthority::branch(dispatch, body, turn_context),
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(error) => {
+            // Claiming the intent is a durable admission boundary. If the
+            // canonical worker path rejects after that claim (identity,
+            // capability, budget, workspace, or backend admission), leave a
+            // terminal receipt instead of stranding the branch in
+            // `dispatching` forever. Workspace provisioning can fail after
+            // canonical admission, in which case settlement has already
+            // bound and terminalized the intent; do not try to apply the
+            // dispatching -> failed transition a second time.
+            let intent_state = async {
+                let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
                     .await
                     .map_err(|error| db_err("prepared branch state lookup", error))?;
-                    tx.commit()
-                        .await
-                        .map_err(|error| db_err("prepared branch state lookup commit", error))?;
-                    Ok::<_, (StatusCode, Json<Value>)>(state)
-                }
-                .await;
-                if matches!(
-                    intent_state.as_ref().ok().and_then(Option::as_deref),
-                    Some("dispatching")
-                ) {
-                    if let Err(failure_error) =
-                        super::run_fork_execution::fail_branch_execution_dispatch(
-                            pool,
-                            company_id,
-                            branch_id,
-                            dispatch_generation,
-                            "canonical_worker_admission_failed",
-                            &dispatch_actor,
-                        )
-                        .await
-                    {
-                        tracing::error!(
-                            target: "hsm_worker_receipts",
-                            %company_id,
-                            %branch_id,
-                            %dispatch_generation,
-                        ?failure_error,
-                            "failed to fence prepared branch after worker admission error"
-                        );
-                    }
-                } else if let Err(lookup_error) = intent_state {
+                let state = sqlx::query_scalar::<_, String>(
+                    "SELECT state
+                   FROM company_os_run_fork_branch_execution_intents
+                  WHERE company_id=$1 AND branch_id=$2",
+                )
+                .bind(company_id)
+                .bind(branch_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|error| db_err("prepared branch state lookup", error))?;
+                tx.commit()
+                    .await
+                    .map_err(|error| db_err("prepared branch state lookup commit", error))?;
+                Ok::<_, (StatusCode, Json<Value>)>(state)
+            }
+            .await;
+            if matches!(
+                intent_state.as_ref().ok().and_then(Option::as_deref),
+                Some("dispatching")
+            ) {
+                if let Err(failure_error) =
+                    super::run_fork_execution::fail_branch_execution_dispatch(
+                        pool,
+                        company_id,
+                        branch_id,
+                        dispatch_generation,
+                        "canonical_worker_admission_failed",
+                        &dispatch_actor,
+                    )
+                    .await
+                {
                     tracing::error!(
                         target: "hsm_worker_receipts",
                         %company_id,
                         %branch_id,
                         %dispatch_generation,
-                        ?lookup_error,
-                        "failed to inspect prepared branch state after worker admission error"
+                    ?failure_error,
+                        "failed to fence prepared branch after worker admission error"
                     );
                 }
-                return Err(error);
+            } else if let Err(lookup_error) = intent_state {
+                tracing::error!(
+                    target: "hsm_worker_receipts",
+                    %company_id,
+                    %branch_id,
+                    %dispatch_generation,
+                    ?lookup_error,
+                    "failed to inspect prepared branch state after worker admission error"
+                );
             }
-        };
+            return Err(error);
+        }
+    };
     let mut value = response.0;
     if let Some(object) = value.as_object_mut() {
         object.insert("branch_id".to_string(), json!(branch_id));
@@ -6480,13 +6293,9 @@ async fn post_execute_task_worker_admitted(
     Json(body): Json<ExecuteTaskWorkerBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let turn_context = admitted_task_company_context(&st, &headers, &admission, task_id).await?;
-    execute_worker_inner_for_surface_with_branch_context(
+    execute_worker_with_authority(
         &st,
-        task_id,
-        body,
-        RuntimeSurface::Console,
-        None,
-        Some(turn_context),
+        run_authority::RunAuthority::console(admission.company_id, task_id, body, turn_context),
     )
     .await
 }
@@ -6503,13 +6312,9 @@ pub(crate) async fn post_execute_task_worker_with_admission(
     body: ExecuteTaskWorkerBody,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let turn_context = admitted_task_company_context(st, headers, admission, task_id).await?;
-    execute_worker_inner_for_surface_with_branch_context(
+    execute_worker_with_authority(
         st,
-        task_id,
-        body,
-        RuntimeSurface::Console,
-        None,
-        Some(turn_context),
+        run_authority::RunAuthority::console(admission.company_id, task_id, body, turn_context),
     )
     .await
 }
@@ -6826,13 +6631,9 @@ async fn post_execute_subagent_spawn(
         )
     })?;
     let dispatch_actor = dispatch.actor.clone();
-    let response = execute_worker_inner_for_surface_with_subagent_context(
+    let response = execute_worker_with_authority(
         &st,
-        child_task_id,
-        body,
-        RuntimeSurface::Console,
-        dispatch,
-        Some(turn_context),
+        run_authority::RunAuthority::subagent(dispatch, body, turn_context),
     )
     .await;
     match response {
@@ -6924,28 +6725,6 @@ pub fn router() -> Router<ConsoleState> {
 #[cfg(test)]
 mod host_model_binding_resolver_tests {
     use super::*;
-
-    #[test]
-    fn subagent_without_separate_agent_budget_inherits_signed_parent_ceiling() {
-        assert_eq!(
-            resolve_subagent_child_budget(Some(2_500), None).expect("parent grant is bounded"),
-            2_500
-        );
-    }
-
-    #[test]
-    fn subagent_agent_budget_can_only_narrow_signed_parent_ceiling() {
-        assert_eq!(
-            resolve_subagent_child_budget(Some(2_500), Some(1_000))
-                .expect("agent budget narrows the parent"),
-            1_000
-        );
-        assert_eq!(
-            resolve_subagent_child_budget(Some(2_500), Some(5_000))
-                .expect("larger agent budget cannot widen the parent"),
-            2_500
-        );
-    }
 
     fn zeron_ox_alpha_binding(reference: &str) -> Value {
         serde_json::to_value(

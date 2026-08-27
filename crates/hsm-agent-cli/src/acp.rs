@@ -469,6 +469,15 @@ impl AcpAgent {
             "result": { "stopReason": stop_reason.wire() },
         })
     }
+
+    /// A failed provider/runtime turn. Unlike a model-authored refusal, this
+    /// preserves the sanitized operational reason for the ACP client.
+    pub fn prompt_error(&mut self, request_id: Value, session_id: &str, message: &str) -> Value {
+        if let Some(session) = self.sessions.get_mut(session_id) {
+            session.prompt_in_flight = false;
+        }
+        error_response(request_id, -32004, message)
+    }
 }
 
 fn error_response(id: Value, code: i64, message: &str) -> Value {

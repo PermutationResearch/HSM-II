@@ -683,11 +683,37 @@ async fn activate_runtime_policy_delta(
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
+    super::governed_prompt::prompt_layers_from_runtime_policy(&delta.policy.0).map_err(
+        |error| {
+            super::promotion_gates::gate_error(
+                "runtime_policy_prompt_program_invalid",
+                "Activation refused an invalid or constitution-replacing prompt program",
+                json!({"reason":format!("{error:?}")}),
+            )
+        },
+    )?;
     let candidate_digest = runtime_policy_digest(&delta.policy.0);
     let baseline_digest = baseline
         .as_ref()
         .map(|row| runtime_policy_digest(&row.policy.0))
         .unwrap_or_else(no_active_policy_digest);
+    if delta.policy.0.get("prompt_program").is_some() {
+        let proposed_baseline = delta
+            .proposal_evidence
+            .0
+            .get("base_policy_digest")
+            .and_then(Value::as_str);
+        if proposed_baseline != Some(baseline_digest.as_str()) {
+            return Err(super::promotion_gates::gate_error(
+                "runtime_policy_prompt_baseline_changed",
+                "Prompt activation requires the exact active policy baseline that the proposal cloned",
+                json!({
+                    "proposed_baseline_digest":proposed_baseline,
+                    "active_baseline_digest":baseline_digest,
+                }),
+            ));
+        }
+    }
     let evaluation_receipt_id = require_runtime_policy_eval_tx(
         &mut tx,
         company_id,

@@ -384,16 +384,17 @@ async fn execute_worker_refuses_uuid_shaped_name_conflict_before_spend_persisten
         .expect("seed UUID-shaped name identity");
     let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
 
-    let (status, body) = execute_worker_inner(
-        &state,
+    let authority = run_authority::RunAuthority::scheduler(
+        company_id,
         task_id,
         ExecuteTaskWorkerBody {
             actor: Some(id_interpretation.to_string()),
             ..ExecuteTaskWorkerBody::default()
         },
-    )
-    .await
-    .unwrap_err();
+    );
+    let (status, body) = execute_worker_with_authority(&state, authority)
+        .await
+        .unwrap_err();
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body.0["code"], "active_agent_identity_required");
     let persisted: i64 =
@@ -1974,6 +1975,7 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
             )
             .expect("custom prompt receipt"),
         ),
+        runtime_policy_prompt_snapshot: None,
         host_model_binding: Some(json!({
             "schema": super::super::host_model_binding::HOST_MODEL_BINDING_SCHEMA_V1,
             "provider": "codex",

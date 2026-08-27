@@ -56,6 +56,20 @@ test('transaction-owning helper wrappers keep the external wake receipt visible'
   assert.match(route.receipt_via, /dispatch_external_wake_with_admission/)
 })
 
+test('generic transaction helper keeps papercut receipts visible', () => {
+  const result = run()
+  for (const path of [
+    '/api/company/companies/:company_id/papercuts',
+    '/api/company/companies/:company_id/papercuts/:papercut_id/resolve',
+    '/api/company/companies/:company_id/papercuts/:papercut_id/promote-task',
+  ]) {
+    const route = result.routes.find((row) => row.path === path)
+    assert.ok(route, `route missing from receipt inventory: ${path}`)
+    assert.equal(route.carries_receipt, true)
+    assert.match(route.receipt_via, /^post_(papercut|resolve_papercut|promote_papercut)/)
+  }
+})
+
 test('non-atomic external routes are explicit and carry an authenticated intent receipt', () => {
   const baseline = JSON.parse(
     readFileSync(resolve(root, 'config/company-os-mutation-receipt-baseline.json'), 'utf8'),

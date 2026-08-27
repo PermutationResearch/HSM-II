@@ -13,26 +13,78 @@ type GuardResult = {
   allowed?: boolean;
   settled?: boolean;
   reason?: string;
+  denial_ref?: unknown;
 };
+
+const DENIAL_REF_SCHEMA = "hsm.company_os.native_action_denial_ref.v1";
+const DENIAL_REF_PREFIX = "Company-OS-Denial-Ref: ";
+
+function boundedDenialReason(result: GuardResult): string {
+  const fallback = result.reason || "Company OS did not authorize this exact native action";
+  const value = result.denial_ref;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return fallback;
+  const ref = value as Record<string, unknown>;
+  const bounded = (name: string, max: number) => {
+    const field = ref[name];
+    return typeof field === "string" && field.length > 0 && field.length <= max ? field : undefined;
+  };
+  const normalized = {
+    schema: bounded("schema", 128),
+    decision: bounded("decision", 32),
+    company_id: bounded("company_id", 64),
+    run_id: bounded("run_id", 64),
+    action_id: bounded("action_id", 64),
+    binding_digest: bounded("binding_digest", 80),
+    receipt_event_id: bounded("receipt_event_id", 128),
+  };
+  if (
+    normalized.schema !== DENIAL_REF_SCHEMA ||
+    normalized.decision !== "deny" ||
+    !normalized.company_id ||
+    !normalized.run_id ||
+    !normalized.action_id ||
+    !normalized.binding_digest?.match(/^sha256:[a-f0-9]{64}$/) ||
+    !normalized.receipt_event_id
+  ) return fallback;
+  const encoded = JSON.stringify(normalized);
+  if (encoded.length > 1024) return fallback;
+  return `${fallback.slice(0, 2048)}\n${DENIAL_REF_PREFIX}${encoded}`;
+}
 
 function isBoundedCompanyOsEval(event: ToolCallEvent): boolean {
   if (event.toolName.trim().toLowerCase() !== "eval") return false;
   if (!event.input || typeof event.input !== "object" || Array.isArray(event.input)) return false;
   const input = event.input as Record<string, unknown>;
   if (input.language !== "py" || typeof input.code !== "string") return false;
-  const lines = input.code.trim().split(/\r?\n/).map((line) => line.trim());
-  if (lines.length !== 2 || lines.some((line) => !line)) return false;
-  const assignment = lines[0].match(
-    /^([A-Za-z_][A-Za-z0-9_]*) = tool\.(?:mcp__company_os_|company_os_)([A-Za-z0-9_]+)\((.+)\)$/,
-  );
-  const sink = lines[1].match(/^(?:display|print)\(([A-Za-z_][A-Za-z0-9_]*)\)$/);
-  if (!assignment || !sink || assignment[1] !== sink[1]) return false;
-  try {
-    const args = JSON.parse(assignment[3]);
-    return args !== null && typeof args === "object" && !Array.isArray(args);
-  } catch {
-    return false;
-  }
+  const invocation = (assignmentLine: string, sinkLine: string) => {
+    const assignment = assignmentLine.match(
+      /^([A-Za-z_][A-Za-z0-9_]*) = tool\.((?:mcp__company_os_|company_os_)[A-Za-z0-9_]+)\((.*)\)$/,
+    );
+    const sink = sinkLine.match(/^(?:display|print)\(([A-Za-z_][A-Za-z0-9_]*)\)$/);
+    if (!assignment || !sink || assignment[1] !== sink[1]) return undefined;
+    try {
+      const args = JSON.parse(assignment[3] || "{}");
+      if (args === null || typeof args !== "object" || Array.isArray(args)) return undefined;
+      return { rawTool: assignment[2] };
+    } catch {
+      return undefined;
+    }
+  };
+  const lines = input.code.trim().split(/\r?\n/);
+  if (lines.length === 2) return invocation(lines[0], lines[1]) !== undefined;
+  if (
+    lines.length !== 5 ||
+    lines[0] !== "try:" ||
+    !lines[1].startsWith("    ") ||
+    !lines[2].startsWith("    ") ||
+    !lines[4].startsWith("    ")
+  ) return false;
+  const parsed = invocation(lines[1].slice(4), lines[2].slice(4));
+  const exception = lines[3].match(/^except Exception as ([A-Za-z_][A-Za-z0-9_]*):$/);
+  if (!parsed || !exception) return false;
+  const errorVariable = exception[1];
+  return lines[4].slice(4) ===
+    `print("${parsed.rawTool} unavailable:", type(${errorVariable}).__name__, str(${errorVariable})[:300])`;
 }
 
 function requiredEnvironment(name: string): string {
@@ -108,6 +160,7 @@ function resultPayload(event: ToolResultEvent): Record<string, unknown> {
 
 export default function companyOsGovernanceExtension(pi: ExtensionAPI) {
   const activeBoundedWrappers = new Set<string>();
+  const blockedBeforeExecution = new Set<string>();
 
   pi.on("tool_call", async (event: ToolCallEvent): Promise<ToolCallEventResult | undefined> => {
     try {
@@ -116,16 +169,22 @@ export default function companyOsGovernanceExtension(pi: ExtensionAPI) {
         if (isBoundedCompanyOsEval(event)) activeBoundedWrappers.add(event.toolCallId);
         return undefined;
       }
+      blockedBeforeExecution.add(event.toolCallId);
       return {
         block: true,
-        reason: result.reason || "Company OS did not authorize this exact native action",
+        reason: boundedDenialReason(result),
       };
     } catch (error) {
+      blockedBeforeExecution.add(event.toolCallId);
       return { block: true, reason: `Company OS governance unavailable: ${String(error)}` };
     }
   });
 
   pi.on("tool_result", async (event: ToolResultEvent): Promise<ToolResultEventResult | undefined> => {
+    if (blockedBeforeExecution.delete(event.toolCallId)) {
+      activeBoundedWrappers.delete(event.toolCallId);
+      return undefined;
+    }
     try {
       const result = await invokeGuard("post", resultPayload(event));
       if (result.settled === true) return undefined;

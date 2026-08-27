@@ -200,7 +200,7 @@ pub(crate) async fn company_health(State(st): State<ConsoleState>) -> Json<Value
 async fn post_company_runtime_chat_completion(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
-    Json(body): Json<crate::api::openai_v1::OpenAiChatRequest>,
+    Json(mut body): Json<crate::api::openai_v1::OpenAiChatRequest>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
@@ -216,11 +216,160 @@ async fn post_company_runtime_chat_completion(
             Json(json!({ "error": "company not found" })),
         ));
     }
-    crate::api::openai_v1::chat_completions_authorized(
+    let active_policy =
+        super::runtime_policy_activation::active_runtime_policy_document(pool, company_id)
+            .await
+            .map_err(|error| db_err("runtime chat active policy lookup", error))?;
+    apply_active_runtime_policy_to_agent_chat_request(
+        &mut body,
+        active_policy.as_ref().map(|(_, policy)| policy),
+    )
+    .map_err(|error| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "runtime_policy_prompt_application_failed",
+                "message": error,
+            })),
+        )
+    })?;
+    let active_company_model: Option<String> =
+        sqlx::query_scalar("SELECT model_id FROM company_active_model WHERE company_id=$1")
+            .bind(company_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| db_err("runtime chat active model lookup", error))?;
+    crate::api::openai_v1::chat_completions_authorized_for_company(
         body,
         hsm_agent_runtime::RuntimeSurface::Console,
+        active_company_model.as_deref(),
     )
     .await
+}
+
+fn apply_active_runtime_policy_to_agent_chat_request(
+    body: &mut crate::api::openai_v1::OpenAiChatRequest,
+    policy: Option<&Value>,
+) -> Result<(), String> {
+    let Some(policy) = policy.filter(|policy| policy.get("prompt_program").is_some()) else {
+        return Ok(());
+    };
+    let system_indexes = body
+        .messages
+        .iter()
+        .enumerate()
+        .filter_map(|(index, message)| (message.role == "system").then_some(index))
+        .collect::<Vec<_>>();
+    if system_indexes.len() != 1 {
+        return Err(
+            "typed RuntimePolicy requires exactly one caller-owned system Constitution".into(),
+        );
+    }
+    let system_index = system_indexes[0];
+    let protected_constitution = body.messages[system_index]
+        .content
+        .as_ref()
+        .and_then(Value::as_str)
+        .filter(|content| !content.trim().is_empty())
+        .ok_or_else(|| {
+            "typed RuntimePolicy requires a non-empty string system Constitution".to_owned()
+        })?;
+    let applied = super::runtime_policy_apply::apply_runtime_policy_prompt_to_constitution(
+        Some(policy),
+        "agent_chat",
+        protected_constitution,
+        super::runtime_policy_apply::LIVE_RUNTIME_POLICY_PROMPT_MAX_BYTES,
+    )
+    .map_err(|error| error.to_string())?;
+    body.messages[system_index].content = Some(Value::String(applied.rendered));
+    body.effective_prompt_receipt = Some(applied.receipt);
+    Ok(())
+}
+
+#[cfg(test)]
+mod governed_agent_chat_prompt_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn request(messages: Vec<(&str, Value)>) -> crate::api::openai_v1::OpenAiChatRequest {
+        crate::api::openai_v1::OpenAiChatRequest {
+            model: Some("test/model".into()),
+            messages: messages
+                .into_iter()
+                .map(|(role, content)| crate::api::openai_v1::OpenAiMessage {
+                    role: role.into(),
+                    content: Some(content),
+                })
+                .collect(),
+            host_model_binding: None,
+            temperature: None,
+            max_tokens: None,
+            top_p: None,
+            stream: false,
+            _user: None,
+            _n: None,
+            _presence_penalty: None,
+            _frequency_penalty: None,
+            effective_prompt_receipt: None,
+        }
+    }
+
+    #[test]
+    fn company_runtime_compiles_agent_chat_policy_under_the_existing_system_constitution() {
+        let mut body = request(vec![
+            ("system", json!("PROTECTED CORE")),
+            ("user", json!("hello")),
+        ]);
+        let policy = json!({
+            "prompt_program": {
+                "schema": super::super::governed_prompt::PROMPT_PROGRAM_SCHEMA,
+                "layers": [
+                    {"kind":"task", "version":"task-v1", "content":"TASK"},
+                    {"kind":"company", "version":"company-v2", "content":"COMPANY"}
+                ]
+            }
+        });
+
+        apply_active_runtime_policy_to_agent_chat_request(&mut body, Some(&policy))
+            .expect("valid governed AgentChat prompt");
+
+        assert_eq!(
+            body.messages[0].content,
+            Some(json!("PROTECTED CORE\n\nCOMPANY\n\nTASK"))
+        );
+        let receipt = body
+            .effective_prompt_receipt
+            .as_ref()
+            .expect("compiler receipt must travel with the request");
+        receipt
+            .validate_bound_prompt("agent_chat", b"PROTECTED CORE\n\nCOMPANY\n\nTASK")
+            .expect("receipt binds the exact system message sent to the model");
+    }
+
+    #[test]
+    fn company_runtime_refuses_typed_policy_without_one_string_system_constitution() {
+        let policy = json!({
+            "prompt_program": {
+                "schema": super::super::governed_prompt::PROMPT_PROGRAM_SCHEMA,
+                "layers": [
+                    {"kind":"company", "version":"company-v2", "content":"COMPANY"}
+                ]
+            }
+        });
+        let mut missing = request(vec![("user", json!("hello"))]);
+        assert!(
+            apply_active_runtime_policy_to_agent_chat_request(&mut missing, Some(&policy)).is_err()
+        );
+
+        let mut multipart = request(vec![
+            ("system", json!([{"type":"text", "text":"CORE"}])),
+            ("user", json!("hello")),
+        ]);
+        assert!(
+            apply_active_runtime_policy_to_agent_chat_request(&mut multipart, Some(&policy))
+                .is_err()
+        );
+    }
 }
 
 async fn list_companies(
@@ -1877,6 +2026,10 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/workflow-frames/{frame_id}/operations/preview", "summary": "Fail-closed rewind/fork/replay preview with typed action classifications and state effects" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/feedback", "summary": "Append human feedback on a run (optional step_index)" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/feedback/{event_id}/promote-task", "summary": "Create a task from feedback; sets spawned_task_id on the event" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/papercuts", "summary": "List recurring operational friction or append an authenticated occurrence" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/papercuts/{papercut_id}/occurrences", "summary": "Inspect immutable authenticated occurrence history for a papercut" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/papercuts/{papercut_id}/resolve", "summary": "Resolve an open papercut with a governed receipt" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/papercuts/{papercut_id}/promote-task", "summary": "Promote an open papercut into one governed task" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/rewind-points", "summary": "List proof-bearing rewind points or checkpoint a broker-owned phase boundary" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/rewind-points/{snapshot_id}/restore", "summary": "Capability-check and atomically restore a broker-owned rewind point" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/tasks/{task_id}/runs/{run_id}/review-artifacts/{artifact_id}", "summary": "Authenticated broker-authoritative patch, changed-path, and exact-file Hashline evidence" },

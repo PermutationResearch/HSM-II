@@ -339,6 +339,241 @@
       "consumer": "none",
       "reason": "Owned by hsm_vcs_ledger_owner; broker-written publication events. The runtime reads the companion table company_vcs_broker_publications, which was granted separately in 20260730140000; the event lane itself has no production runtime path."
     },
+    "company_resilience_episodes": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT"
+      ],
+      "evidence": "src/company_os/company_resilience/durable.rs and detector.rs read the tenant-scoped current projection directly. All INSERT/UPDATE lifecycle mutation is confined to tenant-checking SECURITY DEFINER company_record_resilience_episode_transition(); raw runtime DML is deliberately withheld.",
+      "granted_by": "20260823030000"
+    },
+    "company_resilience_episode_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT"
+      ],
+      "evidence": "src/company_os/company_resilience/durable.rs reads the immutable transition stream directly. Appends occur only inside tenant-checking SECURITY DEFINER company_record_resilience_episode_transition(); UPDATE and DELETE are trigger-forbidden.",
+      "granted_by": "20260823030000"
+    },
+    "company_provider_observation_snapshots": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/company_resilience/commands.rs, producers.rs, thresholds.rs, and records.rs read and append provider snapshot evidence. UPDATE and DELETE are trigger-forbidden.",
+      "granted_by": "20260823031000"
+    },
+    "company_provider_observations": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/company_resilience/commands.rs, producers.rs, thresholds.rs, records.rs, and producers/output_lineage.rs read and append provider observations. UPDATE and DELETE are trigger-forbidden.",
+      "granted_by": "20260823031000"
+    },
+    "company_threshold_crossing_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/company_resilience/commands.rs, thresholds.rs, producers.rs, and records.rs read and append threshold-crossing evidence. UPDATE and DELETE are trigger-forbidden.",
+      "granted_by": "20260823031000"
+    },
+    "company_resilience_response_proposals": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "evidence": "src/company_os/company_resilience/commands.rs proposes, reads, locks, and transitions responses; records.rs reads the projection. UPDATE is constrained by the response-transition guard and DELETE is deliberately withheld.",
+      "granted_by": "20260823031000"
+    },
+    "company_resilience_response_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/company_resilience/commands.rs reads idempotency state and appends response-transition events; records.rs reads the immutable event stream. UPDATE and DELETE are trigger-forbidden.",
+      "granted_by": "20260823031000"
+    },
+    "company_resilience_control_measurements": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/company_resilience/commands.rs appends control measurements during governed response transitions; records.rs reads them. UPDATE and DELETE are trigger-forbidden.",
+      "granted_by": "20260823031000"
+    },
+    "company_output_attributions": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/company_resilience/commands.rs and producers/output_lineage.rs read and append output-attribution evidence; records.rs reads it. UPDATE and DELETE are trigger-forbidden.",
+      "granted_by": "20260823031000"
+    },
+    "company_output_resource_attributions": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/company_resilience/commands.rs and producers/output_lineage.rs append output-resource evidence; records.rs and the lineage reconciler read it. UPDATE and DELETE are trigger-forbidden.",
+      "granted_by": "20260823031000"
+    },
+    "company_output_value_attributions": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/company_resilience/commands.rs and producers/output_lineage.rs append output-value links; records.rs and the lineage reconciler read them. UPDATE and DELETE are trigger-forbidden.",
+      "granted_by": "20260823031000"
+    },
+    "company_resilience_response_policies": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/company_resilience/commands.rs reads idempotency/version/active-policy state and inserts independently approved response-policy versions; records.rs reads the policy projection. The migration's append-only guard rejects UPDATE and DELETE.",
+      "granted_by": "20260823033000"
+    },
+    "company_resilience_response_action_receipts": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/company_resilience/commands.rs appends a receipt for each activated bounded response action; records.rs reads the receipt history. UPDATE and DELETE are trigger-forbidden.",
+      "granted_by": "20260823033000"
+    },
+    "company_resilience_operator_alerts": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/company_resilience/commands.rs appends operator alerts for approved bounded actions; company_resilience/records.rs and workspace_catalog.rs read the operator inbox. UPDATE and DELETE are trigger-forbidden.",
+      "granted_by": "20260823033000"
+    },
+    "company_attractor_measurements": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/company_resilience/attractor.rs reads measurement history and appends supervised attractor measurements during reconciliation. UPDATE and DELETE are trigger-forbidden.",
+      "granted_by": "20260824010000"
+    },
+    "company_overshoot_detector_policies": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/company_resilience/commands.rs reads and inserts independently approved detector-policy versions; detector.rs and records.rs read active policies. The migration's append-only guard rejects UPDATE and DELETE.",
+      "granted_by": "20260824020000"
+    },
+    "company_overshoot_detector_state": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "evidence": "src/company_os/company_resilience/detector.rs locks and reads sampled detector state, then INSERT ... ON CONFLICT DO UPDATE persists persistence/cooldown projections; records.rs reads the projection. No production DELETE path exists.",
+      "granted_by": "20260824020000"
+    },
+    "agent_run_guardrail_contracts": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "crates/company-os-core/src/guardrail_contract.rs seals and reads each run's immutable effective guardrail contract; production callers include effective_guardrails.rs, agent_runs.rs, model_gateway.rs, subagent_delegation.rs, and http_worker/subagent_admission.rs. UPDATE and DELETE are trigger-forbidden and explicitly revoked.",
+      "granted_by": "20260825010000"
+    },
+    "agent_run_budget_usage": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "evidence": "crates/company-os-core/src/guardrail_contract.rs initializes the per-run usage projection, locks and reads all dimensions, and updates the charged dimension; model_gateway.rs and subagent_delegation.rs call this production charging path. No production DELETE path exists.",
+      "granted_by": "20260825010000"
+    },
+    "agent_run_budget_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "crates/company-os-core/src/guardrail_contract.rs reads prior idempotency receipts and appends one immutable event per accepted budget charge. UPDATE and DELETE are trigger-forbidden and explicitly revoked.",
+      "granted_by": "20260825010000"
+    },
+    "agent_provider_capacity_fences": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "evidence": "crates/company-os-core/src/guardrail_contract.rs atomically INSERTs or UPDATEs the tenant/provider/model fence and reads the current token in the conflict update before RETURNING the incremented token; model_gateway.rs invokes this lease-acquisition path. No production DELETE path exists.",
+      "granted_by": "20260825010000"
+    },
+    "agent_provider_capacity_leases": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "evidence": "crates/company-os-core/src/guardrail_contract.rs reads idempotent and active leases, inserts newly fenced leases, locks them for release, and updates released_at; model_gateway.rs invokes acquire/release. No production DELETE path exists.",
+      "granted_by": "20260825010000"
+    },
+    "company_papercuts": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT"
+      ],
+      "evidence": "src/company_os/papercuts.rs reads the company-scoped inbox projection directly. Capture, resolve, and task-promotion binding are confined to tenant-checking SECURITY DEFINER functions; raw aggregate DML is deliberately withheld.",
+      "granted_by": "20260825020000"
+    },
+    "company_papercut_occurrences": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT"
+      ],
+      "evidence": "src/company_os/papercuts.rs exposes authenticated occurrence evidence through the company-scoped projection. Appends occur only inside company_record_papercut and UPDATE/DELETE are blocked by an append-only trigger.",
+      "granted_by": "20260825020000"
+    },
+    "company_ttsr_sessions": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/ttsr_runtime/http.rs admits and reads company-scoped sessions directly. Lifecycle mutation is confined to tenant- and claim-token-checking SECURITY DEFINER functions; raw runtime UPDATE and DELETE are deliberately withheld.",
+      "granted_by": "20260825040000"
+    },
+    "company_ttsr_session_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT"
+      ],
+      "evidence": "src/company_os/ttsr_runtime/http.rs and worker.rs append immutable company-scoped admission and execution evidence and read the session timeline. An append-only trigger rejects UPDATE and DELETE.",
+      "granted_by": "20260825040000"
+    },
     "run_wait_conditions": {
       "consumer": "hsm_company_runtime",
       "requires": [

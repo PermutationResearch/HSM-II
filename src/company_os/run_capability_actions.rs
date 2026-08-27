@@ -8,7 +8,7 @@
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
-    routing::post,
+    routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -43,17 +43,17 @@ fn capability_path_identity(path: &str) -> Option<(Uuid, Uuid, bool)> {
     }
     let company_id = Uuid::parse_str(segments[3]).ok()?;
     let run_id = Uuid::parse_str(segments[5]).ok()?;
-    let settlement = segments.len() == 9 && segments[8] == "settle";
+    let terminal_read = segments.len() == 9 && matches!(segments[8], "settle" | "status");
     let authorization = segments.len() == 8 && segments[7] == "authorize";
-    (authorization || settlement).then_some((company_id, run_id, settlement))
+    (authorization || terminal_read).then_some((company_id, run_id, terminal_read))
 }
 
 /// Accept the signed, non-delegable run grant as transport authority only for
-/// its two exact native-action endpoints. This keeps broad tenant transport and
+/// its three exact native-action endpoints. This keeps broad tenant transport and
 /// principal tokens out of provider children while every online action remains
 /// bound to one server-issued tenant/run/principal capability.
 fn run_capability_transport_rejection(headers: &HeaderMap, path: &str) -> Option<&'static str> {
-    let Some((company_id, run_id, settlement)) = capability_path_identity(path) else {
+    let Some((company_id, run_id, terminal_read)) = capability_path_identity(path) else {
         return Some("not_capability_route");
     };
     let Some(payload) = headers
@@ -77,7 +77,7 @@ fn run_capability_transport_rejection(headers: &HeaderMap, path: &str) -> Option
     else {
         return Some("invalid_signature_header");
     };
-    let claims = if settlement {
+    let claims = if terminal_read {
         verify_encoded_run_capability_grant_signature_from_environment(payload, signature).ok()
     } else {
         now_unix().ok().and_then(|now| {
@@ -113,6 +113,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/:action_id/settle",
             post(settle_action),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/:action_id/status",
+            get(action_status),
         )
 }
 
@@ -412,7 +416,7 @@ async fn insert_run_capability_action_receipt(
     })
 }
 
-async fn validate_live_grant_tx(
+pub(crate) async fn validate_live_grant_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
     run_id: Uuid,
@@ -973,9 +977,132 @@ async fn settle_action(
     })))
 }
 
+async fn action_status(
+    State(state): State<ConsoleState>,
+    Path((company_id, run_id, action_id)): Path<(Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let payload = headers
+        .get(RUN_CAPABILITY_GRANT_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 65_536)
+        .ok_or_else(|| {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "run_capability_status_grant_missing",
+                "signed run grant is required for native action status",
+            )
+        })?;
+    let signature = headers
+        .get(RUN_CAPABILITY_SIGNATURE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 256)
+        .ok_or_else(|| {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "run_capability_status_signature_missing",
+                "signed run grant signature is required for native action status",
+            )
+        })?;
+    let claims = verify_encoded_run_capability_grant_signature_from_environment(payload, signature)
+        .map_err(|message| {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "run_capability_status_invalid",
+                message,
+            )
+        })?;
+    if claims.company_id != company_id || claims.run_id != run_id || claims.delegable {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "run_capability_status_identity_mismatch",
+            "signed grant contradicts the requested tenant or run",
+        ));
+    }
+    let pool = state.company_db.as_ref().ok_or_else(super::no_db)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error_value| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "run_capability_status_transaction_failed",
+                error_value.to_string(),
+            )
+        })?;
+    let receipt = sqlx::query(
+        r#"SELECT id,payload
+           FROM governance_events
+           WHERE company_id=$1 AND subject_type=$2 AND subject_id=$3
+             AND action='run_capability_action_denied'
+             AND payload->>'grant_id'=$4 AND payload->>'run_id'=$5
+           ORDER BY created_at DESC,id DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(RECEIPT_SUBJECT)
+    .bind(action_id.to_string())
+    .bind(claims.grant_id.to_string())
+    .bind(run_id.to_string())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error_value| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "run_capability_status_lookup_failed",
+            error_value.to_string(),
+        )
+    })?;
+    tx.rollback().await.map_err(|error_value| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "run_capability_status_transaction_failed",
+            error_value.to_string(),
+        )
+    })?;
+    let Some(receipt) = receipt else {
+        return Err(error(
+            StatusCode::NOT_FOUND,
+            "run_capability_denial_not_found",
+            "no exact native action denial receipt exists",
+        ));
+    };
+    let receipt_event_id: Uuid = receipt.get("id");
+    let payload: SqlxJson<Value> = receipt.get("payload");
+    let payload = payload.0;
+    let binding_digest = payload
+        .get("binding_digest")
+        .and_then(Value::as_str)
+        .filter(|digest| digest.starts_with("sha256:") && digest.len() == 71)
+        .ok_or_else(|| {
+            error(
+                StatusCode::CONFLICT,
+                "run_capability_denial_receipt_invalid",
+                "denial receipt lacks its exact action binding",
+            )
+        })?;
+    Ok(Json(json!({
+        "schema": "hsm.company_os.native_action_status.v1",
+        "company_id": company_id,
+        "run_id": run_id,
+        "action_id": action_id,
+        "decision": "deny",
+        "binding_digest": binding_digest,
+        "receipt_event_id": receipt_event_id,
+        "kind": payload.get("kind").cloned().unwrap_or(Value::Null),
+        "tool_name": payload.get("tool_name").cloned().unwrap_or(Value::Null),
+        "command_digest": payload.get("command_digest").cloned().unwrap_or(Value::Null),
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Method, Request},
+    };
+    use tower::ServiceExt;
 
     const TEST_SIGNING_KEY: [u8; 32] = *b"0123456789abcdef0123456789abcdef";
     const TEST_SIGNING_KEY_ENV: &str = "base64:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
@@ -1243,6 +1370,8 @@ mod tests {
             Uuid::new_v4()
         );
         assert!(run_capability_transport_authorized(&headers, &settle_path));
+        let status_path = settle_path.replace("/settle", "/status");
+        assert!(run_capability_transport_authorized(&headers, &status_path));
         match previous {
             Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
             None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
@@ -1642,6 +1771,105 @@ mod tests {
         .unwrap();
         assert_eq!(settled.0["settled"], true);
         assert_eq!(settled.0["outcome"], "success");
+
+        match previous {
+            Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
+            None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn denial_status_returns_the_exact_signed_receipt_without_mutating_it(
+        pool: sqlx::PgPool,
+    ) {
+        let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
+        std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", TEST_SIGNING_KEY_ENV);
+        let now = now_unix().unwrap();
+        let fixture = seed_governed_action_fixture(
+            &pool,
+            "native-denial-status",
+            "denial-owner",
+            now - 5,
+            now + 600,
+            "/workspace/project",
+            true,
+        )
+        .await;
+        let action_id = Uuid::new_v4();
+        let command = "psql --version";
+        let denied = authorize_action(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            Json(AuthorizeActionBody {
+                schema: ACTION_SCHEMA.into(),
+                action_id,
+                grant_payload: fixture.signed.payload.clone(),
+                grant_signature: fixture.signed.signature.clone(),
+                kind: "shell".into(),
+                tool_name: "bash".into(),
+                targets: Vec::new(),
+                command: Some(command.into()),
+                egress_domain: None,
+                risk_score: 0.50,
+                approval: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(denied.1 .0["decision"], "deny");
+        let receipt_event_id = denied.1 .0["receipt_event_id"].clone();
+        let binding_digest = denied.1 .0["binding_digest"].clone();
+        let receipt_count_before: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_type=$2 AND subject_id=$3",
+        )
+        .bind(fixture.company_id)
+        .bind(RECEIPT_SUBJECT)
+        .bind(action_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let response = router()
+            .with_state(fixture.state)
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!(
+                        "/api/company/companies/{}/agent-runs/{}/capability-actions/{action_id}/status",
+                        fixture.company_id, fixture.run_id
+                    ))
+                    .header(RUN_CAPABILITY_GRANT_HEADER, &fixture.signed.payload)
+                    .header(RUN_CAPABILITY_SIGNATURE_HEADER, &fixture.signed.signature)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(body["schema"], "hsm.company_os.native_action_status.v1");
+        assert_eq!(body["company_id"], fixture.company_id.to_string());
+        assert_eq!(body["run_id"], fixture.run_id.to_string());
+        assert_eq!(body["action_id"], action_id.to_string());
+        assert_eq!(body["decision"], "deny");
+        assert_eq!(body["binding_digest"], binding_digest);
+        assert_eq!(body["receipt_event_id"], receipt_event_id);
+        assert_eq!(body["kind"], "shell");
+        assert_eq!(body["tool_name"], "bash");
+        assert_eq!(body["command_digest"], sha256_digest(command));
+        let receipt_count_after: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_type=$2 AND subject_id=$3",
+        )
+        .bind(fixture.company_id)
+        .bind(RECEIPT_SUBJECT)
+        .bind(action_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipt_count_after, receipt_count_before);
 
         match previous {
             Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),

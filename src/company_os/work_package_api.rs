@@ -2249,12 +2249,59 @@ async fn issue_principal_token(
     }
     let expires_hours = body.expires_in_hours.map(|h| h.clamp(1, 24 * 90));
     let actor = actor_or_default(body.actor.as_deref());
-    let token = mint_principal_token();
-
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| db_err("work_package_api.principal_token.begin", e))?;
     super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_POLICY).await?;
+    let active_admin_count = usable_admin_token_count_tx(&mut tx, company_id)
+        .await
+        .map_err(|e| db_err("work_package_api.principal.bootstrap", e))?;
+
+    // Legacy/imported companies can predate atomic Company Passport authority
+    // bootstrap and therefore contain neither an owner row nor any usable
+    // principal credential. Keep recovery on the existing root-transport-only
+    // issuance route, and make it exact: tokenless owner self-issuance only,
+    // only while no usable admin credential exists. The shared bootstrap helper
+    // takes the tenant lock again, rejects any live token, seeds the owner,
+    // explicit tenant scopes, show-once credential, and receipt atomically.
+    if active_admin_count == 0
+        && caller_token_hash(&headers).is_none()
+        && principal == "owner"
+        && actor == "owner"
+    {
+        let recovery = bootstrap_owner_principal_in_tx(&mut tx, company_id, true)
+            .await
+            .map_err(|e| db_err("work_package_api.principal_token.owner_recovery", e))?;
+        if recovery["seeded"] == true {
+            let recovered_token = recovery["principal_token"].as_str().ok_or_else(|| {
+                db_err(
+                    "work_package_api.principal_token.owner_recovery.token",
+                    sqlx::Error::RowNotFound,
+                )
+            })?;
+            let token_id = recovery["token_id"].as_str().ok_or_else(|| {
+                db_err(
+                    "work_package_api.principal_token.owner_recovery.id",
+                    sqlx::Error::RowNotFound,
+                )
+            })?;
+            let expires_at = recovery["expires_at"].clone();
+            tx.commit()
+                .await
+                .map_err(|e| db_err("work_package_api.principal_token.owner_recovery.commit", e))?;
+            return Ok(Json(json!({
+                "ok": true,
+                "schema": "hsm.company_os.work_package_api.principal_token.v1",
+                "token": recovered_token,
+                "token_id": token_id,
+                "principal": "owner",
+                "expires_at": expires_at,
+                "usage": format!("send as `{PRINCIPAL_TOKEN_HEADER}` header; the token is shown once and only its hash is stored"),
+                "persisted": { "governance_receipt": RECEIPT_PRINCIPAL_TOKEN },
+            })));
+        }
+    }
+
     if !principal_is_active_tx(&mut tx, company_id, principal)
         .await
         .map_err(|e| db_err("work_package_api.principal.active", e))?
@@ -2263,9 +2310,6 @@ async fn issue_principal_token(
             "principal must resolve to an active company agent or binding",
         ));
     }
-    let active_admin_count = usable_admin_token_count_tx(&mut tx, company_id)
-        .await
-        .map_err(|e| db_err("work_package_api.principal.bootstrap", e))?;
     let (issuer, issuer_auth) =
         work_package_admin_principal_tx(&mut tx, company_id, &headers, &actor).await?;
     let issuer_admin: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))")
@@ -2287,6 +2331,7 @@ async fn issue_principal_token(
         .ok_or_else(|| {
             bad_request("principal must resolve to an active immutable registry identity")
         })?;
+    let token = mint_principal_token();
     let token_hash = hash_principal_token(&token);
     let row = if let Some(caller_hash) = caller_token_hash(&headers) {
         sqlx::query(
@@ -5085,6 +5130,52 @@ mod workflow_dag_persistence_tests {
 #[cfg(test)]
 mod governance_bootstrap_tests {
     use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn legacy_company_can_recover_first_owner_and_token_atomically(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('legacy-owner-recovery', 'Legacy Owner Recovery') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed legacy company without authority");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-legacy-owner-recovery"),
+            Some(pool.clone()),
+        );
+
+        let issued = issue_principal_token(
+            State(state),
+            Path(company_id),
+            HeaderMap::new(),
+            Json(PrincipalTokenBody {
+                principal: "owner".into(),
+                expires_in_hours: Some(24 * 30),
+                actor: Some("owner".into()),
+            }),
+        )
+        .await
+        .expect("tokenless recovery seeds the first owner credential")
+        .0;
+
+        assert_eq!(issued["principal"], json!("owner"));
+        assert!(issued["token"]
+            .as_str()
+            .is_some_and(|token| token.starts_with("hsmp_")));
+        let authority: (bool, i64) = sqlx::query_as(
+            r#"SELECT
+                 EXISTS(SELECT 1 FROM company_agents
+                        WHERE company_id=$1 AND name='owner' AND role='owner' AND status='active'),
+                 (SELECT count(*) FROM company_principal_tokens
+                        WHERE company_id=$1 AND principal='owner' AND status='active'
+                          AND expires_at>clock_timestamp())"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("recovered authority");
+        assert_eq!(authority, (true, 1));
+    }
 
     #[sqlx::test(migrations = "./migrations")]
     async fn company_creation_bootstrap_seeds_owner_and_show_once_token(pool: sqlx::PgPool) {

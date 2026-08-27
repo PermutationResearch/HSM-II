@@ -1,7 +1,7 @@
 //! Governance events and policy rules HTTP handlers.
 
 use axum::{
-    extract::{Extension, Path, State},
+    extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -61,18 +61,50 @@ struct PolicyRuleRow {
     updated_at: String,
 }
 
+#[derive(Default, Deserialize)]
+struct ListGovernanceQuery {
+    action: Option<String>,
+    subject_id: Option<String>,
+    limit: Option<i64>,
+}
+
 async fn list_governance(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    Query(query): Query<ListGovernanceQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let limit = query.limit.unwrap_or(200);
+    if !(1..=200).contains(&limit) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"limit must be between 1 and 200"})),
+        ));
+    }
+    let action = query
+        .action
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let subject_id = query
+        .subject_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
     let rows = sqlx::query_as::<_, GovRow>(
         r#"SELECT id, actor, action, subject_type, subject_id, payload, origin, created_at::text
-           FROM governance_events WHERE company_id = $1 ORDER BY created_at DESC LIMIT 200"#,
+           FROM governance_events
+           WHERE company_id = $1
+             AND ($2::text IS NULL OR action = $2)
+             AND ($3::text IS NULL OR subject_id = $3)
+           ORDER BY created_at DESC, id DESC LIMIT $4"#,
     )
     .bind(company_id)
+    .bind(action)
+    .bind(subject_id)
+    .bind(limit)
     .fetch_all(pool)
     .await
     .map_err(|e| {
@@ -81,7 +113,10 @@ async fn list_governance(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
-    Ok(Json(json!({ "events": rows })))
+    Ok(Json(json!({
+        "events": rows,
+        "filters": {"action": action, "subject_id": subject_id, "limit": limit},
+    })))
 }
 
 #[derive(Deserialize)]

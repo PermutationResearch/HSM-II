@@ -80,6 +80,11 @@ pub struct OpenAiChatRequest {
     #[serde(default)]
     #[serde(rename = "frequency_penalty")]
     pub _frequency_penalty: Option<f64>,
+    /// Server-authored receipt for an internally rewritten governed prompt.
+    /// It is never accepted from the OpenAI-compatible wire request.
+    #[serde(skip)]
+    pub(crate) effective_prompt_receipt:
+        Option<crate::company_os::prompt_receipts::EffectivePromptReceipt>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -242,6 +247,7 @@ struct OpenAiRuntimeExecutor {
     request: Option<LlmRequest>,
     exchange: Arc<RuntimeExchange>,
     host_model_binding: Option<HostModelBinding>,
+    effective_prompt_receipt: Option<crate::company_os::prompt_receipts::EffectivePromptReceipt>,
 }
 
 impl TurnExecutor for OpenAiRuntimeExecutor {
@@ -273,6 +279,7 @@ impl TurnExecutor for OpenAiRuntimeExecutor {
             json!({
                 "surface": "openai_v1",
                 "model": model,
+                "effective_prompt_receipt": self.effective_prompt_receipt,
                 "input": {"messages": input_messages, "tools": []}
             }),
         ));
@@ -454,23 +461,36 @@ pub async fn chat_completions(
     chat_completions_authorized(body, RuntimeSurface::ProtocolAdapter).await
 }
 
+fn parse_request_host_model_binding(
+    raw: Option<&Value>,
+    active_company_model: Option<&str>,
+) -> Result<Option<HostModelBinding>, (StatusCode, Json<Value>)> {
+    raw.map(|value| {
+        HostModelBinding::parse(value, active_company_model).map_err(|error| {
+            err_json(
+                StatusCode::BAD_REQUEST,
+                &format!("host_model_binding is invalid: {error}"),
+                "host_model_binding_invalid",
+            )
+        })
+    })
+    .transpose()
+}
+
 pub(crate) async fn chat_completions_authorized(
     body: OpenAiChatRequest,
     surface: RuntimeSurface,
 ) -> Result<axum::response::Response, (StatusCode, Json<Value>)> {
-    let binding = body
-        .host_model_binding
-        .as_ref()
-        .map(|value| {
-            HostModelBinding::parse(value, None).map_err(|error| {
-                err_json(
-                    StatusCode::BAD_REQUEST,
-                    &format!("host_model_binding is invalid: {error}"),
-                    "host_model_binding_invalid",
-                )
-            })
-        })
-        .transpose()?;
+    chat_completions_authorized_for_company(body, surface, None).await
+}
+
+pub(crate) async fn chat_completions_authorized_for_company(
+    body: OpenAiChatRequest,
+    surface: RuntimeSurface,
+    active_company_model: Option<&str>,
+) -> Result<axum::response::Response, (StatusCode, Json<Value>)> {
+    let binding =
+        parse_request_host_model_binding(body.host_model_binding.as_ref(), active_company_model)?;
     if matches!(surface, RuntimeSurface::Console) && binding.is_none() {
         return Err(err_json(
             StatusCode::BAD_REQUEST,
@@ -563,6 +583,7 @@ async fn chat_completions_authorized_inner(
         request: Some(req),
         exchange: Arc::clone(&exchange),
         host_model_binding,
+        effective_prompt_receipt: body.effective_prompt_receipt.clone(),
     };
     let session_id = format!("openai-v1:{}", new_completion_id());
     let runtime = RuntimeSession::new(surface, session_id, executor).map_err(|error| {
@@ -838,4 +859,22 @@ pub fn router() -> Router<ApiState> {
     Router::new()
         .route("/api/llm/v1/chat/completions", post(chat_completions))
         .route("/api/llm/v1/models", get(list_models))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn company_runtime_accepts_its_matching_adopted_model_binding() {
+        let model = "openrouter/stealth/ox-alpha";
+        let binding = HostModelBinding::company_adopted_fallback(model)
+            .expect("fixture binding should be valid");
+
+        let parsed = parse_request_host_model_binding(Some(&json!(binding)), Some(model))
+            .expect("matching company-adopted binding should pass runtime admission")
+            .expect("binding should remain present");
+
+        assert_eq!(parsed.effective_model, model);
+    }
 }

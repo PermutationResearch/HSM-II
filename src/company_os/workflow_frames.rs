@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use axum::{
-    extract::{Extension, Path, State},
+    extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -27,7 +27,7 @@ use company_os_core::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::{types::Json as SqlxJson, Postgres, Transaction};
+use sqlx::{types::Json as SqlxJson, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -151,6 +151,10 @@ pub(crate) fn router() -> Router<ConsoleState> {
             post(admit_next),
         )
         .route(
+            "/api/company/companies/:company_id/workflow-approvals",
+            get(list_approvals),
+        )
+        .route(
             "/api/company/companies/:company_id/workflow-approvals/:approval_id/decision",
             post(decide_approval),
         )
@@ -196,6 +200,8 @@ struct FrameCheckpoint {
 struct ApprovalDecisionBody {
     decision: String,
     #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
     request_digest: Option<String>,
     #[serde(default)]
     presentation_digest: Option<String>,
@@ -223,6 +229,17 @@ struct ApprovalDecisionRow {
     workflow_definition_version_id: Uuid,
     node_id: String,
     attempt: i32,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovalListQuery {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    offset: Option<i64>,
 }
 
 async fn begin_read(
@@ -293,6 +310,205 @@ async fn list_frames(
         "company_id": company_id,
         "run_id": run_id,
         "frames": frames.0,
+    })))
+}
+
+fn safe_decision_envelope(request_payload: &Value) -> Option<Value> {
+    let envelope = request_payload.get("decision_envelope")?;
+    if envelope.get("schema").and_then(Value::as_str) != Some(DECISION_ENVELOPE_SCHEMA) {
+        return None;
+    }
+    let digests = envelope.get("digests")?;
+    let stored_subject = digests.get("subject").and_then(Value::as_str)?;
+    let stored_presentation = digests.get("presentation").and_then(Value::as_str)?;
+    let stored_request = digests.get("request").and_then(Value::as_str)?;
+    let computed_subject = super::event_signatures::payload_digest(envelope.get("subject")?);
+    let computed_presentation =
+        super::event_signatures::payload_digest(envelope.get("presentation")?);
+    let mut unsigned = envelope.clone();
+    unsigned.as_object_mut()?.remove("digests");
+    let computed_request = super::event_signatures::payload_digest(&unsigned);
+    if stored_subject != computed_subject
+        || stored_presentation != computed_presentation
+        || stored_request != computed_request
+    {
+        return None;
+    }
+    Some(json!({
+        "schema": envelope.get("schema"),
+        "presentation_revision": envelope.get("presentation_revision"),
+        "subject": envelope.get("subject"),
+        "presentation": envelope.get("presentation"),
+        "choices": envelope.get("choices"),
+        "audience": envelope.get("audience"),
+        "allowed_channels": envelope.get("allowed_channels"),
+        "expires_at": envelope.get("expires_at"),
+        "digests": envelope.get("digests"),
+    }))
+}
+
+fn safe_decision_receipt(request_payload: &Value) -> Option<Value> {
+    let receipt = request_payload.get("decision_receipt")?;
+    if receipt.get("schema").and_then(Value::as_str)
+        != Some("hsm.company_os.workflow_decision_receipt.v1")
+    {
+        return None;
+    }
+    Some(json!({
+        "schema": receipt.get("schema"),
+        "approval_request_id": receipt.get("approval_request_id"),
+        "workflow_run_id": receipt.get("workflow_run_id"),
+        "workflow_frame_id": receipt.get("workflow_frame_id"),
+        "event_id": receipt.get("event_id"),
+        "event_seq": receipt.get("event_seq"),
+        "decision": receipt.get("decision"),
+        "decided_by": receipt.get("decided_by"),
+        "decided_at": receipt.get("decided_at"),
+        "source_channel": receipt.get("source_channel"),
+        "idempotency_key": receipt.get("idempotency_key"),
+        "decision_binding": receipt.get("decision_binding"),
+    }))
+}
+
+async fn list_approvals(
+    State(state): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Query(query): Query<ApprovalListQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let normalized_status = query
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase);
+    if normalized_status
+        .as_deref()
+        .is_some_and(|value| !matches!(value, "pending" | "approved" | "rejected" | "expired"))
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"status must be pending, approved, rejected, or expired"})),
+        ));
+    }
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let offset = query.offset.unwrap_or(0).clamp(0, 10_000);
+    let mut tx = begin_read(&state, company_id).await?;
+    super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
+    let total: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM company_approval_requests
+           WHERE company_id=$1 AND ($2::text IS NULL OR status=$2)"#,
+    )
+    .bind(company_id)
+    .bind(normalized_status.as_deref())
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let rows = sqlx::query(
+        r#"SELECT approval.id,approval.risk_domain,approval.risk_level,
+                  approval.action_type,approval.subject_type,approval.subject_id,
+                  approval.policy_reason,approval.status,approval.requested_by,
+                  approval.decided_by,approval.decided_at,approval.expires_at,
+                  approval.created_at,approval.updated_at,approval.request_payload,
+                  frame.workflow_run_id,frame.workflow_task_id,frame.id AS frame_id,
+                  frame.node_id,frame.attempt
+             FROM company_approval_requests approval
+             LEFT JOIN company_workflow_frames frame
+               ON frame.company_id=approval.company_id
+              AND frame.approval_request_id=approval.id
+            WHERE approval.company_id=$1
+              AND ($2::text IS NULL OR approval.status=$2)
+            ORDER BY CASE WHEN approval.status='pending' THEN 0 ELSE 1 END,
+                     approval.created_at DESC,approval.id DESC
+            LIMIT $3 OFFSET $4"#,
+    )
+    .bind(company_id)
+    .bind(normalized_status.as_deref())
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let approvals = rows
+        .into_iter()
+        .map(|row| {
+            let request_payload: SqlxJson<Value> = row.get("request_payload");
+            let envelope = safe_decision_envelope(&request_payload.0);
+            let envelope_subject = envelope.as_ref().and_then(|value| value.get("subject"));
+            let workflow_task_id = row
+                .get::<Option<Uuid>, _>("workflow_task_id")
+                .map(|value| value.to_string())
+                .or_else(|| {
+                    envelope_subject
+                        .and_then(|value| value.get("task_id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                });
+            let frame_id = row
+                .get::<Option<Uuid>, _>("frame_id")
+                .map(|value| value.to_string())
+                .or_else(|| {
+                    envelope_subject
+                        .and_then(|value| value.get("workflow_frame_id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                });
+            let workflow_node_id = row.get::<Option<String>, _>("node_id").or_else(|| {
+                envelope_subject
+                    .and_then(|value| value.get("workflow_node_id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+            let classification = if envelope.is_some() {
+                "verifiable"
+            } else {
+                "legacy_unverifiable"
+            };
+            json!({
+                "id": row.get::<Uuid, _>("id"),
+                "company_id": company_id,
+                "risk_domain": row.get::<String, _>("risk_domain"),
+                "risk_level": row.get::<String, _>("risk_level"),
+                "action_type": row.get::<String, _>("action_type"),
+                "subject_type": row.get::<String, _>("subject_type"),
+                "subject_id": row.get::<String, _>("subject_id"),
+                "policy_reason": row.get::<Option<String>, _>("policy_reason"),
+                "status": row.get::<String, _>("status"),
+                "requested_by": row.get::<Option<String>, _>("requested_by"),
+                "decided_by": row.get::<Option<String>, _>("decided_by"),
+                "decided_at": row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("decided_at"),
+                "expires_at": row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("expires_at"),
+                "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+                "updated_at": row.get::<chrono::DateTime<chrono::Utc>, _>("updated_at"),
+                "authority": request_payload.0.get("authority").and_then(Value::as_str),
+                "when": request_payload.0.get("when").and_then(Value::as_str),
+                "workflow": {
+                    "run_id": row.get::<Option<Uuid>, _>("workflow_run_id"),
+                    "task_id": workflow_task_id,
+                    "frame_id": frame_id,
+                    "node_id": workflow_node_id,
+                    "attempt": row.get::<Option<i32>, _>("attempt"),
+                },
+                "decision_contract": {
+                    "classification": classification,
+                    "verification_supported": envelope.is_some(),
+                    "envelope": envelope,
+                },
+                "decision_receipt": safe_decision_receipt(&request_payload.0),
+            })
+        })
+        .collect::<Vec<_>>();
+    tx.commit().await.map_err(internal)?;
+    Ok(Json(json!({
+        "schema": "hsm.company_os.workflow_approvals.v1",
+        "company_id": company_id,
+        "approvals": approvals,
+        "page": {
+            "limit": limit,
+            "offset": offset,
+            "total": total,
+            "next_offset": if offset + limit < total { Some(offset + limit) } else { None },
+        },
     })))
 }
 
@@ -449,6 +665,18 @@ async fn decide_approval(
             Json(json!({"error": "decision must be approved or rejected"})),
         ));
     }
+    let reason = body
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(super::work_package_governance::redact_text);
+    if reason.as_ref().is_some_and(|value| value.len() > 4_000) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "approval reason exceeds 4000 characters"})),
+        ));
+    }
     let (mut tx, actor, governance) = begin_write(&state, &headers, &admission, company_id).await?;
     let row: Option<ApprovalDecisionRow> = sqlx::query_as(
         r#"SELECT approval.status,approval.requested_by,approval.expires_at,
@@ -563,6 +791,7 @@ async fn decide_approval(
             payload: Some(json!({
                 "approval_request_id": approval_id,
                 "decision": decision,
+                "reason": reason.clone(),
                 "decided_by": actor,
                 "source_channel": body.source_channel.clone(),
                 "idempotency_key": body.idempotency_key.clone(),
@@ -586,6 +815,7 @@ async fn decide_approval(
         "event_id": event.id,
         "event_seq": event.event_seq,
         "decision": decision,
+        "reason": reason,
         "decided_by": actor,
         "decided_at": decided_at,
         "source_channel": body.source_channel.clone(),

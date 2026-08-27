@@ -413,6 +413,8 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
         if company_db.is_some() {
             hyper_stigmergy::company_os::start_automation_worker(console_state.clone());
             info!("Company OS automation worker started (embedded console)");
+            hyper_stigmergy::company_os::start_ttsr_worker(console_state.clone());
+            info!("Company OS governed TTSR worker evaluated (embedded console)");
         }
         hyper_stigmergy::company_os::start_paperclip_reconcile_worker(console_state.clone());
         info!("Company OS Paperclip reconcile worker started (embedded console)");

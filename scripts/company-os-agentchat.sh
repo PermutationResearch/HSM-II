@@ -45,6 +45,10 @@ OPEN_URL="${WEB_BASE}${OPEN_PATH}"
 STACK_LOG="${HSM_AGENTCHAT_STACK_LOG:-/tmp/hsm-company-os-agentchat.log}"
 WAIT_SECS="${HSM_AGENTCHAT_WAIT_SECS:-240}"
 PROBE_TIMEOUT_SECS="${HSM_AGENTCHAT_PROBE_TIMEOUT_SECS:-30}"
+STACK_COMMAND="${HSM_AGENTCHAT_STACK_COMMAND:-$ROOT/scripts/company-os-up.sh}"
+STAY_RESIDENT="${HSM_AGENTCHAT_STAY_RESIDENT:-}"
+RESIDENT_POLL_SECS="${HSM_AGENTCHAT_RESIDENT_POLL_SECS:-2}"
+RESIDENT_FAILURE_THRESHOLD="${HSM_AGENTCHAT_RESIDENT_FAILURE_THRESHOLD:-3}"
 
 OPEN_BROWSER=1
 FORCE_RESTART="${HSM_AGENTCHAT_FORCE_RESTART:-0}"
@@ -107,6 +111,25 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+if [[ -z "$STAY_RESIDENT" ]]; then
+  if [[ "$OPEN_BROWSER" == "0" ]]; then
+    STAY_RESIDENT=1
+  else
+    STAY_RESIDENT=0
+  fi
+fi
+case "$STAY_RESIDENT" in
+  0|1) ;;
+  *)
+    echo "error: HSM_AGENTCHAT_STAY_RESIDENT must be 0 or 1." >&2
+    exit 2
+    ;;
+esac
+if [[ ! "$RESIDENT_FAILURE_THRESHOLD" =~ ^[1-9][0-9]*$ ]]; then
+  echo "error: HSM_AGENTCHAT_RESIDENT_FAILURE_THRESHOLD must be a positive integer." >&2
+  exit 2
+fi
 
 export HSM_OPERATOR_CHAT_WORKER_FIRST="${HSM_OPERATOR_CHAT_WORKER_FIRST:-1}"
 
@@ -261,7 +284,20 @@ if stack_healthy; then
   print_ready
   open_workspace
   run_smoke_if_requested
-  exit 0
+  if [[ "$STAY_RESIDENT" != "1" ]]; then
+    exit 0
+  fi
+  echo "Monitoring the reused Company OS stack so this launcher can take over if its owner exits."
+  resident_failures=0
+  while (( resident_failures < RESIDENT_FAILURE_THRESHOLD )); do
+    sleep "$RESIDENT_POLL_SECS"
+    if stack_healthy; then
+      resident_failures=0
+    else
+      resident_failures=$((resident_failures + 1))
+    fi
+  done
+  echo "Reused Company OS stack became unhealthy; taking ownership with the managed runtime."
 fi
 
 if [[ -n "$(listener_pids "$HSM_COMPANY_CONSOLE_PORT")$(listener_pids "$HSM_CONSOLE_PORT")" ]]; then
@@ -275,7 +311,7 @@ echo "Starting Company OS AgentChat..."
 echo "  log: ${STACK_LOG}"
 echo "  open: ${OPEN_URL}"
 
-bash "$ROOT/scripts/company-os-up.sh" >"$STACK_LOG" 2>&1 &
+bash "$STACK_COMMAND" >"$STACK_LOG" 2>&1 &
 STACK_PID=$!
 
 cleanup() {

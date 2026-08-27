@@ -35,7 +35,7 @@ load_env_value() {
 }
 
 for key in \
-  HSM_ACP_PROVIDER_BASE_URL HSM_ACP_MODEL HSM_ACP_API_KEY_ENV HSM_ACP_JOURNAL_PATH \
+  HSM_ACP_PROVIDER_BASE_URL HSM_ACP_MODEL HSM_ACP_API_KEY_ENV HSM_ACP_JOURNAL_PATH HSM_ACP_STATE_HOME \
   OPENROUTER_API_BASE OPENROUTER_API_KEY; do
   load_env_value "$key"
 done
@@ -69,7 +69,8 @@ if (( ${#missing_authority[@]} > 0 && ${#missing_authority[@]} < 3 )); then
   exit 78
 fi
 
-HSM_ACP_JOURNAL_PATH="${HSM_ACP_JOURNAL_PATH:-$HSM_ROOT/.hsm/company-os-desktop/provider-evidence.jsonl}"
+HSM_ACP_STATE_HOME="${HSM_ACP_STATE_HOME:-${XDG_STATE_HOME:-${HOME:?HOME is required}/.local/state}/hsm-ii}"
+HSM_ACP_JOURNAL_PATH="${HSM_ACP_JOURNAL_PATH:-$HSM_ACP_STATE_HOME/company-os-desktop/provider-evidence.jsonl}"
 mkdir -p "$(dirname "$HSM_ACP_JOURNAL_PATH")"
 
 ARGS=(
