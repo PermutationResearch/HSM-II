@@ -22,7 +22,7 @@
 //! binding and lane authority. Both create ordinary tasks and compose.
 
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -1890,7 +1890,7 @@ mod tests {
             1,
             "settlement replay must not append"
         );
-        let payload = &terminal_events[0].1 .0;
+        let payload = &terminal_events[0].1.0;
         assert_eq!(payload["parent_run_id"], json!(prepared.parent_run_id));
         assert_eq!(payload["root_run_id"], json!(prepared.root_run_id));
         assert_eq!(payload["spawn_id"], json!(prepared.spawn_id));
@@ -2076,6 +2076,81 @@ mod tests {
         )
         .await
         .expect("uncapped tree spawns");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn spawn_ledger_identity_is_immutable_and_append_only(pool: PgPool) {
+        let company_id = company(&pool, "subagent-ledger-guard").await;
+        let parent_task = task(&pool, company_id, "parent", 1).await;
+        let parent_run = running_run(&pool, company_id, parent_task).await;
+        let prepared = prepare_subagent_spawn(
+            &pool,
+            company_id,
+            parent_run,
+            SubagentRole::Scout,
+            "guarded",
+            "operator",
+            None,
+            &SubagentSpawnLimits::default(),
+        )
+        .await
+        .expect("prepare");
+
+        // Re-rooting a spawn would move its child's spend out of the tree
+        // ceiling and out of the audit trail; the identity guard refuses it.
+        let rehomed = sqlx::query(
+            "UPDATE company_os_subagent_spawns SET root_run_id = gen_random_uuid()
+              WHERE company_id = $1 AND id = $2",
+        )
+        .bind(company_id)
+        .bind(prepared.spawn_id)
+        .execute(&pool)
+        .await
+        .expect_err("tree identity must be immutable");
+        assert!(
+            rehomed
+                .to_string()
+                .contains("subagent spawn identity is immutable"),
+            "{rehomed}"
+        );
+
+        // Reassigning the child task is the same attribution rewrite.
+        let reassigned = sqlx::query(
+            "UPDATE company_os_subagent_spawns SET child_task_id = $3
+              WHERE company_id = $1 AND id = $2",
+        )
+        .bind(company_id)
+        .bind(prepared.spawn_id)
+        .bind(parent_task)
+        .execute(&pool)
+        .await
+        .expect_err("child task identity must be immutable");
+        assert!(
+            reassigned
+                .to_string()
+                .contains("subagent spawn identity is immutable"),
+            "{reassigned}"
+        );
+
+        // Deleting the row would silently drop its spend from the ceiling.
+        let deleted =
+            sqlx::query("DELETE FROM company_os_subagent_spawns WHERE company_id=$1 AND id=$2")
+                .bind(company_id)
+                .bind(prepared.spawn_id)
+                .execute(&pool)
+                .await
+                .expect_err("spawn ledger must be append-only");
+        assert!(
+            deleted
+                .to_string()
+                .contains("subagent spawn ledger rows are append-only"),
+            "{deleted}"
+        );
+
+        // Lifecycle transitions remain permitted through the guard.
+        claim_subagent_execution_for_worker(&pool, company_id, prepared.spawn_id, "rt")
+            .await
+            .expect("lifecycle transition still permitted");
     }
 
     #[sqlx::test(migrations = "./migrations")]
