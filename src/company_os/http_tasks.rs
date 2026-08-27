@@ -1184,10 +1184,21 @@ async fn begin_task_verification_read<'a>(
     let Some(ref pool) = state.company_db else {
         return Err(no_db());
     };
-    super::verify_company(pool, company_id).await?;
     let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
         .await
-        .map_err(|error| super::db_err("task verification transaction", error))?;
+        .map_err(|error| super::tenant_context_db_err("task verification transaction", error))?;
+    let company_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.companies WHERE id=$1)")
+            .bind(company_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(task_db_err)?;
+    if !company_exists {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
+    }
     super::http_ops::require_company_read_principal_tx(&mut tx, company_id, headers).await?;
     Ok(tx)
 }
@@ -1200,27 +1211,27 @@ async fn task_verification_history_present(
     sqlx::query_as::<_, (bool, bool, bool, bool, bool, bool)>(
         r#"SELECT
                EXISTS(
-                   SELECT 1 FROM company_task_state_events
+                   SELECT 1 FROM public.company_task_state_events
                     WHERE company_id=$1 AND task_id=$2
                ) AS state_history,
                EXISTS(
-                   SELECT 1 FROM company_task_metadata_events
+                   SELECT 1 FROM public.company_task_metadata_events
                     WHERE company_id=$1 AND task_id=$2
                ) AS metadata_history,
                EXISTS(
-                   SELECT 1 FROM company_task_context_events
+                   SELECT 1 FROM public.company_task_context_events
                     WHERE company_id=$1 AND task_id=$2
                ) AS context_history,
                EXISTS(
-                   SELECT 1 FROM company_task_operational_events
+                   SELECT 1 FROM public.company_task_operational_events
                     WHERE company_id=$1 AND task_id=$2
                ) AS operational_history,
                EXISTS(
-                   SELECT 1 FROM company_task_run_snapshot_events
+                   SELECT 1 FROM public.company_task_run_snapshot_events
                     WHERE company_id=$1 AND task_id=$2
                ) AS run_snapshot_history,
                EXISTS(
-                   SELECT 1 FROM task_run_snapshots
+                   SELECT 1 FROM public.task_run_snapshots
                     WHERE company_id=$1 AND task_id=$2
                ) AS run_snapshot_projection"#,
     )
@@ -1306,13 +1317,14 @@ async fn verify_task(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin_task_verification_read(&state, company_id, &headers).await?;
-    let task_exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE company_id=$1 AND id=$2)")
-            .bind(company_id)
-            .bind(task_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(task_db_err)?;
+    let task_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM public.tasks WHERE company_id=$1 AND id=$2)",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(task_db_err)?;
     if !task_exists {
         return Err((
             StatusCode::NOT_FOUND,
@@ -1332,7 +1344,34 @@ async fn verify_task(
     let state = if state_history {
         query_task_verification_drift(
             &mut tx,
-            "SELECT to_jsonb(drift) FROM company_task_state_projection_drift($1) AS drift WHERE drift.task_id=$2",
+            // The legacy state drift function scans every task in a company.
+            // Verification is a single-aggregate read: replay only the task
+            // requested here so corrupt history for an unrelated task cannot
+            // turn an otherwise healthy verification into an unavailable one.
+            r#"SELECT to_jsonb(drift)
+                 FROM (
+                    SELECT $2::uuid AS task_id,
+                           task.state AS projected_state,
+                           replay.state AS replayed_state,
+                           replay.aggregate_version,
+                           CASE
+                               WHEN replay.deleted AND task.id IS NULL THEN FALSE
+                               WHEN NOT replay.deleted
+                                    AND task.id IS NOT NULL
+                                    AND task.state IS NOT DISTINCT FROM replay.state THEN FALSE
+                               ELSE TRUE
+                           END AS has_drift,
+                           CASE
+                               WHEN replay.deleted AND task.id IS NULL THEN 'deleted_in_sync'
+                               WHEN replay.deleted AND task.id IS NOT NULL THEN 'deleted_projection_present'
+                               WHEN task.id IS NULL THEN 'projection_missing'
+                               WHEN task.state IS DISTINCT FROM replay.state THEN 'state_mismatch'
+                               ELSE 'in_sync'
+                           END AS drift_kind
+                      FROM public.company_replay_task_state($1,$2) AS replay
+                      LEFT JOIN public.tasks AS task
+                        ON task.company_id=$1 AND task.id=$2
+                 ) AS drift"#,
             company_id,
             task_id,
         )
@@ -1345,7 +1384,35 @@ async fn verify_task(
     let metadata = if metadata_history {
         query_task_verification_drift(
             &mut tx,
-            "SELECT to_jsonb(drift) FROM company_task_metadata_projection_drift($1) AS drift WHERE drift.task_id=$2",
+            // See the state query above: keep this replay bounded to one task
+            // instead of invoking the company-wide compatibility function.
+            r#"SELECT to_jsonb(drift)
+                 FROM (
+                    SELECT $2::uuid AS task_id,
+                           projected.projected_metadata,
+                           replay.metadata AS replayed_metadata,
+                           replay.aggregate_version,
+                           CASE
+                               WHEN replay.deleted AND task.id IS NULL THEN FALSE
+                               WHEN NOT replay.deleted
+                                    AND task.id IS NOT NULL
+                                    AND projected.projected_metadata IS NOT DISTINCT FROM replay.metadata THEN FALSE
+                               ELSE TRUE
+                           END AS has_drift,
+                           CASE
+                               WHEN replay.deleted AND task.id IS NULL THEN 'deleted_in_sync'
+                               WHEN replay.deleted AND task.id IS NOT NULL THEN 'deleted_projection_present'
+                               WHEN task.id IS NULL THEN 'projection_missing'
+                               WHEN projected.projected_metadata IS DISTINCT FROM replay.metadata THEN 'metadata_mismatch'
+                               ELSE 'in_sync'
+                           END AS drift_kind
+                      FROM public.company_replay_task_metadata($1,$2) AS replay
+                      LEFT JOIN public.tasks AS task
+                        ON task.company_id=$1 AND task.id=$2
+                      CROSS JOIN LATERAL (
+                          SELECT public.company_task_metadata_current_snapshot($1,$2) AS projected_metadata
+                      ) AS projected
+                 ) AS drift"#,
             company_id,
             task_id,
         )
@@ -1358,7 +1425,7 @@ async fn verify_task(
     let context = if context_history {
         query_task_verification_drift(
             &mut tx,
-            "SELECT to_jsonb(drift) FROM company_task_context_projection_drift($1,$2) AS drift",
+            "SELECT to_jsonb(drift) FROM public.company_task_context_projection_drift($1,$2) AS drift",
             company_id,
             task_id,
         )
@@ -1371,7 +1438,7 @@ async fn verify_task(
     let operational = if operational_history {
         query_task_verification_drift(
             &mut tx,
-            "SELECT to_jsonb(drift) FROM company_task_operational_projection_drift($1,$2) AS drift",
+            "SELECT to_jsonb(drift) FROM public.company_task_operational_projection_drift($1,$2) AS drift",
             company_id,
             task_id,
         )
@@ -1389,7 +1456,7 @@ async fn verify_task(
         if run_snapshot_history {
             query_task_verification_drift(
                 &mut tx,
-                "SELECT to_jsonb(drift) FROM company_task_run_snapshot_projection_drift($1,$2) AS drift",
+                "SELECT to_jsonb(drift) FROM public.company_task_run_snapshot_projection_drift($1,$2) AS drift",
                 company_id,
                 task_id,
             )

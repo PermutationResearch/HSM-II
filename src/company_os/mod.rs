@@ -336,7 +336,9 @@ pub use http_api::{
     router, start_automation_worker, start_native_worker_reclaimer, start_oauth_refresh_worker,
 };
 pub(super) use http_goals::compute_goal_ancestry_tx;
-pub(super) use http_helpers::{bad_request, db_err, no_db, not_found, verify_company};
+pub(super) use http_helpers::{
+    bad_request, db_err, no_db, not_found, tenant_context_db_err, verify_company,
+};
 pub(super) use http_tasks::{
     next_task_display_number_tx, normalize_capability_refs, workspace_attachment_paths_json,
     TaskRow,

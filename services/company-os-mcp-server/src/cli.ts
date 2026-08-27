@@ -533,7 +533,7 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
       ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
       };
     }
-    throw usageError("task expects list, create, events, run, or cancel");
+    throw usageError("task expects list, show, assign, create, events, run, or cancel");
   }
   if (command === "run") {
     const [rawSubcommand, ...tokens] = rest;

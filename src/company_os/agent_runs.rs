@@ -1660,10 +1660,21 @@ async fn begin_run_verification_read<'a>(
     let Some(ref pool) = state.company_db else {
         return Err(no_db());
     };
-    super::verify_company(pool, company_id).await?;
     let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
         .await
-        .map_err(|error| super::db_err("run verification transaction", error))?;
+        .map_err(|error| super::tenant_context_db_err("run verification transaction", error))?;
+    let company_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.companies WHERE id=$1)")
+            .bind(company_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| super::db_err("run verification company lookup", error))?;
+    if !company_exists {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
+    }
     super::http_ops::require_company_read_principal_tx(&mut tx, company_id, headers).await?;
     Ok(tx)
 }
@@ -1680,13 +1691,14 @@ async fn verify_agent_run(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let mut tx = begin_run_verification_read(&state, company_id, &headers).await?;
-    let run_exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_runs WHERE company_id=$1 AND id=$2)")
-            .bind(company_id)
-            .bind(run_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|error| super::db_err("run verification lookup", error))?;
+    let run_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM public.agent_runs WHERE company_id=$1 AND id=$2)",
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("run verification lookup", error))?;
     if !run_exists {
         return Err((
             StatusCode::NOT_FOUND,
@@ -1695,7 +1707,7 @@ async fn verify_agent_run(
     }
 
     let history_present: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_run_lifecycle_events WHERE company_id=$1 AND run_id=$2)",
+        "SELECT EXISTS(SELECT 1 FROM public.company_run_lifecycle_events WHERE company_id=$1 AND run_id=$2)",
     )
     .bind(company_id)
     .bind(run_id)
@@ -1704,7 +1716,7 @@ async fn verify_agent_run(
     .map_err(|error| super::db_err("run verification history lookup", error))?;
     let lifecycle = if history_present {
         let row = sqlx::query_scalar::<_, SqlxJson<Value>>(
-            "SELECT to_jsonb(drift) FROM company_run_lifecycle_projection_drift($1,$2) AS drift",
+            "SELECT to_jsonb(drift) FROM public.company_run_lifecycle_projection_drift($1,$2) AS drift",
         )
         .bind(company_id)
         .bind(run_id)
@@ -2384,6 +2396,7 @@ mod tests {
 
     mod canonical_running_reconciliation_tests;
     mod pending_feedback_tests;
+    mod verification_tests;
     mod worker_dispatch_lifecycle_tests;
 
     #[test]
