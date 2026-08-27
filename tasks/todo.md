@@ -1,5 +1,19 @@
 # Task Plan Board
 
+## PREFLIGHT — resolve PR #6 against main (2026-08-27)
+
+Goal: resolve the conflicts preventing `feat/org-chart-authority-and-project-hierarchy` from merging into `main`, preserve both branches' intended behavior, finish the merge without rewriting history, and verify the result.
+Risk 1: the shared checkout contains concurrent uncommitted work -> if this happens: resolve in this isolated worktree and leave the shared index and working files untouched.
+Risk 2: compatible-looking conflict hunks encode different authority or migration semantics -> if this happens: trace each side to its owning commit and tests, preserve both intents where possible, and run focused checks plus repository guards.
+Risk 3: the 34 newer main commits invalidate assumptions in the feature branch -> if this happens: prefer main's proven replacement only where it subsumes the branch behavior, and retain additive feature behavior elsewhere.
+Abort if: resolution requires overwriting concurrent uncommitted changes, force-pushing, or choosing between incompatible product behaviors without evidence.
+
+- [x] Identify PR #6, its branches, merge base, and the 15 conflicting files.
+- [ ] Trace the primary source and intent of each side.
+- [ ] Resolve and finish the merge in isolation.
+- [ ] Run focused checks and repository guards.
+- [ ] Push the conflict resolution without rewriting history.
+
 ## PREFLIGHT — publish the reviewed Company OS docs (2026-08-26)
 
 Goal: make commit `2ce94aa5` or a narrowly derived successor visible at `https://www.companyhsm.com/docs/`, verify the live desktop/mobile experience, and push only the attributable deployment change to `origin/main`.
