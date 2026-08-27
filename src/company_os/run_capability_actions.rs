@@ -874,7 +874,7 @@ async fn settle_action(
     .await?;
     let actor = claims.principal.clone();
     let receipts = sqlx::query(
-        r#"SELECT action,payload
+        r#"SELECT id,action,payload
            FROM governance_events
            WHERE company_id=$1 AND subject_type=$2 AND subject_id=$3
              AND action IN ('run_capability_action_allowed','run_capability_action_settled')
@@ -925,10 +925,15 @@ async fn settle_action(
                     error_value.to_string(),
                 )
             })?;
+            // An idempotent replay confirms against the SAME immutable
+            // receipt the first settlement wrote — callers (the governance
+            // hook) require the receipt identity to accept the confirmation.
+            let receipt_event_id: Uuid = row.get("id");
             return Ok(Json(json!({
                 "action_id": action_id,
                 "settled": true,
                 "idempotent": true,
+                "receipt_event_id": receipt_event_id,
             })));
         }
     }

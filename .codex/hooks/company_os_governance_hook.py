@@ -871,7 +871,15 @@ def run_capability_post_tool(data: dict[str, Any]) -> dict[str, Any]:
         _capability_endpoint(context, state["action_id"]), settlement, context
     )
     if response.get("settled") is not True or not response.get("receipt_event_id"):
-        raise HookRefusal("Company OS did not confirm the immutable action settlement")
+        # Name the payload that failed confirmation — a bare refusal here has
+        # already cost a full debugging session.
+        summary = json.dumps(
+            {key: response.get(key) for key in ("settled", "idempotent", "outcome", "error", "message")},
+            separators=(",", ":"),
+        )[:300]
+        raise HookRefusal(
+            f"Company OS did not confirm the immutable action settlement (response: {summary})"
+        )
     receipt_event_id = response["receipt_event_id"]
     terminal_state = {
         **state,
