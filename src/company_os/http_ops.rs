@@ -5518,7 +5518,7 @@ mod company_health_supervision_tests {
         assert_eq!(health["postgres_configured"], false);
         assert_eq!(
             health["worker_supervision"]["schema"],
-            "hsm.worker_supervision.v2"
+            "hsm.worker_supervision.v3"
         );
         assert!(health["worker_supervision"]["observed_at"].is_string());
         assert!(health["worker_supervision"]["status"].is_string());

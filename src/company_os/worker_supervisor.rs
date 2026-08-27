@@ -471,15 +471,12 @@ pub fn health_json() -> Value {
                             "state": "unsupported"
                         }
                     },
-                    "capabilities": {
-                        "fenced_lease": false,
-                        "durable_checkpoint": health.last_execution.as_ref().is_some_and(|execution| execution.checkpoint_id.is_some()),
-                        "source_trace_reference": health.last_execution.as_ref().is_some_and(|execution| execution.source_trace_id.is_some()),
-                        "trace_context": false,
-                        "resource_budgets": false,
-                        "dependency_health": false,
-                        "slo_evaluation": false
-                    },
+                    // v3 dropped the `capabilities` block: every field was either
+                    // hard-coded false or derived from `heartbeat_with_progress`,
+                    // which no production worker calls, so the block could never
+                    // advertise anything true. A capability field may only return
+                    // once at least one worker actually exercises it; until then
+                    // the observed record below is the whole truth.
                     "execution": health.last_execution.as_ref().map(|execution| json!({
                         "semantics": "last_observed_progress",
                         "progress_marker": execution.progress_marker,
@@ -560,7 +557,7 @@ pub fn health_json() -> Value {
         }
     }
     json!({
-        "schema":"hsm.worker_supervision.v2",
+        "schema":"hsm.worker_supervision.v3",
         "observed_at":observed_at,
         "status":aggregate_status,
         "healthy":aggregate_status == "healthy",
@@ -761,7 +758,7 @@ mod tests {
 
         let health = health_json();
 
-        assert_eq!(health["schema"], "hsm.worker_supervision.v2");
+        assert_eq!(health["schema"], "hsm.worker_supervision.v3");
         assert!(health["observed_at"].is_string());
         assert_ne!(health["status"], "healthy");
         assert_eq!(health["healthy"], false);
@@ -807,9 +804,10 @@ mod tests {
         assert_eq!(worker["recovery"]["restart_count"], 0);
         assert_eq!(worker["recovery"]["max_backoff_seconds"], 30);
         assert_eq!(worker["recovery"]["circuit_breaker"]["supported"], false);
-        assert_eq!(worker["capabilities"]["fenced_lease"], false);
-        assert_eq!(worker["capabilities"]["durable_checkpoint"], false);
-        assert_eq!(worker["capabilities"]["trace_context"], false);
+        assert!(
+            worker["capabilities"].is_null(),
+            "v3 must not advertise a capability surface no worker implements"
+        );
         assert_eq!(worker["health"]["last_error"], "second failure");
         assert_eq!(worker["stale"], false);
     }
@@ -877,10 +875,10 @@ mod tests {
             source_trace_id.to_string()
         );
         assert_eq!(worker["execution"]["event_cursor"], 17);
-        assert_eq!(worker["capabilities"]["durable_checkpoint"], true);
-        assert_eq!(worker["capabilities"]["source_trace_reference"], true);
-        assert_eq!(worker["capabilities"]["trace_context"], false);
-        assert_eq!(worker["capabilities"]["fenced_lease"], false);
+        assert!(
+            worker["capabilities"].is_null(),
+            "checkpoint and trace observations live in execution, not a capability claim"
+        );
     }
 
     #[tokio::test]
