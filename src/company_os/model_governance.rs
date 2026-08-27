@@ -18,13 +18,13 @@
 //! in-process `parity_probe` below. No model weights are trained anywhere.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -95,9 +95,15 @@ pub async fn latest_model_score_tx(
         // instruments): a run pinned to an edited-away pack set is stale, and
         // legacy rows with a NULL pin never match. Fail-closed — the parity
         // probe regenerates fresh evidence cheaply.
+        //
+        // The same invariant holds on the model axis: a row only counts when a
+        // governed authority named model_id (model_source is CHECK-constrained
+        // to governed discriminants; NULL means unattributed). A host-chosen
+        // model therefore cannot become eval evidence.
         r#"SELECT mean_score::float8 FROM company_eval_runs
            WHERE company_id = $1 AND model_id = $2 AND mean_score IS NOT NULL
              AND dataset_content_hash = company_eval_dataset_content_hash($1)
+             AND model_source IS NOT NULL
            ORDER BY created_at DESC LIMIT 1"#,
     )
     .bind(company_id)
@@ -760,8 +766,8 @@ async fn parity_probe(
     .await?;
     let run_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_eval_runs
-           (company_id, candidate, model_id, n_tasks, mean_score, pass_threshold, passed, summary, finished_at, dataset_content_hash)
-           VALUES ($1, $2, $2, 1, $3, $4, $5, $6, now(), company_eval_dataset_content_hash($1)) RETURNING id"#,
+           (company_id, candidate, model_id, n_tasks, mean_score, pass_threshold, passed, summary, finished_at, dataset_content_hash, model_source)
+           VALUES ($1, $2, $2, 1, $3, $4, $5, $6, now(), company_eval_dataset_content_hash($1), 'parity_probe') RETURNING id"#,
     )
     .bind(company_id)
     .bind(model_id)
@@ -830,6 +836,7 @@ pub async fn recommend_cost_effective_model(
                   (SELECT r.mean_score::float8 FROM company_eval_runs r
                    WHERE r.company_id = $1 AND r.model_id = p.model_id AND r.mean_score IS NOT NULL
                      AND r.dataset_content_hash = company_eval_dataset_content_hash($1)
+                     AND r.model_source IS NOT NULL
                    ORDER BY r.created_at DESC LIMIT 1) AS score
            FROM model_pricing p"#,
     )
@@ -913,8 +920,8 @@ mod tests {
     async fn seed_run(pool: &PgPool, company_id: Uuid, model_id: &str, score: f64) {
         sqlx::query(
             r#"INSERT INTO company_eval_runs
-               (company_id, candidate, model_id, n_tasks, mean_score, pass_threshold, passed, summary, finished_at, dataset_content_hash)
-               VALUES ($1, $2, $2, 5, $3, 0.75, $4, '{"note":"seed"}'::jsonb, now(), company_eval_dataset_content_hash($1))"#,
+               (company_id, candidate, model_id, n_tasks, mean_score, pass_threshold, passed, summary, finished_at, dataset_content_hash, model_source)
+               VALUES ($1, $2, $2, 5, $3, 0.75, $4, '{"note":"seed"}'::jsonb, now(), company_eval_dataset_content_hash($1), 'parity_probe')"#,
         )
         .bind(company_id)
         .bind(model_id)
@@ -923,6 +930,56 @@ mod tests {
         .execute(pool)
         .await
         .expect("seed run");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn host_chosen_models_cannot_become_eval_evidence(pool: PgPool) {
+        let company_id = seed_company(&pool, "mg-model-provenance").await;
+
+        // A host-selection discriminant is unrepresentable as evidence: the
+        // governed CHECK refuses the row outright.
+        let forged = sqlx::query(
+            r#"INSERT INTO company_eval_runs
+               (company_id, candidate, model_id, n_tasks, mean_score, pass_threshold, passed, summary, finished_at, dataset_content_hash, model_source)
+               VALUES ($1, 'zeron/host-picked', 'zeron/host-picked', 1, 0.99, 0.75, true, '{}'::jsonb, now(), company_eval_dataset_content_hash($1), 'zeron_selected')"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await;
+        assert!(
+            forged.is_err(),
+            "host discriminant must violate company_eval_runs_model_source_governed"
+        );
+
+        // An unattributed row (NULL model_source) still writes, but never
+        // counts as model evidence — same fail-closed posture as a NULL
+        // dataset pin.
+        sqlx::query(
+            r#"INSERT INTO company_eval_runs
+               (company_id, candidate, model_id, n_tasks, mean_score, pass_threshold, passed, summary, finished_at, dataset_content_hash)
+               VALUES ($1, 'anon/model', 'anon/model', 1, 0.99, 0.75, true, '{}'::jsonb, now(), company_eval_dataset_content_hash($1))"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("unattributed row still writes");
+        assert_eq!(
+            latest_model_score(&pool, company_id, "anon/model")
+                .await
+                .expect("score read"),
+            None,
+            "unattributed evidence must not count"
+        );
+
+        // Probe-attributed evidence counts.
+        seed_run(&pool, company_id, "governed/model", 0.9).await;
+        let score = latest_model_score(&pool, company_id, "governed/model")
+            .await
+            .expect("score read");
+        assert!(
+            score.is_some_and(|s| (s - 0.9).abs() < 1e-9),
+            "governed evidence must count, got {score:?}"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
