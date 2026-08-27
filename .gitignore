@@ -227,6 +227,8 @@ web/**/.next/
 # Local experiment / metrics trees
 /autocontext/
 /metrics/
+# Runtime ACP evidence is durable user state, not a repository fixture.
+/.hsm/company-os-desktop/
 # E2E snapshot dumps
 docs/e2e-snapshots/
 # Editor backup files

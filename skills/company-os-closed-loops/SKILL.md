@@ -91,6 +91,29 @@ Canonical docs:
 - `docs/EVAL_AND_META_HARNESS.md`
 - `AGENTS.md` (execution discipline)
 
+### Company OS status checks
+
+Use product evidence, with backend and desktop reported separately:
+
+This branch is the read-only identity exception: backend health is company-agnostic. Call
+`company_os_health` before resolving a company, and do not call `company_os_list_companies` merely
+to answer readiness. A company identity is required only if a later requested operation is
+tenant-scoped.
+
+1. Call the governed `company_os_health` MCP tool first for the canonical
+   `/api/company/health` projection. Report its API, Postgres, provider, and worker facts exactly.
+2. For the desktop channel, use the host's `engine_info` IPC result when it is available. A live
+   streamed Company OS turn proves the attached UI↔engine channel only; it does not prove a named
+   listener independently. If `engine_info` is unavailable, label desktop IPC **not independently
+   probed** while still reporting the backend result.
+3. Process enumeration (`pgrep`, `ps`, Activity Monitor helpers) is non-authoritative inside the
+   governed macOS sandbox and must not be used as a Company OS readiness probe. A blocked process
+   list says nothing about Company OS health.
+
+Completion criterion: the answer cites the `company_os_health` result and either exact
+`engine_info` evidence or the explicit IPC limitation; it never converts missing process-list
+access into “Company OS status unknown.”
+
 ### 3. Implement the smallest hop that closes the loop
 
 Prefer:

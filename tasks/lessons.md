@@ -499,3 +499,110 @@ a held drag beyond the visible window edge against a long rendered response.
 - Guardrail: classify workflow provenance by trigger scope. Exempt explicit tag-only `push` blocks
   from default-branch gate warnings; retain the warning for branch pushes and pull requests, and
   pin both behaviors with real temporary-Git-repository tests.
+
+## 2026-08-25 — Reflection text is not Test-Time Self-Reflection
+
+- Evidence: an initial capability discussion risked grouping prompt-level critique/reflection with
+  TTSR. The requested 2026 TTSR meaning requires a Student/Teacher loop that produces a real,
+  ephemeral test-time policy update and evaluates it against pinned, disjoint evidence; a stronger
+  reflection prompt by itself does not satisfy that contract.
+- Guardrail: reserve `TTSR` for adapters that prove an online ephemeral policy update, bind the
+  session/model/data/prompts/workspace, and destroy the adapted state with a validated receipt.
+  Reflection-only adapters must report `unsupported_adaptation`, and any derived durable prompt or
+  skill change must remain an inert governed proposal until independently evaluated and promoted.
+
+## 2026-08-26 — Resolve cleanup scope before selecting a hotspot
+
+- Evidence: “clean the file” was initially interpreted as the largest changed Rust module, while
+  the operator meant the entire HSM-II repository. The narrow review was useful but did not answer
+  the requested repository-wide question.
+- Guardrail: when a cleanup request names the project colloquially as a file, first inventory the
+  repository and state the assumed scope. Rank whole-repository findings before editing a local
+  hotspot, and distinguish isolated safe deletions/fixes from architectural debt that needs a
+  staged program.
+
+## 2026-08-26 — Explicit credential installation still needs a silent proof path
+
+- Evidence: after the operator explicitly authorized installing a replacement provider key, merely
+  explaining that the current key was stale left the desktop on the known-broken credential. A
+  no-echo stdin handoff, protected ignored target, non-billable key-status probe, free-model smoke,
+  and restart of every credential consumer completed the requested repair without echoing the key.
+- Guardrail: when an operator explicitly authorizes a local credential replacement, never repeat
+  the value in prose, argv, logs, diffs, or task notes. Replace only the named protected assignment,
+  compare the rest of the file redacted, validate through a non-billable endpoint first, constrain
+  any live smoke to the authorized pricing class, and restart both backend and long-lived desktop
+  consumers before claiming the stale credential is gone.
+
+## 2026-08-26 — Governed denial verification must bind every typed action kind
+
+- Evidence: structured Company OS denial references, backend lookup, run/action identity, and
+  binding receipts all worked, but the desktop verifier accepted only `ToolCall::Exec`. A denied
+  typed MCP call therefore reached the final verifier and crashed the turn with “cannot verify this
+  native action kind” even though the server had correctly denied it before execution.
+- Guardrail: every governed action projection that may carry a denial reference needs an exact,
+  fail-closed verifier for its typed payload. MCP receipts must bind the Company OS server, exact
+  canonical tool name, and the same two-stage digest used by the hook/backend: recursively sorted
+  canonical JSON arguments, then SHA-256 of that `sha256:<hex>` string. Missing arguments,
+  different tools/arguments, and missing or malformed references remain fatal.
+- Verification rule: observe RED for the supported typed action, pin replay/mismatch negatives,
+  exercise the real settlement lifecycle, then run an installed-app prompt that provokes a harmless
+  pre-execution denial and proves the same turn continues. Live IPC drivers must pass the exact
+  governed model ID; `model: null` tests the admission guard, not the action lifecycle.
+
+## 2026-08-26 — An open desktop means end-to-end provider readiness
+
+- Evidence: a live Company OS window and IPC listener coexisted with three independent failures:
+  the attached launcher exited after reusing another stack owner, cold provider probes exceeded
+  their outer deadline, and the picker pinned retired OpenRouter Ox Alpha even after the live
+  zero-cost catalog stopped advertising it. The retired model produced repeatable terminal
+  `session/prompt: Internal error` rows while credential-presence readiness still said `ready`.
+  Direct OpenRouter evidence identified the real HTTP 404 retirement; replacing it with the
+  durable `openrouter/free` router made both Company OS policy and OMP desktop turns complete with
+  visible text.
+- Guardrail: desktop readiness is a compound invariant: resident managed-stack ownership, a
+  timeout hierarchy that permits the broker's bounded cold probe to finish, picker status derived
+  from the same credential path used at launch, no retired model pinned outside authoritative free
+  discovery, tenant HTTP 200, and installed-app terminal marker smokes for Company OS plus OMP.
+  A running GUI process, populated menu, or credential-presence check alone is never sufficient.
+
+## 2026-08-26 — Governed native-action settlement must match the adapter sandbox contract
+
+- Evidence: governed Codex ran in the adapter's default `agent` mode (`on-request` plus a
+  workspace-write sandbox). Codex legitimately executed harmless read-only commands without an ACP
+  permission callback, while the desktop classified every `Exec` as consequential and then failed
+  settlement because no allow receipt could exist. The durable run therefore contained zero action
+  receipts; this was an adapter/host contract mismatch, not a dropped database receipt.
+- Guardrail: governed Codex must select `read-only` and verify the adapter's returned active mode
+  before the first prompt. Only an exact, provider-scoped `codex` + verified `read-only` contract may
+  classify a no-callback `Exec` as sandbox-contained read-only. A mode rejection, missing mode, or
+  mismatched response is fatal before execution; every unverified provider/mode keeps `Exec`
+  consequential and missing/mismatched authorization remains fatal.
+- Verification rule: pin RED/GREEN tests for mode preference, response mismatch, sandbox-contained
+  read-only settlement, and the unverified fail-closed case. Then verify the installed app with both
+  the original harmless command and a successful read-only command, require terminal `completed`
+  markers plus durable successful run rows, and confirm no post-hoc action receipt was synthesized.
+
+## 2026-08-26 — Canonicalize semantic emptiness before governed MCP identity comparison
+
+- Evidence: Codex emitted an observed MCP call with `input: {}`, then represented the same
+  no-argument call in its permission request with the input omitted. Literal `ToolCall` equality
+  rejected the permission as an unbound native action and the turn later failed for having no
+  allow receipt.
+- Guardrail: normalize only semantically empty MCP argument encodings (`None`, JSON `null`, and an
+  empty object) at the shared ACP projection boundary. Preserve exact server, tool, and every
+  non-empty JSON value; different arguments or envelopes and missing/mismatched receipts remain
+  fatal.
+- Verification rule: reproduce the observation-to-permission handoff RED, add server/tool/argument
+  substitution negatives, run the full receipt suite, and verify the installed app. Do not claim a
+  live completed turn when an independent admission or schema gate stops execution first.
+
+## 2026-08-26 — Desktop installation includes the managed API runtime
+
+- Evidence: a correctly signed rebuilt desktop opened with a healthy IPC listener but its launcher
+  exited because Finder startup sets `HSM_COMPANY_OS_SKIP_BUILD=1` and the expected managed
+  `hsm_console` executable was absent. Copying only `Company OS.app` is therefore not a complete
+  installation.
+- Guardrail: use `scripts/install-company-os-desktop-app.sh` for local installations, provide both
+  verified desktop and `hsm_console` binaries, and require its atomic runtime publication plus
+  byte-for-byte comparison before reopening. A GUI window or IPC listener alone does not prove the
+  managed backend started.

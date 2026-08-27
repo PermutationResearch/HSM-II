@@ -264,7 +264,7 @@ endpoint, no runtime change.
 
 ## Sequencing
 
-```
+```text
 hsm-airflow-primitives-nwy (epic, P1)
 ├── .1  sensors ..................... P1  ready now
 ├── .2  executor seam ............... P1  blocked by hsm-th1.8

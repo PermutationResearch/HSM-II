@@ -200,7 +200,7 @@ listing each provider, or using the company/global scope.
 
 Inject guidance into a run that is already executing:
 
-```
+```http
 POST /api/company/companies/:company_id/runs/:run_id/steer
 { "text": "stop refactoring, just fix the failing test" }
 ```

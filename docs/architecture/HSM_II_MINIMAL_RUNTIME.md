@@ -15,14 +15,14 @@ Company OS / Console / research / evals
           host and embedding adapters
                  |
             hsm-agent-cli
-              /     \
- hsm-agent-runtime   hsm-agent-provider-http
-          |              /            \
- hsm-agent-core   native HTTP/TLS   hosted JS fetch
-                              \       /
-                       hsm-agent-transport
-                              / | \
-                core / context / minimal tool ABI
+              ├──> hsm-agent-runtime ─────────> hsm-agent-core
+              ├──> hsm-agent-provider-http ───> hsm-agent-transport
+              ├──> hsm-agent-tools ───────────> hsm-agent-core
+              └──> hsm-agent-transport ───────> core / context / minimal tool ABI
+
+            hsm-agent-provider-http
+              ├──> native HTTP/TLS
+              └──> hosted JS Fetch / WASI HTTP
 ```
 
 The kernel must not depend on Company OS, Postgres, a provider SDK, MCP,
@@ -38,7 +38,8 @@ The current reusable seam is distributed across:
   loop;
 - `crates/hsm-agent-provider-http`: generic, OpenAI-compatible, Anthropic, and
   keyless local HTTP codecs above native Reqwest and hosted-JS Fetch adapters;
-- `crates/hsm-agent-cli`: the native stdin/stdout adapter;
+- `crates/hsm-agent-cli`: the native stdin/stdout adapter, typed tool ABI
+  consumer, and explicitly enabled lazy MCP bridge;
 - `crates/hsm-agent-adapters`: product-side implementations.
 
 MCP, full skills, persistence, telemetry, and plugin execution are optional

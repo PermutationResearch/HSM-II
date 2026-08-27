@@ -488,7 +488,7 @@ See **[docs/STATICA.md](./docs/STATICA.md)** for the parity map and native route
 | [Operating Loop](./docs/company-os/operating-loop.md) | Phase definitions, entry conditions, exit artifacts |
 | [Task Lifecycle SOP](./company-files/sop/task_lifecycle_sop.md) | API-level walkthrough of every phase |
 | [Ops Overview API](./docs/company-os/ops-overview-api.md) | The unified ops endpoint and context recovery |
-| [EASY_START.md](documentation/guides/EASY_START.md) | Get running in 5 minutes |
+| [Company OS launch](docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md) | Canonical local startup and verification |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Curated blueprint notes |
 | [EVAL_AND_META_HARNESS.md](docs/EVAL_AND_META_HARNESS.md) | Benchmarking and harness tooling |
 

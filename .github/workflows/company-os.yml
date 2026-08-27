@@ -8,6 +8,8 @@ on:
       - "**/AGENTS.md"
       - "**/CLAUDE.md"
       - "**/SKILL.md"
+      - ".claude/skills/hermes-main/**"
+      - ".claude/skills/hermes-optional/**"
       - "**/.cursorrules"
       - ".github/workflows/company-os.yml"
       - "compose/**"
@@ -26,9 +28,13 @@ on:
       # only file an attacker-or-a-hurry would edit is the one CI ignores.
       - "config/company-os-mutation-auth-classifications.json"
       - "config/company-os-mutation-receipt-baseline.json"
+      - "config/company-os-runtime-grant-classifications.json"
+      - "config/company-os-imported-skill-functional-fixtures.v1.json"
       - "infrastructure/docker/**"
       - "migrations/**"
       - "scripts/company-os*"
+      - "scripts/company-skill-functional-fixture-runner.mjs"
+      - "scripts/imported-hermes-skill-proof.mjs"
       - "src/company_os/**"
       - "src/bin/hsm_console.rs"
       - "src/console/**"
@@ -46,6 +52,8 @@ on:
       - "**/AGENTS.md"
       - "**/CLAUDE.md"
       - "**/SKILL.md"
+      - ".claude/skills/hermes-main/**"
+      - ".claude/skills/hermes-optional/**"
       - "**/.cursorrules"
       - ".github/workflows/company-os.yml"
       - "compose/**"
@@ -64,9 +72,13 @@ on:
       # only file an attacker-or-a-hurry would edit is the one CI ignores.
       - "config/company-os-mutation-auth-classifications.json"
       - "config/company-os-mutation-receipt-baseline.json"
+      - "config/company-os-runtime-grant-classifications.json"
+      - "config/company-os-imported-skill-functional-fixtures.v1.json"
       - "infrastructure/docker/**"
       - "migrations/**"
       - "scripts/company-os*"
+      - "scripts/company-skill-functional-fixture-runner.mjs"
+      - "scripts/imported-hermes-skill-proof.mjs"
       - "src/company_os/**"
       - "src/bin/hsm_console.rs"
       - "src/console/**"
@@ -162,6 +174,8 @@ jobs:
         run: bash scripts/company-os-pool-capacity-check.sh
       - name: Infrastructure contracts
         run: bash scripts/company-os-infra-contracts.sh
+      - name: Imported Hermes skill proof drift
+        run: node scripts/imported-hermes-skill-proof.mjs --check
       - name: Workspace metadata
         run: cargo metadata --no-deps --format-version 1
       - name: Rust workspace compile (all packages and targets)

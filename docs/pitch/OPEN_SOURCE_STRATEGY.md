@@ -25,7 +25,7 @@ Companies like Composio, Supabase, PostHog, and Neon all follow the same playboo
 ### Public: `github.com/hsm-ii/company-os-sdk`
 
 What's here:
-```
+```text
 company-os-sdk/
 ├── README.md                    # "The OS for AI agents" + quickstart
 ├── LICENSE                      # Apache 2.0 or MIT for SDK
@@ -91,7 +91,7 @@ company-os-sdk/
 ### Private: `github.com/hsm-ii/company-os` (this repo, made private)
 
 What stays private:
-```
+```text
 company-os/                          # This current repo
 ├── src/
 │   ├── company_os/
@@ -110,7 +110,7 @@ company-os/                          # This current repo
 ### Private: `github.com/hsm-ii/company-os-cloud`
 
 Cloud-specific:
-```
+```text
 company-os-cloud/
 ├── terraform/                      # Infrastructure as code
 ├── billing/                        # Stripe integration, metering
@@ -202,7 +202,8 @@ company-os-cloud/
 > HSM-II Company OS gives your AI agents context governance, workflow contracts,
 > and human-in-the-loop learning — so they get smarter with use, not dumber.
 >
-> [Get Started](docs) · [API Reference](api) · [Book a Demo](link)
+> [Get Started](../company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md) ·
+> [API Reference](../company-os/ONE_RUNTIME_API.md) · Book a Demo
 
 ---
 

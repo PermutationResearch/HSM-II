@@ -355,6 +355,34 @@ class GovernanceHookTests(unittest.TestCase):
             self.assertEqual(intent["kind"], "mcp")
             self.assertEqual(intent["tool_name"], "company_os_dashboard")
 
+    def test_run_capability_authorizes_exact_guarded_omp_eval_as_mcp(self):
+        context = {
+            "run_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "payload": "payload",
+            "signature": "signature",
+        }
+        code = (
+            "try:\n"
+            "    res = tool.mcp__company_os_health()\n"
+            "    display(res)\n"
+            "except Exception as e:\n"
+            '    print("mcp__company_os_health unavailable:", '
+            "type(e).__name__, str(e)[:300])"
+        )
+
+        intent = hook.native_action_intent(
+            {
+                "tool_use_id": "omp-eval-health-guarded",
+                "tool_name": "eval",
+                "tool_input": {"language": "py", "code": code},
+            },
+            context,
+        )
+
+        self.assertEqual(intent["kind"], "mcp")
+        self.assertEqual(intent["tool_name"], "company_os_health")
+        self.assertEqual(intent["command"], hook.canonical_digest({}))
+
     def test_nested_omp_transport_uses_one_authorization_and_one_settlement(self):
         responses = [
             {"decision": "allow", "binding_digest": "sha256:" + "4" * 64},
@@ -669,6 +697,38 @@ class GovernanceHookTests(unittest.TestCase):
             'result = tool.mcp__company_os_dashboard({})\ndisplay(other)',
             'result = tool.mcp__company_os_dashboard({})\ndisplay(result)\nprint("extra")',
             'result = tool.mcp__company_os_dashboard(dict())\ndisplay(result)',
+            (
+                "try:\n"
+                "    res = tool.mcp__company_os_health()\n"
+                "    print('extra')\n"
+                "    display(res)\n"
+                "except Exception as e:\n"
+                '    print("mcp__company_os_health unavailable:", '
+                "type(e).__name__, str(e)[:300])"
+            ),
+            (
+                "try:\n"
+                "    res = tool.mcp__company_os_health(dict())\n"
+                "    display(res)\n"
+                "except Exception as e:\n"
+                '    print("mcp__company_os_health unavailable:", '
+                "type(e).__name__, str(e)[:300])"
+            ),
+            (
+                "try:\n"
+                "    res = tool.mcp__company_os_health()\n"
+                "    display(other)\n"
+                "except Exception as e:\n"
+                '    print("mcp__company_os_health unavailable:", '
+                "type(e).__name__, str(e)[:300])"
+            ),
+            (
+                "try:\n"
+                "    res = tool.mcp__company_os_health()\n"
+                "    display(res)\n"
+                "except Exception as e:\n"
+                '    print("changed", type(e).__name__, str(e)[:300])'
+            ),
         ):
             with self.subTest(code=code):
                 intent = hook.native_action_intent(
@@ -771,6 +831,47 @@ class GovernanceHookTests(unittest.TestCase):
                     }
                 )
             self.assertEqual(list(Path(state_dir).glob("*.json")), [])
+
+    def test_run_capability_denial_returns_bounded_receipt_reference(self):
+        binding_digest = "sha256:" + "f" * 64
+        receipt_event_id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ):
+            data = {
+                "tool_use_id": "bash-denied-1",
+                "tool_name": "bash",
+                "tool_input": {"command": "psql --version"},
+            }
+            context = hook.run_capability_context()
+            action_id = hook.native_action_intent(data, context)["action_id"]
+            with patch.object(
+                hook,
+                "post_capability_json",
+                return_value={
+                    "action_id": action_id,
+                    "decision": "deny",
+                    "binding_digest": binding_digest,
+                    "reason": "native tool is outside the signed native-tool ceiling",
+                    "receipt_event_id": receipt_event_id,
+                },
+            ):
+                result = hook.run_capability_pre_tool(data)
+
+        self.assertFalse(result["allowed"])
+        self.assertEqual(
+            result["denial_ref"],
+            {
+                "schema": "hsm.company_os.native_action_denial_ref.v1",
+                "decision": "deny",
+                "company_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "run_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                "action_id": action_id,
+                "binding_digest": binding_digest,
+                "receipt_event_id": receipt_event_id,
+            },
+        )
+        self.assertEqual(list(Path(state_dir).glob("*.json")), [])
 
     def test_run_capability_settles_exact_success_receipt(self):
         responses = [

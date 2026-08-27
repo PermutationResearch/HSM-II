@@ -73,11 +73,11 @@ Do not claim a command passed unless it was run in this session and its output s
 
 Cursor loads the Hermes pointer from `.cursor/rules/hermes-skills.mdc`.
 
-3. **MengTo Skills - imported design/product skill pack**
-   - Imported repo-local skills are under `.agents/skills/mengto-*`.
-   - Source/provenance: `.agents/skills/_mengto/import-manifest.json`
+3. **MengTo Skills - optional local design/product skill pack**
+   - Local installations may expose `.agents/skills/mengto-*`, with provenance in `.agents/skills/_mengto/import-manifest.json`.
+   - `.agents/skills/mengto-*` is intentionally untracked; fresh clones must not assume the pack is installed.
    - Upstream: `https://github.com/MengTo/Skills`
-   - Names are prefixed with `mengto-` to avoid collisions with existing local skills.
+   - Installed names are prefixed with `mengto-` to avoid collisions with existing skills.
 
 ## On-Disk Skills And Tool Selection
 

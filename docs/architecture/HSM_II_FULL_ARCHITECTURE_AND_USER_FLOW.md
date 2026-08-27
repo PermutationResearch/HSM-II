@@ -7,6 +7,9 @@ the human and machine entrypoints to the authoritative Company OS ledger, the
 single canonical runtime lifecycle, dynamic tool registration, model/provider
 adapters, governed effects, evidence, and the user-visible outcome.
 
+The focused governance, ledger, runtime-seam, and resilience explanation is in
+[Company OS governance, ledger, runtime, and resilience architecture](../company-os/COMPANY_OS_GOVERNANCE_LEDGER_RUNTIME_AND_RESILIENCE.md).
+
 The map uses the repository's design vocabulary: a **module** exposes an
 **interface** at a **seam**; concrete providers are **adapters**. Postgres and
 the Company OS ledgers remain authoritative. Intelligence, projections,

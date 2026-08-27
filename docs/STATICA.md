@@ -50,7 +50,7 @@ modules and Next.js panels listed below.
 
 ### Board
 
-```
+```http
 GET  /api/company/companies/:id/board            — columns + tasks + agent roster
 GET  /api/company/companies/:id/board/columns    — column config only
 GET  /api/company/companies/:id/board/presence   — live "who's working on what"
@@ -58,7 +58,7 @@ GET  /api/company/companies/:id/board/presence   — live "who's working on what
 
 ### Runtime daemons
 
-```
+```http
 GET   /api/company/companies/:id/runtime/daemons
 POST  /api/company/companies/:id/runtime/daemons/register
 POST  /api/company/companies/:id/runtime/daemons/:device_id/heartbeat
@@ -67,7 +67,7 @@ POST  /api/company/companies/:id/runtime/daemons/:device_id/deregister
 
 ### Dead Star Protocol
 
-```
+```http
 GET   /api/company/companies/:id/dead-star/contributors
 POST  /api/company/companies/:id/dead-star/contributors
 PATCH /api/company/companies/:id/dead-star/contributors/:contrib_id

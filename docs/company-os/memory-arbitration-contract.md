@@ -52,7 +52,7 @@ This contract turns the scattered memory surfaces into one deterministic runtime
 
 `pgrust` and `bf-tree` are useful research candidates, but neither should replace the canonical Product OS memory surface in one jump. The near-term architecture is:
 
-```
+```text
 company_memory_entries / artifacts / chunks
         |
         +--> vector index

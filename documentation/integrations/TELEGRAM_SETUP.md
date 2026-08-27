@@ -196,4 +196,4 @@ impl MessageHandler for MyHandler {
 
 - Combine with [Discord](./HERMES_INTEGRATION.md) for multi-platform presence
 - Set up [scheduled jobs](./SCHEDULER.md) for automated tasks
-- Configure [federation](../architecture/FEDERATION.md) to connect multiple HSM-II instances
+- Configure [federation](../architecture/GROUNDED_HSMII_VISION.md) to connect multiple HSM-II instances

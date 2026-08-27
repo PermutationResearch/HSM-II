@@ -436,7 +436,7 @@ longer they sit. Schedule one per sprint.
 
 ## Recommended sequencing
 
-```
+```text
 NOW          ┌─ Phase 1 ─────────────────────────────┐
              │ Onboarding · Models UI · RLS Phase 2  │
              │ Daemon auth · Pricing page · Tutorial │

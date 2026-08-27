@@ -76,7 +76,7 @@ Until one of the **Flip** column triggers fires → keep Option A; the NIF surfa
 
 ## 2. Proposed crate layout
 
-```
+```text
 native/company_os_native/          # Rustler NIF crate (optional)
   Cargo.toml                       # rustler = "0.34", shared types from hyper-stigmergy lib
   src/lib.rs                       # native API re-export + feature-gated NIF module

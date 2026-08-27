@@ -45,6 +45,7 @@ flowchart TD
   CLI["CLI, eval, native, external workers"] --> API
   Headless["hsm-agent-cli (local/CI adapter)"] --> Runtime["hsm-agent-runtime"]
   Headless --> Transport
+  Headless --> Tools
   Runtime --> Kernel
   API --> Company["company-os-core target"]
   Company --> Transport["hsm-agent-transport"]
@@ -85,9 +86,20 @@ and test matrix is in `STRICT_RUNTIME_ADAPTERS.md`.
 owns prompt acceptance, ordered observation, cancellation-to-terminal draining,
 and terminal/result agreement without owning providers, tools, stores, or
 product state. `hsm-agent-cli` is a focused local/CI adapter over that API and
-the canonical transport. Its OpenAI-compatible HTTP mapping stays outside the
-kernel. The inventory contract forbids both packages from importing the root
-monolith, Company OS, stores, or concrete tool registries.
+the canonical transport. It directly consumes the dependency-light typed tool
+ABI and explicitly enabled lazy MCP bridge from `hsm-agent-tools`; this does not
+make Company OS or a concrete product registry part of the minimal kernel. Its
+OpenAI-compatible HTTP mapping stays outside the kernel. The shared
+`hsm-api-contract` may use `sha2` to compute canonical extension-envelope
+digests without depending on a Company OS product layer. The inventory contract
+forbids these reusable packages from importing the root monolith, Company OS,
+stores, or concrete product registries.
+
+`src/company_os/runtime_composition.rs` is a redacted diagnostic projector. Its
+five direct reads of historical personal-agent provider/tool/catalog state are
+explicitly budgeted by the shrink-only ratchet because hiding those bootable
+paths would make the inventory incomplete. The projector cannot dispatch that
+loop or activate runtime policy, and any sixth reference fails the contract.
 
 ## Supported Product Path
 

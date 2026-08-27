@@ -1,6 +1,6 @@
 # The HSM-II Operating Loop
 
-```
+```text
 Signal → Frame → Execute → Gate → Compound
                                       ↑
                           Repair ─────┘  (activates on failure at any phase)

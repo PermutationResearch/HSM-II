@@ -10,6 +10,10 @@ For standardized academic model-quality benchmarks through EleutherAI
 `lm-evaluation-harness`, see
 [`company-os/lm-evaluation-harness-lane.md`](./company-os/lm-evaluation-harness-lane.md).
 
+For the optional production Test-Time Self-Reflection caller, trainer
+allowlist, sample-disjoint evidence, and crash-durable cleanup contract, see
+[`company-os/TTSR_GOVERNED_RUNTIME.md`](./company-os/TTSR_GOVERNED_RUNTIME.md).
+
 **FlashEvolve (async evolution orchestration)** — [arXiv:2605.08520](https://arxiv.org/pdf/2605.08520) targets wall-clock cost of GEPA/Meta-Harness loops via queued overlapping stages. HSM-II runs those stages synchronously today; FlashEvolve is the planned throughput layer. See [`company-os/ax-harness-evolution-stack.md`](./company-os/ax-harness-evolution-stack.md).
 
 For native SMB-style benchmarks (different harness), see [`HSM_NATIVE_BENCH.md`](./HSM_NATIVE_BENCH.md).

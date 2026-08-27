@@ -35,6 +35,7 @@ OMP_BOUNDED_MCP_WRAPPER = "omp_bounded_mcp_eval"
 WRAPPER_AWAITING_TRANSPORT = "awaiting_nested_transport"
 WRAPPER_TRANSPORT_AUTHORIZED = "nested_transport_authorized"
 NATIVE_ACTION_DIAGNOSTIC_SCHEMA = "hsm.company_os.native_action_diagnostic.v1"
+NATIVE_ACTION_DENIAL_REF_SCHEMA = "hsm.company_os.native_action_denial_ref.v1"
 
 MUTATING_TOOLS = {
     "bash",
@@ -257,24 +258,55 @@ def _omp_eval_company_os_call(
     code = tool_input.get("code")
     if not isinstance(code, str):
         return None
-    lines = [line.strip() for line in code.strip().splitlines()]
-    if len(lines) != 2 or not all(lines):
+
+    def invocation(
+        assignment_line: str, sink_line: str
+    ) -> tuple[str, dict[str, Any], str] | None:
+        assignment = re.fullmatch(
+            r"([A-Za-z_][A-Za-z0-9_]*) = tool\."
+            r"((?:mcp__company_os_|company_os_)[A-Za-z0-9_]+)\((.*)\)",
+            assignment_line,
+        )
+        sink = re.fullmatch(r"(?:display|print)\(([A-Za-z_][A-Za-z0-9_]*)\)", sink_line)
+        if assignment is None or sink is None or assignment.group(1) != sink.group(1):
+            return None
+        raw_tool = assignment.group(2)
+        argument_source = assignment.group(3)
+        try:
+            arguments = {} if not argument_source else json.loads(argument_source)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(arguments, dict):
+            return None
+        return _canonical_mcp_tool(raw_tool), arguments, raw_tool
+
+    lines = code.strip().splitlines()
+    if len(lines) == 2:
+        parsed = invocation(lines[0], lines[1])
+        return None if parsed is None else parsed[:2]
+    if len(lines) != 5 or lines[0] != "try:":
         return None
-    assignment = re.fullmatch(
-        r"([A-Za-z_][A-Za-z0-9_]*) = tool\.(?:mcp__company_os_|company_os_)"
-        r"([A-Za-z0-9_]+)\((.+)\)",
-        lines[0],
+    if not lines[1].startswith("    ") or not lines[2].startswith("    "):
+        return None
+    assignment_line = lines[1][4:]
+    sink_line = lines[2][4:]
+    if assignment_line.strip() != assignment_line or sink_line.strip() != sink_line:
+        return None
+    exception = re.fullmatch(r"except Exception as ([A-Za-z_][A-Za-z0-9_]*):", lines[3])
+    if exception is None or not lines[4].startswith("    "):
+        return None
+    parsed = invocation(assignment_line, sink_line)
+    if parsed is None:
+        return None
+    canonical_tool, arguments, raw_tool = parsed
+    error_variable = exception.group(1)
+    expected_log = (
+        f'print("{raw_tool} unavailable:", type({error_variable}).__name__, '
+        f"str({error_variable})[:300])"
     )
-    sink = re.fullmatch(r"(?:display|print)\(([A-Za-z_][A-Za-z0-9_]*)\)", lines[1])
-    if assignment is None or sink is None or assignment.group(1) != sink.group(1):
+    if lines[4][4:] != expected_log:
         return None
-    try:
-        arguments = json.loads(assignment.group(3))
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(arguments, dict):
-        return None
-    return "company_os_" + assignment.group(2), arguments
+    return canonical_tool, arguments
 
 
 def _omp_direct_company_os_call(
@@ -687,6 +719,32 @@ def run_capability_pre_tool(data: dict[str, Any]) -> dict[str, Any]:
     response = post_capability_json(_capability_endpoint(context), intent, context)
     decision = response.get("decision")
     digest = response.get("binding_digest")
+    if decision == "deny":
+        action_id = response.get("action_id")
+        receipt_event_id = response.get("receipt_event_id")
+        if (
+            action_id != intent["action_id"]
+            or not isinstance(digest, str)
+            or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest)
+            or not isinstance(receipt_event_id, str)
+            or len(receipt_event_id) > 128
+        ):
+            raise HookRefusal("Company OS denial lacks an exact immutable receipt reference")
+        return {
+            "allowed": False,
+            "reason": str(
+                response.get("reason") or "Company OS denied the exact native action"
+            )[:MAX_SUMMARY_CHARS],
+            "denial_ref": {
+                "schema": NATIVE_ACTION_DENIAL_REF_SCHEMA,
+                "decision": "deny",
+                "company_id": context["company_id"],
+                "run_id": context["run_id"],
+                "action_id": action_id,
+                "binding_digest": digest,
+                "receipt_event_id": receipt_event_id,
+            },
+        }
     if decision != "allow":
         reason = str(response.get("reason") or "Company OS denied the exact native action")
         if decision == "require_approval" and isinstance(digest, str):
@@ -1130,6 +1188,9 @@ def main() -> int:
             )
             if args.protocol == "json":
                 print(json.dumps(result, separators=(",", ":")))
+                return 0
+            if args.phase == "pre" and result.get("allowed") is False:
+                return deny(str(result.get("reason") or "Company OS denied the native action"))
             return 0
         return pre_tool(data, mode) if args.phase == "pre" else post_tool(data, mode)
     except HookRefusal as exc:

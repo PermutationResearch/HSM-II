@@ -196,7 +196,7 @@ export TELEGRAM_ALLOWED_CHATS="your-chat-id"
 
 - Add [scheduled jobs](./SCHEDULER.md) for automated reports
 - Connect to [Discord](./HERMES_INTEGRATION.md) for multi-platform
-- Set up [federation](../architecture/FEDERATION.md) with other HSM-II instances
+- Set up [federation](../architecture/GROUNDED_HSMII_VISION.md) with other HSM-II instances
 
 ## Privacy Guarantee
 

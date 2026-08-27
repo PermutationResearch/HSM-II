@@ -18,7 +18,7 @@ From there the natural move is **self-improvement with receipts**: the agent can
 
 **Where people want this to go** (and what the substrate is for): teams building toward **autonomous operating companies**—agents that don’t only answer tickets but **grow** how the business runs (and, when you wire the tools and policy, **outbound** work like campaigns or partnerships). **Today’s repo** is the **control plane + execution + ledger** for that story; it is **not** a turnkey “AI runs my ads while I sleep” product until **you** connect models, keys, skills, and governance you trust.
 
-**Models and keys:** default startup uses **Ollama** on your machine. Bring your own API keys only for explicit cloud lanes such as **OpenRouter**; see **`company-os-up.sh`**, **`COMPANY_OS_AGENT_CHAT_LAUNCH.md`**, and **`.env.example`** for the boring truth.
+**Models and keys:** default startup uses **OpenRouter** and requires `OPENROUTER_API_KEY`. Ollama remains an explicit local-only provider override; `HSM_COMPANY_OS_ALLOW_DEGRADED=1` starts only the UI/API when no selected-provider credential is available. See **`company-os-up.sh`**, **`COMPANY_OS_AGENT_CHAT_LAUNCH.md`**, and **`.env.example`** for the executable contract.
 
 ### Why you’d actually open the repo {#why-try-it}
 
@@ -323,7 +323,7 @@ Paste the block into your coding agent. Replace **`DOCS_ORIGIN`** with the docum
 <details>
 <summary>Copy for LLM — operator guide (this document)</summary>
 
-```
+```text
 You are working in the HSM-II monorepo (Hyper-Stigmergic Morphogenesis II).
 
 Task: Understand HSM-II capabilities, Company OS, and operator agent-chat at a product level.
@@ -339,7 +339,7 @@ Deliverable: A short plan listing (1) which services to run locally, (2) which H
 <details>
 <summary>Copy for LLM — Company OS + agent-chat launch</summary>
 
-```
+```text
 You are working in the HSM-II monorepo.
 
 Task: Bring up Company OS so the workspace UI and operator agent-chat work locally.
@@ -355,7 +355,7 @@ Deliverable: Exact commands you will run from repo root, expected URLs (3050 / 3
 <details>
 <summary>Copy for LLM — action layer & MCP integration</summary>
 
-```
+```text
 You are working in the HSM-II monorepo.
 
 Task: Integrate or extend the action layer (native tools + HTTP MCP), staying within documented scope.
@@ -371,7 +371,7 @@ Deliverable: (1) Which mode applies (native vs MCP-backed), (2) concrete files y
 <details>
 <summary>Copy for LLM — eval, meta-harness, agent-chat harness</summary>
 
-```
+```text
 You are working in the HSM-II monorepo.
 
 Task: Choose the correct eval or harness path and wire or document results without confusing live runtime with offline eval.
@@ -387,7 +387,7 @@ Deliverable: One paragraph per tool (hsm-eval, hsm_meta_harness, hsm_outer_loop,
 <details>
 <summary>Copy for LLM — benchmark stack & integration points</summary>
 
-```
+```text
 You are working in the HSM-II monorepo.
 
 Task: Map benchmark tracks to integration directories and commands for a regression or new feature.
@@ -404,7 +404,7 @@ Deliverable: Table of benchmark name → binary or script → primary output pat
 <details>
 <summary>Copy for LLM — world model & Company OS graph</summary>
 
-```
+```text
 You are working in the HSM-II monorepo.
 
 Task: Align a feature with the Company OS world model (Postgres graph, company_id, APIs).
@@ -420,7 +420,7 @@ Deliverable: For your feature, list the company-scoped tables or routes it must 
 <details>
 <summary>Copy for LLM — connectors / sessions / triggers</summary>
 
-```
+```text
 You are working in the HSM-II monorepo.
 
 Task: Extend or debug the connector session and trigger layer on top of Company OS.
@@ -436,7 +436,7 @@ Deliverable: API paths you will use or add, data model fields that must stay com
 <details>
 <summary>Copy for LLM — ops overview API (recovery & governance)</summary>
 
-```
+```text
 You are working in the HSM-II monorepo.
 
 Task: Use or extend the unified Company OS ops overview endpoint for context recovery, governance visibility, or operator dashboards.
@@ -452,7 +452,7 @@ Deliverable: Which top-level JSON keys you rely on, how an agent should re-enter
 <details>
 <summary>Copy for LLM — Agent Skills convention</summary>
 
-```
+```text
 You are working in the HSM-II monorepo.
 
 Task: Add or reorganize Agent Skills so models can discover and load SKILL.md playbooks correctly.
@@ -468,7 +468,7 @@ Deliverable: Where skills live, how HSM_SKILL_EXTERNAL_DIRS interacts with scrip
 <details>
 <summary>Copy for LLM — generic (any other raw doc URL)</summary>
 
-```
+```text
 You are working in the HSM-II monorepo.
 
 Task: <DESCRIBE YOUR TASK IN ONE SENTENCE>.

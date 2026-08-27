@@ -32,7 +32,7 @@ Two principles keep the suite honest:
 
 ## Producing a baseline artifact
 
-```
+```bash
 cargo run --bin runtime_baseline -- --out claudedocs/runtime-baseline.json
 # quick smoke: cargo run --bin runtime_baseline -- --fast
 ```

@@ -112,7 +112,7 @@ Most agent infrastructure is stateless. Every run starts from zero. Costs stay f
 
 **Company OS compounds.**
 
-```
+```text
 Task runs
     ↓
 Quality gate verifies output
@@ -183,7 +183,7 @@ Circular flywheel. Five labeled nodes: Execute → Gate → Distill → Inherit 
 
 **[Screen recording — no music, terminal + API calls]**
 
-```
+```text
 Scene 1 (5s): POST /openapi/ingest with Stripe's spec URL
               → "847 operations ingested in 3.2s"
 

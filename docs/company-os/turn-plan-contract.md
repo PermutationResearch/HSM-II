@@ -20,7 +20,7 @@ Every agent-chat turn produces a **`TurnPlan`** before any model or worker call.
 
 ## Worker path (one engine)
 
-```
+```text
 dispatch → execute-worker → RuntimeSession → hsm_native_worker | rlm_repl | coding_worker
 ```
 
