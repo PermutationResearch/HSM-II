@@ -50,7 +50,8 @@ pub use attempt::{
     TransportError,
 };
 pub use executor::{
-    DurableTurnCursor, EventDetail, ProviderTurnExecutor, ToolAdmission, ToolExecutionJournal,
+    DeferredCompactionLane, DurableTurnCursor, EventDetail, ProviderTurnExecutor, ToolAdmission,
+    ToolExecutionJournal,
 };
 pub use model::Model;
 pub use replay::{

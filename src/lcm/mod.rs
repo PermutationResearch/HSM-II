@@ -119,6 +119,9 @@ pub struct LcmConfig {
     pub keep_recent_count: usize,
     /// Max depth for summary condensation
     pub max_summary_depth: u32,
+    /// Nodes that must be observed after a deferred candidate is planned
+    /// before trajectory validation runs (soft-threshold lane).
+    pub validation_observation_turns: usize,
     /// Company-adopted guideline rules loaded by the host at construction
     /// (the LCM itself has no database access). Rules only add markers.
     #[serde(default)]
@@ -134,6 +137,7 @@ impl Default for LcmConfig {
             large_file_threshold: 25_000,
             keep_recent_count: 6,
             max_summary_depth: 3,
+            validation_observation_turns: 2,
             guideline_rules: Vec::new(),
         }
     }
@@ -168,6 +172,36 @@ pub struct LcmContext {
     pub recursion_depth: u32,
     /// Maximum allowed recursion
     pub max_recursion_depth: u32,
+    /// Deferred-compaction candidate planned at the soft threshold and not
+    /// yet installed (trajectory-grounded validation pending).
+    pending_compaction: Option<PendingLcmCompaction>,
+}
+
+/// A planned-but-not-installed compaction: summary and marker inventory are
+/// frozen at plan time; the window keeps growing while the trajectory is
+/// observed. Install still requires semantic-quality admission.
+struct PendingLcmCompaction {
+    to_summarize: Vec<NodeId>,
+    summary_text: String,
+    markers: Vec<semantic_quality::Marker>,
+    /// `active_window.len()` at plan time; nodes past it are the observed
+    /// trajectory, and the kept window at plan time is the preserved tail.
+    planned_window_len: usize,
+    repaired: bool,
+}
+
+/// Validation evidence attached to a deferred install, mirrored after
+/// `hsm_agent_context::ValidationReport`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct DeferredValidation {
+    /// Nodes observed between planning and installation.
+    pub observed_turns: usize,
+    /// Misses found by the last validation pass (empty on a clean install).
+    pub misses: Vec<String>,
+    /// Whether a targeted repair widened the summary before installation.
+    pub repaired: bool,
+    /// Installed by the hard-threshold blocking path.
+    pub forced: bool,
 }
 
 impl std::fmt::Debug for LcmContext {
@@ -195,7 +229,23 @@ impl LcmContext {
             active_window: Vec::new(),
             recursion_depth: 0,
             max_recursion_depth: 10,
+            pending_compaction: None,
         })
+    }
+
+    /// Synchronous constructor that skips the stored-DAG load — for hosts
+    /// whose construction is not async (e.g. tool registration at engine
+    /// startup) and whose storage starts empty anyway.
+    pub fn new_unloaded(storage: Box<dyn LcmStorage + Send + Sync>) -> Self {
+        Self {
+            dag: ContextDag::default(),
+            config: LcmConfig::default(),
+            storage,
+            active_window: Vec::new(),
+            recursion_depth: 0,
+            max_recursion_depth: 10,
+            pending_compaction: None,
+        }
     }
 
     /// Construct the live LCM host with a verified Company OS guideline
@@ -412,15 +462,50 @@ impl LcmContext {
         )
     }
 
-    /// Check if compaction is needed and perform if so
+    /// Check if compaction is needed and drive the deferred lane.
+    ///
+    /// Soft threshold: plan a candidate (no install), observe the trajectory,
+    /// validate, repair once, then install through the semantic-quality gate.
+    /// Hard threshold: settle the pending candidate now (repair best-effort),
+    /// or fall back to the immediate blocking path when nothing is pending.
     pub async fn maybe_compact(&mut self) -> CompactionResult {
         let soft_limit =
             (self.config.context_limit as f32 * self.config.soft_threshold_percent) as usize;
         let hard_limit =
             (self.config.context_limit as f32 * self.config.hard_threshold_percent) as usize;
+        let active_tokens = self.active_window_tokens();
 
-        let active_tokens: usize = self
-            .active_window
+        if active_tokens < soft_limit {
+            return CompactionResult::NotNeeded;
+        }
+
+        if active_tokens >= hard_limit {
+            if self.pending_compaction.is_some() {
+                self.settle_pending(true).await
+            } else {
+                self.perform_compaction(true).await
+            }
+        } else if self.pending_compaction.is_none() {
+            self.plan_pending().await
+        } else {
+            self.settle_pending(false).await
+        }
+    }
+
+    /// Operator-requested immediate compaction (e.g. a manual `/context
+    /// compact`). Settles any pending deferred candidate with best-effort
+    /// repair, else runs the blocking path. The semantic-quality gate still
+    /// decides — a forced request is not a bypass.
+    pub async fn force_compact(&mut self) -> CompactionResult {
+        if self.pending_compaction.is_some() {
+            self.settle_pending(true).await
+        } else {
+            self.perform_compaction(true).await
+        }
+    }
+
+    fn active_window_tokens(&self) -> usize {
+        self.active_window
             .iter()
             .filter_map(|id| self.dag.nodes.get(id))
             .map(|node| match &node.node_type {
@@ -429,56 +514,28 @@ impl LcmContext {
                 NodeType::Summary { tokens, .. } => *tokens,
                 NodeType::CompactionPointer { tokens, .. } => *tokens,
             })
-            .sum();
-
-        if active_tokens < soft_limit {
-            return CompactionResult::NotNeeded;
-        }
-
-        if active_tokens >= hard_limit {
-            // Hard limit: block and force compaction
-            self.perform_compaction(true).await
-        } else {
-            // Soft limit: trigger async compaction
-            CompactionResult::AsyncTriggered
-        }
+            .sum()
     }
 
-    /// Perform compaction of older messages into summaries
-    async fn perform_compaction(&mut self, _blocking: bool) -> CompactionResult {
+    /// Oldest window nodes beyond `keep_recent_count`, or `None` when there
+    /// is nothing to summarize.
+    fn plan_to_summarize(&self) -> Option<Vec<NodeId>> {
         let keep_count = self.config.keep_recent_count;
         if self.active_window.len() <= keep_count {
-            return CompactionResult::NotEnoughMessages;
+            return None;
         }
-
-        // Calculate current active tokens
-        let active_tokens: usize = self
-            .active_window
-            .iter()
-            .filter_map(|id| self.dag.nodes.get(id))
-            .map(|node| match &node.node_type {
-                NodeType::Message { tokens, .. } => *tokens,
-                NodeType::LargeFile { .. } => 0,
-                NodeType::Summary { tokens, .. } => *tokens,
-                NodeType::CompactionPointer { tokens, .. } => *tokens,
-            })
-            .sum();
-
-        // Messages to summarize (oldest ones)
         let to_summarize: Vec<NodeId> = self
             .active_window
             .iter()
             .take(self.active_window.len() - keep_count)
             .cloned()
             .collect();
+        (!to_summarize.is_empty()).then_some(to_summarize)
+    }
 
-        if to_summarize.is_empty() {
-            return CompactionResult::NotEnoughMessages;
-        }
-        let kept_turns = self.active_window.len() - to_summarize.len();
-        let pre_compaction_leaf = self.active_window.last().cloned().unwrap_or_default();
-
-        // ── Semantic-quality gate: inventory the evidence that must survive ──
+    /// Semantic-quality marker inventory over the nodes a compaction would
+    /// summarize (evidence that must survive).
+    fn inventory_for(&self, to_summarize: &[NodeId]) -> Vec<semantic_quality::Marker> {
         let source_turns: Vec<(String, String)> = to_summarize
             .iter()
             .filter_map(|id| self.dag.nodes.get(id))
@@ -495,27 +552,172 @@ impl LcmContext {
                 } => ("file".into(), format!("{path}\n{exploration_summary}")),
             })
             .collect();
-        let markers = semantic_quality::inventory_markers_with_rules(
+        semantic_quality::inventory_markers_with_rules(
             source_turns.iter().map(|(r, c)| (r.as_str(), c.as_str())),
             &self.config.guideline_rules,
-        );
+        )
+    }
 
-        // Create summary text from the messages being archived
+    /// Concatenated text view of nodes, for the trajectory validator.
+    fn nodes_text(&self, ids: &[NodeId]) -> String {
+        ids.iter()
+            .filter_map(|id| self.dag.nodes.get(id))
+            .map(|node| match &node.node_type {
+                NodeType::Message { role, content, .. } => format!("{role}: {content}"),
+                NodeType::Summary { summary_text, .. }
+                | NodeType::CompactionPointer { summary_text, .. } => summary_text.clone(),
+                NodeType::LargeFile {
+                    path,
+                    exploration_summary,
+                    ..
+                } => format!("{path}\n{exploration_summary}"),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Soft-threshold planning: freeze the candidate (summary + markers),
+    /// install nothing. The window keeps growing while we observe.
+    async fn plan_pending(&mut self) -> CompactionResult {
+        let Some(to_summarize) = self.plan_to_summarize() else {
+            return CompactionResult::NotEnoughMessages;
+        };
+        let markers = self.inventory_for(&to_summarize);
         let summary_text = self.create_summary(&to_summarize, &markers).await;
-        let summary_tokens = Self::estimate_tokens(&summary_text);
+        self.pending_compaction = Some(PendingLcmCompaction {
+            to_summarize,
+            summary_text,
+            markers,
+            planned_window_len: self.active_window.len(),
+            repaired: false,
+        });
+        CompactionResult::AsyncTriggered
+    }
 
+    /// Validate the pending candidate against the observed trajectory and
+    /// settle it: install, repair once, or drop. `forced` (hard threshold)
+    /// skips the observation minimum and installs after best-effort repair.
+    async fn settle_pending(&mut self, forced: bool) -> CompactionResult {
+        let Some(pending) = self.pending_compaction.as_ref() else {
+            return CompactionResult::NotNeeded;
+        };
+        // Drift: the planned window must still prefix the live window;
+        // otherwise drop the candidate and re-plan next tick.
+        let cut = pending.to_summarize.len();
+        if self.active_window.len() < pending.planned_window_len
+            || self.active_window[..cut] != pending.to_summarize[..]
+        {
+            self.pending_compaction = None;
+            return CompactionResult::AsyncTriggered;
+        }
+        let planned_window_len = pending.planned_window_len;
+        let observed_ids: Vec<NodeId> = self.active_window[planned_window_len..].to_vec();
+        if !forced && observed_ids.len() < self.config.validation_observation_turns {
+            return CompactionResult::AsyncTriggered;
+        }
+
+        let window_text = self.nodes_text(&pending.to_summarize);
+        // Preserved corpus: the candidate summary plus the window kept at
+        // plan time. Observed nodes are excluded on purpose — they had the
+        // full window available; the question is whether the summary alone
+        // would have supported them.
+        let kept_at_plan: Vec<NodeId> = self.active_window[cut..planned_window_len].to_vec();
+        let corpus = format!(
+            "{}\n{}",
+            pending.summary_text,
+            self.nodes_text(&kept_at_plan)
+        );
+        let observed_text = self.nodes_text(&observed_ids);
+        let misses =
+            hsm_agent_context::text_trajectory_misses(&window_text, &corpus, &observed_text);
+
+        if !misses.is_empty() {
+            let pending = self
+                .pending_compaction
+                .as_mut()
+                .expect("pending checked above");
+            if pending.repaired && !forced {
+                self.pending_compaction = None;
+                return CompactionResult::DeferredDropped { misses };
+            }
+            pending.summary_text.push_str("\n[Recovered evidence]");
+            for miss in &misses {
+                pending.summary_text.push_str("\n- ");
+                pending.summary_text.push_str(miss);
+            }
+            pending.repaired = true;
+            if !forced {
+                return CompactionResult::AsyncTriggered;
+            }
+        }
+
+        let pending = self
+            .pending_compaction
+            .take()
+            .expect("pending checked above");
+        let pre_compaction_leaf = self.active_window.last().cloned().unwrap_or_default();
+        let proposal = semantic_quality::CompactionProposal {
+            summary: pending.summary_text.clone(),
+            source_ids: pending.to_summarize.clone(),
+            preserved_recent_turns: self.active_window.len() - pending.to_summarize.len(),
+            pre_compaction_leaf,
+        };
+        let admission = semantic_quality::admit_compaction(&pending.markers, &proposal);
+        if !admission.admitted {
+            // Fail closed: nothing was created or mutated.
+            return CompactionResult::Refused { admission };
+        }
+        let validation = DeferredValidation {
+            observed_turns: observed_ids.len(),
+            misses,
+            repaired: pending.repaired,
+            forced,
+        };
+        self.install_summary(
+            pending.to_summarize,
+            pending.summary_text,
+            admission,
+            Some(validation),
+        )
+        .await
+    }
+
+    /// Immediate blocking path: plan, admit, and install in one call. The
+    /// deferred lane (`plan_pending`/`settle_pending`) is preferred; this
+    /// remains for the hard threshold with nothing pending.
+    async fn perform_compaction(&mut self, _blocking: bool) -> CompactionResult {
+        let Some(to_summarize) = self.plan_to_summarize() else {
+            return CompactionResult::NotEnoughMessages;
+        };
+        let markers = self.inventory_for(&to_summarize);
+        let summary_text = self.create_summary(&to_summarize, &markers).await;
+        let pre_compaction_leaf = self.active_window.last().cloned().unwrap_or_default();
         let proposal = semantic_quality::CompactionProposal {
             summary: summary_text.clone(),
             source_ids: to_summarize.clone(),
-            preserved_recent_turns: kept_turns,
-            pre_compaction_leaf: pre_compaction_leaf.clone(),
+            preserved_recent_turns: self.active_window.len() - to_summarize.len(),
+            pre_compaction_leaf,
         };
         let admission = semantic_quality::admit_compaction(&markers, &proposal);
         if !admission.admitted {
             // Fail closed: nothing was created or mutated.
             return CompactionResult::Refused { admission };
         }
+        self.install_summary(to_summarize, summary_text, admission, None)
+            .await
+    }
 
+    /// Install a gate-admitted summary: archive the nodes into the DAG,
+    /// inject the compaction pointer, persist fail-closed, and condense.
+    async fn install_summary(
+        &mut self,
+        to_summarize: Vec<NodeId>,
+        summary_text: String,
+        admission: semantic_quality::CompactionAdmission,
+        validation: Option<DeferredValidation>,
+    ) -> CompactionResult {
+        let active_tokens = self.active_window_tokens();
+        let summary_tokens = Self::estimate_tokens(&summary_text);
         let ts = Utc::now().timestamp_millis();
         let dag_len = self.dag.nodes.len();
 
@@ -639,6 +841,7 @@ impl LcmContext {
             summary_id: pointer_id, // caller gets the pointer id (what's in the window)
             saved_tokens: active_tokens.saturating_sub(pointer_tokens),
             admission,
+            validation,
         }
     }
 
@@ -1011,10 +1214,19 @@ pub enum CompactionResult {
         saved_tokens: usize,
         /// Admission receipt: verdict, loss report, source IDs, rollback leaf.
         admission: semantic_quality::CompactionAdmission,
+        /// Trajectory-validation evidence when the deferred lane installed
+        /// this summary; `None` on the immediate blocking path.
+        validation: Option<DeferredValidation>,
     },
     /// The semantic-quality gate refused the summary; the window is untouched.
     Refused {
         admission: semantic_quality::CompactionAdmission,
+    },
+    /// The deferred candidate failed trajectory validation again after its
+    /// one repair; it was dropped without installing (window untouched, a
+    /// fresh candidate is planned on the next tick).
+    DeferredDropped {
+        misses: Vec<String>,
     },
     /// Persistence failed; the pre-compaction window and DAG were kept (fail closed).
     Failed {
@@ -1142,6 +1354,184 @@ mod tests {
                 }
             }
             other => panic!("expected Compacted, got {other:?}"),
+        }
+    }
+
+    /// Soft threshold always on, hard threshold unreachable: every
+    /// `maybe_compact` call drives the deferred lane.
+    async fn deferred_ctx() -> LcmContext {
+        let mut ctx = ctx_with_keep(2).await;
+        ctx.config.soft_threshold_percent = 0.0;
+        ctx.config.hard_threshold_percent = 1000.0;
+        ctx
+    }
+
+    #[tokio::test]
+    async fn deferred_lane_plans_observes_then_installs() {
+        let mut ctx = deferred_ctx().await;
+        // The summarized window needs inventoriable evidence: an unscoreable
+        // (markerless) window is refused by the gate by design.
+        ctx.add_message("user", "Objective: ship the deferred lane")
+            .await
+            .unwrap();
+        for i in 1..5 {
+            ctx.add_message("user", &format!("question {i}"))
+                .await
+                .unwrap();
+        }
+        // Plan: candidate frozen, nothing installed.
+        assert!(matches!(
+            ctx.maybe_compact().await,
+            CompactionResult::AsyncTriggered
+        ));
+        // Nothing observed yet: still pending.
+        assert!(matches!(
+            ctx.maybe_compact().await,
+            CompactionResult::AsyncTriggered
+        ));
+        assert_eq!(ctx.active_window.len(), 5);
+        ctx.add_message("assistant", "working").await.unwrap();
+        ctx.add_message("assistant", "done").await.unwrap();
+        match ctx.maybe_compact().await {
+            CompactionResult::Compacted {
+                validation: Some(validation),
+                ..
+            } => {
+                assert_eq!(validation.observed_turns, 2);
+                assert!(validation.misses.is_empty());
+                assert!(!validation.repaired);
+                assert!(!validation.forced);
+            }
+            other => panic!("expected deferred install, got {other:?}"),
+        }
+        // Pointer + kept-at-plan pair + both observed nodes survive.
+        assert_eq!(ctx.active_window.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn deferred_lane_repairs_directory_reference_then_installs() {
+        let mut ctx = deferred_ctx().await;
+        // The directory reference sits past the 200-char summary excerpt and
+        // has no dot-extension, so neither the excerpt nor the FileReference
+        // marker inventory preserves it — only the trajectory validator can.
+        let padding = "x".repeat(250);
+        ctx.add_message(
+            "assistant",
+            &format!("{padding} the broker lives in crates/vcs-broker"),
+        )
+        .await
+        .unwrap();
+        ctx.add_message("user", "Decision: keep the broker split")
+            .await
+            .unwrap();
+        ctx.add_message("user", "more").await.unwrap();
+        ctx.add_message("user", "recent one").await.unwrap();
+        ctx.add_message("assistant", "recent two").await.unwrap();
+        assert!(matches!(
+            ctx.maybe_compact().await,
+            CompactionResult::AsyncTriggered
+        ));
+        ctx.add_message("assistant", "editing crates/vcs-broker now")
+            .await
+            .unwrap();
+        ctx.add_message("assistant", "step").await.unwrap();
+        // Miss found -> repaired once, still pending.
+        assert!(matches!(
+            ctx.maybe_compact().await,
+            CompactionResult::AsyncTriggered
+        ));
+        match ctx.maybe_compact().await {
+            CompactionResult::Compacted {
+                validation: Some(validation),
+                ..
+            } => {
+                assert!(validation.repaired);
+                assert!(validation.misses.is_empty());
+            }
+            other => panic!("expected repaired install, got {other:?}"),
+        }
+        // The recovered reference is durably in the installed summary node.
+        let has_recovered = ctx.dag.nodes.values().any(|node| {
+            matches!(
+                &node.node_type,
+                NodeType::Summary { summary_text, .. }
+                    if summary_text.contains("crates/vcs-broker")
+            )
+        });
+        assert!(has_recovered, "repaired summary must carry the reference");
+    }
+
+    #[tokio::test]
+    async fn deferred_lane_drops_after_second_validation_failure() {
+        let mut ctx = deferred_ctx().await;
+        let padding = "x".repeat(250);
+        ctx.add_message(
+            "assistant",
+            &format!("{padding} components: crates/vcs-broker and crates/hsm-hashline"),
+        )
+        .await
+        .unwrap();
+        ctx.add_message("user", "ok").await.unwrap();
+        ctx.add_message("user", "more").await.unwrap();
+        ctx.add_message("user", "recent one").await.unwrap();
+        ctx.add_message("assistant", "recent two").await.unwrap();
+        assert!(matches!(
+            ctx.maybe_compact().await,
+            CompactionResult::AsyncTriggered
+        ));
+        ctx.add_message("assistant", "editing crates/vcs-broker")
+            .await
+            .unwrap();
+        ctx.add_message("assistant", "step").await.unwrap();
+        // First failure: repaired, still pending.
+        assert!(matches!(
+            ctx.maybe_compact().await,
+            CompactionResult::AsyncTriggered
+        ));
+        // A new observed step needs evidence the repaired summary still lacks.
+        ctx.add_message("assistant", "now crates/hsm-hashline")
+            .await
+            .unwrap();
+        match ctx.maybe_compact().await {
+            CompactionResult::DeferredDropped { misses } => {
+                assert_eq!(misses, vec!["crates/hsm-hashline".to_string()]);
+            }
+            other => panic!("expected drop, got {other:?}"),
+        }
+        // Window untouched; the lane re-plans on the next tick.
+        assert_eq!(ctx.active_window.len(), 8);
+        assert!(matches!(
+            ctx.maybe_compact().await,
+            CompactionResult::AsyncTriggered
+        ));
+    }
+
+    #[tokio::test]
+    async fn deferred_pending_settles_forced_at_hard_threshold() {
+        let mut ctx = deferred_ctx().await;
+        ctx.add_message("user", "Objective: settle under pressure")
+            .await
+            .unwrap();
+        for i in 1..5 {
+            ctx.add_message("user", &format!("question {i}"))
+                .await
+                .unwrap();
+        }
+        assert!(matches!(
+            ctx.maybe_compact().await,
+            CompactionResult::AsyncTriggered
+        ));
+        // Hard threshold now trips: the pending candidate settles at once.
+        ctx.config.hard_threshold_percent = 0.0;
+        match ctx.maybe_compact().await {
+            CompactionResult::Compacted {
+                validation: Some(validation),
+                ..
+            } => {
+                assert!(validation.forced);
+                assert_eq!(validation.observed_turns, 0);
+            }
+            other => panic!("expected forced install, got {other:?}"),
         }
     }
 

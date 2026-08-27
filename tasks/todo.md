@@ -9,10 +9,22 @@ Risk 3: the 34 newer main commits invalidate assumptions in the feature branch -
 Abort if: resolution requires overwriting concurrent uncommitted changes, force-pushing, or choosing between incompatible product behaviors without evidence.
 
 - [x] Identify PR #6, its branches, merge base, and the 15 conflicting files.
-- [ ] Trace the primary source and intent of each side.
-- [ ] Resolve and finish the merge in isolation.
-- [ ] Run focused checks and repository guards.
+- [x] Trace the primary source and intent of each side.
+- [x] Resolve and finish the merge in isolation.
+- [x] Run focused checks and repository guards.
 - [ ] Push the conflict resolution without rewriting history.
+
+Outcome before push: all 15 explicit conflicts were resolved in an isolated
+worktree. The newer feature-branch ledger, image workflow, governed runtime,
+refactored HTTP modules, and compaction-guideline lifecycle were preserved;
+main's deferred-compaction lane was ported into the newer transport executor,
+both LCM construction paths were retained, and the committed-tree gate now
+checks the workspace/all-targets plus the linked root test binary. One latent
+auto-merge duplication in `tool_catalog.rs` was found by compilation and
+removed. Verification passed: `cargo fmt --all -- --check`, full locked
+workspace/all-targets Cargo check, 89 focused context/transport tests,
+shell syntax checks, staged diff checks, red-squigglies, and shared-tree doctor
+(0 fatal, 0 warning).
 
 ## PREFLIGHT — publish the reviewed Company OS docs (2026-08-26)
 

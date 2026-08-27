@@ -515,10 +515,10 @@ Use MCP when you want **structured tool lists**, **live calls to configured serv
 
 ## Related reading (order suggested)
 
-1. **`docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** — pasteable LLM block, env, ports.  
-2. **`docs/HSMII_ACTION_LAYER.md`** — tools, MCP, sandbox, honesty about scope.  
-3. **`docs/company-os/world-model-and-intelligence.md`** — graph and intelligence alignment.  
-4. **`docs/EVAL_AND_META_HARNESS.md`** — eval vs meta-harness vs agent-chat Python harness.  
+1. **`docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** — pasteable LLM block, env, ports.
+2. **`docs/HSMII_ACTION_LAYER.md`** — tools, MCP, sandbox, honesty about scope.
+3. **`docs/company-os/world-model-and-intelligence.md`** — graph and intelligence alignment.
+4. **`docs/EVAL_AND_META_HARNESS.md`** — eval vs meta-harness vs agent-chat Python harness.
 5. **`docs/agent-os-program/OPERATING_SUMMARY.md`** — long-horizon operating discipline.
 
 ---

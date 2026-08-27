@@ -21,6 +21,21 @@ function assertInside(root, candidate, label) {
   throw new Error(`${label} escapes ${root}: ${candidate}`);
 }
 
+function stripHtmlTrailingSpaces(directory) {
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const entryPath = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      stripHtmlTrailingSpaces(entryPath);
+    } else if (entry.isFile() && entry.name.endsWith(".html")) {
+      const html = fs.readFileSync(entryPath, "utf8");
+      const normalized = html.replace(/[ \t]+$/gm, "");
+      if (normalized !== html) {
+        fs.writeFileSync(entryPath, normalized);
+      }
+    }
+  }
+}
+
 if (!fs.existsSync(dist)) {
   console.error("copy-to-web-interface: missing dist — run vitepress build first (with VITEPRESS_BASE=/docs/).");
   process.exit(1);
@@ -30,4 +45,5 @@ const safeTarget = assertInside(webInterfaceRoot, path.resolve(target), "copy-to
 fs.rmSync(safeTarget, { recursive: true, force: true });
 fs.mkdirSync(path.dirname(safeTarget), { recursive: true });
 fs.cpSync(dist, safeTarget, { recursive: true });
+stripHtmlTrailingSpaces(safeTarget);
 console.log("copy-to-web-interface:", safeTarget);

@@ -2571,6 +2571,7 @@ async fn run_self_improvement_cycle_with_config(
                WHERE company_id = $1
                  AND (status = 'proposed'
                       OR ($3 > 0 AND status = 'replay_failed'
+                          AND target_surface <> 'compaction_guideline'
                           AND (replayed_at IS NULL
                                OR replayed_at < now() - make_interval(hours => $3::int))))
                ORDER BY created_at ASC LIMIT $2"#,
